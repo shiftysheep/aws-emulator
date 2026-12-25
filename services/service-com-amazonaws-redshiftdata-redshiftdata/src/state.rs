@@ -195,6 +195,11 @@ pub mod completion_wait;
 /// ends.
 pub mod wire_front_end;
 
+/// The DATASHARES a warehouse's databases hold, which only SQL creates, and the
+/// statements that change them — read by the control plane that owns the
+/// warehouse.
+pub mod data_shares;
+
 /// WHICH SQL functions a statement running on one of this service's databases
 /// may call — an allow-list, which is what the engine's authorizer answers from.
 mod sql_functions;
@@ -1564,6 +1569,11 @@ enum CatalogueEffect {
         /// The accounts, in the order the statement named them.
         names: Vec<String>,
     },
+    /// Carry out one statement of the DATASHARING family against the shares the
+    /// warehouse holds ([`data_shares`]): a datashare is named by the producer
+    /// namespace rather than by one database of it, so it lives beside the
+    /// warehouse's other records and not in the engine the statement ran on.
+    DataShare(data_shares::DataShareStatement),
 }
 
 /// How the data warehouse states that a `DROP DATABASE` names the database the
@@ -2633,6 +2643,16 @@ fn carry_out_translated(
             // that set lives, once the statement has really been carried out.
             effects.catalogue.extend(warehouse_user_effects(&statement));
             Ok(produced)
+        }
+        // A datashare is an object of this database that is named by the
+        // producer NAMESPACE, so the statement is held to the database it runs
+        // on — every schema it names has to be one this database holds — and
+        // then carried out where the warehouse's shares live.
+        redshift_sql::Translated::DataShare(statement) => {
+            data_shares::resolve_schemas(&statement, &database.schemas)
+                .map_err(ExecutionFailure::Catalogue)?;
+            effects.catalogue.push(CatalogueEffect::DataShare(statement));
+            Ok(Produced::Affected(0))
         }
     }
 }
@@ -3783,6 +3803,19 @@ pub struct ComAmazonawsRedshiftdataRedshiftdataState {
     /// opened later is given exactly these users. Bounded by
     /// [`warehouse_users::MAX_WAREHOUSE_USERS`].
     warehouse_users: HashMap<String, Vec<warehouse_users::WarehouseUser>>,
+    /// The DATASHARES each warehouse holds, by warehouse key
+    /// ([`ConnectionTarget::key`]) and in the order they were created.
+    ///
+    /// A datashare is an object of the producer's database that only SQL
+    /// creates ([`data_shares`]), and it is named by the producer NAMESPACE and
+    /// its own name — so, like the warehouse's database users, it is held for
+    /// the warehouse and outlives the engines in [`Self::databases`]. An entry
+    /// is kept once a datasharing statement has run on the warehouse, even when
+    /// it holds no share any more: it is the difference between a warehouse
+    /// this service can answer for and one it knows nothing about, which is
+    /// what the control plane reading these reads. Bounded by
+    /// [`data_shares::MAX_WAREHOUSE_DATA_SHARES`] per warehouse.
+    data_shares: HashMap<String, Vec<data_shares::ProducerDataShare>>,
     /// The databases each warehouse NO LONGER holds because a statement dropped
     /// them, by the same key and likewise in name order.
     ///

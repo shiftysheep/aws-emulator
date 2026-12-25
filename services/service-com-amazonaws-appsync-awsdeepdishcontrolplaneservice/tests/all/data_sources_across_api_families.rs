@@ -46,23 +46,46 @@ const DATA_SOURCE_NOT_FOUND: &str = "DataSource not found.";
 /// `DataSourceType` value set and the per-type configuration members of
 /// `CreateDataSourceRequest` (`smithy_query(query="operation",
 /// operation="CreateDataSource")`).
+///
+/// `NONE` is driven under a `GraphqlApi` alone: an Event API holds no data source of that
+/// type, which is `crate::event_api_data_source_types`' own subject.
 fn data_source_bodies(name: &str) -> Vec<(&'static str, Value)> {
     vec![
-        ("NONE", json!({"name": name, "type": "NONE"})),
-        (
-            "AWS_LAMBDA",
-            json!({
-                "name": name,
-                "type": "AWS_LAMBDA",
-                "lambdaConfig": {
-                    "lambdaFunctionArn":
-                        format!("arn:aws:lambda:eu-west-1:000000000000:function:{name}"),
-                },
-                "serviceRoleArn": "arn:aws:iam::000000000000:role/appsync-data-source",
-            }),
-        ),
+        ("NONE", none_body(name)),
+        ("AWS_LAMBDA", lambda_body(name)),
     ]
 }
+
+/// A `CreateDataSource`/`UpdateDataSource` body for a data source with no backend at all.
+fn none_body(name: &str) -> Value {
+    json!({"name": name, "type": "NONE"})
+}
+
+/// A `CreateDataSource`/`UpdateDataSource` body for a Lambda data source: the backend's own
+/// configuration and the role AppSync assumes to invoke it.
+fn lambda_body(name: &str) -> Value {
+    json!({
+        "name": name,
+        "type": "AWS_LAMBDA",
+        "lambdaConfig": {
+            "lambdaFunctionArn":
+                format!("arn:aws:lambda:eu-west-1:000000000000:function:{name}"),
+        },
+        "serviceRoleArn": "arn:aws:iam::000000000000:role/appsync-data-source",
+    })
+}
+
+/// The bodies a row of `family` drives the lifecycle with: every type that family holds a
+/// data source of.
+fn bodies_for(family: &str, name: &str) -> Vec<(&'static str, Value)> {
+    data_source_bodies(name)
+        .into_iter()
+        .filter(|(type_name, _)| family != EVENT_API_FAMILY || *type_name != "NONE")
+        .collect()
+}
+
+/// The name this suite calls the Event API resource family by.
+const EVENT_API_FAMILY: &str = "Api";
 
 /// Create one data source under the API `api_identifier` and return the answer.
 async fn create_data_source(
@@ -133,8 +156,8 @@ async fn the_data_source_lifecycle_runs_under_an_api_of_either_family() {
         .unwrap_or_default()
         .to_string();
 
-    for (family, api_id) in [("GraphqlApi", &graphql_id), ("Api", &event_id)] {
-        for (type_name, body) in data_source_bodies("orders") {
+    for (family, api_id) in [("GraphqlApi", &graphql_id), (EVENT_API_FAMILY, &event_id)] {
+        for (type_name, body) in bodies_for(family, "orders") {
             let case = format!("{family} / {type_name}");
 
             let created = create_data_source(&router, api_id, body.clone()).await;
@@ -174,12 +197,19 @@ async fn the_data_source_lifecycle_runs_under_an_api_of_either_family() {
                 "case {case:?}: expected the listing to hold the created data source"
             );
 
-            // Updated: the type is replaced and the reader reports the replacement.
+            // Updated: the type is replaced and the reader reports the replacement — with a
+            // type the API's own family holds.
+            let mut replacement = if family == EVENT_API_FAMILY {
+                lambda_body("orders")
+            } else {
+                none_body("orders")
+            };
+            replacement["description"] = json!("updated");
             let updated = call(
                 &router,
                 "POST",
                 &format!("/v1/apis/{api_id}/datasources/orders"),
-                Some(json!({"name": "orders", "type": "NONE", "description": "updated"})),
+                Some(replacement),
             )
             .await;
             assert_eq!(
@@ -219,18 +249,18 @@ async fn the_data_source_lifecycle_runs_under_an_api_of_either_family() {
     // Either published form of either API's identity reaches the same API's data sources.
     // An ARN goes into the single non-greedy `{apiId}` segment percent-encoded, the way an
     // AWS SDK sends one (`crate::api_identifier_resolution::label`).
-    for (case, identifier) in [
-        ("a GraphqlApi by its id", label(&graphql_id)),
-        ("a GraphqlApi by its ARN", label(&graphql_arn)),
-        ("an Api by its id", label(&event_id)),
-        ("an Api by its ARN", label(&event_arn)),
+    for (case, identifier, family) in [
+        ("a GraphqlApi by its id", label(&graphql_id), "GraphqlApi"),
+        ("a GraphqlApi by its ARN", label(&graphql_arn), "GraphqlApi"),
+        ("an Api by its id", label(&event_id), EVENT_API_FAMILY),
+        ("an Api by its ARN", label(&event_arn), EVENT_API_FAMILY),
     ] {
-        let created = create_data_source(
-            &router,
-            &identifier,
-            json!({"name": "by_reference", "type": "NONE"}),
-        )
-        .await;
+        let body = if family == EVENT_API_FAMILY {
+            lambda_body("by_reference")
+        } else {
+            none_body("by_reference")
+        };
+        let created = create_data_source(&router, &identifier, body).await;
         assert_eq!(
             created.status, 200,
             "case {case:?}: expected CreateDataSource 200, got {created:?}"
@@ -251,7 +281,7 @@ async fn the_data_source_lifecycle_runs_under_an_api_of_either_family() {
     // A data source belongs to ONE API: a name held under the Event API is not found
     // under the GraphQL one, and an `apiId` that names no API of either family is the
     // absent API.
-    let created = create_data_source(&router, &event_id, json!({"name": "only_here", "type": "NONE"})).await;
+    let created = create_data_source(&router, &event_id, lambda_body("only_here")).await;
     assert_eq!(
         created.status, 200,
         "case seed the Event API's data source: expected 200, got {created:?}"
@@ -275,7 +305,7 @@ async fn the_data_source_lifecycle_runs_under_an_api_of_either_family() {
 async fn a_channel_namespace_handler_integrates_with_a_data_source_the_api_holds() {
     let router = router();
     let api_id = create_event_api(&router, "Events_handler_configs", &["API_KEY"]).await;
-    let created = create_data_source(&router, &api_id, json!({"name": "orders", "type": "NONE"})).await;
+    let created = create_data_source(&router, &api_id, lambda_body("orders")).await;
     assert_eq!(
         created.status, 200,
         "case seed the data source: expected 200, got {created:?}"

@@ -91,6 +91,13 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # names has to be the one this emulator answers that surface at, and the service that serves it
 # is the one that says where (`state::provisioner::data_and_storage::bucket_addresses`).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Amazon SQS's own catalogue of a queue's settable attributes, for the ONE value an
+# `AWS::SQS::Queue` update needs and no declaration states: what a property the revision stops
+# declaring goes back to, which is the documented default that service's own `CreateQueue`
+# materialises (`state::provisioner::application_services::sqs_queue_defaults`). It is also the
+# service that OWNS the `AWS::SQS::Queue` and `AWS::SQS::QueuePolicy` a stack really creates, so
+# the suites that deploy one mount it beside CloudFormation.
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # The GraphQL SDL reader of AWS AppSync's own store, for the ONE value an
 # `AWS::AppSync::Type` declaration does not state: the type's NAME, which that service reads
 # off the definition the declaration carries, so the identifier a reference to the type
@@ -190,10 +197,6 @@ service-com-amazonaws-batch-awsbatchv20160810 = { workspace = true }
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 service-com-amazonaws-codepipeline-codepipeline-20150709 = { workspace = true }
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
-# Amazon SQS, for the `AWS::SQS::Queue` and `AWS::SQS::QueuePolicy` a stack really creates
-# there: the queue subscribed to a stack's topic is where a client reads the notification a
-# deployed alarm's action published, so the suite that pins that estate needs it mounted.
-service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 service-com-amazonaws-rds-amazonrdsv19 = { workspace = true }
 # AWS Systems Manager, for the `AWS::SSM::Parameter` a stack really creates there
 # (`state::provisioner`): a suite that deploys one must have its owning service mounted
@@ -202,6 +205,12 @@ service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # Amazon EC2, for the `AWS::EC2::VPC` and `AWS::EC2::Subnet` a stack really creates there:
 # the suites that deploy a network read the VPC and its subnets back through EC2's own wire.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Amazon EventBridge Scheduler, which OWNS the `AWS::Scheduler::ScheduleGroup` and
+# `AWS::Scheduler::Schedule` a stack really creates there
+# (`state::provisioner::network_and_delivery`). It is mounted by ONE suite's own router
+# (`scheduler_resource_providers`), which reads the group and the schedule back through that
+# service's own wire — deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-scheduler-awschronosservice = { workspace = true }
 # AWS Network Manager, which OWNS every `AWS::NetworkManager::*` type a stack really creates
 # there (`state::provisioner`). It is mounted by ONE suite's own router
 # (`networkmanager_global_network_estate_provisioning`), which reads the global network and

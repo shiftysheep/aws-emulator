@@ -61,6 +61,9 @@ use ::service_com_amazonaws_organizations_awsorganizationsv20161128 as organizat
 /// IAM Identity Center OIDC: `CreateToken` mints the access token a portal request
 /// presents, and its record of that token is what makes the token a sign-in.
 use ::service_com_amazonaws_ssooidc_awsssooidcservice as oidc;
+/// The one lifetime computation the mint reads every record of its own through, so a
+/// token is live here exactly while it is live there.
+use oidc::state::TimeLimited;
 
 /// The sign-in a presented access token names: who it is, which sign-in session the token
 /// is one token OF, when it stops being usable, and the accounts (with the roles assigned

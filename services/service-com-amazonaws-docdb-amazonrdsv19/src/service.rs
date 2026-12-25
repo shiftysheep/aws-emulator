@@ -101,8 +101,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The envelope wrapper every routable request is served through. Held in a field,
     /// built once, because `override_operation` hands back a reference to it.
     envelope: RequestIdEnvelopeOperation,
-    /// The operations whose response carries a DB cluster or a DB instance record, each served
-    /// with the elements this front door publishes on that record (see
+    /// The operations whose response carries a DB cluster, a DB instance or one of this door's
+    /// published catalog records, each served with the elements this front door publishes on
+    /// that record (see
     /// [`published_record_elements`]). Built from the SAME shared engine as the generated
     /// table's own operations, and keyed by the SAME routing key, so what changes is only the
     /// serializer the record is written with. Held on the service because
@@ -166,10 +167,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // An operation whose response carries a DB cluster or a DB instance record is served
-        // through its own entry, which writes the elements this front door publishes on that
-        // record and then the same `<RequestId>` envelope every other answer carries (see
-        // [`published_record_elements`]).
+        // An operation whose response carries a DB cluster, a DB instance or one of this
+        // door's published catalog records is served through its own entry, which writes the
+        // elements this front door publishes on that record and then the same `<RequestId>`
+        // envelope every other answer carries (see [`published_record_elements`]).
         if let Some(operation) = self
             .entry
             .routing_key(req)

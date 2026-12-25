@@ -46,7 +46,6 @@
 //! rather than a number the submitted file chooses.
 
 use ::serde_json::Value;
-use ::service_common::relayed_refusal::{relay_envelope_answered, RelayedCall};
 use ::service_common::s3_object_read::{read_object, ObjectRead};
 use ::smithy_server_runtime::OperationContext;
 
@@ -63,10 +62,14 @@ const CUSTOM_LLM_JUDGE_CONFIG: &str = "customLLMJConfig";
 /// The entry member carrying the label a caller's own metric reports its scores under.
 const CUSTOM_EVALUATION_METRIC_LABEL: &str = "customEvaluationMetricLabel";
 
-/// The service name the SDK layer reports AWS Lambda under in the envelope it states around
-/// a failed call, which is neither that service's endpoint prefix nor the casing of its
-/// `sdkId`.
-const LAMBDA_SDK_SERVICE_NAME: &str = "Lambda";
+/// The resource type a Lambda FUNCTION is named under in an ARN
+/// (`arn:aws:lambda:<region>:<account>:function:<name>[:<qualifier>]`).
+const LAMBDA_FUNCTION_RESOURCE_TYPE: &str = "function";
+
+/// The version an invocation that names none reaches: Lambda's unpublished version, which is
+/// the version a resolution of an unqualified function reference lands on and so the version
+/// a "not found" states.
+const UNPUBLISHED_VERSION: &str = "$LATEST";
 
 /// The ARN vendor (service namespace) whose endpoint a metric function is resolved against:
 /// `aws.api#service$arnNamespace` of the Lambda model, and the first label of its endpoint
@@ -95,30 +98,42 @@ pub fn missing_metric_label_message(index: usize) -> String {
 }
 
 /// What it answers for an entry whose metric function it could not reach: the entry's index
-/// and the function the entry named, then the exception the Lambda client raised for the call
-/// it made about it — that service's own sentence and the envelope the SDK layer states
-/// around a failed call.
+/// and the function the entry named, quoted, then why that function could not be reached —
+/// it is not there, at the version the reference resolves to.
 ///
-/// Every variable part is of THIS call: the index and the ARN come from the submission being
-/// served, and the reason, the status and the request id come from the answer Lambda gave
-/// ([`relay_envelope_answered`], the workspace's one rendering of that envelope). The fixed
-/// text is the opening and the separator between them, worded as this service words the same
-/// diagnosis for an Amazon S3 location it could not reach
-/// ([`super::job_s3_locations::inaccessible_s3_location_message`]): what it could not reach,
-/// then the exception the called service's client raised for the call it made about it.
+/// The fixed text is this service's own sentence for the diagnosis, and the only variable
+/// parts are of THIS submission: the entry's INDEX in the file it read, and the ARN the entry
+/// carries, spelled once as the entry wrote it and once at the version a resolution of it
+/// reaches ([`at_resolved_version`]). Nothing of the call this service made about the
+/// function is rendered into it — neither the identifier of that one call nor the SDK layer's
+/// envelope around it — because none of that is part of what a client reading this refusal is
+/// told.
 #[must_use]
-pub fn inaccessible_metric_lambda_message(
-    index: usize,
-    function_arn: &str,
-    reason: &str,
-    call: RelayedCall<'_>,
-    headers: &::aws_smithy_runtime_api::http::Headers,
-) -> String {
+pub fn inaccessible_metric_lambda_message(index: usize, function_arn: &str) -> String {
     format!(
         "Entry {index} {EVALUATION_METRIC_LAMBDA_ARN} is not accessible: Cannot access Lambda \
-         function {function_arn}. Error: {reason}{}",
-        relay_envelope_answered(call, headers)
+         function '{function_arn}': Function not found: {}",
+        at_resolved_version(function_arn)
     )
+}
+
+/// `function_arn` at the version a reference to it resolves to: the qualifier the ARN already
+/// carries, or the unpublished version when it names none, which is the version an
+/// invocation stating no qualifier reaches.
+fn at_resolved_version(function_arn: &str) -> String {
+    match names_a_version(function_arn) {
+        true => function_arn.to_string(),
+        false => format!("{function_arn}:{UNPUBLISHED_VERSION}"),
+    }
+}
+
+/// Whether `function_arn` already names the version (or alias) to reach: a function ARN's
+/// resource id is `<name>[:<qualifier>]`, read through `service_common`'s one ARN parse so
+/// this service cannot disagree with another about what an ARN is. A value that is no
+/// function ARN at all names no version either.
+fn names_a_version(function_arn: &str) -> bool {
+    ::service_common::arn::resource_id_of_type(function_arn, LAMBDA_FUNCTION_RESOURCE_TYPE)
+        .is_some_and(|resource_id| resource_id.contains(':'))
 }
 
 /// The most metric FUNCTIONS one submission resolves against AWS Lambda.
@@ -281,8 +296,6 @@ async fn inaccessible_metric_lambda(
     index: usize,
     function_arn: &str,
 ) -> Option<String> {
-    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
-
     // `FunctionName` takes the full ARN, which is what the entry carries.
     let error = lambda_client(ctx, region, function_arn)
         .get_function()
@@ -303,17 +316,7 @@ async fn inaccessible_metric_lambda(
         );
         return None;
     }
-    // The sentence, the status and the identifier of the call that was actually made, read
-    // off its own answer rather than chosen here.
-    let reason = error.message().unwrap_or_default().to_string();
-    let answer = error.raw_response()?;
-    Some(inaccessible_metric_lambda_message(
-        index,
-        function_arn,
-        &reason,
-        RelayedCall::once(LAMBDA_SDK_SERVICE_NAME, answer.status().as_u16()),
-        answer.headers(),
-    ))
+    Some(inaccessible_metric_lambda_message(index, function_arn))
 }
 
 /// Whether a Lambda `GetFunction` failure is Lambda reporting that the function does not
@@ -370,8 +373,8 @@ fn lambda_client(
 #[cfg(test)]
 mod tests {
     use super::{
-        brings_a_custom_metric, metric_label, metric_lambda_arn, missing_metric_label_message,
-        parse_entries,
+        brings_a_custom_metric, inaccessible_metric_lambda_message, metric_label,
+        metric_lambda_arn, missing_metric_label_message, parse_entries,
     };
 
     /// RULE: an entry is one record of the JSONL input file, numbered from zero in the order
@@ -495,6 +498,68 @@ mod tests {
             assert_eq!(
                 read, cap,
                 "case {case:?}: expected {cap} entries, got {read}"
+            );
+        }
+    }
+
+    /// RULE: the refusal for a metric function that is not there names the entry's index and
+    /// the function the entry named — quoted where it states what could not be accessed, and
+    /// at the version a reference to it resolves to where it states what was not found.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH entry offends, and whether
+    /// the named function carries no qualifier, the unpublished version, a published version,
+    /// an alias, or is not an ARN at all.
+    #[test]
+    fn the_unreachable_function_refusal_names_the_entry_and_the_function_it_named() {
+        // (case, the entry's index, the function the entry named, that function at the
+        //  version a reference to it resolves to)
+        let rows: &[(&str, usize, &str, &str)] = &[
+            (
+                "the first entry, an unqualified function ARN",
+                0,
+                "arn:aws:lambda:us-east-1:000000000000:function:score",
+                "arn:aws:lambda:us-east-1:000000000000:function:score:$LATEST",
+            ),
+            (
+                "a later entry",
+                3,
+                "arn:aws:lambda:eu-west-1:123456789012:function:judge",
+                "arn:aws:lambda:eu-west-1:123456789012:function:judge:$LATEST",
+            ),
+            (
+                "the entry already named the unpublished version",
+                1,
+                "arn:aws:lambda:us-east-1:000000000000:function:score:$LATEST",
+                "arn:aws:lambda:us-east-1:000000000000:function:score:$LATEST",
+            ),
+            (
+                "the entry named a published version",
+                2,
+                "arn:aws:lambda:us-east-1:000000000000:function:score:7",
+                "arn:aws:lambda:us-east-1:000000000000:function:score:7",
+            ),
+            (
+                "the entry named an alias",
+                0,
+                "arn:aws:lambda:us-east-1:000000000000:function:score:live",
+                "arn:aws:lambda:us-east-1:000000000000:function:score:live",
+            ),
+            (
+                "the entry named a bare function name, which resolves no version of its own",
+                0,
+                "score",
+                "score:$LATEST",
+            ),
+        ];
+        for (case, index, named, resolved) in rows {
+            let message = inaccessible_metric_lambda_message(*index, named);
+            let expected = format!(
+                "Entry {index} evaluationMetricLambdaArn is not accessible: Cannot access \
+                 Lambda function '{named}': Function not found: {resolved}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
     }

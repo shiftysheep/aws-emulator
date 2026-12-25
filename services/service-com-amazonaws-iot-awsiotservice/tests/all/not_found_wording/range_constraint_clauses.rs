@@ -10,12 +10,15 @@
 //!
 //! The rule under test: a clause about a member's `@range` names the member and the bound it
 //! broke, and whether it states the number that broke it is reference data about the MEMBER —
-//! the PAGE SIZE of a paginated reader is stated with it, `Value '<value>' at '<member>'
+//! the member a listing's row count is asked for through is stated with it, `Value '<value>'
+//! at '<member>'
 //! failed to satisfy constraint: Member must have value {less,greater} than or equal to
 //! <bound>`, and every other numeric member names the bound alone, `Value at '<member>'
 //! failed to satisfy constraint: …`. It is the same split the `@pattern` class makes, read
 //! off the member rather than off the request, so it holds at either end of whatever bound
-//! the member's own type declares and on every operation that carries such a member.
+//! the member's own type declares and on every operation that carries such a member — the two
+//! names this model gives a listing's row count are stated differently, which is what shows
+//! the decision belongs to the member and not to the class.
 //!
 //! The envelope itself is the parent suite's: 400, `InvalidRequestException` qualified with
 //! the service's API doc namespace in `x-amzn-errortype`, `N validation error(s) detected: `
@@ -165,8 +168,8 @@ fn short_of_the_minimum(member: &str, minimum: i64) -> String {
     )
 }
 
-/// The same clause for a member stated WITH the number that broke the bound — a page size —
-/// past its maximum.
+/// The same clause for a member stated WITH the number that broke the bound — the member a
+/// listing's row count is asked for through — past its maximum.
 fn page_size_past_the_maximum(member: &str, asked_for: i64, maximum: i64) -> String {
     format!(
         "Value '{asked_for}' at '{member}' failed to satisfy constraint: Member must have \
@@ -174,7 +177,7 @@ fn page_size_past_the_maximum(member: &str, asked_for: i64, maximum: i64) -> Str
     )
 }
 
-/// The same clause for a page size short of its minimum.
+/// The same clause for such a member short of its minimum.
 fn page_size_short_of_the_minimum(member: &str, asked_for: i64, minimum: i64) -> String {
     format!(
         "Value '{asked_for}' at '{member}' failed to satisfy constraint: Member must have \
@@ -194,8 +197,8 @@ struct RefusedRequest {
     clauses: Vec<String>,
     /// What the request sent for the member the range clause is about.
     rejected: i64,
-    /// Whether the clause about that member states the rejected number: a page size does,
-    /// every other numeric member does not.
+    /// Whether the clause about that member states the rejected number: the member a
+    /// listing's row count is asked for through does, every other numeric member does not.
     quotes_the_rejected_value: bool,
 }
 
@@ -254,32 +257,55 @@ fn refused_requests() -> Vec<RefusedRequest> {
 
     // The same class on a QUERY member, over three paginated readers of three resource
     // families: `ListThings$maxResults` (`RegistryMaxResults`) and the `pageSize` of
-    // `ListPolicies` and `ListRoleAliases` (`PageSize`), each `range 1..250`.
-    for (operation, path, member) in [
-        ("ListThings", "/things", "maxResults"),
-        ("ListPolicies", "/policies", "pageSize"),
-        ("ListRoleAliases", "/role-aliases", "pageSize"),
+    // `ListPolicies` and `ListRoleAliases` (`PageSize`), each `range 1..250` — and the two
+    // member names are stated differently, which is what makes the decision the MEMBER's and
+    // not the class's.
+    for (label, value, clause) in [
+        (
+            "one page past the maximum",
+            MAX_PAGE_SIZE + 1,
+            page_size_past_the_maximum("maxResults", MAX_PAGE_SIZE + 1, MAX_PAGE_SIZE),
+        ),
+        (
+            "a page of none",
+            MIN_PAGE_SIZE - 1,
+            page_size_short_of_the_minimum("maxResults", MIN_PAGE_SIZE - 1, MIN_PAGE_SIZE),
+        ),
+    ] {
+        rows.push(RefusedRequest {
+            case: format!("ListThings asking for {label}"),
+            method: "GET",
+            path: format!("/things?maxResults={value}"),
+            body: None,
+            clauses: vec![clause],
+            rejected: value,
+            quotes_the_rejected_value: true,
+        });
+    }
+    for (operation, path) in [
+        ("ListPolicies", "/policies"),
+        ("ListRoleAliases", "/role-aliases"),
     ] {
         for (label, value, clause) in [
             (
                 "one page past the maximum",
                 MAX_PAGE_SIZE + 1,
-                page_size_past_the_maximum(member, MAX_PAGE_SIZE + 1, MAX_PAGE_SIZE),
+                past_the_maximum("pageSize", MAX_PAGE_SIZE),
             ),
             (
                 "a page of none",
                 MIN_PAGE_SIZE - 1,
-                page_size_short_of_the_minimum(member, MIN_PAGE_SIZE - 1, MIN_PAGE_SIZE),
+                short_of_the_minimum("pageSize", MIN_PAGE_SIZE),
             ),
         ] {
             rows.push(RefusedRequest {
                 case: format!("{operation} asking for {label}"),
                 method: "GET",
-                path: format!("{path}?{member}={value}"),
+                path: format!("{path}?pageSize={value}"),
                 body: None,
                 clauses: vec![clause],
                 rejected: value,
-                quotes_the_rejected_value: true,
+                quotes_the_rejected_value: false,
             });
         }
     }
@@ -322,11 +348,12 @@ fn refused_requests() -> Vec<RefusedRequest> {
 }
 
 /// RULE: a clause about a `@range` bound names the member and the bound, and states the
-/// number that broke it for the page size of a paginated reader and for no other numeric
+/// number that broke it for the member a listing's row count is asked for through and for no
+/// other numeric
 /// member — at either end of the bound, for a member bound anywhere in the request, on every
 /// operation — and the envelope counts the clauses as it does for any other class.
 #[tokio::test]
-async fn a_range_clause_states_the_bound_and_quotes_only_a_page_size() {
+async fn a_range_clause_states_the_bound_and_quotes_only_a_row_count() {
     for case in refused_requests() {
         // A fresh emulator per row: a validation refusal is decided by the REQUEST, so it
         // must not depend on what another row left behind.
@@ -372,7 +399,7 @@ async fn a_range_clause_states_the_bound_and_quotes_only_a_page_size() {
 
 /// RULE: the class that states a SET of admissible values quotes the value it rejected —
 /// the envelope states one clause per broken constraint and each clause its own value half —
-/// including in a message that states a page size's range clause beside it.
+/// including in a message that states a row count's range clause beside it.
 #[tokio::test]
 async fn a_class_that_quotes_the_submitted_value_still_quotes_it() {
     // `ListAuditTasks` binds both `maxResults` (`range 1..250`) and `taskStatus` (the
@@ -384,7 +411,7 @@ async fn a_class_that_quotes_the_submitted_value_still_quotes_it() {
     let rows = [
         ("an unmodelled task status alone", None, 1),
         (
-            "an unmodelled task status beside a page size past its maximum",
+            "an unmodelled task status beside a row count past its maximum",
             Some(page_size_past_the_maximum(
                 "maxResults",
                 rejected_max_results,

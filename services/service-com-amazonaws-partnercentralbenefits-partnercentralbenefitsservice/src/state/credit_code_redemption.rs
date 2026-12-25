@@ -131,4 +131,41 @@ impl ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState {
         }
         outcome
     }
+
+    /// Hand the promotional credit code `code` of `account_id` BACK, undoing a redemption
+    /// that earned the account nothing.
+    ///
+    /// A code is spent by the redemption that mints the credit it earns, and that credit
+    /// is minted in the redeeming service's OWN store, under its own guard and never while
+    /// this one is held — no two services' stores are ever locked at once. So a redemption
+    /// that could not mint the credit has to give the code back, and this is what gives it
+    /// back: the code returns to [`ALLOCATION_STATUS_ACTIVE`], the status it carried before
+    /// it was taken, and is redeemable again exactly as it was. Nothing else about the
+    /// allocation is rewound: an expiry the clock has since made due is still materialised
+    /// by the next read of it ([`Self::expire_allocations_due`]), so a code handed back
+    /// after its own `ExpiresAt` is reported expired rather than active.
+    ///
+    /// Answers whether a REDEEMED code of that text issued to that account was found, so
+    /// the caller can assert that what it spent is what it handed back.
+    pub fn restore_redeemed_credit_code(&mut self, code: &str, account_id: &str) -> bool {
+        for catalog in self.catalogs.values_mut() {
+            for allocation in catalog.allocations.values_mut() {
+                let Some(AllocationFulfillment::Credits { codes, .. }) =
+                    allocation.fulfillment.as_mut()
+                else {
+                    continue;
+                };
+                let Some(issued) = codes.iter_mut().find(|issued| {
+                    issued.code == code
+                        && issued.aws_account_id == account_id
+                        && issued.status == ALLOCATION_STATUS_FULFILLED
+                }) else {
+                    continue;
+                };
+                issued.status = ALLOCATION_STATUS_ACTIVE.to_string();
+                return true;
+            }
+        }
+        false
+    }
 }

@@ -59,15 +59,23 @@
 //! [`untag_without_keys`] for the one of those requests that is SERVED rather than refused.
 //! It is also where a request NAMING a parameter this service could not read a value for is
 //! refused, because that is the last point at which an unreadable value is still
-//! distinguishable from an absent one ([`unparsable_parameters`]).
+//! distinguishable from an absent one ([`unparsable_parameters`]). And it is where the two
+//! answers only a layer in FRONT of the framework's own deserialize -> validate -> handle
+//! sequence can give are reached, each wrapping the very operation the generated table names
+//! for the request: a constraint clause about a LIST member stating the list the request
+//! carried, which that sequence's validating walk has only a summary of the size of
+//! ([`submitted_collections`]), and the one modelled `@pattern` this service does not apply
+//! to a request at all ([`unapplied_parent_target_pattern`]).
 //!
 //! `override_refusal` is taken for the refusals of the tagging route this service words
 //! itself — a `resourceArn` that is no ARN at all, and one that is an ARN of another vendor
 //! — which are [`tagging_resource_arn`]; every other boundary refusal keeps the AWS envelope
 //! the shared renderer states.
 
+mod submitted_collections;
 mod tagging_resource_arn;
 mod tagging_vendor;
+mod unapplied_parent_target_pattern;
 mod unparsable_parameters;
 mod untag_without_keys;
 
@@ -76,7 +84,7 @@ use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 use service_common::no_content_responses::without_content;
 use smithy_server_runtime::{
-    http, ErasedOperation, Operation, Refusal, Refused, Service,
+    http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -95,6 +103,17 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// carries a LIST, and so travels as nothing at all when the client's list is empty:
     /// [`untag_without_keys`] says why that request is served rather than refused.
     untag_without_keys: untag_without_keys::UntagWithoutKeys<Eng>,
+    /// The operations whose constraint refusals state the LIST the request carried where the
+    /// framework's own walk has only a summary of its size ([`submitted_collections`]).
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
+    /// and built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store.
+    quoting_submitted_collections: OperationRoutingTable,
+    /// `ListDeployments`, served in FRONT of the framework's constraint walk for the one
+    /// modelled expression this service does not apply to a request
+    /// ([`unapplied_parent_target_pattern`]). Held under the same key, from the same engine,
+    /// for the same reasons.
+    served_past_the_walk: OperationRoutingTable,
 }
 
 /// One modelled operation and the `@http` route its input schema binds.
@@ -124,8 +143,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let mut served_past_the_walk = OperationRoutingTable::new();
+        served_past_the_walk.add_operation(
+            <crate::ops::list_deployments::ListDeployments<Eng> as Operation>::NAME,
+            Box::new(unapplied_parent_target_pattern::ServedPastTheWalk::new(
+                crate::ops::list_deployments::ListDeployments::new(Arc::clone(&engine)),
+                unapplied_parent_target_pattern::unapplied_parent_target_pattern,
+            )) as Box<dyn ErasedOperation>,
+        );
         Self {
             untag_without_keys: untag_without_keys::UntagWithoutKeys::new(Arc::clone(&engine)),
+            quoting_submitted_collections: submitted_collections::quoting_submitted_collections(
+                &engine,
+            ),
+            served_past_the_walk,
             entry: crate::ServiceDefinition::new(engine),
             // EVERY operation this model binds a route for, so the rule below is stated
             // once over the whole surface rather than for the one operation that needs it
@@ -346,16 +377,32 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Mostly NOT a re-route: a request the protocol resolves a routing key for is left
-        // to the generated routing table, which is what `None` here means.
+        // Mostly NOT a re-route: every operation named here is the one the generated
+        // routing table holds for this request's own key, and `None` leaves that table to
+        // resolve it.
         //
-        // First, though, the one decision about a request that cannot be made later: a
+        // First, the one decision about a request that cannot be made later: a
         // parameter the body NAMES with a value the modelled member cannot be read from
         // never became a value at all, and this service's codec reads it as the member
         // being absent — so no handler can still tell the two apart. Such a request is
         // answered here, naming that parameter ([`unparsable_parameters`]).
         if unparsable_parameters::refuses(req) {
             return Some(&unparsable_parameters::UNPARSABLE_PARAMETERS);
+        }
+
+        // A request the protocol DOES name a key for is served by the operation the
+        // generated table holds for that key, wrapped where this service answers something
+        // about that request the framework's own sequence cannot: a constraint clause
+        // stating the LIST the request carried ([`submitted_collections`]), and the one
+        // modelled expression this service does not apply to a request
+        // ([`unapplied_parent_target_pattern`]). Neither is a re-route — each wrapper
+        // delegates to the very operation that table names — and a key neither table holds
+        // declines here, leaving the generated table's own routing untouched.
+        if let Ok(key) = self.entry.protocol().routing_key(req) {
+            return self
+                .served_past_the_walk
+                .get(key)
+                .or_else(|| self.quoting_submitted_collections.get(key));
         }
 
         // A request the protocol names NO key for is given one more chance, on the route its
@@ -370,9 +417,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // query member of this model that carries a LIST, and a list of no entries is sent
         // as no parameter at all: that request named every key it meant to and is served.
         // See [`untag_without_keys`].
-        if self.entry.protocol().routing_key(req).is_ok() {
-            return None;
-        }
         let addressed = self.addressed_operation(req)?;
         if addressed == untag_without_keys::OPERATION {
             return Some(&self.untag_without_keys);

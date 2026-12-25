@@ -12,9 +12,10 @@
 //! later receive has handed the message over the earlier handle acts on nothing. That
 //! handle is refused as the `ReceiptHandle` VALUE it is — `InvalidParameterValue` at HTTP
 //! 400, "Value {handle} for parameter ReceiptHandle is invalid. Reason: The receipt handle
-//! has expired." — rather than as a handle the queue never minted, because a consumer
-//! recovers from the two differently: a lease that moved on means receive again, while an
-//! unknown handle means the request itself cannot be repaired.
+//! has expired." on a single-message call, and `ReceiptHandleIsInvalid` with the rule alone
+//! on the ENTRY of a batch — rather than as a handle the queue never minted, because a
+//! consumer recovers from the two differently: a lease that moved on means receive again,
+//! while an unknown handle means the request itself cannot be repaired.
 //!
 //! The table spans what the rule generalises over: both queue types, every operation that
 //! takes a `ReceiptHandle` (the two single-message calls and both batch forms, where the
@@ -40,6 +41,12 @@ fn expired_handle_message(receipt_handle: &str) -> String {
 
 /// The error code that refusal carries.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
+
+/// The code and the whole explanation a BATCH ENTRY reports the same fault under: an entry
+/// explains the action's fault on that entry, so it names the handle class and states the
+/// rule alone, echoing no handle back.
+const RECEIPT_HANDLE_IS_INVALID: &str = "ReceiptHandleIsInvalid";
+const EXPIRED_HANDLE_RULE: &str = "The receipt handle has expired";
 
 /// The operations a row drives the superseded handle through.
 #[derive(Debug, Clone, Copy)]
@@ -227,11 +234,17 @@ async fn a_superseded_handle_keeps_its_message_on_a_standard_queue_and_loses_it_
                     // nothing and says why.
                     let expected = expired_handle_message(&under_test);
                     if operation.batched() {
+                        // A batch entry reports the fault of that ENTRY — the handle it
+                        // named — as the handle class, with the rule alone and no handle
+                        // echoed back.
                         assert_eq!(
                             (status, reported.clone()),
                             (
                                 200,
-                                Some((INVALID_PARAMETER_VALUE.to_string(), expected.clone()))
+                                Some((
+                                    RECEIPT_HANDLE_IS_INVALID.to_string(),
+                                    EXPIRED_HANDLE_RULE.to_string()
+                                ))
                             ),
                             "case {case}: expected the entry to fail as an expired lease, \
                              got {status} with {answer}"

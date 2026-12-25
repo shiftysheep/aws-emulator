@@ -470,9 +470,9 @@ async fn vpc_tag_specifications_are_assigned_and_other_resource_types_are_refuse
 ///
 /// The bounds come from EC2's own documentation, held on the crate's constants:
 /// [`ec2::state::MAX_TAGS_PER_RESOURCE`] ("Each resource can have a maximum of 50 tags"),
-/// [`ec2::state::MAX_TAG_KEY_CHARS`] / [`ec2::state::MAX_TAG_VALUE_CHARS`] (a key accepts
-/// 127 and a value 256 Unicode characters) and [`ec2::state::RESERVED_TAG_PREFIX`]. Each
-/// numeric bound is exercised AT the published value (accepted) and one past it (refused).
+/// [`ec2::state::MAX_TAG_KEY_CHARS`] / [`ec2::state::MAX_TAG_VALUE_CHARS`] (the lengths EC2's
+/// own refusals of an over-long key and value state) and [`ec2::state::RESERVED_TAG_PREFIX`].
+/// Each numeric bound is exercised AT the published value (accepted) and one past it (refused).
 #[tokio::test]
 async fn the_tag_payload_a_create_stores_is_bounded() {
     let router = emulator();

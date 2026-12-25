@@ -5,11 +5,18 @@
 //! names, brought up to whatever the clock has already made due, and the modelled
 //! not-found when this account holds no mapping of that id.
 //!
+//! What the clock has made due includes the reading of the last pass the mapping's poller
+//! owed: `LastProcessingResult` is "the result of the event source mapping's last processing
+//! attempt", and the reading of a pass that could not REACH the source is owed by that source
+//! as it stands rather than by the pass that happens to come next — so a client that breaks
+//! the source and reads the mapping straight afterwards is answered that reading rather than
+//! the one before it ([`crate::state::materialise_unreachable_sources`], which consumes
+//! nothing and invokes nothing: a pass over a source it CAN reach stays the poller's alone).
+//!
 //! The `State` it reports is a statement about the mapping's DATA PLANE — "when true, the
 //! event source mapping is active. When false, Lambda pauses polling and invocation" — so
 //! reporting it is also where the poller that state implies is made sure of, for THIS mapping
-//! and no other, which is the one thing this read does beside materialising what the clock
-//! already owed (see [`crate::state::arm_reported_mapping_pollers`]): a mapping is never
+//! and no other (see [`crate::state::arm_reported_mapping_pollers`]): a mapping is never
 //! reported as polling while nothing polls it, and nothing a caller is answered turns on it.
 //!
 //! ## Shape of an operation
@@ -268,13 +275,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // changed by reading.
         store.materialize_all(now);
 
-        let Some(record) = store.event_source_mappings.get(&input.uuid) else {
+        if !store.event_source_mappings.contains_key(&input.uuid) {
             return Err(GetEventSourceMappingErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
                     // A mapping is addressed by its own identifier, which the request
                     // already carries, so the refusal is the fixed sentence rather than
                     // the resource named back.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        // The reading of the last pass this mapping's poller owed is part of what the clock has
+        // already made due, and a pass that could not reach the source is one a read may
+        // materialise because it consumes nothing and invokes nothing
+        // ([`crate::state::materialise_unreachable_sources`]). The store's lock is released
+        // first: that pass reads the broker's own store, and no two are ever held at once.
+        drop(store);
+        crate::state::materialise_unreachable_sources(
+            &*self.engine,
+            ::std::slice::from_ref(&input.uuid),
+            now,
+        );
+        let store = state.lock();
+
+        let Some(record) = store.event_source_mappings.get(&input.uuid) else {
+            // The mapping was there when this call checked above; a mapping removed between
+            // the two readings is answered as the one that is not there, which is the same
+            // refusal a caller addressing it a moment later is given.
+            return Err(GetEventSourceMappingErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    r#type: None,
                     message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )

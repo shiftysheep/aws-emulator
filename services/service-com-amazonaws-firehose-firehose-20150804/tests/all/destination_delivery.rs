@@ -76,9 +76,10 @@ const FLUSH_WIND_BACK: Duration = Duration::from_secs(1_800);
 ///
 /// Dynamic partitioning raises both hints to floors of its own — `SizeInMBs` to 64 and
 /// `IntervalInSeconds` to 60 seconds — above the modelled range of either member, and a
-/// create or update carrying less is refused `InvalidArgumentException`. The suite does not
-/// WAIT that minute out: it winds the buffer's own clock instead
-/// ([`Emulator::bring_partitioned_buffers_due`]).
+/// create or update carrying less is refused `InvalidArgumentException`. Such a buffer is held
+/// for the span this emulator chooses for one it splits per partition key rather than for the
+/// minute the hints state, and the suite does not wait even that out: it winds the buffer's
+/// own clock instead ([`Emulator::bring_partitioned_buffers_due`]).
 pub(crate) fn partitioned_buffering() -> Value {
     json!({ "SizeInMBs": 64, "IntervalInSeconds": 60 })
 }
@@ -527,11 +528,10 @@ impl Emulator {
     /// of each record it holds back past the buffering interval such a destination has to
     /// ask for ([`PARTITIONED_FLUSH_WIND_BACK`]).
     ///
-    /// Dynamic partitioning raises `BufferingHints$IntervalInSeconds` to a floor of its own
-    /// (60 seconds), so a dynamically partitioned buffer is held for at least a minute and a
-    /// case asserting what the flush WRITES would otherwise be waiting that minute out. A
-    /// stream whose destination does not partition dynamically is left alone, so nothing else
-    /// about this suite's timing changes.
+    /// Dynamic partitioning holds such a buffer for the span this emulator chooses for one it
+    /// splits per partition key, so a case asserting what the flush WRITES would otherwise be
+    /// waiting that span out. A stream whose destination does not partition dynamically is
+    /// left alone, so nothing else about this suite's timing changes.
     pub(crate) fn bring_partitioned_buffers_due(&self) {
         use service_com_amazonaws_firehose_firehose_20150804::state::DestinationConfigKind;
 

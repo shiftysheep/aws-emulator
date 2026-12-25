@@ -93,6 +93,41 @@ pub fn firewall_rule_domain_selector_required(trace_root: &str) -> ValidationExc
     }
 }
 
+/// The Route 53 Resolver service error code `ListFirewallRuleDomains` reports a
+/// request that carries `QueryOptions` with the member that names the rule's
+/// MANAGED DOMAIN LIST under.
+///
+/// Carried for the same reason [`RSLVR_CODE_RULE_DOMAIN_SELECTOR`] is: the HTTP
+/// status (400) and the exception shape name do not say which Resolver fault
+/// occurred, and the model states no message text for `ValidationException`.
+pub const RSLVR_CODE_RULE_DOMAIN_QUERY_OPTIONS: &str = "RSLVR-02214";
+
+/// The `ValidationException` `ListFirewallRuleDomains` answers for a request
+/// that carries `QueryOptions` beside the member naming the rule's managed
+/// domain list.
+///
+/// `QueryOptions` "filter and sort the returned domains" by their review status,
+/// their request counts and the time each was added — facts DNS Firewall keeps
+/// for the domains it OBSERVED for the rule, which is the view the rule's own id
+/// selects. The managed-list view reports "the domains that the rule currently
+/// allows", which those options say nothing about, so a request that states them
+/// for it is refused rather than answered as if they had been applied. The
+/// sentence echoes nothing of the request — it names the two members and not the
+/// ids that were sent — and closes with the trace clause of the request
+/// ([`traced_message`]), the only part of the body that is not fixed text.
+pub fn firewall_rule_domain_query_options_unsupported(trace_root: &str) -> ValidationException {
+    ValidationException {
+        message: Some(traced_message(
+            rslvr_message(
+                RSLVR_CODE_RULE_DOMAIN_QUERY_OPTIONS,
+                "QueryOptions are only supported with FirewallThreatProtectionId (an AutoAllowlist \
+                 rule)",
+            ),
+            trace_root,
+        )),
+    }
+}
+
 /// The `ValidationException` a DNS Firewall write answers for a call that the
 /// managed domain list of an AutoAllowlist rule does not take.
 ///
@@ -644,6 +679,17 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             ));
         };
 
+        // `QueryOptions` filter and sort what DNS Firewall OBSERVED for the
+        // rule, which is the view the rule's own id selects; the managed list
+        // reports the domains the rule allows, so a request that states them
+        // for that view is refused before the view is read rather than answered
+        // as if they had been applied.
+        if query.states_query_options && query.firewall_domain_list_id.is_some() {
+            return Err(FirewallRuleDomainsFault::Validation(
+                firewall_rule_domain_query_options_unsupported(query.trace_root),
+            ));
+        }
+
         // The rule's managed domain list, found by what the request named it by:
         // the list's own id, or the threat protection id of the rule that owns
         // it. Either way the list has to belong to a rule of the group the
@@ -837,6 +883,12 @@ pub struct FirewallRuleDomainsQuery<'a> {
     pub firewall_rule_group_id: &'a str,
     pub firewall_domain_list_id: Option<&'a str>,
     pub firewall_threat_protection_id: Option<&'a str>,
+    /// Whether the request carried `QueryOptions` AT ALL, which is a different
+    /// question from whether it stated any of the members below: the options
+    /// belong to one of the two views
+    /// ([`firewall_rule_domain_query_options_unsupported`]), so a structure
+    /// carrying none of them is still a request that stated them.
+    pub states_query_options: bool,
     pub domain_status: Option<&'a str>,
     pub sort_by: Option<&'a str>,
     pub sort_order: Option<&'a str>,

@@ -12,14 +12,14 @@
 //! cluster that has been deleted — does NOT exist there, which is what a client reads once the
 //! node it named is gone.
 //!
-//! A cluster this emulator serves NO engine socket for publishes that name: there is no pair at
-//! which a connection to such an endpoint would be accepted, so resolving the name is the one thing
-//! left of it. A cluster it DOES serve publishes the pair its own socket answers at, which every
-//! client of this machine dials — its nodes are NAMED in the VPC all the same, and those names
-//! answer the same plane, so this suite reads both kinds.
+//! A cluster publishes the pair its own socket answers at, whichever wire its clients speak:
+//! a published endpoint is an address a connection to it is accepted at, and no resolver a client
+//! of this emulator has answers a name this service composed. Its nodes are NAMED in the VPC all
+//! the same, and those names answer the same plane, so this suite reads both: what was published,
+//! and what the VPC resolves.
 //!
 //! The rows span what the rule generalises over: how many nodes a cluster holds, whether they sit
-//! in one Availability Zone or across two, whether this emulator serves the cluster's engine, and
+//! in one Availability Zone or across two, which engine the cluster runs, and
 //! whether the cluster was placed in a VPC of the account at all.
 //!
 //! Every assertion goes over a wire or through a register another crate reads: the control-plane
@@ -57,9 +57,6 @@ struct Row {
     zones: &'static [usize],
     /// Whether the cluster is placed in [`SUBNET_GROUP`], which puts it in the account's VPC.
     placed: bool,
-    /// Whether this emulator serves an engine socket for it, which is what decides whether the
-    /// published endpoint is that socket's pair or the node's name.
-    served: bool,
     /// How many nodes it must end up with.
     nodes: usize,
 }
@@ -71,7 +68,6 @@ const ROWS: &[Row] = &[
         extra: &[("Engine", "memcached"), ("NumCacheNodes", "2")],
         zones: &[0, 1],
         placed: true,
-        served: false,
         nodes: 2,
     },
     Row {
@@ -80,16 +76,14 @@ const ROWS: &[Row] = &[
         extra: &[("Engine", "memcached"), ("NumCacheNodes", "3")],
         zones: &[0],
         placed: true,
-        served: false,
         nodes: 3,
     },
     Row {
-        case: "a cluster this emulator serves, in the account's VPC",
+        case: "a valkey cluster in the account's VPC",
         id: "valkey-in-vpc",
         extra: &[("Engine", "valkey"), ("NumCacheNodes", "1")],
         zones: &[1],
         placed: true,
-        served: true,
         nodes: 1,
     },
     Row {
@@ -98,7 +92,6 @@ const ROWS: &[Row] = &[
         extra: &[("Engine", "memcached"), ("NumCacheNodes", "2")],
         zones: &[],
         placed: false,
-        served: false,
         nodes: 2,
     },
 ];
@@ -378,30 +371,21 @@ async fn a_clusters_node_endpoints_are_named_by_the_resolver_of_the_vpc_it_sits_
                         row.case, node.cache_node_id
                     )
                 });
-            // What the control plane PUBLISHED: the node's own name where this emulator serves
-            // no socket for the cluster, and the pair its socket accepts connections at where
-            // it does.
-            if row.served {
-                let parsed: Ipv4Addr = node.published.parse().unwrap_or_else(|_| {
-                    panic!(
-                        "case {:?}: a cluster this emulator serves publishes an address, got {:?}",
-                        row.case, node.published
-                    )
-                });
-                assert!(
-                    parsed.is_loopback(),
-                    "case {:?}: a served cluster publishes an address of the interface this \
-                     emulator's listeners are bound on, got {:?}",
-                    row.case,
-                    node.published
-                );
-            } else {
-                assert_eq!(
-                    node.published, name,
-                    "case {:?}: node {} must publish the DNS hostname its VPC answers for it",
-                    row.case, node.cache_node_id
-                );
-            }
+            // What the control plane PUBLISHED: the pair this node's own socket accepts
+            // connections at, whichever wire its clients speak.
+            let parsed: Ipv4Addr = node.published.parse().unwrap_or_else(|_| {
+                panic!(
+                    "case {:?}: a cluster this emulator serves publishes an address, got {:?}",
+                    row.case, node.published
+                )
+            });
+            assert!(
+                parsed.is_loopback(),
+                "case {:?}: a served cluster publishes an address of the interface this \
+                 emulator's listeners are bound on, got {:?}",
+                row.case,
+                node.published
+            );
 
             // The node's NAME answers with exactly ONE address: the one this node's own
             // interface holds, inside the subnet of the zone the node sits in.

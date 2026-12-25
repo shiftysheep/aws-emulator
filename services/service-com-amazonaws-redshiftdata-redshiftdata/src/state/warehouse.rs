@@ -577,6 +577,47 @@ pub async fn names_only_absent_targets(
     named
 }
 
+/// Whether a workgroup reference the request FILTERS a listing of this service's
+/// own records by addresses a workgroup the Region it was signed for does not
+/// hold.
+///
+/// Asked by the operations that report the records this service keeps
+/// (`ListSessions`, `ListStatements`), whose `WorkgroupName` selects the
+/// workgroup whose records are reported. `WorkgroupNameString` admits two forms,
+/// and they are not the same question:
+///
+/// * an Amazon Resource Name ADDRESSES a workgroup — a partition, a Region, an
+///   account and the workgroup's own id — so it has to be dereferenced against
+///   the control plane that owns the resource before it selects anything, and an
+///   ARN addressing no workgroup of this Region addresses no endpoint at all
+///   ([`super::ABSENT_ENDPOINT_MESSAGE`]);
+/// * a bare NAME addresses nothing: it is the value this service records on a
+///   session and a statement, so it is matched against those records as the
+///   filter it is, and a name no record carries selects an empty page rather
+///   than refusing the request.
+///
+/// Nothing is assumed from silence, as everywhere else here: only an owner that
+/// ANSWERED can decide a workgroup absent, so a reference this emulator could
+/// not ask about ([`TargetResolution::Unresolvable`]) leaves the listing served.
+pub async fn names_absent_workgroup_arn(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    workgroup_name: Option<&String>,
+) -> bool {
+    let Some(reference) = super::non_empty(workgroup_name).filter(|name| names_by_arn(name)) else {
+        return false;
+    };
+    resolve_target(ctx, &ConnectionTarget::Workgroup(reference)).await == TargetResolution::Absent
+}
+
+/// Whether a `WorkgroupName` names its workgroup by ARN rather than by its bare
+/// name — the two forms `WorkgroupNameString` admits, told apart by the only
+/// thing that distinguishes them, the ARN prefix every ARN of every partition
+/// the shape covers begins with.
+#[must_use]
+pub fn names_by_arn(reference: &str) -> bool {
+    reference.starts_with("arn:")
+}
+
 /// Ask the control plane that owns `target` everything this service needs to
 /// know about it: whether it exists, and the databases it was provisioned with.
 ///
@@ -723,7 +764,7 @@ async fn describe_workgroup(
     let workgroup_arn = resolved
         .arn
         .clone()
-        .or_else(|| name.starts_with("arn:").then(|| name.to_string()));
+        .or_else(|| names_by_arn(name).then(|| name.to_string()));
     // What the workgroup's statements really run on: the cluster its compute is
     // provisioned as, named from the workgroup's own id
     // ([`serverless_cluster_identifier`]) — taken from the owner's answer, and
@@ -812,7 +853,7 @@ async fn resolve_workgroup(
     region: &str,
     name: &str,
 ) -> ResolvedWorkgroup {
-    if name.starts_with("arn:") {
+    if names_by_arn(name) {
         return resolve_workgroup_arn(ctx, region, name).await;
     }
     let answer = redshift_serverless(ctx, region)

@@ -542,6 +542,10 @@ fn exported_routes_document(filters: &[Filter], routes: &[&TransitGatewayRoute])
 /// was no object store to ask — so it establishes nothing and refuses nothing, the rule every
 /// cross-service hop of this crate follows.
 ///
+/// The write DECLARES the checksum the saved file is stored under
+/// ([`crate::state::DELIVERED_OBJECT_CHECKSUM_ALGORITHM`]), which is what every later read of it
+/// is then told the routes are protected by.
+///
 /// Call it with NO state guard held — it awaits.
 async fn write_exported_routes(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -556,6 +560,7 @@ async fn write_exported_routes(
         .put_object()
         .bucket(bucket)
         .key(object_key)
+        .checksum_algorithm(crate::state::DELIVERED_OBJECT_CHECKSUM_ALGORITHM)
         .content_type(EXPORTED_ROUTES_MEDIA_TYPE)
         .body(::aws_sdk_s3::primitives::ByteStream::from(body))
         .send()

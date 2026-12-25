@@ -63,8 +63,8 @@ async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
     .await
 }
 
-/// The capability member a READ of one connection type publishes and a listing's brief
-/// publishes for none: whether the connector retrieves the resources of its source.
+/// The capability member a READ of one connection type publishes for a connector a REST
+/// configuration drives, and no brief publishes for any type.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// The capabilities a BRIEF of `read`'s type must report: the document a read of it reports,
@@ -76,13 +76,11 @@ fn brief_capabilities(read: &Value) -> Value {
         .get("Capabilities")
         .cloned()
         .unwrap_or_else(|| panic!("a read must report capabilities, got {read}"));
-    let removed = capabilities
-        .as_object_mut()
-        .and_then(|members| members.remove(READ_ONLY_CAPABILITY));
-    assert!(
-        removed.is_some(),
-        "{READ_ONLY_CAPABILITY} is reported by a read of one type, got {read}"
-    );
+    // Published for a connector a REST configuration drives and for no catalogued connector of
+    // the service's own, so the read it is dropped from may carry it or not.
+    if let Some(members) = capabilities.as_object_mut() {
+        members.remove(READ_ONLY_CAPABILITY);
+    }
     capabilities
 }
 

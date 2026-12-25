@@ -478,3 +478,105 @@ async fn the_entries_list_is_served_at_its_bounds_and_refused_outside_them() {
          {listed:?}"
     );
 }
+
+/// RULE: the clause a constraint refusal states QUOTES the value that was rejected, so a
+/// batch outside its `@length` bound states the list the request carried — each entry
+/// rendered as its modelled structure, comma-separated inside brackets — rather than the
+/// summary of its size the validating walk holds.
+///
+/// Pinned over BOTH batch routes, because the rule is about a clause concerning a list
+/// member and not about one operation, and over both of the bound's sides.
+#[tokio::test]
+async fn a_refused_batch_quotes_the_entries_the_request_carried() {
+    let (router, _engine) = emulator();
+    let core = "quoted-entries-core";
+
+    // (case, the entries, the shape each entry renders as, the requirement, the route)
+    let past_the_maximum: Vec<String> = (0..=MAX_ENTRIES)
+        .map(|index| format!("d{index:03}"))
+        .collect();
+    let rows: [(&str, &[String], &str, &str, bool); 4] = [
+        (
+            "one entry past the maximum, associating",
+            &past_the_maximum,
+            "AssociateClientDeviceWithCoreDeviceEntry",
+            "less than or equal to 100",
+            true,
+        ),
+        (
+            "one entry past the maximum, disassociating",
+            &past_the_maximum,
+            "DisassociateClientDeviceFromCoreDeviceEntry",
+            "less than or equal to 100",
+            false,
+        ),
+        (
+            "an empty list, associating",
+            &[],
+            "AssociateClientDeviceWithCoreDeviceEntry",
+            "greater than or equal to 1",
+            true,
+        ),
+        (
+            "an empty list, disassociating",
+            &[],
+            "DisassociateClientDeviceFromCoreDeviceEntry",
+            "greater than or equal to 1",
+            false,
+        ),
+    ];
+
+    for (case, entries, shape, requirement, associating) in rows {
+        let names: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let (status, body) = if associating {
+            associate(&router, core, &names).await
+        } else {
+            disassociate(&router, core, &names).await
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a batch outside the bound must be refused, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            VALIDATION_CODE,
+            "case {case:?}: expected {VALIDATION_CODE}, got {body}"
+        );
+        // The whole sentence, byte for byte: the envelope, the value the request carried,
+        // the member it sat at and the requirement it broke.
+        let rendered: Vec<String> = entries
+            .iter()
+            .map(|thing_name| format!("{shape}(thingName={thing_name})"))
+            .collect();
+        let expected = format!(
+            "{VALIDATION_ENVELOPE_PREFIX}Value '[{}]' at 'entries' failed to satisfy \
+             constraint: Member must have length {requirement}",
+            rendered.join(", ")
+        );
+        let actual = stated(&body);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // A batch AT the maximum is accepted with no per-entry error, and the refused batches
+    // above associated nothing: the clause is all that changed.
+    let at_the_maximum: Vec<String> = (0..MAX_ENTRIES)
+        .map(|index| format!("d{index:03}"))
+        .collect();
+    let names: Vec<&str> = at_the_maximum.iter().map(String::as_str).collect();
+    let (status, body) = associate(&router, core, &names).await;
+    assert_eq!(
+        (status, body.clone()),
+        (200, json!({ "errorEntries": [] })),
+        "case {:?}: the batch at the maximum must be applied, got {status} {body}",
+        "the batch at the maximum"
+    );
+    let listed = associated_names(&router, "after the refused batches", core).await;
+    assert_eq!(
+        listed, at_the_maximum,
+        "case {:?}: only the accepted batch may have associated anything, got {listed:?}",
+        "after the refused batches"
+    );
+}

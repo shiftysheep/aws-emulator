@@ -125,23 +125,6 @@ fn dynamodb_handler(table: &str) -> String {
     )
 }
 
-/// The handler an integrated namespace over the LOCAL data source carries: a `NONE` data
-/// source "is no data source", so the request half's own `payload` is what the call answers,
-/// and the response half publishes exactly what came back — an event it marked with an
-/// `error` included, which is the one the namespace refuses.
-const LOCAL_HANDLER: &str = "export const onPublish = {\n\
-     request(ctx) {\n\
-         return {payload: ctx.events.map((event) => (\n\
-             event.payload.keep\n\
-                 ? {id: event.id, payload: event.payload}\n\
-                 : {id: event.id, error: 'not kept'}\n\
-         ))};\n\
-     },\n\
-     response(ctx) {\n\
-         return ctx.result;\n\
-     },\n\
- };\n";
-
 /// A PLAIN handler function, the form a namespace with no integration is written in: it forms
 /// no request for a data source, so its own answer is what the publish carries.
 const PLAIN_HANDLER: &str = "export function onPublish(ctx) {\n\
@@ -370,26 +353,31 @@ async fn a_publish_whose_integration_has_no_data_source_accepts_nothing() {
 /// refused under its own sentence, and the other is accepted.
 #[tokio::test]
 async fn the_integration_follows_the_data_source_type_and_the_handlers_form() {
-    // One row per code form: the pair an integrated handler is, and the plain handler
-    // function.
-    let rows: [(&str, &str); 2] = [
-        (
-            "the request/response pair over a local data source",
-            LOCAL_HANDLER,
-        ),
-        (
-            "a plain handler function beside a configured integration",
-            PLAIN_HANDLER,
-        ),
-    ];
+    // One row per code form a handler that reaches no backend of its own can take: the plain
+    // handler function, beside a data source its integration names and never calls.
+    let rows: [(&str, &str); 1] = [(
+        "a plain handler function beside a configured integration",
+        PLAIN_HANDLER,
+    )];
     for (case, code) in rows {
         let router = emulator();
         let api = created_api(&router, "Events_local").await;
+        // The handler reaches no backend, and an Event API holds a data source only of a
+        // type its handlers could invoke (`crate::event_api_data_source_types`), so the
+        // integration names a Lambda one that this handler never calls.
         let (status, created) = appsync(
             &router,
             "POST",
             &format!("/v1/apis/{}/datasources", api.api_id),
-            Some(json!({"name": DATA_SOURCE, "type": "NONE"})),
+            Some(json!({
+                "name": DATA_SOURCE,
+                "type": "AWS_LAMBDA",
+                "lambdaConfig": {
+                    "lambdaFunctionArn":
+                        format!("arn:aws:lambda:{REGION}:000000000000:function:{DATA_SOURCE}"),
+                },
+                "serviceRoleArn": "arn:aws:iam::000000000000:role/appsync-handler-local",
+            })),
         )
         .await;
         assert_eq!(

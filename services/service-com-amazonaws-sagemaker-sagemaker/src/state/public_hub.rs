@@ -303,6 +303,8 @@ pub fn public_hub_publication(
             // (`smithy_query(query="shape",shape="HubContentSupportStatus")`): a published
             // catalogue entry is one a caller may use.
             support_status: Some(HUB_CONTENT_SUPPORT_STATUS_SUPPORTED.to_string()),
+            // The keyword list is Amazon's catalogue metadata as well, held by no copy of
+            // the catalogue here: absent rather than terms derived from the model id.
             search_keywords: None,
             status: HUB_CONTENT_STATUS_AVAILABLE.to_string(),
             creation_time: now,

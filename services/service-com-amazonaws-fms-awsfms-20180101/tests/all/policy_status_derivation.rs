@@ -25,6 +25,12 @@
 //!   scope and back without the policy itself being touched, and a reader in
 //!   one Region reports the same status as a reader in another.
 //!
+//! A policy the scope in force does NOT cover is one that scope would not have
+//! let the caller create ([`crate::policy_mutation_admin_scope`]), so the rows
+//! of the table that are out of scope are created the way the service leaves
+//! such a policy behind: while the organisation's default administrator governs,
+//! and then narrowed into place.
+//!
 //! What that status lets a caller DO with the policy — a policy out of the
 //! governing scope is one "the administrator can view … but they can't edit or
 //! delete" — is the sibling suite [`crate::policy_mutation_admin_scope`], which
@@ -397,40 +403,75 @@ async fn a_requested_policy_status_is_ignored_and_the_derived_one_is_reported() 
 async fn the_policy_status_follows_the_scope_of_the_administrator_that_governs_it() {
     for case in scope_cases() {
         let router = emulator_with_another_default_administrator().await;
-        put_admin_scope(&router, case.name, &case.scope).await;
 
+        // Every row of the table is created BEFORE the caller's own scope comes
+        // into force, which is how a policy that scope does not cover comes to
+        // be stored at all: an administrator may not CREATE a policy outside
+        // the scope in force ([`crate::policy_mutation_admin_scope`]), so a
+        // stored out-of-scope policy is one created while the organisation's
+        // default administrator governed and then left behind by a narrowing.
+        // Nothing narrows the caller yet, so each create is reported `ACTIVE`.
+        let mut created: Vec<(String, String, &'static str)> = Vec::new();
         for (security_service_type, resource_type) in POLICY_TYPES {
             for region in [REGION, OTHER_REGION] {
                 let row = format!("{}/{security_service_type}/{region}", case.name);
-                let want = expected_status(&case, security_service_type, region);
                 let document = document(security_service_type, resource_type, None);
                 let stored = put_new(&router, &row, &document, region).await;
-                let policy_id = stored["PolicyId"].as_str().unwrap_or_default().to_string();
-
                 assert_eq!(
                     stored["PolicyStatus"],
-                    json!(want),
-                    "case {row:?}: expected PutPolicy to report PolicyStatus {want}, got {}",
+                    json!("ACTIVE"),
+                    "case {row:?}: with no scope of its own in force the caller's policies are \
+                     ACTIVE, got {}",
                     stored["PolicyStatus"]
                 );
-                // The policy's own Region decides, not the reader's: both reads
-                // report the same status.
-                for reader_region in [REGION, OTHER_REGION] {
-                    let read =
-                        get_policy_status(&router, &row, &policy_id, reader_region).await;
-                    assert_eq!(
-                        read,
-                        json!(want),
-                        "case {row:?}: expected GetPolicy in {reader_region} to report \
-                         PolicyStatus {want}, got {read}"
-                    );
-                }
-                let summary = summary_policy_status(&router, &row, &policy_id).await;
+                created.push((
+                    row,
+                    stored["PolicyId"].as_str().unwrap_or_default().to_string(),
+                    expected_status(&case, security_service_type, region),
+                ));
+            }
+        }
+
+        put_admin_scope(&router, case.name, &case.scope).await;
+
+        for (row, policy_id, want) in &created {
+            // The policy's own Region decides, not the reader's: both reads
+            // report the same status.
+            for reader_region in [REGION, OTHER_REGION] {
+                let read = get_policy_status(&router, row, policy_id, reader_region).await;
                 assert_eq!(
-                    summary,
+                    read,
                     json!(want),
-                    "case {row:?}: expected the ListPolicies summary to report PolicyStatus \
-                     {want}, got {summary}"
+                    "case {row:?}: expected GetPolicy in {reader_region} to report PolicyStatus \
+                     {want}, got {read}"
+                );
+            }
+            let summary = summary_policy_status(&router, row, policy_id).await;
+            assert_eq!(
+                summary,
+                json!(want),
+                "case {row:?}: expected the ListPolicies summary to report PolicyStatus {want}, \
+                 got {summary}"
+            );
+        }
+
+        // The WRITE reports the same derived value as the reads: a policy the
+        // scope now in force covers is created and reported `ACTIVE`. One it
+        // does not cover is not created at all, which is the sibling mutation
+        // suite's rule.
+        for (security_service_type, resource_type) in POLICY_TYPES {
+            for region in [REGION, OTHER_REGION] {
+                if expected_status(&case, security_service_type, region) != "ACTIVE" {
+                    continue;
+                }
+                let row = format!("{}/{security_service_type}/{region}/created-in-scope", case.name);
+                let document = document(security_service_type, resource_type, None);
+                let stored = put_new(&router, &row, &document, region).await;
+                assert_eq!(
+                    stored["PolicyStatus"],
+                    json!("ACTIVE"),
+                    "case {row:?}: expected PutPolicy to report PolicyStatus ACTIVE, got {}",
+                    stored["PolicyStatus"]
                 );
             }
         }

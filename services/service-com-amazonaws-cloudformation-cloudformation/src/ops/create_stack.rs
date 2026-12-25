@@ -431,7 +431,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             (None, None) => {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
-                    "Either TemplateBody or TemplateURL must be specified",
+                    crate::state::ONE_TEMPLATE_SOURCE,
                 ))
             }
             // A `TemplateURL` says WHERE the template is, not what it means: the object it

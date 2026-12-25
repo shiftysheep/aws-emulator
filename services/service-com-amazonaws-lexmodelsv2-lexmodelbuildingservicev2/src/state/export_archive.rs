@@ -17,6 +17,14 @@
 //! SNAPSHOT: a later change to the bot does not reach a job already submitted, exactly as
 //! a later change does not reach an archive AWS has already written.
 //!
+//! ## What the tree looks like
+//!
+//! An archive holds ONE directory, named after the bot the definition was taken from, and
+//! [`EXPORT_ARCHIVE_MANIFEST`], the bot's own definition and the `BotLocales` directory sit
+//! inside it — so unpacking one leaves that single folder behind. The copy a `filePassword`
+//! protects is that whole tree placed inside a directory of its own again
+//! ([`password_protected_archive`]).
+//!
 //! ## The address it is served from
 //!
 //! `DescribeExport` reports `downloadUrl`, "a pre-signed S3 URL that points to the bot or
@@ -85,19 +93,26 @@ impl ExportArchiveFiles {
     /// Render `document` and add it at `path`, or refuse the archive when either cap is
     /// spent.
     fn add(&mut self, path: String, document: &Value) -> Result<(), ExportArchiveRefused> {
+        let rendered = ::serde_json::to_string_pretty(document)
+            .map_err(|_| ExportArchiveRefused::Unwritable)?;
+        self.add_text(path, rendered)
+    }
+
+    /// Add `text` at `path` as it stands — for a definition file the archive writes as a
+    /// delimited file rather than as a JSON document — charging both caps the same way
+    /// [`ExportArchiveFiles::add`] charges them.
+    fn add_text(&mut self, path: String, text: String) -> Result<(), ExportArchiveRefused> {
         self.files_left = self
             .files_left
             .checked_sub(1)
             .ok_or(ExportArchiveRefused::TooManyFiles)?;
-        let rendered = ::serde_json::to_string_pretty(document)
-            .map_err(|_| ExportArchiveRefused::Unwritable)?;
         self.bytes_left = self
             .bytes_left
-            .checked_sub(rendered.len())
+            .checked_sub(text.len())
             .ok_or(ExportArchiveRefused::TooLarge)?;
         self.files.push(ExportArchiveFile {
             path,
-            document: rendered,
+            document: text,
         });
         Ok(())
     }
@@ -149,7 +164,13 @@ pub const EXPORT_ARCHIVE_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// The media type an export archive is served under: the zip archive it is.
 pub const EXPORT_ARCHIVE_MEDIA_TYPE: &str = "application/zip";
 
-/// The file every archive opens with, naming what the archive holds.
+/// The file every archive states what it holds in, inside the archive's own root directory.
+///
+/// An export archive is ONE tree: it holds a single directory, named after the bot the
+/// definition was taken from, and the manifest, the bot's own definition and the
+/// `BotLocales` directory sit inside it. A client that unpacks one therefore gets that one
+/// directory, and the copy a `filePassword` protects is that whole archive placed inside a
+/// directory of its own again ([`password_protected_archive`]).
 pub const EXPORT_ARCHIVE_MANIFEST: &str = "manifest.json";
 
 /// The member of that file every statement about the archive is written under.
@@ -294,7 +315,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         let root = path_segment(&bot.bot_name);
         let mut files = ExportArchiveFiles::empty();
         files.add(
-            EXPORT_ARCHIVE_MANIFEST.to_string(),
+            format!("{root}/{EXPORT_ARCHIVE_MANIFEST}"),
             &manifest(file_format, exported.resource_type()),
         )?;
         // An export of the whole bot version carries the bot's own definition; an export
@@ -315,15 +336,27 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             // more definition document of the tree. That is what makes the round trip whole:
             // an import of this archive creates the vocabulary again (see
             // [`super::imported_resources`]).
+            //
+            // An export OF the vocabulary carries it as the tab-separated file Amazon Lex
+            // documents a custom vocabulary as exported as — which is the whole of that
+            // archive — while an archive of the locale or the bot writes it beside the other
+            // definition documents of the tree, in the form they are written in.
             if let Some(vocabulary) = self.custom_vocabularies.get(&bot_locale_key(
                 &exported.bot_id,
                 &exported.bot_version,
                 &locale.locale_id,
             )) {
-                files.add(
-                    format!("{locale_root}/{CUSTOM_VOCABULARY_FILE}"),
-                    &custom_vocabulary_definition(&vocabulary.items),
-                )?;
+                if exported.custom_vocabulary {
+                    files.add_text(
+                        format!("{locale_root}/{CUSTOM_VOCABULARY_EXPORT_FILE}"),
+                        custom_vocabulary_sheet(&vocabulary.items),
+                    )?;
+                } else {
+                    files.add(
+                        format!("{locale_root}/{CUSTOM_VOCABULARY_FILE}"),
+                        &custom_vocabulary_definition(&vocabulary.items),
+                    )?;
+                }
             }
             if exported.custom_vocabulary {
                 continue;
@@ -915,9 +948,155 @@ pub fn export_archive_bytes(
         .map_err(|_| ExportArchiveRefused::Unwritable)
 }
 
+/// The same archive, held inside the one directory ENTRY `named_after` names and with every
+/// entry of it encrypted under `password`, or why it could not be written.
+///
+/// `CreateExport`'s `filePassword` is "a password to use to encrypt the exported archive"
+/// and `UpdateExport` "updates the password used to protect an export zip archive … This is
+/// the archive that is available at the pre-signed S3 URL provided by the DescribeExport
+/// operation", so a job carrying a password serves THESE bytes instead of the plain ones
+/// ([`Export::served_archive`]): a client that downloads one has to supply the password to
+/// read any entry of it, and the archive is a zip whichever way round.
+///
+/// A protected archive is the plain tree placed in ONE directory of its own, where the plain
+/// archive IS that tree (see this module's own documentation), so unpacking a protected
+/// download leaves the definition in a folder rather than loose. The entries are copied out
+/// of the plain archive rather than re-assembled from the store, so what a password protects
+/// stays the snapshot of the instant the job was recorded, in the same order and under the
+/// same paths. Synchronous CPU work over the archive's own bytes, bounded by the two caps it
+/// was assembled under, so a caller runs it on the blocking pool beside the assembly.
+///
+/// NOTHING HERE TOUCHES THE FILESYSTEM. The bytes answered are held in memory as the job's
+/// own archive and served from the store (`crate::service::export_archive`), and
+/// `named_after` names a DIRECTORY ENTRY OF THE ZIP rather than a path on disk. It is reduced
+/// to one path segment of the archive first ([`path_segment`]), so whatever a caller's value
+/// carried it holds no path separator and no parent reference, and every entry written
+/// addresses something inside this archive's own tree.
+pub fn password_protected_archive(
+    archive: &[u8],
+    password: &str,
+    named_after: &str,
+) -> Result<::bytes::Bytes, ExportArchiveRefused> {
+    let root = path_segment(named_after);
+    let mut plain = ::zip::ZipArchive::new(::std::io::Cursor::new(archive))
+        .map_err(|_| ExportArchiveRefused::Unwritable)?;
+    let mut protected = ::zip::ZipWriter::new(::std::io::Cursor::new(Vec::new()));
+    // The entries are encrypted with the scheme a zip archive carries a password under, the
+    // one a stock zip client (and the Lex console's own importer) asks the password for.
+    use ::zip::unstable::write::FileOptionsExt as _;
+    let options = ::zip::write::SimpleFileOptions::default()
+        .last_modified_time(::zip::DateTime::default())
+        .with_deprecated_encryption(password.as_bytes())
+        .map_err(|_| ExportArchiveRefused::Unwritable)?;
+    for index in 0..plain.len() {
+        let mut entry = plain
+            .by_index(index)
+            .map_err(|_| ExportArchiveRefused::Unwritable)?;
+        let path = entry
+            .name()
+            .map_err(|_| ExportArchiveRefused::Unwritable)?
+            .to_string();
+        let mut document = Vec::new();
+        ::std::io::copy(&mut entry, &mut document)
+            .map_err(|_| ExportArchiveRefused::Unwritable)?;
+        protected
+            .start_file(format!("{root}/{path}"), options)
+            .map_err(|_| ExportArchiveRefused::Unwritable)?;
+        protected
+            .write_all(&document)
+            .map_err(|_| ExportArchiveRefused::Unwritable)?;
+    }
+    protected
+        .finish()
+        .map(|written| ::bytes::Bytes::from(written.into_inner()))
+        .map_err(|_| ExportArchiveRefused::Unwritable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the paths an archive is written with are the paths it is read back under, and
+    /// the copy a password protects is that same tree inside one directory entry of its own —
+    /// one SEGMENT of the archive's tree, whatever the name it is called after carried, so no
+    /// entry of it addresses anything outside that tree.
+    #[test]
+    fn an_archive_reads_back_under_the_paths_it_was_written_with() {
+        let files = vec![
+            ExportArchiveFile {
+                path: format!("ArchivedBot/{EXPORT_ARCHIVE_MANIFEST}"),
+                document: "{}".to_string(),
+            },
+            ExportArchiveFile {
+                path: "ArchivedBot/BotLocales/en_US/BotLocale.json".to_string(),
+                document: "{}".to_string(),
+            },
+            ExportArchiveFile {
+                path: "ArchivedBot/BotLocales/en_US/Intents/RenewLicence/Intent.json".to_string(),
+                document: "{}".to_string(),
+            },
+        ];
+        let written: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+        let plain = export_archive_bytes(&files).expect("the archive is written");
+        let protected = password_protected_archive(&plain, "a-password", "ProtectedBot")
+            .expect("it is protected");
+        // (case, the archive, the paths every entry of it must carry)
+        let expected: Vec<String> = written
+            .iter()
+            .map(|path| format!("ProtectedBot/{path}"))
+            .collect();
+        for (case, bytes, expected) in [
+            ("the plain archive", &plain, &written),
+            ("the protected copy", &protected, &expected),
+        ] {
+            let read = read_paths(case, bytes);
+            assert_eq!(
+                read, *expected,
+                "case {case:?}: expected the paths it was written with, got {read:?}"
+            );
+        }
+
+        // A name carrying separators or a parent reference names ONE segment of the tree all
+        // the same: no entry of the protected copy reaches outside it.
+        for escape in ["../../elsewhere", "/absolute", "..", "a/b"] {
+            let protected =
+                password_protected_archive(&plain, "a-password", escape).expect("it is protected");
+            let read = read_paths(escape, &protected);
+            let held = path_segment(escape);
+            assert!(
+                read.iter().zip(written.iter()).all(|(path, under)| {
+                    *path == format!("{held}/{under}")
+                }),
+                "case {escape:?}: every entry must sit under the one segment {held:?} the name \
+                 reduces to, got {read:?}"
+            );
+            assert!(
+                read.iter().all(|path| {
+                    path.split('/')
+                        .all(|segment| !segment.is_empty() && !segment.chars().all(|c| c == '.'))
+                }),
+                "case {escape:?}: no entry may hold an empty segment or a parent reference, \
+                 got {read:?}"
+            );
+        }
+    }
+
+    /// The path of every entry of an archive, in the order it holds them — read without the
+    /// password, which the central directory does not need.
+    fn read_paths(case: &str, bytes: &[u8]) -> Vec<String> {
+        let mut archive = ::zip::ZipArchive::new(::std::io::Cursor::new(bytes.to_vec()))
+            .expect("the bytes are a zip archive");
+        (0..archive.len())
+            .map(|index| {
+                archive
+                    .by_index_raw(index)
+                    .unwrap_or_else(|error| panic!("case {case:?}: entry {index} is there ({error})"))
+                    .name()
+                    .unwrap_or_else(|error| panic!("case {case:?}: entry {index} is named ({error})"))
+                    .to_string()
+            })
+            .collect()
+    }
 
     /// RULE: the manifest states the bundle under the one member a Lex export carries it
     /// under, and names the kind of resource in the export format's own spelling of the

@@ -314,7 +314,11 @@ async fn a_tag_key_outside_the_published_lengths_is_the_validation_layers_refusa
                     "RegisterInstanceEventNotificationAttributes",
                     &params,
                     ec2::state::INVALID_PARAMETER_VALUE,
-                    &format!("A tag key accepts at most {service_bound} characters"),
+                    &format!(
+                        "Value ( {echoed} ) for parameter key is invalid. Tag key exceeds the \
+                         maximum length of {service_bound} characters",
+                        echoed = key.chars().take(service_bound + 1).collect::<String>(),
+                    ),
                 )
                 .await;
             }

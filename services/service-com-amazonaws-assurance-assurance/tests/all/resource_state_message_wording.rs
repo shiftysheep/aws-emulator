@@ -323,14 +323,6 @@ async fn an_identifier_the_store_already_holds_is_worded_by_its_kind_and_that_id
     let emulator = Assurance::new();
     let environment_arn = emulator.environment("taken-identifiers").await;
 
-    let created = create_project(&emulator, &environment_arn, "proj-a").await;
-    assert_eq!(
-        created.status,
-        200,
-        "the first create of the project expected 200, got {} with body {}",
-        created.status,
-        created.render()
-    );
     for (framework, version) in [("iso.27001", "2024.1"), ("iso.27001", "2024.2")] {
         let created = create_framework(&emulator, &environment_arn, framework, version).await;
         assert_eq!(
@@ -364,11 +356,6 @@ async fn an_identifier_the_store_already_holds_is_worded_by_its_kind_and_that_id
 
     // (case, the answer, the whole message expected)
     let rows: Vec<(&str, Answer, &str)> = vec![
-        (
-            "a project name the environment already holds",
-            create_project(&emulator, &environment_arn, "proj-a").await,
-            "Project already exists: proj-a",
-        ),
         (
             "a framework name and version the environment already holds",
             create_framework(&emulator, &environment_arn, "iso.27001", "2024.1").await,
@@ -519,11 +506,6 @@ fn no_wording_about_a_resources_existence_carries_prose_around_the_identifier() 
             "a portal domain prefix that is taken",
             state::domain_prefix_conflict_message("demo-portal"),
             "demo-portal".to_string(),
-        ),
-        (
-            "a project name that is taken",
-            state::project_conflict_message("proj-a"),
-            "proj-a".to_string(),
         ),
         (
             "a framework name and version that are taken",

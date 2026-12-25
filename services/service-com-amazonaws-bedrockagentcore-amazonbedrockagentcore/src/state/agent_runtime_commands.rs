@@ -27,7 +27,10 @@
 //! output, the lines it wrote to standard error, and the status it exited with — `0` for a
 //! command that succeeded, the shell's own status for one that failed, and the status a shell
 //! answers for a command it could not run when the program a line names is not one of the
-//! shell's own utilities.
+//! shell's own utilities. A line whose OWN program the session provides nothing for did not run
+//! at all, which is reported apart from the status it came to
+//! ([`RuntimeCommandRun::unresolved_program`]), because an API that answers for the runtime
+//! rather than for the shell answers those two differently.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -66,6 +69,15 @@ const MAX_OUTPUT_LINES: usize = 2_048;
 /// See [`MAX_OUTPUT_LINES`].
 const MAX_OUTPUT_LINE_BYTES: usize = 8 * 1024;
 
+/// The longest command line one invocation may carry, which is the published maximum of the
+/// member that carries it (`InvokeAgentRuntimeCommandRequestBody$command`, `@length` 1..65536;
+/// source: `smithy_query(query="shape",
+/// shape="InvokeAgentRuntimeCommandRequestBody")`).
+///
+/// A MODELLED figure rather than one of this emulator's own: a command inside that length is one
+/// this API takes, so it is performed rather than reported as a line the shell could not read.
+const MAX_COMMAND_BYTES: usize = 65_536;
+
 /// How many files the filesystem of ONE runtime session holds at once, how many bytes one of
 /// them may hold, and how many bytes the whole of it may hold.
 ///
@@ -93,6 +105,14 @@ pub struct RuntimeCommandRun {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: i32,
+    /// The program the COMMAND LINE itself named that the runtime provides nothing for, and
+    /// `None` for a line whose own commands all named a program the session provides.
+    ///
+    /// A command that names no program of the runtime is not performed at all
+    /// ([`::service_common::posix_shell_session::ShellSession::unresolved_program`]), which is
+    /// what tells it from a program that ran and exited non-zero: the two are different answers
+    /// of this API rather than one status.
+    pub unresolved_program: Option<String>,
     /// Whether the command was ended for passing the time the invocation allowed it, which is
     /// what makes the answer's status `TIMED_OUT` rather than `COMPLETED`.
     pub timed_out: bool,
@@ -175,10 +195,12 @@ pub fn run_runtime_command(
             bounds: Bounds {
                 // What the filesystem may hold is the volume's own; the total time a command
                 // may STATE is the longest an invocation may allow one, so the allowance below
-                // is what ends it.
+                // is what ends it. How long the LINE may be is the member's own published
+                // maximum ([`MAX_COMMAND_BYTES`]).
                 files: MAX_COMMAND_FILES,
                 file_bytes: MAX_COMMAND_FILE_BYTES,
                 tree_bytes: MAX_COMMAND_TREE_BYTES,
+                command_bytes: MAX_COMMAND_BYTES,
                 sleep_seconds: u64::try_from(MAX_COMMAND_TIMEOUT_SECONDS).unwrap_or(0),
                 ..Bounds::default()
             },
@@ -212,6 +234,7 @@ pub fn run_runtime_command(
         stdout: stream_text(session.output(), session.output_ends_with_newline()),
         stderr: stream_text(session.errors(), session.errors_end_with_newline()),
         exit_code,
+        unresolved_program: session.unresolved_program().map(str::to_string),
         timed_out,
         slept: session.slept(),
     }
@@ -362,6 +385,137 @@ mod tests {
                     "case {case:?}: expected nothing stored, got {files:?}"
                 ),
             }
+        }
+    }
+
+    /// One row of the table below: a command line, and what performing it produced.
+    struct Performed {
+        case: &'static str,
+        line: &'static str,
+        stdout: &'static str,
+        stderr: &'static str,
+        exit_code: i32,
+        unresolved: Option<&'static str>,
+    }
+
+    /// RULE: a command that invokes the SHELL explicitly performs the script its `-c` option
+    /// carries — the script's standard output and standard error are reported apart and its own
+    /// status is the status of the command — and a command naming a program the runtime
+    /// provides none of is reported as a program that did not run rather than as one that ran
+    /// and failed.
+    ///
+    /// The rows span what the rule generalises over: whether the line invokes the shell or names
+    /// a program directly, which of its two streams the script wrote to, and whether the program
+    /// the line named is one the runtime has.
+    #[test]
+    fn an_explicit_shell_invocation_performs_the_script_it_carries() {
+        let environment = BTreeMap::new();
+        let rows = [
+            Performed {
+                case: "a script writing to both streams and ending on its own status",
+                line: "/bin/sh -c 'printf out-probe; printf err-probe >&2; exit 7'",
+                stdout: "out-probe",
+                stderr: "err-probe",
+                exit_code: 7,
+                unresolved: None,
+            },
+            Performed {
+                case: "a script sequencing two commands",
+                line: "/bin/sh -c 'echo first; echo second'",
+                stdout: "first\nsecond\n",
+                stderr: "",
+                exit_code: 0,
+                unresolved: None,
+            },
+            Performed {
+                case: "a script asking about a path the deployment does not have",
+                line: "/bin/sh -c 'test -x /opt/absent/run'",
+                stdout: "",
+                stderr: "",
+                exit_code: 1,
+                unresolved: None,
+            },
+            Performed {
+                case: "a script redirecting a stream into the session's tree",
+                line: "/bin/sh -c 'echo kept > /tmp/kept.txt; cat /tmp/kept.txt'",
+                stdout: "kept\n",
+                stderr: "",
+                exit_code: 0,
+                unresolved: None,
+            },
+            Performed {
+                case: "a command naming a program the runtime does not have",
+                line: "/opt/absent/run",
+                stdout: "",
+                stderr: "sh: /opt/absent/run: command not found\n",
+                exit_code: 127,
+                unresolved: Some("/opt/absent/run"),
+            },
+            Performed {
+                case: "a command naming a utility the session provides",
+                line: "echo plain",
+                stdout: "plain\n",
+                stderr: "",
+                exit_code: 0,
+                unresolved: None,
+            },
+        ];
+        for row in rows {
+            let Performed {
+                case,
+                line,
+                stdout,
+                stderr,
+                exit_code,
+                unresolved,
+            } = row;
+            let mut files: BTreeMap<String, String> = BTreeMap::new();
+            let run =
+                run_runtime_command(line, &environment, &mut files, allowed_command_time(Some(60)));
+            assert_eq!(
+                (
+                    run.stdout.as_str(),
+                    run.stderr.as_str(),
+                    run.exit_code,
+                    run.unresolved_program.as_deref(),
+                ),
+                (stdout, stderr, exit_code, unresolved),
+                "case {case:?}: expected {stdout:?} / {stderr:?} / {exit_code} / {unresolved:?}, \
+                 got {run:?}"
+            );
+        }
+    }
+
+    /// RULE: a command line of the length the member that carries it publishes is PERFORMED:
+    /// what one line may be is that member's own maximum ([`MAX_COMMAND_BYTES`]) rather than a
+    /// figure of the session's, so a command inside it runs instead of being reported as a line
+    /// the shell could not read.
+    ///
+    /// The rows span the published bound: one short line, one just inside it and the bound
+    /// itself.
+    #[test]
+    fn a_command_of_the_length_the_member_publishes_is_performed() {
+        let environment = BTreeMap::new();
+        // (case, how many bytes the command line comes to)
+        let rows: [(&str, usize); 3] = [
+            ("a short line", 32),
+            ("one byte inside the published maximum", MAX_COMMAND_BYTES - 1),
+            ("the published maximum itself", MAX_COMMAND_BYTES),
+        ];
+        for (case, length) in rows {
+            let mut files: BTreeMap<String, String> = BTreeMap::new();
+            let written = "echo ";
+            let line = format!("{written}{}", "a".repeat(length - written.len()));
+            let run =
+                run_runtime_command(&line, &environment, &mut files, allowed_command_time(None));
+            assert_eq!(
+                (run.exit_code, run.unresolved_program.as_deref(), run.stderr.as_str()),
+                (0, None, ""),
+                "case {case:?}: expected a line of {length} bytes to be performed, got exit {} \
+                 with {:?}",
+                run.exit_code,
+                run.stderr
+            );
         }
     }
 

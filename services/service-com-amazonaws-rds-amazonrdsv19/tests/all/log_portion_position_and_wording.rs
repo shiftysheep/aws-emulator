@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for what `DownloadDBLogFilePortion` answers ABOUT A FILE: the `Marker` it
-//! issues and the refusal it words for a log file the instance does not have.
+//! issues, the bound it reads `NumberOfLines` as, and the refusal it words for a log file the
+//! instance does not have.
 //!
-//! Two rules are under test.
+//! Three rules are under test.
 //!
 //! * The `Marker` is a POSITION inside the log file, written as two decimal integers joined
 //!   by a colon — the number of lines already served and the byte offset those lines end at —
 //!   and never an ordinal of the pages a caller happened to ask for. Fed back as the request
 //!   `Marker` it continues exactly after the last line served, and a `Marker` that names no
-//!   position of the file is answered with no data, no `Marker` to resume from and no
-//!   refusal. The operation is modelled
+//!   position of the file is answered with no data, no refusal, and the token the request
+//!   carried, echoed back. The operation is modelled
 //!   paginated on that one member (`smithy_query(query="operation",
 //!   operation="DownloadDBLogFilePortion")`: `inputToken`/`outputToken` `Marker`, `pageSize`
 //!   `NumberOfLines`), so the token a page hands back is the only thing a client has to resume
 //!   from — and a client that stores it between runs resumes a tail from a position rather
 //!   than from a count of calls.
+//! * `NumberOfLines` is a plain optional Integer with no published range and is the operation's
+//!   `pageSize`, so a count that bounds no page — zero or a negative one — bounds the read by
+//!   nothing: the rest of the file is served and a position at the end of it is issued, exactly
+//!   as for a read that names no count at all.
 //! * `DBLogFileNotFoundFault` (`errorKind` client, `httpError` 404, `awsQueryError` code
 //!   `DBLogFileNotFoundFault`) is worded "DBLog File: `<LogFileName>` is not found on the DB
 //!   instance", whose one variable part is the log file name copied from the request. The
@@ -24,7 +29,9 @@
 //! The rows below span what each rule generalises over — for the `Marker`, the page sizes a
 //! caller may ask for (one line at a time, several, more than the file holds, and no bound at
 //! all) and the ways a token can fail to name a position of the file (halves that disagree, a
-//! line past its end, digits larger than any position, and values of no such form); for the
+//! line past its end, digits larger than any position, and values of no such form); for
+//! `NumberOfLines`, the non-positive counts a client sends, each from the documented start token
+//! and with no `Marker` at all; for the
 //! refusal, HOW the name comes to be one the instance does not have (a file no engine writes,
 //! another engine family's log, a rotated generation nothing wrote, the general query log of a
 //! silent server, a listed name in the wrong case, and a name of an entirely different
@@ -290,8 +297,9 @@ async fn the_marker_is_a_position_the_next_page_resumes_from() {
     }
 }
 
-/// RULE: a `Marker` that names no position of the file is answered with no data and no
-/// refusal, whatever shape it has.
+/// RULE: a `Marker` that names no position of the file is answered with no data, no refusal,
+/// and the token the request carried — so a client whose cursor has run past the end of the log
+/// keeps it instead of being sent back to the start of the file.
 #[tokio::test]
 async fn a_position_the_file_does_not_hold_is_answered_with_no_data() {
     let router = emulator();
@@ -340,10 +348,10 @@ async fn a_position_the_file_does_not_hold_is_answered_with_no_data() {
              {answered}"
         );
         assert_eq!(
-            optional_text(&answered, "Marker"),
-            None,
-            "case {case:?}: a token that names no position of the file issues none to resume \
-             from: {answered}"
+            optional_text(&answered, "Marker").as_deref(),
+            Some(*marker),
+            "case {case:?}: a token that names no position of the file comes back as it was \
+             sent, so the caller keeps its cursor: {answered}"
         );
     }
 
@@ -435,5 +443,167 @@ async fn a_log_file_the_instance_does_not_have_is_refused_as_aws_words_it() {
             !message.contains(identifier),
             "case {case:?}: the refusal names the file and not the instance, got {message:?}"
         );
+    }
+}
+
+/// RULE: a `Marker` positioned PAST THE END of the log is answered with no data,
+/// `AdditionalDataPending` false and the SAME `Marker` the request carried — the operation's
+/// `outputToken` is the whole of what a client has to resume from, so a client tailing a log
+/// that has run past its end keeps the cursor it asked from instead of having to restart the
+/// file from "0".
+///
+/// The rows span the ways a position comes to lie past the end: the position AT the end of the
+/// file (which a walk's last page hands back), a line past it, the end-of-file line at a byte
+/// offset far beyond the file's size, and digits naming a position no file could hold.
+#[tokio::test]
+async fn a_marker_past_the_end_of_the_file_is_echoed_back() {
+    let router = emulator();
+    let identifier = "emu-logpos-tail";
+    available_instance(&router, "the tailing instance", identifier).await;
+    let log_file = engine_log::log_file_name(ENGINE);
+
+    // Where the file ends right now, read off an unbounded page: its line count and its size.
+    let whole = download(&router, "the whole file", identifier, log_file, &[]).await;
+    let all_data = text(&whole, "LogFileData");
+    let end_of_file = text(&whole, "Marker");
+    let (lines, bytes) = position_of("the whole file", &end_of_file);
+    assert_eq!(
+        (lines, bytes),
+        (all_data.lines().count() as u64, all_data.len() as u64),
+        "the position at the end of the file is its line count and its byte size, got \
+         {end_of_file:?}"
+    );
+
+    let rows: Vec<(&str, String)> = vec![
+        ("the position at the end of the file", end_of_file.clone()),
+        ("a line past the end of the file", format!("{}:{bytes}", lines + 1)),
+        (
+            "the end-of-file line at an offset far beyond the file",
+            format!("{lines}:{}", bytes + 50_000_000),
+        ),
+        (
+            "digits naming a position no file could hold",
+            "4096:131072".to_string(),
+        ),
+    ];
+
+    for (case, marker) in &rows {
+        // Read twice: a cursor a client keeps is one it can feed back again and again, each
+        // read answering the same nothing and the same position.
+        for attempt in ["the first read", "the second read"] {
+            let answered = download(
+                &router,
+                case,
+                identifier,
+                log_file,
+                &[("Marker", marker.clone())],
+            )
+            .await;
+            assert_eq!(
+                optional_text(&answered, "LogFileData").unwrap_or_default(),
+                "",
+                "case {case:?} ({attempt}): a position past the end of the file has nothing in \
+                 it: {answered}"
+            );
+            assert_eq!(
+                text(&answered, "AdditionalDataPending"),
+                "false",
+                "case {case:?} ({attempt}): nothing is pending past the end of the file: \
+                 {answered}"
+            );
+            assert_eq!(
+                optional_text(&answered, "Marker").as_deref(),
+                Some(marker.as_str()),
+                "case {case:?} ({attempt}): the read must hand back the position it was asked \
+                 from, got {answered}"
+            );
+        }
+    }
+
+    // And the file itself is unchanged by any of it: a read from the documented start token
+    // still serves every line.
+    let again = download(
+        &router,
+        "the whole file after the tailing reads",
+        identifier,
+        log_file,
+        &[("Marker", engine_log::LOG_PORTION_START_MARKER.to_string())],
+    )
+    .await;
+    assert_eq!(
+        text(&again, "LogFileData"),
+        all_data,
+        "the tailing reads must leave the file as it was, got {again}"
+    );
+}
+
+/// RULE: `NumberOfLines` is a plain optional Integer with no published range and is this
+/// operation's `pageSize`, so a count that bounds no page — zero or a negative one — bounds the
+/// read by nothing: the rest of the file is served, `AdditionalDataPending` is false, and the
+/// `Marker` is the position at the end of what was served, exactly as for a read that names no
+/// count at all.
+///
+/// The rows span the non-positive counts a client sends (zero, minus one, and a large negative)
+/// against the read that bounds nothing, and each is asserted both from the documented start
+/// token and with no `Marker` at all.
+#[tokio::test]
+async fn a_non_positive_number_of_lines_reads_as_no_limit() {
+    let router = emulator();
+    let identifier = "emu-logpos-nolimit";
+    available_instance(&router, "the unbounded-read instance", identifier).await;
+    let log_file = engine_log::log_file_name(ENGINE);
+
+    // What an unbounded read serves, which every row below has to serve too.
+    let unbounded = download(
+        &router,
+        "no NumberOfLines at all",
+        identifier,
+        log_file,
+        &[("Marker", engine_log::LOG_PORTION_START_MARKER.to_string())],
+    )
+    .await;
+    let all_data = text(&unbounded, "LogFileData");
+    let end_of_file = text(&unbounded, "Marker");
+    assert!(
+        all_data.lines().count() >= 2,
+        "the instance's own log must hold several lines for a bound to be observable, got \
+         {all_data:?}"
+    );
+
+    for (case, lines) in [
+        ("a count of zero", 0),
+        ("a count of minus one", -1),
+        ("a large negative count", -10_000),
+    ] {
+        // From the documented start token, and with no `Marker` at all: a read that bounds
+        // nothing serves the whole file either way.
+        for (from, marker) in [
+            ("from the start token", Some(engine_log::LOG_PORTION_START_MARKER)),
+            ("with no Marker", None),
+        ] {
+            let mut extra: Vec<(&str, String)> = vec![("NumberOfLines", lines.to_string())];
+            if let Some(marker) = marker {
+                extra.push(("Marker", marker.to_string()));
+            }
+            let answered = download(&router, case, identifier, log_file, &extra).await;
+            assert_eq!(
+                text(&answered, "LogFileData"),
+                all_data,
+                "case {case:?} ({from}): a non-positive line count bounds the read by nothing, \
+                 so the whole file is served: {answered}"
+            );
+            assert_eq!(
+                text(&answered, "AdditionalDataPending"),
+                "false",
+                "case {case:?} ({from}): nothing is pending once the whole file is served: \
+                 {answered}"
+            );
+            assert_eq!(
+                text(&answered, "Marker"),
+                end_of_file,
+                "case {case:?} ({from}): the read ends at the position the end of the file is, \
+                 got {answered}"
+            );
+        }
     }
 }

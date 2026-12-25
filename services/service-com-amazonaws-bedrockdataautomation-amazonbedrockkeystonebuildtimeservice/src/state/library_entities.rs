@@ -208,7 +208,9 @@ const MINTED_ENTITY_ID_LIMIT: usize = 128;
 /// arms of the modelled input describe the same payload. A job whose source could not be read
 /// as a payload applies nothing — and never reaches the completed status this fold selects on
 /// either. Neither does a payload arm that is not the one its `operationType` performs — an
-/// upsert job carrying a delete payload describes no upsert.
+/// upsert job carrying a delete payload describes no upsert — and no stored job carries one:
+/// both spellings of the payload are held to that pairing before a job is minted, or as the
+/// object it reads is read ([`super::ingested_payload::performed_member`]).
 fn apply_to_entities(
     held: &mut BTreeMap<String, LibraryEntityRecord>,
     job: &DataAutomationLibraryIngestionJobRecord,

@@ -239,11 +239,11 @@ fn rows() -> Vec<Row<'static>> {
             support_status: Some("Supported"),
             search_keywords: &["demo", "model"],
             tags: &[("team", "ml"), ("env", "test")],
-            document: r#"{"Dependencies":[
-                {"DependencyOriginPath":"s3://artifacts/model.tar.gz",
-                 "DependencyCopyPath":"model/"},
-                {"DependencyOriginPath":"s3://artifacts/inference.py"}
-            ],"Url":"https://example.invalid/model"}"#,
+            // One line: a Smithy `@pattern` is an ECMA-262 expression and `.` matches no LINE
+            // TERMINATOR, so a document written across several lines is outside
+            // `HubContentDocument`'s own `.*` (`crate::declared_pattern_refusals`, which pins
+            // that refusal). The spacing a formatter adds is still carried.
+            document: r#"{"Dependencies":[ {"DependencyOriginPath":"s3://artifacts/model.tar.gz", "DependencyCopyPath":"model/"}, {"DependencyOriginPath":"s3://artifacts/inference.py"} ],"Url":"https://example.invalid/model"}"#,
             dependencies: &[
                 (
                     Some("s3://artifacts/model.tar.gz"),

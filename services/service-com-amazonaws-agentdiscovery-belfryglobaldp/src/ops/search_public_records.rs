@@ -89,6 +89,7 @@ use super::types::*;
 use crate::service::validation;
 use crate::state::{identifier_value, invalid_argument, store_unavailable};
 use ::aws_smithy_types::Document;
+use ::service_common::document_fingerprint::append_document_fields;
 use ::service_common::document_text_search::{query_terms, SearchableText};
 use ::service_common::page_tokens::{page_cursor, page_token, scope_digest, PageTokenKey};
 
@@ -714,8 +715,10 @@ const UNIT_SEPARATOR: char = '\u{1f}';
 /// expression and the page size.
 ///
 /// The filter arrives as a `document`, whose object members carry no order of their own,
-/// so the digest is taken over a canonical rendering ([`append_document`]): two requests
-/// naming the same filter identify the same sequence however their JSON was spelled.
+/// so the digest is taken over the canonical field sequence of that document
+/// ([`append_document_fields`], the one walk this workspace tells two spellings of a
+/// document apart by): two requests naming the same filter identify the same sequence
+/// however their JSON was spelled.
 fn criteria_scope(
     search_query: Option<&str>,
     filters: Option<&Document>,
@@ -725,13 +728,27 @@ fn criteria_scope(
     append_text(&mut scope, search_query.unwrap_or_default());
     scope.push(UNIT_SEPARATOR);
     match filters {
-        Some(expression) => append_document(&mut scope, expression),
-        None => scope.push_str("none"),
+        Some(expression) => {
+            let mut fields: Vec<String> = Vec::new();
+            append_document_fields(&mut fields, expression);
+            // Each field of the canonical sequence enters the scope length-led, like
+            // every other text in it, so the sequence a document renders to can be read
+            // back out of the scope exactly one way.
+            for field in &fields {
+                append_text(&mut scope, field);
+            }
+        }
+        // A request naming no filter at all. Every rendered field is led by a decimal
+        // length, so no document can spell this component.
+        None => scope.push_str(NO_FILTER),
     }
     scope.push(UNIT_SEPARATOR);
     scope.push_str(&max_results.to_string());
     scope_digest(&scope)
 }
+
+/// The filter component of a scope built for a request that narrows by nothing.
+const NO_FILTER: &str = "none";
 
 /// One text inside a scope, written with its byte length ahead of it, so no value a
 /// caller supplies can spell the boundary between two components of the scope.
@@ -739,41 +756,6 @@ fn append_text(scope: &mut String, text: &str) {
     scope.push_str(&text.len().to_string());
     scope.push(':');
     scope.push_str(text);
-}
-
-/// One document inside a scope, with object members in key order — the canonical
-/// rendering two spellings of one filter agree on.
-fn append_document(scope: &mut String, document: &Document) {
-    match document {
-        Document::Null => scope.push_str("null"),
-        Document::Bool(flag) => scope.push_str(if *flag { "true" } else { "false" }),
-        Document::Number(number) => scope.push_str(&match number {
-            ::aws_smithy_types::Number::PosInt(value) => value.to_string(),
-            ::aws_smithy_types::Number::NegInt(value) => value.to_string(),
-            ::aws_smithy_types::Number::Float(value) => value.to_string(),
-        }),
-        Document::String(text) => append_text(scope, text),
-        Document::Array(items) => {
-            scope.push('[');
-            for item in items {
-                append_document(scope, item);
-                scope.push(',');
-            }
-            scope.push(']');
-        }
-        Document::Object(entries) => {
-            let ordered: ::std::collections::BTreeMap<&String, &Document> =
-                entries.iter().collect();
-            scope.push('{');
-            for (key, value) in ordered {
-                append_text(scope, key);
-                scope.push('=');
-                append_document(scope, value);
-                scope.push(',');
-            }
-            scope.push('}');
-        }
-    }
 }
 
 /// The cursor a `nextToken` carries: the sequence it names, and the position in that

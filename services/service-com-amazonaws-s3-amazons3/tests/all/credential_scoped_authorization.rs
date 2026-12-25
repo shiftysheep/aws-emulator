@@ -83,6 +83,9 @@ const SESSION_SECONDS: i32 = 3600;
 /// minted for).
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    /// The ONE shared engine every service above was built from, kept so a case can move this
+    /// emulator's own clock ([`Emulator::past_the_withdrawal_propagation`]).
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 /// What a dispatched request answered: the status, and the body as text.
@@ -121,10 +124,29 @@ impl Emulator {
         );
         router.register_service(
             service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// Move this emulator's own clock PAST the span a delete takes to reach a temporary
+    /// credential already issued for the identity it took away
+    /// (`iam::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS`).
+    ///
+    /// The account stops holding the identity at the instant of the delete, while the
+    /// credentials it had issued keep resolving for that span, so a case that reads the far
+    /// side of that boundary crosses it on the clock the going was stamped from rather than by
+    /// waiting for real time to pass.
+    pub(crate) fn past_the_withdrawal_propagation(&self) {
+        let span = ::std::time::Duration::from_secs(
+            u64::try_from(
+                ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS,
+            )
+            .expect("the propagation span is a count of seconds"),
+        );
+        ::service_common::clock::advance(&*self.engine, span)
+            .expect("the shared in-memory engine holds a clock store");
     }
 
     /// One S3 request, presented as signed with `access_key_id` — which is where this emulator

@@ -4,13 +4,20 @@
 //!
 //! Removes the request's `TagKeys` from the tag set stored on the resource its
 //! `ResourceArn` names, through
-//! [`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::tags_of_mut`]
+//! [`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::write_tags_of`]
 //! — the tag set on that resource's own record, so `ListTagsForResource` and every
 //! `Get`/`List` that reports `Tags` read the removal back.
 //!
 //! Removing a key the resource does not carry removes nothing and still succeeds: the
 //! operation states which keys the resource must not carry afterwards, so repeating it
 //! leaves the same tag set. A key the request does not name is left alone.
+//!
+//! A tag set is a member of the resource's record, so a call that CHANGES it changes the
+//! resource: the record's own `last_modified_time` moves to this call's instant and, on a
+//! record that keeps one, the region it was last modified in becomes this call's region,
+//! exactly as the update paths of this service move them. A call that removes nothing —
+//! every key it names is one the resource does not carry — changed nothing and leaves both
+//! alone.
 //!
 //! A successful call answers HTTP 204 with no content members, the status AWS answers on
 //! the tagging surface of this service for an operation whose output carries no members —
@@ -162,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UntagResourceErrorModeled::InternalServiceError(InternalServiceError {
                 message: Some("the AppIntegrations store is unavailable".to_string()),
@@ -170,26 +177,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        let stored = state.tags_of_mut(&input.resource_arn).ok_or_else(|| {
-            UntagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::tagged_resource_not_found(&input.resource_arn)),
+        // The removal itself, applied to the resource's own record: the record's clock
+        // moves with it when the set actually came out different, and stays put when every
+        // key the request named was one the resource does not carry.
+        let mut remaining = 0usize;
+        let changed = state
+            .write_tags_of(&input.resource_arn, &region, |stored| {
+                for key in &input.tag_keys {
+                    stored.remove(key);
+                }
+                remaining = stored.len();
             })
-        })?;
-
-        for key in &input.tag_keys {
-            stored.remove(key);
-        }
-        let remaining = stored.len();
+            .ok_or_else(|| {
+                UntagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: Some(crate::state::tagged_resource_not_found(&input.resource_arn)),
+                })
+            })?;
 
         // An operator's record that this call changed state: the operation, the resource
         // it touched (the ARN as this service stored it, which is what the request had to
-        // match) and how many tags are left. The keys themselves are a caller's data and
-        // are counted rather than logged.
+        // match), how many tags are left and whether the stored set came out different.
+        // The keys themselves are a caller's data and are counted rather than logged.
         ::tracing::info!(
             operation = Self::NAME,
             resource_arn = %input.resource_arn,
             requested_keys = input.tag_keys.len(),
             remaining_tags = remaining,
+            outcome = if changed { "updated" } else { "unchanged" },
             "applied an UntagResource"
         );
 

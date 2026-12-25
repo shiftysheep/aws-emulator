@@ -50,13 +50,13 @@ const REGION: &str = "us-west-2";
 /// The error this service refuses an unauthorized request with, and the status its model gives
 /// that shape (`smithy_query(query="operation", operation="CreateProject")`:
 /// `AccessDeniedException`, `httpError: 403`).
-const ACCESS_DENIED: &str = "AccessDeniedException";
-const ACCESS_DENIED_STATUS: u16 = 403;
+pub(crate) const ACCESS_DENIED: &str = "AccessDeniedException";
+pub(crate) const ACCESS_DENIED_STATUS: u16 = 403;
 
 /// The role every `CreateDomain` of this suite names, which DataZone resolves against the IAM
 /// mounted beside it: the domain create is refused unless the account holds a role the service
 /// can assume ([`crate::domain_execution_role`]), so every case seeds it first.
-const DOMAIN_EXECUTION_ROLE: &str = "AmazonDataZoneDomainExecution";
+pub(crate) const DOMAIN_EXECUTION_ROLE: &str = "AmazonDataZoneDomainExecution";
 
 /// The sentence AWS refuses an unauthorized request with: the principal that signed, the action
 /// it asked for, the resource it asked for, and which of IAM's rules withheld the grant.
@@ -78,17 +78,17 @@ const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
 
 /// The ARN of the domain `domain_id`, which is the resource every domain-scoped call of this
 /// service is judged against — the value `CreateDomain` reports as the domain's `arn`.
-fn domain_arn(domain_id: &str) -> String {
+pub(crate) fn domain_arn(domain_id: &str) -> String {
     ::engine::emulator_arn("datazone", REGION, &format!("domain/{domain_id}"))
 }
 
 /// One identity-based policy document over `statements`.
-fn document(statements: Value) -> String {
+pub(crate) fn document(statements: Value) -> String {
     json!({ "Version": POLICY_VERSION, "Statement": statements }).to_string()
 }
 
 /// One statement: `effect` for `action` on `resource`.
-fn statement(effect: &str, action: &str, resource: &str) -> Value {
+pub(crate) fn statement(effect: &str, action: &str, resource: &str) -> Value {
     json!({ "Effect": effect, "Action": action, "Resource": resource })
 }
 
@@ -144,9 +144,9 @@ fn element(case: &str, body: &str, name: &str) -> String {
 
 /// One session a DataZone call is made with: the access key id it signs with, and the principal
 /// ARN a refusal of it must blame — the assumed-role ARN the token service reports.
-struct Session {
-    access_key_id: String,
-    principal_arn: String,
+pub(crate) struct Session {
+    pub(crate) access_key_id: String,
+    pub(crate) principal_arn: String,
 }
 
 /// Create the IAM role `role`, give it `document` as an inline policy when it carries one,
@@ -154,7 +154,7 @@ struct Session {
 ///
 /// Every step is a wire call to the service that owns it, so the policy in force is the one
 /// `iam:PutRolePolicy` wrote and the credential is the one `sts:AssumeRole` minted.
-async fn assumed_session(
+pub(crate) async fn assumed_session(
     dz: &Emulator,
     case: &str,
     role: &str,
@@ -183,7 +183,7 @@ async fn assumed_session(
 
 /// Write `policy` as the inline policy of `role`, the way a client gives a role its
 /// permissions.
-async fn put_role_policy(dz: &Emulator, case: &str, role: &str, policy: &str) {
+pub(crate) async fn put_role_policy(dz: &Emulator, case: &str, role: &str, policy: &str) {
     let (status, body) = dz
         .query(
             "iam",

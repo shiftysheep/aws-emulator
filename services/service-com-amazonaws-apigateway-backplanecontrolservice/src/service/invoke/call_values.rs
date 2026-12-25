@@ -25,7 +25,9 @@ pub(super) struct Routed<'a> {
     /// The stage within it.
     pub stage: &'a str,
     /// The TEMPLATE the deployment matched, which `$context.resourcePath` names — a method
-    /// deployed on `/pets/{petId}` carries that spelling whichever pet a request addressed.
+    /// deployed on `/pets/{petId}` carries that spelling whichever pet a request addressed. A
+    /// call that matched no method of the deployment matched no template, and what the value
+    /// reports in its place is [`reported_resource_path`].
     pub resource_path: &'a str,
     /// The `Resource` that path matched, which `$context.resourceId` names: "the identifier
     /// that API Gateway assigns to your resource", which is the very id `CreateResource`
@@ -253,6 +255,29 @@ pub(super) fn authenticated_identity(
 /// documents the value for the plain form only.
 pub(crate) fn stage_qualified_path(stage: &str, request_path: &str) -> String {
     format!("/{stage}{request_path}")
+}
+
+/// The path `$context.resourcePath` reports for a call of `stage` that asked for
+/// `request_path` within the api, and whose resolution matched the deployed template
+/// `matched`.
+///
+/// The value names the RESOURCE the call was served by, so it is that template whenever the
+/// deployment held one for the request. A call that matched NO resource of the deployment has
+/// no resource path at all, and what API Gateway reports in its place is the STAGE-QUALIFIED
+/// request path ([`stage_qualified_path`]) — the stage the request addressed and then the path
+/// asked for within it. The stage prefix is the only cue the value gives for a call that
+/// matched nothing, so dropping it leaves a record indistinguishable from one for a resource of
+/// that very name, and leaves a reader unable to say which stage an unplaced request was
+/// addressed to.
+pub(crate) fn reported_resource_path(
+    stage: &str,
+    request_path: &str,
+    matched: Option<&str>,
+) -> String {
+    match matched {
+        Some(template) => template.to_string(),
+        None => stage_qualified_path(stage, request_path),
+    }
 }
 
 /// The path THIS CALL reports as its own, which `$context.path` names: the path the CLIENT

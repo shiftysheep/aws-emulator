@@ -30,7 +30,8 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS SERVICE USES IT: every constraint refusal is worded by
 //!   [`stated_refusals`] — no submitted value, a `@pattern` quoted as the service
-//!   publishes it, and a member's expression stated before its bounds.
+//!   publishes it, a member's expression stated before its bounds, and an enumerated type's
+//!   value set listed in the order this service lists one in.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -272,7 +273,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // member, or a value outside a declared bound) to let this service reword it. This
         // service words every such refusal in [`stated_refusals`] — the member and the
         // requirement with no submitted value between them, a `@pattern` quoted as this
-        // service publishes it, and a member's expression stated before its bounds — and that
+        // service publishes it, a member's expression stated before its bounds, and an
+        // enumerated type's value set listed in the order this service lists one in — and that
         // answer carries the code the message belongs with. A refusal that is not a
         // constraint failure keeps the framework's own wording and its own code.
         stated_refusals::constraint_refusal(refusal)

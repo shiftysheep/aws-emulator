@@ -491,12 +491,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let end = start.saturating_add(page_size).min(matching.len());
 
             let page = &matching[start..end];
-            // The listing serves the SAME projection as the single-database read, element
-            // by element, so only `AttributesToGet` narrows an element, and then to exactly
-            // the members it named.
+            // The listing serves the single-database read's projection of each element, less
+            // the identity members the model does not declare, which a listing does not carry
+            // ([`crate::state::DatabaseEntry::to_listed_database`]) — so only
+            // `AttributesToGet` narrows an element further, and then to exactly the members it
+            // named.
             let database_list: Vec<Database> = page
                 .iter()
-                .map(|database| projection.apply(database.to_database()))
+                .map(|database| projection.apply(database.to_listed_database()))
                 .collect();
             // The key material of every database ON THE PAGE: this read answers each of
             // them, so each has to be decrypted before any is served.

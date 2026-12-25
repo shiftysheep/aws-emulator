@@ -23,6 +23,8 @@
 //!    and however it was settled, the call conflicts with the status the stored request
 //!    carries, so it is refused 409 `ConflictException` and the stored record — its reason,
 //!    its status and the instant it was last updated — is left where the decision left it.
+//!    The refusal's only variable part is that stored status: whatever reason the call
+//!    carries, and however big it is, nothing the caller sent appears in the sentence.
 //! 3. A revision addressing a domain this store serves none for is denied, and one addressing
 //!    a request the domain does not hold is a miss; neither writes anything.
 
@@ -385,6 +387,96 @@ async fn a_revision_of_a_settled_ask_conflicts_with_the_status_it_carries() {
             "case {label:?}: the refused revision did not record an updater, got {read:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_conflict_of_a_settled_ask_names_only_the_status_the_store_holds() {
+    // The refusal's ONE variable part is the status the stored ask carries, so the sentence
+    // reads the same whatever the revision asks for. The rows differ along what the CALL
+    // carries: the size of the reason (each published bound of `RequestReason`'s @length
+    // 1..4096, smithy_query operation="UpdateSubscriptionRequest"), its form, and a reason
+    // that itself spells `SubscriptionRequestStatus` members (smithy_query
+    // shape="SubscriptionRequestStatus": PENDING | ACCEPTED | REJECTED) — so a message built
+    // from the request, or echoing any of it, fails here.
+    let reasons: Vec<(&str, String)> = vec![
+        ("the shortest reason the model admits", "x".to_string()),
+        (
+            "an ordinary sentence",
+            "please reconsider this ask".to_string(),
+        ),
+        (
+            "a reason that spells other status members",
+            format!(
+                "make the ask {SUBSCRIPTION_REQUEST_STATUS_PENDING} again, then {SUBSCRIPTION_REQUEST_STATUS_ACCEPTED}"
+            ),
+        ),
+        (
+            "a reason carrying punctuation and non-ASCII text",
+            "raison d'être : « reconsidérez »".to_string(),
+        ),
+        (
+            "the longest reason the model admits",
+            "r".repeat(LONGEST_REASON),
+        ),
+    ];
+
+    let (dz, engine) = Emulator::with_engine();
+    let catalog = catalog(&dz, &engine, "conflict-wording", false).await;
+    let id = member(&ask(&dz, &catalog).await, "id");
+    let rejected = dz
+        .call(
+            "PUT",
+            &format!(
+                "/v2/domains/{}/subscription-requests/{id}/reject",
+                catalog.domain
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        rejected.status, 200,
+        "settling the ask: expected 200, got {} {:?}",
+        rejected.status, rejected.body
+    );
+    assert_eq!(
+        member(&rejected.body, "status"),
+        SUBSCRIPTION_REQUEST_STATUS_REJECTED,
+        "the fixture's ask must be settled by the decision, got {:?}",
+        rejected.body
+    );
+
+    // The sentence every row must read, built from the stored status and nothing else.
+    let expected_message = cannot_update_message(SUBSCRIPTION_REQUEST_STATUS_REJECTED);
+    for (label, reason) in reasons {
+        let refused = revise(&dz, &catalog.domain, &id, &reason).await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str()),
+            (409, "ConflictException"),
+            "case {label:?}: expected a 409 ConflictException, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            member(&refused.body, "message"),
+            expected_message,
+            "case {label:?}: the refusal names only the stored status, got {:?}",
+            refused.body
+        );
+    }
+
+    // None of the refused revisions touched the ask: it still carries the reason it was made
+    // for and the status the decision left it in.
+    let read = read_back(&dz, &catalog.domain, &id).await;
+    assert_eq!(
+        member(&read, "requestReason"),
+        ORIGINAL_REASON,
+        "the refused revisions left the reason alone, got {read:?}"
+    );
+    assert_eq!(
+        member(&read, "status"),
+        SUBSCRIPTION_REQUEST_STATUS_REJECTED,
+        "the refused revisions left the status alone, got {read:?}"
+    );
 }
 
 #[tokio::test]

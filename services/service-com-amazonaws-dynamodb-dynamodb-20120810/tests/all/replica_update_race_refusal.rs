@@ -9,10 +9,12 @@
 //! > conflicts with THAT change rather than with the table at large ("You tried to update a
 //! > resource that was already being updated" — the `ResourceInUseException` doc), so the
 //! > loser of a race between two replica updates is refused HTTP 400
-//! > `ResourceInUseException` naming the replica update that is still running and the Region
-//! > it is running on, and it changes nothing. A request that acts on something ELSE while
-//! > the same group change is in flight earns the table-wide busy sentence instead, so a
-//! > client can tell a retryable replica-update race from a table that is merely busy.
+//! > `ResourceInUseException` with AWS's WHOLLY FIXED sentence for a resource a change is
+//! > already running on — which reports nothing of the request, neither the table nor the
+//! > Region — and it changes nothing. A request that acts on something ELSE while the same
+//! > group change is in flight earns the table-wide busy sentence instead, which does name
+//! > the aspect and the table, so a client can tell a retryable replica-update race from a
+//! > table that is merely busy.
 //!
 //! Rules are asserted over a SET of inputs: which action the loser asked for (a second
 //! `Create` of another Region, an `Update` of the Region the winner added, a `Delete` of it,
@@ -35,14 +37,9 @@ const WINNER_REGION: &str = "us-west-2";
 const LOSER_REGION: &str = "eu-west-1";
 
 /// The sentence a request that acts on a group whose own change is still in flight is
-/// refused with: the in-use prefix every such refusal of this service carries, with the
-/// detail naming the replica update that is running and the Region it is running on.
-fn replica_in_flight(table: &str, region: &str) -> String {
-    format!(
-        "Attempt to change a resource which is still in use: Table replicas are currently \
-         being updated. Table: {table}, Replica: {region}"
-    )
-}
+/// refused with: AWS's fixed text for a resource a change is already running on, which
+/// carries no variable part at all.
+const REPLICA_IN_FLIGHT: &str = "The resource which you are attempting to change is in use.";
 
 /// The table-wide busy sentence a change that acts on something else earns while an update
 /// is in flight.
@@ -152,7 +149,7 @@ async fn the_loser_of_a_replica_update_race_is_refused_with_the_replica_update_i
             (
                 400,
                 "ResourceInUseException",
-                replica_in_flight(&table, WINNER_REGION),
+                REPLICA_IN_FLIGHT.to_string(),
             ),
             "case {case}: the loser must be refused for the replica update that is still \
              running, got {status} with {answered}"

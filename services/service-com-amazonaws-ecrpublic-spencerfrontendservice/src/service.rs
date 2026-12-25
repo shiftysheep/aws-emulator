@@ -51,6 +51,21 @@ use std::sync::Arc;
 /// (`crate::state::gallery_socket`), which answers the same plane.
 mod registry_v2;
 
+/// `service/region_gate.rs`: the Region admission every modelled request passes through,
+/// ahead of the model's own input validation and of every handler.
+mod region_gate;
+
+/// `service/upload_addressing.rs`: which of a layer-upload request's names is resolved
+/// first — the registry it addresses, ahead of the request being read at all.
+mod upload_addressing;
+
+/// `service/list_entry_count_clauses.rs`: WHICH parameter a refusal of a list member's
+/// entry count names, driven through this service's own front door — the member the request
+/// spelled, over every length-constrained list member of this model and both of the bounds
+/// one declares.
+#[cfg(test)]
+mod list_entry_count_clauses;
+
 /// The `com-amazonaws-ecrpublic-spencerfrontendservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -63,6 +78,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// this service rather than by an operation, so it has no `OperationContext` to
     /// reach state through.
     engine: Arc<Eng>,
+    /// The dispatch [`Service::override_operation`] hands the router for every modelled
+    /// request: the operation the generated routing table names, behind the Region
+    /// admission this API's actions are owed ([`region_gate`]).
+    region_admitted: region_gate::RegionAdmitted<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -72,6 +91,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            region_admitted: region_gate::RegionAdmitted::new(Arc::clone(&engine)),
             engine,
         }
     }
@@ -453,17 +473,20 @@ fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
 /// The parameters whose EXPRESSION this service checks itself, and so states in its own words
 /// — the quoted form, over the expression as the service writes it ([`as_stated`]).
 ///
-/// The identifiers this service MINTS (an upload session, a publisher report) and the account
-/// and repository a request addresses: a request naming one that is not of the right shape is
-/// refused by the service's own reading of it. The registry ALIAS is NOT one of them — its
-/// expression is a modelled constraint, stated as the framework states one — and neither is a
-/// layer digest, whose entries are stated as the element set of the list carrying them.
+/// The NAMES a caller chooses and the registry it addresses: the repository naming rules and
+/// the shape of an account id are rules the service publishes and reads a request against
+/// itself, so a value outside one is refused in the service's own sentence.
+///
+/// Every other pattern-constrained member keeps the MODELLED clause, stated the way the
+/// framework states a declared constraint (`Member must satisfy regular expression pattern:
+/// <expression>`, [`clause`]) — the registry ALIAS, a layer digest, and the opaque
+/// identifiers this service MINTS (an upload session, a publisher report): an identifier the
+/// service issued carries no naming rule of the service's own, only the shape the model
+/// declares for it, so what refuses it is that modelled `@pattern` and the clause says so.
 const OWN_EXPRESSION_PARAMETERS: &[&str] = &[
     REPOSITORY_NAME_PARAMETER,
     "associatedRepositoryName",
     REGISTRY_PARAMETER,
-    "uploadId",
-    "reportId",
 ];
 
 /// The LIST member whose ELEMENT `path` addresses, when it addresses one and that member is
@@ -651,12 +674,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // The routing DECISION is not overridden: the key is resolved by the model's own
+        // protocol, and a request the generated table cannot serve is declined here, so the
+        // framework's routing-error path stays exactly as it was. What this returns is the
+        // same operation that table names, behind the Region admission every action of this
+        // API is owed — which has to sit here rather than in a handler, because the
+        // framework reads and validates a request's input before any handler runs and AWS
+        // refuses a call for its Region ahead of both (`region_gate`).
+        let operation = self.definition().protocol().routing_key(req).ok()?;
+        self.definition().routing_table().get(operation)?;
+        Some(&self.region_admitted as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

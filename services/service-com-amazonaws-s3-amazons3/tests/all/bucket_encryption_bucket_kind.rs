@@ -180,19 +180,11 @@ fn rows() -> Vec<Row> {
                 .with_bucket_key(true)],
         },
         Row {
-            case: "a general purpose bucket whose configuration carries two rules",
+            case: "a general purpose bucket whose rule names only the Bucket Key setting",
             kind: Kind::GeneralPurpose,
             base_name: "blockedkind-gp-two-rules",
-            configured: Some(vec![
-                Rule::by_default(DEFAULT_SSE_ALGORITHM),
-                Rule::bucket_key_only(true),
-            ]),
-            reported: vec![
-                Rule::by_default(DEFAULT_SSE_ALGORITHM)
-                    .with_bucket_key(false)
-                    .blocking(&[CUSTOMER_KEY_TYPE]),
-                Rule::bucket_key_only(true).blocking(&[CUSTOMER_KEY_TYPE]),
-            ],
+            configured: Some(vec![Rule::bucket_key_only(true)]),
+            reported: vec![Rule::bucket_key_only(true).blocking(&[CUSTOMER_KEY_TYPE])],
         },
     ]
 }

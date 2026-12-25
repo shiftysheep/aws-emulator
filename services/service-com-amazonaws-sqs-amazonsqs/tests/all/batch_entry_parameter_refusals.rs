@@ -21,8 +21,9 @@
 //!   are the batch-level faults alone.
 //!
 //! A FIFO queue is the control: there the same entry refuses the WHOLE request, with
-//! nothing enqueued, and that refusal carries the single-send sentence — the value and the
-//! parameter included.
+//! nothing enqueued, and that refusal carries the same sentence the entry's own result would
+//! — the rule alone — because either way it explains the fault of one entry. The parameters
+//! Amazon SQS words with the single-send sentence in a result entry carry it in both forms.
 
 use std::time::{Duration, Instant};
 
@@ -243,10 +244,10 @@ async fn a_standard_queue_fails_the_offending_entry_alone_with_the_bare_rule() {
 }
 
 /// On a FIFO queue the same entry refuses the WHOLE request — enqueuing its siblings would
-/// put the caller's retry of that entry after them — and that refusal is the one a single
-/// `SendMessage` answers, naming the value and the parameter.
+/// put the caller's retry of that entry after them — and that refusal explains the same
+/// entry's fault, so it carries the rule alone, exactly as the entry's own result does.
 #[tokio::test]
-async fn a_fifo_queue_refuses_the_whole_request_with_the_single_send_sentence() {
+async fn a_fifo_queue_refuses_the_whole_request_with_the_entrys_own_sentence() {
     let router = emulator();
 
     for (index, row) in rows().iter().enumerate() {
@@ -290,10 +291,18 @@ async fn a_fifo_queue_refuses_the_whole_request_with_the_single_send_sentence() 
             "case {}: a FIFO batch is all or nothing, got {status} with {answer}",
             row.case
         );
+        // `DelaySeconds` is the parameter Amazon SQS words with the single-send sentence in
+        // a result entry too (RECORDED), so the row that is about it expects that sentence
+        // in this form as well; the FIFO tokens carry the rule alone in both forms.
+        let expected = if fifo_fault {
+            entry_sentence(&reason)
+        } else {
+            single_send_sentence(&value, parameter, &reason)
+        };
         assert_eq!(
             message_of(&answer),
-            single_send_sentence(&value, parameter, &reason),
-            "case {}: the request-level refusal must carry the single-send sentence, got \
+            expected,
+            "case {}: the request-level refusal must carry the entry's own sentence, got \
              {answer}",
             row.case
         );

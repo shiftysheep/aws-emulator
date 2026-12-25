@@ -49,21 +49,25 @@ fn span(code: &str, quota_name: &str, value: f64, counted: &str) -> QuotaRow {
 /// DEPLOYMENT, and publishes time limits beside those counts, so a row names the plane it is
 /// counted on.
 ///
-/// The recorded listing names the quota published under eight codes this catalog had bound to
+/// The recorded listing names the quota published under twelve codes this catalog had bound to
 /// other planes: the account's GitHub connection tokens (`L-B0CB7B38`, with the sentence it
 /// states for the plane), the seconds a lifecycle event has to complete in (`L-BB837EF6`, in
 /// SECONDS), the hours a blue/green deployment waits before traffic shifts to the replacement
 /// instances (`L-B8C6A115`), the size of a tag KEY (`L-696A9A65`, at 128 characters), the size
 /// of a tag VALUE (`L-B2AEFF5A`, at 256), the deployment groups one Amazon ECS service may be
-/// associated with (`L-0CB3C26F`, at one) and the hours the original instances of a blue/green
-/// deployment are kept for (`L-A58C473C`, at 48). Each is published under its own code with
+/// associated with (`L-0CB3C26F`, at one), the hours the original instances of a blue/green
+/// deployment are kept for (`L-A58C473C`, at 48, under the name that states the two events
+/// those hours run between), the APPLICATIONS of an account's Region (`L-3F19B6A5`), the hours
+/// an EC2/On-Premises IN-PLACE deployment may run for (`L-F0A94AA0`, at 12) and the CONCURRENT
+/// DEPLOYMENTS of an account (`L-AB125F0B`). Each is published under its own code with
 /// the members that listing states for it, and each published member it does not state is the
 /// code's own — a code's sourced adjustability holds whichever plane the row carries.
 ///
 /// The code the GitHub-token plane vacated (`L-DC0E5D95`) carries the plane that binding
 /// displaced, the deployments in progress to one instance; the lifecycle-event hooks of a
 /// deployment, the deployment groups an on-premises instance may be in, the EC2 tag filters of
-/// a deployment group, the applications of an AWS account and the alarms of a deployment group
+/// a deployment group, the applications of an AWS account, the alarms of a deployment group,
+/// the revisions kept for an application and the hours a deployment may run
 /// the other bindings displaced name no code any source available here states, so they are
 /// published under no row rather than under another quota's code.
 pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
@@ -95,9 +99,15 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
         .describe(&maximum_number_of(
             "instances that can be passed to the BatchGetOnPremisesInstances API action",
         )),
-        quota("Concurrent deployments in an AWS account", 1000.0)
+        // The APPLICATIONS of an account's Region, which the recorded listing publishes under
+        // THIS code under the name that states the plane they are counted on. The concurrent
+        // deployments of an AWS account this code had carried are published under
+        // `L-AB125F0B`.
+        quota("Applications associated per account per region", 1000.0)
             .code("L-3F19B6A5")
-            .describe(&maximum_number_of("concurrent deployments in an AWS account")),
+            .describe(&maximum_number_of(
+                "applications associated per account per region",
+            )),
         quota(
             "Number of instances used by concurrent deployments that are in progress per \
              account",
@@ -216,9 +226,11 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
         // header).
         span(
             "L-A58C473C",
-            "Hours original instances are kept after a blue/green deployment",
+            "Hours between the completion of a deployment and the termination of the \
+             original instances during an EC2/On-Premises blue/green deployment",
             48.0,
-            "hours original instances are kept after a blue/green deployment",
+            "hours between the completion of a deployment and the termination of the \
+             original instances during an EC2/On-Premises blue/green deployment",
         )
         .fixed(),
         // The per-deployment-group concurrency ceiling, whose published sentence states
@@ -231,12 +243,14 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
                  concurrent deployments of the same application to the same deployment \
                  group.",
             )),
-        span(
-            "L-AB125F0B",
-            "Hours a deployment can run",
-            8.0,
-            "hours a deployment can run",
-        ),
+        // The CONCURRENT DEPLOYMENTS of one account, which the recorded listing publishes
+        // under THIS code under the name that counts them per account — the plane the
+        // `L-3F19B6A5` binding displaced, at the limit it carried there. The hours a
+        // deployment may run, which this code had carried, name no code any source available
+        // here states, so they are published under no row (see the catalog header).
+        quota("Concurrent deployments per account", 1000.0)
+            .code("L-AB125F0B")
+            .describe(&maximum_number_of("concurrent deployments per account")),
         // The account's GitHub connection tokens, which the recorded listing publishes under
         // THIS code, at its published default and with the sentence it states for the plane,
         // which counts the tokens of a SINGLE AWS account.
@@ -316,9 +330,17 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_of(
                 "deployments in progress to a single instance",
             )),
-        quota("Revisions kept for an application", 1000.0)
-            .code("L-F0A94AA0")
-            .fixed()
-            .describe(&maximum_number_of("revisions kept for an application")),
+        // The hours an EC2/On-Premises IN-PLACE deployment may run for, which the recorded
+        // listing publishes under THIS code at 12 — a span published as a plain count, like
+        // every other span of this service ([`span`]). The revisions kept for an application
+        // this code had carried name no code any source available here states, so they are
+        // published under no row (see the catalog header).
+        span(
+            "L-F0A94AA0",
+            "EC2/On-Premises in-place deployment run in hours",
+            12.0,
+            "hours an EC2/On-Premises in-place deployment can run",
+        )
+        .fixed(),
     ]
 }

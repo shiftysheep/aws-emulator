@@ -6,18 +6,16 @@
 //! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — "the information required for
 //! client programs to connect to a cache node" — so a node this emulator serves an engine for is
 //! published at an ADDRESS this emulator answers at for that node, carrying the port its cache's
-//! engine was configured to accept connections on, whatever the cache's placement: no resolver a
-//! client of this emulator has answers a name this service composes, so a name is no address to
-//! dial. A node this emulator serves NO engine for at all (a Memcached node) has no plane whose
-//! address could be published and keeps the name the account's VPC resolves for it. Either way the
-//! value is the node's own and no two nodes of the account share one, and a client that takes
-//! `Address`:`Port` verbatim reaches that node's own engine.
+//! engine was configured to accept connections on, whatever the cache's placement and whichever wire
+//! its clients speak: no resolver a client of this emulator has answers a name this service
+//! composes, so a name is no address to dial. The value is the node's own and no two nodes of the
+//! account share one, and a client that takes `Address`:`Port` verbatim reaches that node's own
+//! engine.
 //!
 //! The rows span what the rule generalises over: whether the cluster is a MEMBER of a replication
 //! group or standalone (the shape the recorded divergence was read on is one row of several),
 //! whether it was PLACED in a VPC of the account, whether the group's keyspace is partitioned,
-//! which engine it runs, and how many nodes the cluster holds — and the boundary row is the
-//! unserved engine.
+//! which engine it runs, and how many nodes the cluster holds.
 //!
 //! Every assertion goes over a wire: the control-plane reads are `awsQuery` requests through the
 //! production router, and each published pair is dialled exactly as it was published, through the
@@ -53,10 +51,10 @@ struct Row {
     placed: bool,
     /// Whether the cache is a replication group; the standalone rows are cache clusters.
     group: bool,
-    /// Whether this emulator serves an engine for it, which decides both whether a client can open
-    /// a session on the published pair and — for a standalone cluster — whether what is published
-    /// is that socket's pair or the name its VPC resolves.
-    served: bool,
+    /// Whether the cache answers the RESP wire, which is what decides whether the session this
+    /// suite opens on the published pair speaks RESP; the Memcached wire a Memcached cluster
+    /// answers is driven by [`crate::memcached_data_plane`].
+    resp_wire: bool,
     /// The cache cluster ids whose node endpoints this row reads.
     clusters: &'static [&'static str],
 }
@@ -72,7 +70,7 @@ const ROWS: &[Row] = &[
         ],
         placed: true,
         group: true,
-        served: true,
+        resp_wire: true,
         clusters: &["own-node-group-001", "own-node-group-002"],
     },
     Row {
@@ -81,7 +79,7 @@ const ROWS: &[Row] = &[
         extra: &[("Engine", "redis"), ("NumCacheClusters", "2")],
         placed: false,
         group: true,
-        served: true,
+        resp_wire: true,
         clusters: &["own-node-vpc-less-001", "own-node-vpc-less-002"],
     },
     Row {
@@ -95,7 +93,7 @@ const ROWS: &[Row] = &[
         ],
         placed: true,
         group: true,
-        served: true,
+        resp_wire: true,
         clusters: &[
             "own-node-sharded-0001-001",
             "own-node-sharded-0001-002",
@@ -109,7 +107,7 @@ const ROWS: &[Row] = &[
         extra: &[("Engine", "valkey"), ("NumCacheNodes", "1")],
         placed: true,
         group: false,
-        served: true,
+        resp_wire: true,
         clusters: &["own-node-valkey"],
     },
     Row {
@@ -118,18 +116,19 @@ const ROWS: &[Row] = &[
         extra: &[("Engine", "redis"), ("NumCacheNodes", "1")],
         placed: false,
         group: false,
-        served: true,
+        resp_wire: true,
         clusters: &["own-node-standalone"],
     },
     Row {
-        // The boundary: an engine this emulator serves no wire for has no plane whose address
-        // could be published, so its nodes keep the name their VPC answers for them.
+        // Another wire: a Memcached cluster's nodes each have a socket of their own, so each of
+        // them publishes an address of its own too — the protocol those sockets answer is driven
+        // by [`crate::memcached_data_plane`].
         case: "a three-node memcached cluster in the account's VPC",
         id: "own-node-memcached",
         extra: &[("Engine", "memcached"), ("NumCacheNodes", "3")],
         placed: true,
         group: false,
-        served: false,
+        resp_wire: false,
         clusters: &["own-node-memcached"],
     },
 ];
@@ -267,27 +266,6 @@ async fn read_endpoints(emulator: &Emulator, case: &str, id: &str) -> BTreeMap<S
         .collect()
 }
 
-/// Whether the nodes of the cache of `row` are published as the NAMES their VPC resolves: a node
-/// this emulator serves no engine for, which has no plane whose address could be published at all
-/// — while every node it does serve publishes the address its own plane answers at.
-fn publishes_its_vpc_name(row: &Row) -> bool {
-    row.placed && !row.served
-}
-
-/// The name the VPC a placed cache sits in resolves for the node `cache_node_id` of the cluster
-/// `cluster`: that node's own name under the zone its cache's names sit in, read off this
-/// service's own store through the projection it composes that name by, so the suite asserts
-/// against the name the handlers answer for rather than against a second spelling of it.
-fn in_vpc_node_name(emulator: &Emulator, cluster: &str, cache_node_id: &str) -> String {
-    emulator.with_state(|store| {
-        let record = store
-            .cache_clusters
-            .get(cluster)
-            .unwrap_or_else(|| panic!("the cache {cluster} a suite created must be stored"));
-        state::vpc_cache_node_names::cluster_node_host(record, cache_node_id)
-    })
-}
-
 #[tokio::test]
 async fn a_served_nodes_published_endpoint_is_an_address_this_emulator_answers_at() {
     let emulator = Emulator::new();
@@ -306,38 +284,21 @@ async fn a_served_nodes_published_endpoint_is_an_address_this_emulator_answers_a
         for cluster in row.clusters {
             for (node, address, port) in published_nodes(&emulator, row.case, cluster).await {
                 let what = format!("{cluster}'s node {node}");
-                if publishes_its_vpc_name(row) {
-                    // A node reachable only from inside the account's VPC publishes the NAME that
-                    // VPC's resolver answers for it, which is what `Endpoint$Address` is.
-                    let name = in_vpc_node_name(&emulator, cluster, &node);
-                    assert_eq!(
-                        address, name,
-                        "case {:?}: {what} is reachable from inside the account's VPC alone, so it \
-                         publishes the name that VPC resolves for it, got {address:?}",
+                // A node this emulator serves is published at the address its own plane
+                // answers at.
+                let parsed: IpAddr = address.parse().unwrap_or_else(|_| {
+                    panic!(
+                        "case {:?}: {what} is served by this emulator, so it must publish an \
+                         address this emulator answers at, got the name {address:?}",
                         row.case
-                    );
-                } else {
-                    // A node this emulator serves is published at the address its own plane
-                    // answers at.
-                    let parsed: IpAddr = address.parse().unwrap_or_else(|_| {
-                        panic!(
-                            "case {:?}: {what} is served by this emulator, so it must publish an \
-                             address this emulator answers at, got the name {address:?}",
-                            row.case
-                        )
-                    });
-                    assert!(
-                        parsed.is_loopback(),
-                        "case {:?}: {what} must publish an address of the interface this \
-                         emulator's listeners are bound on, got {address:?}",
-                        row.case
-                    );
-                }
-                if !row.served {
-                    // The boundary: a node of an engine this emulator serves no wire for has no
-                    // plane at all, so there is no session to open on what it published.
-                    continue;
-                }
+                    )
+                });
+                assert!(
+                    parsed.is_loopback(),
+                    "case {:?}: {what} must publish an address of the interface this \
+                     emulator's listeners are bound on, got {address:?}",
+                    row.case
+                );
                 let endpoint = format!("{address}:{port}");
                 let elsewhere = across.insert(endpoint.clone(), what.clone());
                 assert_eq!(
@@ -346,6 +307,11 @@ async fn a_served_nodes_published_endpoint_is_an_address_this_emulator_answers_a
                      publishes",
                     row.case
                 );
+                if !row.resp_wire {
+                    // The session below speaks RESP, which is not the wire this node answers;
+                    // its own wire is driven by [`crate::memcached_data_plane`].
+                    continue;
+                }
 
                 // ONE endpoint per node whichever operation reports it: the group reports the
                 // same host for that member's read endpoint.

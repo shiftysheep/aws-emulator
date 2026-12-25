@@ -155,25 +155,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
+        // The sequence this request walks: the scopes of the account, which this
+        // listing takes no filter over, so its one sequence is named by the listing
+        // alone ([`crate::state::page_scope`]).
+        let scope = crate::state::page_scope(crate::state::SCOPES_PAGE_TAG, &[]);
+
         // `nextToken` is this listing's own opaque cursor, recognised by the
         // authenticator this store issued it under: a token of any other shape —
         // including one `ListMonitors` issued, and one a caller composed to look like
         // a cursor of this listing — was never issued by THIS listing, so it is
         // refused rather than served as a page. That decision is the codec's own
         // ([`crate::state::resume_at`]), one rule for every listing; this handler
-        // names its page tag and words the refusal in its own modelled variant.
+        // names its own sequence and words the refusal in its own modelled variant.
         let token_key = state.page_token_key;
-        let after = crate::state::resume_at(
-            &token_key,
-            crate::state::SCOPES_PAGE_TAG,
-            input.next_token.as_deref(),
-        )
-        .map_err(ListScopesErrorModeled::ValidationException)?;
+        let after = crate::state::resume_at(&token_key, &scope, input.next_token.as_deref())
+            .map_err(ListScopesErrorModeled::ValidationException)?;
 
         let (page, next_token) = crate::state::page(
             state.scopes.iter(),
             &token_key,
-            crate::state::SCOPES_PAGE_TAG,
+            &scope,
             after.as_deref(),
             input.max_results,
         );

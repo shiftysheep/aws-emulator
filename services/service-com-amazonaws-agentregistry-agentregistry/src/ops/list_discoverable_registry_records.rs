@@ -157,21 +157,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = input.filters.unwrap_or_default();
 
         // A filter's `name` and its `values` are as much part of a well-formed request
-        // as each other: one filter narrows ONE dimension to ONE of the values that
-        // dimension admits, so a name no dimension is read in, a `values` list of any
-        // other length, or a value the named dimension does not have, is refused rather
-        // than applied. Checked for every filter before the caller is authorized, before
-        // the registry is resolved and before any record is read, so whether a request is
-        // well formed never depends on who asked or on what the store holds.
+        // as each other: one filter narrows ONE dimension to the SET of values it carries,
+        // so a name no dimension is read in, or a value the named dimension does not have,
+        // is refused rather than applied. Checked for every filter before the caller is
+        // authorized, before the registry is resolved and before any record is read, so
+        // whether a request is well formed never depends on who asked or on what the store
+        // holds.
         //
         // Each filter the request carried is resolved HERE into the dimension it names
         // ([`filter_dimension`], the one lookup into [`RECORD_FILTER_DIMENSIONS`]) paired
-        // with the single value it narrows that dimension to: the shape a record is read
-        // against below. The names this read admits are therefore that one table's own
-        // entries — the same table the value set and the record reader come from — so what
-        // is applied cannot name a dimension no value was admitted for, and a name admitted
-        // here cannot be one no record can be read in.
-        let mut narrowed: Vec<(&FilterDimension, &str)> = Vec::with_capacity(filters.len());
+        // with the values it narrows that dimension to: the shape a record is read against
+        // below. The names this read admits are therefore that one table's own entries —
+        // the same table the value set and the record reader come from — so what is applied
+        // cannot name a dimension no value was admitted for, and a name admitted here
+        // cannot be one no record can be read in.
+        let mut narrowed: Vec<(&FilterDimension, Vec<&str>)> = Vec::with_capacity(filters.len());
         for filter in &filters {
             // Unreachable for a name outside the enumerated type: `RegistryRecordFilter$name`
             // targets `RegistryRecordFilterName`, so the boundary validator refuses one
@@ -187,12 +187,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 ));
             };
-            if filter.values.len() != VALUES_PER_FILTER {
-                return Err(validation(&format!(
-                    "Filter {} must specify exactly one value.",
-                    filter.name
-                )));
-            }
             for value in &filter.values {
                 if !dimension.admissible_values.contains(&value.as_str()) {
                     return Err(validation(&format!(
@@ -200,8 +194,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         filter.name
                     )));
                 }
-                narrowed.push((dimension, value.as_str()));
             }
+            narrowed.push((
+                dimension,
+                filter.values.iter().map(String::as_str).collect(),
+            ));
         }
 
         // The page-size rule — default when absent, refuse what the documented range
@@ -311,16 +308,12 @@ const PAGE_SIZE_BOUNDS: crate::state::PageSizeBounds = crate::state::PageSizeBou
     default: DEFAULT_MAX_RESULTS,
 };
 
-/// How many values ONE filter narrows its dimension to.
-///
-/// `DiscoverableFilterValues` is modelled `@length{min:1,max:10}`, so the shape alone
-/// admits a list; the service narrows a dimension to a single value per filter and
-/// refuses a list of any other length.
-const VALUES_PER_FILTER: usize = 1;
-
-/// Version tag inside the opaque pagination token, so a token in any other shape is
-/// refused rather than misread as a record id.
-const TOKEN_PREFIX: &str = "v1:";
+/// How many fields a position of this walk is framed over: the registry the walk belongs
+/// to, and the record its page stopped on. The framing itself — the version tag, the
+/// separator and the verdict for a payload carrying any other number of fields — belongs to
+/// both paginated reads of this service, so it is stated once
+/// ([`crate::state::page_tokens::framed`] / [`crate::state::page_tokens::framed_payload`]).
+const POSITION_FIELDS: usize = 2;
 
 /// The `recordType` member of `RegistryRecordFilterName`, as the entry of
 /// [`RECORD_FILTER_DIMENSIONS`] a filter spelling it resolves to.
@@ -342,7 +335,7 @@ fn encode_next_token(
     registry_id: &str,
     last_record_id: &str,
 ) -> String {
-    crate::state::page_tokens::mint(key, &format!("{TOKEN_PREFIX}{registry_id}:{last_record_id}"))
+    crate::state::page_tokens::framed(key, &[registry_id, last_record_id])
 }
 
 /// The record id a `nextToken` resumes after, or WHY it names no page of this registry's
@@ -356,30 +349,29 @@ fn encode_next_token(
 /// ([`TokenRefusal::OtherRegistry`]): the token is a well-formed position, just not one of
 /// this walk.
 ///
-/// A payload the store wrote for the sibling search read is neither: both reads mint under
-/// the same version tag, so what tells this read's position from that one is its SHAPE — a
-/// registry id and one record of it ([`is_registry_id`], and no further field) — and a payload
-/// of any other shape names no position of this walk at all.
+/// A payload the store wrote for the sibling search read is neither: the framing both reads
+/// write is one rule of this service, and a position of this walk is the [`POSITION_FIELDS`]
+/// fields framed below — so a payload framed over any other number of fields, the search
+/// read's among them, names no position of this walk at all, decided by the framing itself
+/// rather than by what the other module spells.
 ///
-/// Splitting the payload at its first `:` is unambiguous because a registry id is
-/// modelled `^[a-zA-Z0-9]{12,16}$` (`RegistryIdentifier`), so it can carry no `:`.
+/// The first field is read back as a registry id, which the model bounds
+/// (`^[a-zA-Z0-9]{12,16}$`, `RegistryIdentifier`), so it carries no field separator and a
+/// position of one registry can name no other.
 fn decode_next_token(
     key: &crate::state::page_tokens::PageTokenKey,
     token: &str,
     registry_id: &str,
 ) -> Result<String, TokenRefusal> {
-    let decoded = crate::state::page_tokens::payload(key, token).ok_or(TokenRefusal::NotIssued)?;
-    let (named_registry, record_id) = decoded
-        .strip_prefix(TOKEN_PREFIX)
-        .and_then(|position| position.split_once(':'))
-        .ok_or(TokenRefusal::NotIssued)?;
-    if !is_registry_id(named_registry) || record_id.contains(':') {
+    let [named_registry, record_id] =
+        crate::state::page_tokens::framed_payload::<POSITION_FIELDS>(key, token)?;
+    if !is_registry_id(&named_registry) {
         return Err(TokenRefusal::NotIssued);
     }
     if named_registry != registry_id {
         return Err(TokenRefusal::OtherRegistry);
     }
-    Ok(record_id.to_string())
+    Ok(record_id)
 }
 
 /// The fewest and the most characters a registry id has: `RegistryIdentifier` is modelled
@@ -406,6 +398,14 @@ enum TokenRefusal {
     OtherRegistry,
 }
 
+impl From<crate::state::page_tokens::NotIssued> for TokenRefusal {
+    /// A value that frames no position of this walk is no token this read issued, which is
+    /// the one verdict both paginated reads of this service take from the framing they share.
+    fn from(_: crate::state::page_tokens::NotIssued) -> Self {
+        Self::NotIssued
+    }
+}
+
 /// The rule a request replaying a token this read issued for another registry broke: the
 /// registry a token was issued for is part of the position it names, so a walk is resumed
 /// only by a request naming that registry.
@@ -429,8 +429,9 @@ fn refused_token(refusal: TokenRefusal) -> ListDiscoverableRegistryRecordsError 
     ListDiscoverableRegistryRecordsErrorModeled::ValidationException(exception).into()
 }
 
-/// Whether a record's own value in ONE dimension is the value a filter narrows that
-/// dimension to: the reader half of [`RECORD_FILTER_DIMENSIONS`].
+/// Whether a record's own value in ONE dimension is one of the values a filter narrows
+/// that dimension to: the reader half of [`RECORD_FILTER_DIMENSIONS`], asked once per
+/// value the filter carries.
 type DimensionMatches = fn(&RegistryRecord, &str) -> bool;
 
 /// One dimension a registry-record filter narrows.
@@ -501,14 +502,22 @@ fn filter_dimension_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether `record` satisfies every filter the request carried: filters are conjunctive,
-/// and each one narrows its dimension to the single value it carries — read through the
-/// reader the one table pairs with the values that dimension admits, so what is applied
-/// here cannot drift from what was validated.
-fn matches_filters(record: &RegistryRecord, narrowed: &[(&FilterDimension, &str)]) -> bool {
-    narrowed
-        .iter()
-        .all(|(dimension, value)| (dimension.matches)(record, value))
+/// Whether `record` satisfies every filter the request carried.
+///
+/// A filter's `values` are "[t]he values to match for the attribute" and each element is
+/// "[a] single filter value", so ONE filter holds for a record whose own value in the
+/// dimension it names is ANY of the values it carries — the list is a set of alternatives,
+/// not a conjunction a record could never satisfy. Separate filters narrow separate
+/// dimensions and are conjunctive: a record is on the page when every filter holds for it.
+///
+/// Each value is read through the reader the one table pairs with the values that dimension
+/// admits, so what is applied here cannot drift from what was validated.
+fn matches_filters(record: &RegistryRecord, narrowed: &[(&FilterDimension, Vec<&str>)]) -> bool {
+    narrowed.iter().all(|(dimension, values)| {
+        values
+            .iter()
+            .any(|value| (dimension.matches)(record, value))
+    })
 }
 
 /// A 400 `ValidationException` stating `message` verbatim: a refusal about a filter's

@@ -6,18 +6,25 @@
 //! The rule under test: a value bound to the request line — an `@httpLabel`
 //! path segment, an `@httpQuery` parameter — is read against the form its own
 //! documentation states BEFORE any handler consults this account's Macie state,
-//! and a value outside that form is refused 400 `ValidationException` naming the
-//! member and quoting what the request sent. Whether Macie is enabled makes no
-//! difference to such a request: it was never a request this service could act
-//! on, so every case below runs against an emulator with no session and against
-//! one where Macie is enabled, and both must answer the same refusal.
+//! and a value outside that form is refused 400 naming the member and quoting
+//! what the request sent. Whether Macie is enabled makes no difference to such a
+//! request: it was never a request this service could act on, so every case
+//! below runs against an emulator with no session and against one where Macie is
+//! enabled, and both must answer the same refusal.
+//!
+//! WHICH class the refusal carries follows the LAYER that refused it: a value
+//! the member's documented type admits no reading of never became a value at
+//! all, so it is the reading layer's `SerializationException` with the sentence
+//! in the capitalised `Message`; a value that WAS read and then broke a rule its
+//! documentation states is the modelled `ValidationException` with the
+//! constraint clause in the lowercase `message`.
 //!
 //! Its companion rule, which is what makes the ordering observable: the
 //! DOCUMENTED value of each of those members clears validation, so the same call
 //! spelled legally is refused for some other reason (no Macie session) or
 //! served.
 
-use super::test_emulator::{call, emulator, enable, error_code, error_message};
+use super::test_emulator::{call, emulator, enable, encoded, error_code, error_message};
 
 /// The region every case signs for.
 const REGION: &str = "us-west-2";
@@ -27,8 +34,14 @@ const REGION: &str = "us-west-2";
 /// this expectation can fail.
 const NOT_ENABLED_MESSAGE: &str = "Macie is not enabled";
 
-/// The modelled error a malformed request earns (`@httpError(400)`).
+/// The modelled error a value that WAS read and then broke a rule earns
+/// (`@httpError(400)`).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The error type the layer that READS a request into an operation's input
+/// refuses a value it could not read with. Not a shape this service's model
+/// declares: the value never became a value, so no rule about values was broken.
+const SERIALIZATION_EXCEPTION: &str = "SerializationException";
 
 /// The modelled error a call made without a Macie session earns
 /// (`@httpError(403)`).
@@ -55,6 +68,13 @@ const ALLOW_LIST_ID_PATTERN: &str = "[a-z0-9]{22}";
 const ACCOUNT_ID_REQUIREMENTS: &str = "Member must have length less than or equal to 12, \
                                        Member must have length greater than or equal to 12, \
                                        Member must satisfy regular expression pattern: [0-9]*";
+
+/// The requirement one account id has to satisfy, as a clause quotes the
+/// expression: twelve decimal digits.
+const ACCOUNT_ID_PATTERN: &str = "[0-9]{12}";
+
+/// An account id, spelled legally: twelve decimal digits.
+const AN_ACCOUNT_ID: &str = "111122223333";
 
 /// The clause a value outside a member's documented pattern earns, as AWS words
 /// one: the envelope, the value as sent, the member it sat at, and the
@@ -91,6 +111,54 @@ fn unconvertible_boolean(value: &str) -> String {
     format!("'{value}' can not be converted to Boolean")
 }
 
+/// Whether `message` is a refusal of the FORM of a request-line value: the
+/// envelope a clause about a member's constraint is stated in, or the sentence a
+/// value that could not be read as its documented type earns. Written out here
+/// rather than read from the crate, so a case can tell such a refusal from one
+/// about the STATE the value names.
+fn is_a_form_refusal(message: &str) -> bool {
+    message.contains("failed to satisfy constraint")
+        || message.contains("can not be converted to")
+}
+
+/// The refusal a case expects: which layer answered, and the sentence it states.
+enum Expected {
+    /// A value that WAS read and then broke a rule its documentation states: the
+    /// modelled `ValidationException`, whose clause travels in the lowercase
+    /// `message`.
+    Constraint(String),
+    /// A value the type its member documents admits no reading of: the reading
+    /// layer's `SerializationException`, whose sentence travels in the
+    /// capitalised `Message`.
+    Unreadable(String),
+}
+
+impl Expected {
+    /// The error code the class is answered under.
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Constraint(_) => VALIDATION_EXCEPTION,
+            Self::Unreadable(_) => SERIALIZATION_EXCEPTION,
+        }
+    }
+
+    /// The sentence the refusal states.
+    fn sentence(&self) -> &str {
+        match self {
+            Self::Constraint(sentence) | Self::Unreadable(sentence) => sentence,
+        }
+    }
+
+    /// That sentence as the response carries it: the member a refusal of this
+    /// class words itself in, and nothing under the other one.
+    fn stated(&self, reply: &serde_json::Value) -> String {
+        match self {
+            Self::Constraint(_) => reply["message"].as_str().unwrap_or_default().to_string(),
+            Self::Unreadable(_) => reply["Message"].as_str().unwrap_or_default().to_string(),
+        }
+    }
+}
+
 /// Every malformed request-line value, with the refusal it earns.
 ///
 /// The rows span what the rule generalises over: the KIND of binding (a path
@@ -98,7 +166,7 @@ fn unconvertible_boolean(value: &str) -> String {
 /// words, a numeric ceiling, a per-entry constraint on a list), the operations
 /// each member is bound to, and — for every form — several spellings of a value
 /// outside it, including spellings the issue did not cite.
-fn malformed() -> Vec<(Call, String)> {
+fn malformed() -> Vec<(Call, Expected)> {
     // The ids are 22 characters with one uppercase letter, 22 lowercase with a
     // character an id may not carry, and lengths either side of 22 — each
     // outside the grammar for a different reason.
@@ -110,7 +178,7 @@ fn malformed() -> Vec<(Call, String)> {
         "zyxwvutsrq9876543210aaa",
         "nosuchlist",
     ];
-    let mut rows: Vec<(Call, String)> = Vec::new();
+    let mut rows: Vec<(Call, Expected)> = Vec::new();
     for id in bad_ids {
         let clause = pattern_clause(id, "id", ALLOW_LIST_ID_PATTERN);
         rows.push((
@@ -120,7 +188,7 @@ fn malformed() -> Vec<(Call, String)> {
                 uri: format!("/allow-lists/{id}"),
                 body: "",
             },
-            clause.clone(),
+            Expected::Constraint(clause.clone()),
         ));
         rows.push((
             Call {
@@ -129,7 +197,7 @@ fn malformed() -> Vec<(Call, String)> {
                 uri: format!("/allow-lists/{id}"),
                 body: "",
             },
-            clause.clone(),
+            Expected::Constraint(clause.clone()),
         ));
         rows.push((
             Call {
@@ -138,8 +206,55 @@ fn malformed() -> Vec<(Call, String)> {
                 uri: format!("/allow-lists/{id}"),
                 body: EDIT_BODY,
             },
-            clause,
+            Expected::Constraint(clause),
         ));
+    }
+
+    // An id addressing ONE member account that is not an account id: too few
+    // digits, too many, a stray letter at either end, a hyphenated id, a word,
+    // and twelve digits that are not ASCII digits — each outside the form for a
+    // different reason, at each operation that binds such an id to its path.
+    let bad_account_ids = [
+        "12345678901",
+        "12345678901a",
+        "1234567890",
+        "1111222233334",
+        "x11112222333",
+        "1111-2222-333",
+        "not-an-account",
+        "\u{ff11}\u{ff11}\u{ff11}\u{ff11}\u{ff12}\u{ff12}\u{ff12}\u{ff12}\u{ff13}\u{ff13}\u{ff13}\u{ff13}",
+    ];
+    for id in bad_account_ids {
+        // AWS reports the clause at the account id the label holds rather than
+        // at the model's own member name for it.
+        let clause = pattern_clause(id, "accountId", ACCOUNT_ID_PATTERN);
+        for (case, method, uri) in [
+            (
+                "GetMember with an id that is not an account id",
+                "GET",
+                format!("/members/{}", encoded(id)),
+            ),
+            (
+                "DeleteMember with an id that is not an account id",
+                "DELETE",
+                format!("/members/{}", encoded(id)),
+            ),
+            (
+                "DisassociateMember with an id that is not an account id",
+                "POST",
+                format!("/members/disassociate/{}", encoded(id)),
+            ),
+        ] {
+            rows.push((
+                Call {
+                    case,
+                    method,
+                    uri,
+                    body: "",
+                },
+                Expected::Constraint(clause.clone()),
+            ));
+        }
     }
 
     // A value that is neither of a Boolean's two words, at each member
@@ -152,7 +267,7 @@ fn malformed() -> Vec<(Call, String)> {
                 uri: format!("/allow-lists/zyxwvutsrq9876543210aa?ignoreJobChecks={asked}"),
                 body: "",
             },
-            unconvertible_boolean(asked),
+            Expected::Unreadable(unconvertible_boolean(asked)),
         ));
         rows.push((
             Call {
@@ -161,7 +276,7 @@ fn malformed() -> Vec<(Call, String)> {
                 uri: format!("/members?onlyAssociated={asked}"),
                 body: "",
             },
-            unconvertible_boolean(asked),
+            Expected::Unreadable(unconvertible_boolean(asked)),
         ));
     }
 
@@ -175,7 +290,7 @@ fn malformed() -> Vec<(Call, String)> {
                 uri: format!("/allow-lists?maxResults={asked}"),
                 body: "",
             },
-            ceiling_clause(&asked.to_string(), "maxResults", 10),
+            Expected::Constraint(ceiling_clause(&asked.to_string(), "maxResults", 10)),
         ));
     }
 
@@ -199,7 +314,11 @@ fn malformed() -> Vec<(Call, String)> {
                 uri: format!("/automated-discovery/accounts?{query}"),
                 body: "",
             },
-            entry_clause(rendered, "accountIds", ACCOUNT_ID_REQUIREMENTS),
+            Expected::Constraint(entry_clause(
+                rendered,
+                "accountIds",
+                ACCOUNT_ID_REQUIREMENTS,
+            )),
         ));
     }
 
@@ -240,6 +359,24 @@ fn well_formed() -> Vec<Call> {
             uri: "/automated-discovery/accounts?accountIds=111122223333".to_string(),
             body: "",
         },
+        Call {
+            case: "GetMember with an account id",
+            method: "GET",
+            uri: format!("/members/{AN_ACCOUNT_ID}"),
+            body: "",
+        },
+        Call {
+            case: "DeleteMember with an account id",
+            method: "DELETE",
+            uri: format!("/members/{AN_ACCOUNT_ID}"),
+            body: "",
+        },
+        Call {
+            case: "DisassociateMember with an account id",
+            method: "POST",
+            uri: format!("/members/disassociate/{AN_ACCOUNT_ID}"),
+            body: "",
+        },
     ];
     // Both words of a Boolean, in the spellings a caller sends them in.
     for asked in ["true", "false", "TRUE", "False"] {
@@ -259,10 +396,10 @@ fn well_formed() -> Vec<Call> {
     rows
 }
 
-/// A malformed request-line value is refused 400 `ValidationException` with the
-/// clause its member earns — whether or not Macie is enabled in the region the
-/// request addresses, because the form of a value is settled before anything
-/// about a session is consulted.
+/// A malformed request-line value is refused 400, in the class of the layer that
+/// refused it and with the sentence its member earns — whether or not Macie is
+/// enabled in the region the request addresses, because the form of a value is
+/// settled before anything about a session is consulted.
 #[tokio::test]
 async fn a_malformed_request_line_value_is_refused_whether_or_not_macie_is_enabled() {
     for enabled in [false, true] {
@@ -278,28 +415,35 @@ async fn a_malformed_request_line_value_is_refused_whether_or_not_macie_is_enabl
                 "case {case:?}: {} {} must answer 400, got {status} with {reply:?}",
                 made.method, made.uri
             );
+            let code = expected.code();
             assert_eq!(
                 error_code(&reply),
-                VALIDATION_EXCEPTION,
-                "case {case:?}: {} {} expected {VALIDATION_EXCEPTION}, got {reply:?}",
+                code,
+                "case {case:?}: {} {} expected {code}, got {reply:?}",
                 made.method,
                 made.uri
             );
+            let sentence = expected.sentence();
+            let stated = expected.stated(&reply);
             assert_eq!(
-                error_message(&reply),
-                expected,
-                "case {case:?}: {} {} expected {expected:?}, got {:?}",
-                made.method,
-                made.uri,
-                error_message(&reply)
+                stated, sentence,
+                "case {case:?}: {} {} expected {sentence:?}, got {stated:?}",
+                made.method, made.uri
             );
         }
     }
 }
 
-/// The documented value of each of those members clears validation: with no
-/// Macie session the same call is refused 403 for the session instead, and with
-/// Macie enabled it is never a `ValidationException` at all.
+/// The documented value of each of those members clears the reading of the
+/// request line: with no Macie session the same call is refused 403 for the
+/// session instead, and with Macie enabled it is never refused for the FORM of
+/// the value again — whatever the state of the resource it then names.
+///
+/// With Macie enabled the SENTENCE is what separates the two, not the error
+/// class: an account this administrator holds no association for is refused in
+/// the same modelled `ValidationException` as a malformed id, so a case that
+/// asked only for another class would pass for a handler that never read the
+/// form at all. Neither of the two sentences a form refusal states may appear.
 #[tokio::test]
 async fn the_documented_value_of_each_member_clears_validation() {
     let without_session = emulator();
@@ -340,14 +484,28 @@ async fn the_documented_value_of_each_member_clears_validation() {
     enable(&enabled, REGION).await;
     for made in well_formed() {
         let (status, reply) = call(&enabled, REGION, made.method, &made.uri, made.body).await;
-        assert_ne!(
-            error_code(&reply),
-            VALIDATION_EXCEPTION,
-            "case {:?}: {} {} must clear validation once Macie is enabled, \
-             got {status} with {reply:?}",
-            made.case,
-            made.method,
-            made.uri
-        );
+        // Once Macie is enabled the call is answered on the state the value
+        // names — served, or refused for what that state is (an allow list no
+        // one created, an account this administrator holds no association for).
+        // What it is never again is a refusal of the value's own FORM, in
+        // either of the two classes such a refusal carries, so neither sentence
+        // those layers state may appear. It is the SENTENCE that separates them
+        // here and not the class: an account this administrator holds no
+        // association for is refused in the same modelled `ValidationException`
+        // as a malformed id, so a case asking only for another class would pass
+        // for a handler that never read the form at all.
+        for stated in [
+            error_message(&reply),
+            reply["Message"].as_str().unwrap_or_default(),
+        ] {
+            assert!(
+                !is_a_form_refusal(stated),
+                "case {:?}: {} {} must clear the reading of its request line once Macie is \
+                 enabled, got {status} with {reply:?}",
+                made.case,
+                made.method,
+                made.uri
+            );
+        }
     }
 }

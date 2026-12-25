@@ -212,6 +212,8 @@ pub fn pending_for(queue: &Queue, stream: &Stream, now: SystemTime) -> Vec<Queue
                 receive_count: 0,
                 receipt_handle: None,
                 visible_at: record.arrived_at,
+                delivered_at: None,
+                issued_on: None,
                 deliveries: 0,
             });
         }

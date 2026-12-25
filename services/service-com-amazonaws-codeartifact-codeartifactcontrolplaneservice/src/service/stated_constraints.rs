@@ -28,12 +28,23 @@
 //!
 //! # The grouping rule
 //!
-//! A constraint declared on a map's VALUE shape is checked on each ENTRY, so the framework
-//! reports it at `<map member>.<key>` with the one constraint that failed. AWS reports it at
-//! the MAP MEMBER: the clause quotes the whole map the request carried (`{<key>=<value>, …}`)
-//! and nests the value shape's WHOLE declared constraint set inside `Map value must satisfy
-//! constraint: [ … ]`, so one offending map is ONE validation error however many of its
-//! entries — or of one value's constraints — were broken. The sentence, the set read off the
+//! A constraint declared on a COLLECTION's element shape is checked on each position or
+//! entry, so the framework reports it there — a list element at
+//! `<member>.<1-based position>.member`, a map value at `<map member>.<key>` — with the one
+//! constraint that failed. AWS reports it at the COLLECTION MEMBER: the clause quotes the
+//! whole collection the request carried (`[<element>, …]` for a list, `{<key>=<value>, …}`
+//! for a map) and nests the element shape's WHOLE declared constraint set inside `Member must
+//! satisfy constraint: [ … ]` for a list and `Map value must satisfy constraint: [ … ]` for a
+//! map, so one offending collection is ONE validation error however many of its positions or
+//! entries — or of one element's constraints — were broken.
+//!
+//! A LIST's half of that rule is the shared renderer's throughout: the set is read off the
+//! wrapped operation's own input schema, where codegen attaches a collection member's element
+//! constraints, and the list a clause quotes is the one the REQUEST carried
+//! ([`::service_common::validation::submitted_request_lists`], which renders it under the
+//! bounds that walk collects leaves under and offers nothing at all for a list it could not
+//! read in full). The MAP's half needs the clause built here, because the set it nests is
+//! this service's: The sentence, the set read off the
 //! operation's input schema, the dedupe and every bound on what one clause may quote are the
 //! tree's own ([`::service_common::submitted_collections::stated_map_value_clauses`]); what
 //! this crate states is only that this service's recordings show that clause, and the
@@ -46,11 +57,14 @@
 //! front door holding them in a map that keeps its insertion order states them in. The nested
 //! SET is stated as this service states one
 //! ([`::service_common::submitted_collections::StatedValueSet`]): the constraints the value
-//! shape DECLARES and nothing besides them — an enumerated value shape's admissible values in
-//! the order this service lists one everywhere else (rule 5 of
-//! [`super::request_validation`]), with no presence requirement closing the set, since this
-//! service states a map value's requirements exactly as the model declares them — so a set
-//! nested in a grouped clause reads exactly like one stated at a member the walk reported.
+//! shape DECLARES — an enumerated value shape's admissible values in the order this service
+//! lists one everywhere else (rule 5 of [`super::request_validation`]) — closed, where that
+//! shape is judged by BOUNDS or an EXPRESSION rather than by a declared value SET, with the
+//! presence requirement an entry of a map that is not `@sparse` carries
+//! ([`::service_common::submitted_collections::presence_beside_declared_bounds`]): this
+//! service's recordings show it after a bounded string's set and show an enumerated type's set
+//! stated alone. So a set nested in a grouped clause reads exactly like one stated at a member
+//! the walk reported.
 //!
 //! The wrapper is ONE type rather than one per operation — the operation is held ERASED and
 //! the two per-operation readings as function POINTERS — because a body compiled once for
@@ -63,6 +77,7 @@
 use ::std::collections::HashMap;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::ProtocolError;
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
@@ -85,6 +100,14 @@ pub struct StatedConstraints {
     /// The clause a constraint one of a MAP's VALUES broke is stated with, keyed by the
     /// violation's own member path ([`grouped_map_clauses`]).
     grouped: fn(&[Violation], &RtRequest) -> HashMap<String, String>,
+    /// Every list of scalar elements the request carried, keyed by the member path the
+    /// validating walk reports that list at and rendered as the value a clause stated at that
+    /// member quotes.
+    lists: fn(&dyn ServerHttpProtocol, &RtRequest) -> HashMap<String, String>,
+    /// The wrapped operation's input schema, which a LIST member's element constraint set is
+    /// read off: the refusal carries only the constraints that FAILED, so the whole set a
+    /// grouped clause nests can come from nowhere else.
+    input_schema: &'static Schema,
 }
 
 impl StatedConstraints {
@@ -94,6 +117,8 @@ impl StatedConstraints {
             operation: Box::new(operation),
             refusing: ::service_common::validation::refusing_violations::<O>,
             grouped: grouped_map_clauses::<O>,
+            lists: ::service_common::validation::submitted_request_lists::<O>,
+            input_schema: <O as Operation>::INPUT_SCHEMA,
         }
     }
 
@@ -109,7 +134,23 @@ impl StatedConstraints {
         // names a map ENTRY at all: the reading itself answers nothing for every other
         // violation, and it is bounded per member path by the layer that owns it.
         let grouped = (self.grouped)(&violations, req);
-        let chosen = super::request_validation::stated_refusal_over_maps(&violations, &grouped);
+        // The same for the lists a grouped clause quotes: read from the request only for a
+        // refusal that names a list POSITION at all, since nothing else can be stated at a
+        // collection member.
+        let lists = if violations
+            .iter()
+            .any(|violation| ::service_common::validation::list_of_element(&violation.path).is_some())
+        {
+            (self.lists)(definition.protocol(), req)
+        } else {
+            HashMap::new()
+        };
+        let chosen = super::request_validation::stated_refusal_over_collections(
+            &violations,
+            &grouped,
+            &[self.input_schema],
+            &lists,
+        );
         Some(definition.refusal_response(ProtocolError::Invalid(violations), chosen, req))
     }
 }
@@ -128,7 +169,8 @@ fn grouped_map_clauses<O: Operation>(
         super::request_validation::published_map_value_expression,
         ::service_common::submitted_collections::in_submitted_order,
         ::service_common::submitted_collections::StatedValueSet::declared()
-            .listing(::service_common::submitted_collections::in_hashed_value_order),
+            .listing(::service_common::submitted_collections::in_hashed_value_order)
+            .stating_presence_beside_bounds(),
     )
 }
 

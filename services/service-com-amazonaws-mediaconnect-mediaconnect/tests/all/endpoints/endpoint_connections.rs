@@ -316,8 +316,8 @@ async fn register_destination_endpoint_persists_every_endpoint_it_returns() {
         );
         assert_eq!(
             endpoint["registrationState"].as_str(),
-            Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERING),
-            "case {case:?}: a newly registered endpoint is REGISTERING, got {endpoint}"
+            Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERED),
+            "case {case:?}: a registered endpoint is REGISTERED, got {endpoint}"
         );
         assert_eq!(
             endpoint["connectionState"].as_str(),

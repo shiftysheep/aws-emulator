@@ -514,22 +514,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owes: a second act on the group conflicts with the group change already running
         // rather than with the table at large ("You tried to update a resource that was
         // already being updated" — the `ResourceInUseException` doc), so the loser of a race
-        // between two replica updates is told which replica update is still running and the
-        // Region it is running on
-        // ([`crate::state::Table::replication_change_in_flight`]) — the context a client
-        // keyed on a retryable replica-update race reads, which the table-wide busy sentence
-        // below carries nothing of. Only a request that ACTS on the group earns it.
-        if !replica_actions.is_empty() || !witness_actions.is_empty() {
-            if let Some(member) = stored.replication_change_in_flight(now) {
-                return Err(UpdateTableErrorModeled::ResourceInUseException(
-                    ResourceInUseException {
-                        message: Some(crate::state::replica_update_in_flight_message(
-                            &name, member,
-                        )),
-                    },
-                )
-                .into());
-            }
+        // between two replica updates is refused with AWS's wholly fixed sentence for a
+        // resource a change is already running on
+        // ([`crate::state::REPLICATION_GROUP_IN_USE_MESSAGE`]), which reports nothing of the
+        // request — the table-wide busy sentence below is the one that names the aspect the
+        // table is busy with. Only a request that ACTS on the group earns it.
+        if (!replica_actions.is_empty() || !witness_actions.is_empty())
+            && stored.replication_change_in_flight(now).is_some()
+        {
+            return Err(UpdateTableErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::REPLICATION_GROUP_IN_USE_MESSAGE.to_string()),
+                },
+            )
+            .into());
         }
         // What this request asks of an index that is still being BUILT, and of a table
         // whose own update has not settled: "While it's UPDATING, you can't issue another
@@ -846,7 +844,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         table.attribute_definitions = definitions;
         table.global_secondary_indexes = indexes;
         table.vector_indexes = vector_indexes;
+        let replaced_stream_arn = table.stream.as_ref().map(|stream| stream.arn.clone());
         table.stream = stream;
+        // A table carries its STREAM's resource-based policy apart from its own, and that
+        // policy is addressed by the ARN of the stream the table publishes to
+        // ([`crate::state::Table::policy_slot`]), so an enable that mints a NEW stream
+        // moves the document onto it. It is published into the Streams service's own store
+        // for the same reason the attach path publishes it: the gate in front of every
+        // stream read evaluates it there, and a stream the account has a policy for that
+        // the store does not hold would serve reads the policy scopes.
+        //
+        // Only for a stream this call REGISTERED: an update that leaves the table's stream
+        // as it was changes nothing about which document decides reads of it, and the
+        // revision it already carries is the one the resource-policy surface published.
+        let registered_stream_arn = table
+            .stream
+            .as_ref()
+            .map(|stream| stream.arn.clone())
+            .filter(|arn| Some(arn) != replaced_stream_arn.as_ref());
+        if let Some(stream_arn) = registered_stream_arn {
+            let document = table
+                .stream_resource_policy
+                .stored()
+                .map(|policy| policy.document.clone());
+            crate::state::publish_stream_resource_policy(
+                crate::state::streams_state(&*self.engine).as_ref(),
+                &stream_arn,
+                document.as_deref(),
+            );
+        }
         if let Some(table_class) = input.table_class.clone() {
             // "The date and time at which the table class was last updated"
             // (`TableClassSummary$LastUpdateDateTime`): this call is that update, so it

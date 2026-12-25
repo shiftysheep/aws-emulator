@@ -210,6 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             COPY_TAGS_FROM_SOURCE_VOLUME, CREATE_SNAPSHOTS_EVENT, MAX_EXCLUDED_DATA_VOLUME_IDS,
             MAX_STORED_BYTES, MAX_STORED_SNAPSHOTS, MAX_TAGS_PER_RESOURCE,
+            tag_limit_exceeded_message,
             MultiVolumeSnapshotsCompletion, SNAPSHOT_LOCATION_LOCAL, SNAPSHOT_LOCATION_REGIONAL,
             SNAPSHOT_STORAGE_TIER_STANDARD, SNAPSHOT_TAGGABLE_RESOURCE, SnapshotNotification,
             SnapshotView, invalid_volume_id_malformed, request_region, require_service_state,
@@ -384,12 +385,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
             if tags.len() > MAX_TAGS_PER_RESOURCE {
-                return Err(Scaffolded::tag_limit_exceeded(format!(
-                    "The snapshot of volume '{}' would carry {} tags, above the maximum of \
-                     {MAX_TAGS_PER_RESOURCE} per resource",
-                    source.volume_id,
-                    tags.len()
-                )));
+                return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
             }
             tag_sets.push(tag_list(&tags));
         }

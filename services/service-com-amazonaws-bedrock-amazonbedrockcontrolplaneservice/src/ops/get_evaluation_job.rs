@@ -6,11 +6,11 @@
 //!
 //! Reports one stored evaluation job, read out of the record `CreateEvaluationJob` wrote.
 //! A reporting operation: the only writes it makes are the ones the CLOCK had already made
-//! due — the status transition a running job's move to its terminal status is, or a stopping
-//! job's move to `Stopped`, owed at its due instant even if nobody had called, so two reads
-//! inside one span answer alike. The job's own RUN belongs to the create that accepted it,
-//! which performs it BEFORE it answers ([`crate::state::evaluation_run::run_evaluation`]):
-//! the records of every dataset the
+//! due — the move of a job whose run nothing performed to the status it was headed for, or a
+//! stopping job's move to `Stopped`, owed at its due instant even if nobody had called, so
+//! two reads inside one span answer alike. The job's own RUN belongs to the create that
+//! accepted it, which performs it BEFORE it answers
+//! ([`crate::state::evaluation_run::run_evaluation`]): the records of every dataset the
 //! job names, evaluated on the model its `inferenceConfig` names under the guardrail this
 //! account enforces, and saved under `outputDataConfig.s3Uri`. So this read answers the
 //! stored record at once — the FIRST read taken after the create reports the terminal status
@@ -234,8 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let outcome =
                 crate::state::evaluation_run::run_evaluation(&*self.engine, ctx.callback(), &due)
                     .await;
+            // The instant that run ENDED, which is when the record it is written back to
+            // changed.
+            let ran_at = ::std::time::SystemTime::now();
             if let Some(job) = state.lock().evaluation_jobs.get_mut(&due.arn) {
-                job.record_run(outcome);
+                job.record_run(ran_at, outcome);
             }
         }
 

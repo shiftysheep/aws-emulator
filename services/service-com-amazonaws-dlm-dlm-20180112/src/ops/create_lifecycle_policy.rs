@@ -521,10 +521,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // custom policy's `ResourceTypes` and `PolicyType`, or the kind of
         // default policy resolved above, which decides both), and the members
         // are read wherever the request stated them, the request body's
-        // `Exclusions` included. The target is judged first, since it is the
-        // narrower fact of the two, and both are refused before anything is
-        // stored, so no policy is left carrying a member it admits nowhere for a
-        // read to report.
+        // `Exclusions` included. Which dimension is asked first, and what a
+        // refusal of each of them says, lives beside the tables they are judged
+        // as ([`crate::state::WrittenConfiguration::violation`]); both are
+        // refused before anything is stored, so no policy is left carrying a
+        // member it admits nowhere for a read to report.
         let configuration = crate::state::WrittenConfiguration {
             default_policy_resource_type: default_policy_kind.as_deref(),
             // And the other kind of policy that holds its target rather than
@@ -537,10 +538,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // facts judged are the ones this request states.
             stored_details: None,
         };
-        if let Some(refusal) = configuration
-            .target_resource_type_violation()
-            .or_else(|| configuration.policy_type_violation())
-        {
+        if let Some(refusal) = configuration.violation() {
             return Err(
                 CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
             );

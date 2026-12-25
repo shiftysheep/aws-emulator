@@ -154,9 +154,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut state = state.lock();
         if !state.schemas.contains_key(&input.schema_arn) {
+            // Worded for THIS lookup: the kind of resource that was looked up, as a DELETE
+            // words it ([`crate::state::delete_not_found_message`]).
             return Err(DeleteSchemaErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message(
+                    message: Some(crate::state::delete_not_found_message(
                         crate::state::MissingResource::Schema,
                         &input.schema_arn,
                     )),

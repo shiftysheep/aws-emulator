@@ -76,6 +76,16 @@ const MAX_RECORD_COUNTED_BYTES: u64 = 256 * 1024 * 1024;
 /// See [`MAX_RECORD_COUNTED_OBJECTS`].
 const MAX_SOURCE_OBJECT_BYTES: u64 = 32 * 1024 * 1024;
 
+/// The most bytes of one source ONE scan keeps to write into the destination
+/// table ([`ScannedSourceObject::data`]).
+///
+/// An EMULATOR ceiling, for the reason [`MAX_SOURCE_OBJECTS`] states: the objects
+/// a migration writes into its table stand in this process's memory until the
+/// commit stores them, and how much a source holds is the account's choice, so
+/// what one migration keeps has a declared end. A source holding more than this is
+/// written into the table as far as the scan kept it.
+const MAX_MIGRATED_DATA_BYTES: u64 = 32 * 1024 * 1024;
+
 /// The most records one delimited-text object of a source is counted as holding,
 /// bounded for the same reason: the rows of such an object are decoded to count
 /// them, so how many are held at once is this reader's choice and not the
@@ -110,13 +120,29 @@ const OPAQUE_FORMAT_NAMES: [&str; 3] = ["orc", "avro", "json"];
 /// includes the object" (`MigrationOutputOverview$objectCompatibilityReport`) —
 /// so the rows of that report are the objects this scan really found rather than
 /// a count rendered as text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScannedSourceObject {
     /// The object's own key in the bucket the source table's location names.
     pub key: String,
     /// Whether the migration's plan covers the object, by the same reading
     /// [`SourceObjects::planned`] counts it under.
     pub planned: bool,
+    /// How many records this one object holds, read where it stands in the
+    /// format the catalog records for the table — zero for an object the scan
+    /// did not read and for one whose records it cannot read.
+    pub records: u64,
+    /// The object's own BYTES, for an object the migration writes into the
+    /// destination table as it stands ([`SourceRecordFormat::stores_a_data_object`]).
+    ///
+    /// A migration's source is "an external Apache Hive table whose data is
+    /// stored as Parquet" (`GlueTableSource`), which is the format a table's data
+    /// files are written in, so the object the migration writes into the table
+    /// for this one is this one: the bytes travel on the record until the commit
+    /// that stores them in the table's warehouse takes them
+    /// ([`super::migration_commit`]). `None` for an object the scan did not read,
+    /// one that is no data object of that format, and one past the bytes a scan
+    /// keeps ([`MAX_MIGRATED_DATA_BYTES`]).
+    pub data: Option<Vec<u8>>,
 }
 
 /// How the objects at a source table's location hold their RECORDS, as the Data
@@ -152,7 +178,7 @@ impl SourceRecordFormat {
     #[must_use]
     pub fn records_of(&self, body: &[u8]) -> u64 {
         match self {
-            Self::Parquet => parquet_records(body),
+            Self::Parquet => parquet_records(body).unwrap_or_default(),
             Self::Text(format) => ::service_common::catalog_table_rows::object_rows(
                 body,
                 format,
@@ -163,19 +189,34 @@ impl SourceRecordFormat {
             Self::Opaque => 0,
         }
     }
+
+    /// Whether an object of this format STANDS as a data object of the
+    /// destination table, so the migration writes that object into the table as
+    /// it is.
+    ///
+    /// A table's data files are written in the Apache Parquet format
+    /// (`::service_common::iceberg_manifest::DATA_FILE_FORMAT`), which is also
+    /// the format a migration's source holds its data in ("an external Apache
+    /// Hive table whose data is stored as Parquet", `GlueTableSource`) — so a
+    /// source object that really IS such a file is the data file the destination
+    /// table holds for it, and bytes of any other format are not, since a
+    /// manifest naming them would state a file the reader cannot read.
+    #[must_use]
+    pub fn stores_a_data_object(&self, body: &[u8]) -> bool {
+        matches!(self, Self::Parquet) && parquet_records(body).is_some()
+    }
 }
 
 /// How many records the Apache Parquet file `body` holds, as its own footer
 /// states: the count is read by the format's maintained implementation rather
-/// than by a reader written here, and a file that is not one holds none.
-fn parquet_records(body: &[u8]) -> u64 {
+/// than by a reader written here, and `None` for bytes that are no such file.
+fn parquet_records(body: &[u8]) -> Option<u64> {
     use ::parquet::file::reader::FileReader;
 
-    ::parquet::file::reader::SerializedFileReader::new(::bytes::Bytes::copy_from_slice(body))
-        .ok()
-        .map_or(0, |reader| {
-            u64::try_from(reader.metadata().file_metadata().num_rows()).unwrap_or(0)
-        })
+    let reader =
+        ::parquet::file::reader::SerializedFileReader::new(::bytes::Bytes::copy_from_slice(body))
+            .ok()?;
+    Some(u64::try_from(reader.metadata().file_metadata().num_rows()).unwrap_or(0))
 }
 
 /// One column of the table a migration reads from, as the Data Catalog declares
@@ -494,6 +535,9 @@ async fn counted_objects(
     // which is what [`MAX_RECORD_COUNTED_OBJECTS`] bounds.
     let mut objects_read: usize = 0;
     let mut bytes_read: u64 = 0;
+    // And how much of it this scan KEEPS to write into the destination table,
+    // which is what [`MAX_MIGRATED_DATA_BYTES`] bounds.
+    let mut migrated_bytes: u64 = 0;
     // BOUNDED: at most [`MAX_SOURCE_OBJECTS`] keys are walked, whatever the
     // listing still holds after them.
     for _ in 0..MAX_SOURCE_LISTING_PAGES {
@@ -519,6 +563,11 @@ async fn counted_objects(
             walked.push(ScannedSourceObject {
                 key: key.to_string(),
                 planned: false,
+                // What the object HOLDS is settled below, where it is read: an
+                // object the scan does not read states nothing about its records
+                // and leaves nothing for the migration to write.
+                records: 0,
+                data: None,
             });
             // What the migration MIGRATES, of what it found: an object Hive and
             // every engine over it leave out of a table's data is no part of the
@@ -555,9 +604,21 @@ async fn counted_objects(
             if let Some(body) = fetched_object(&client, bucket, key).await {
                 objects_read = objects_read.saturating_add(1);
                 bytes_read = bytes_read.saturating_add(size);
-                counted.records = counted
-                    .records
-                    .saturating_add(record_format.records_of(&body));
+                let records = record_format.records_of(&body);
+                counted.records = counted.records.saturating_add(records);
+                // And what the migration WRITES into the destination table for
+                // it: the object itself, kept on the record until the commit
+                // stores it in the table's warehouse, for as many of them as one
+                // scan keeps.
+                let kept = migrated_bytes.saturating_add(size) <= MAX_MIGRATED_DATA_BYTES
+                    && record_format.stores_a_data_object(&body);
+                if let Some(walked) = walked.last_mut() {
+                    walked.records = records;
+                    if kept {
+                        migrated_bytes = migrated_bytes.saturating_add(size);
+                        walked.data = Some(body.to_vec());
+                    }
+                }
             }
         }
         match page.next_continuation_token() {
@@ -738,6 +799,75 @@ mod tests {
             assert_eq!(
                 counted, expected,
                 "case {case:?}: expected {expected} records, got {counted}"
+            );
+        }
+    }
+
+    /// RULE: the object a migration writes into its destination table for a
+    /// source object is that object itself — so a source object that really IS a
+    /// file of the format a table's data files are written in STANDS as one, and
+    /// bytes of any other format do not.
+    ///
+    /// SOURCE for the formats: the one a migration's source holds its data in
+    /// ("an external Apache Hive table whose data is stored as Parquet",
+    /// `smithy_query(query="shape", shape="GlueTableSource")`) beside the format
+    /// a table's data files are written in
+    /// (`::service_common::iceberg_manifest::DATA_FILE_FORMAT`).
+    #[test]
+    fn the_source_objects_a_migration_writes_into_its_table_are_its_data_files() {
+        let comma = ::service_common::catalog_table_rows::TextFormat {
+            delimiter: b',',
+            quote: Some(b'"'),
+            null_text: "\\N".to_string(),
+            skip_header_lines: 0,
+        };
+        /// (case, the format the catalog records, the object's bytes, whether
+        /// the object stands as a data file of the destination table)
+        type Row = (&'static str, SourceRecordFormat, Vec<u8>, bool);
+        let rows: Vec<Row> = vec![
+            (
+                "a Parquet object of several rows",
+                SourceRecordFormat::Parquet,
+                parquet_object(3),
+                true,
+            ),
+            (
+                "a Parquet object holding no row at all",
+                SourceRecordFormat::Parquet,
+                parquet_object(0),
+                true,
+            ),
+            (
+                "bytes a Parquet table's location holds that are no Parquet file",
+                SourceRecordFormat::Parquet,
+                b"not a parquet file".to_vec(),
+                false,
+            ),
+            (
+                "an empty object of a Parquet table",
+                SourceRecordFormat::Parquet,
+                Vec::new(),
+                false,
+            ),
+            (
+                "a delimited-text object",
+                SourceRecordFormat::Text(comma),
+                b"1,first\n2,second\n".to_vec(),
+                false,
+            ),
+            (
+                "an object of a format whose records are not read here",
+                SourceRecordFormat::Opaque,
+                parquet_object(3),
+                false,
+            ),
+        ];
+        for (case, format, body, expected) in rows {
+            let stands = format.stores_a_data_object(&body);
+            assert_eq!(
+                stands, expected,
+                "case {case:?}: expected a data object of the destination table: {expected}, got \
+                 {stands}"
             );
         }
     }

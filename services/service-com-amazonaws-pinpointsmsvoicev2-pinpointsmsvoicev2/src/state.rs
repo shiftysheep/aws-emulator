@@ -9,7 +9,7 @@
 //! matching describe/release and a release is observable as an absence.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{EventDestination, Tag, ValidationExceptionField};
 
@@ -103,6 +103,20 @@ pub fn event_destination_resource(
     format!("{configuration_set_name}/{event_destination_name}")
 }
 
+/// What a `ClientToken` for a rule-override put points at: an override is held only within
+/// one protect configuration, so the configuration's id is part of the key. The id cannot
+/// hold a `/` (`ProtectConfigurationId` is `^[A-Za-z0-9_-]+$`) and neither can a
+/// `PhoneNumber`, so the two parts cannot run together.
+pub fn rule_set_number_override_resource(
+    protect_configuration_id: &str,
+    destination_phone_number: &str,
+) -> String {
+    format!(
+        "{protect_configuration_id}/{}",
+        destination_phone_number_key(destination_phone_number)
+    )
+}
+
 // ---------------------------------------------------------------------------------
 // Bounds. Every store below grows on a caller-driven path, so each one has a maximum:
 // without one, a loop of requests grows the emulator's heap until the host is out of
@@ -140,6 +154,13 @@ pub const MAX_OPT_OUT_LISTS_PER_ACCOUNT: usize = 1_000;
 /// The number itself is this emulator's choice, as for
 /// [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`].
 pub const MAX_OPTED_OUT_NUMBERS_PER_OPT_OUT_LIST: usize = 1_000;
+
+/// The most phone-number rule overrides one protect configuration may hold.
+/// `PutProtectConfigurationRuleSetNumberOverride` models `ServiceQuotaExceededException`,
+/// so reaching it is refused with that, which keeps a loop of puts from growing one
+/// configuration's record without limit. The number itself is this emulator's choice, as
+/// for [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`].
+pub const MAX_RULE_SET_NUMBER_OVERRIDES_PER_PROTECT_CONFIGURATION: usize = 1_000;
 
 /// The most RCS agents one account may hold, answered with
 /// `ServiceQuotaExceededException` / `reason = RCS_AGENTS_PER_ACCOUNT`. Chosen for the
@@ -218,13 +239,68 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 /// helper every stamped member goes through, so the whole service reports one
 /// granularity; the stored instant is unchanged, so repeated reads of one record keep
 /// answering the same value.
+///
+/// An instant BEFORE the epoch is reported as the instant it is, not as the epoch: the
+/// reading is total, so one a request submitted ([`from_timestamp`]) reads back as the
+/// value that was submitted wherever it falls.
 pub fn to_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs(
-        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-    )
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since_epoch) => ::aws_smithy_types::DateTime::from_secs(
+            i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+        ),
+        Err(before_epoch) => ::aws_smithy_types::DateTime::from_secs(
+            i64::try_from(before_epoch.duration().as_secs())
+                .unwrap_or(i64::MAX)
+                .saturating_neg(),
+        ),
+    }
+}
+
+/// The instant a modelled `Timestamp` a REQUEST carries names, the reading side of
+/// [`to_timestamp`].
+///
+/// Whole seconds, for the reason [`to_timestamp`] states: a stored instant this service
+/// reports back is reported at that granularity, so reading one in at the same granularity
+/// is what makes a timestamp a caller submits read back as the value they submitted. An
+/// instant before the epoch is read as the instant it names, which is how far a submitted
+/// `Timestamp` can reach below it.
+///
+/// TOTAL, like the writing side: a `Timestamp` carries no modelled range, so a request can
+/// name an instant no `SystemTime` of this host holds, and reading one is not a place to
+/// fail — such an instant is read as [`furthest_instant`], the closest one the host does
+/// hold in the same direction.
+pub fn from_timestamp(at: ::aws_smithy_types::DateTime) -> SystemTime {
+    let seconds = at.secs();
+    let after_epoch = seconds >= 0;
+    let offset = Duration::from_secs(seconds.unsigned_abs());
+    let reached = match after_epoch {
+        true => SystemTime::UNIX_EPOCH.checked_add(offset),
+        false => SystemTime::UNIX_EPOCH.checked_sub(offset),
+    };
+    reached.unwrap_or_else(|| furthest_instant(after_epoch))
+}
+
+/// The furthest instant from the epoch this host's `SystemTime` holds, after it when
+/// `after_epoch` and before it otherwise.
+///
+/// Found by halving the offset until the host holds it rather than stated as a constant:
+/// how far a `SystemTime` reaches is the platform's, not this service's, so no literal
+/// bound would be right on every one of them. At most one halving per bit, so the walk is a
+/// finite amount of work whatever the platform answers.
+fn furthest_instant(after_epoch: bool) -> SystemTime {
+    let mut seconds = u64::MAX;
+    while seconds > 0 {
+        let offset = Duration::from_secs(seconds);
+        let reached = match after_epoch {
+            true => SystemTime::UNIX_EPOCH.checked_add(offset),
+            false => SystemTime::UNIX_EPOCH.checked_sub(offset),
+        };
+        if let Some(instant) = reached {
+            return instant;
+        }
+        seconds /= 2;
+    }
+    SystemTime::UNIX_EPOCH
 }
 
 /// A page cursor: the offset into a paginated read's ordered result set at which the next
@@ -835,6 +911,43 @@ pub struct ProtectConfiguration {
     /// at most one entry per country in [`country_rule_set_countries`], since a status is
     /// written only for a country code this service recognizes.
     pub country_rule_sets: BTreeMap<String, BTreeMap<String, String>>,
+    /// The per-destination-number rule overrides THIS configuration holds, keyed by
+    /// [`destination_phone_number_key`].
+    ///
+    /// A rule override is a sub-resource of the protect configuration it was put on, so it
+    /// lives on that configuration's record: deleting the configuration takes its overrides
+    /// with it, and two configurations hold two separate sets. Bounded by
+    /// [`MAX_RULE_SET_NUMBER_OVERRIDES_PER_PROTECT_CONFIGURATION`], enforced by
+    /// `PutProtectConfigurationRuleSetNumberOverride`.
+    pub rule_set_number_overrides: BTreeMap<String, RuleSetNumberOverride>,
+}
+
+/// One destination phone number's rule override, held by the protect configuration it was
+/// put on.
+///
+/// The number is the override's whole identity within that configuration, which is why a
+/// put for a number the configuration already holds an override for UPDATES that override
+/// rather than adding a second one.
+#[derive(Debug, Clone)]
+pub struct RuleSetNumberOverride {
+    /// The number as the put that created the override spelled it: the number's IDENTITY
+    /// ignores the optional `+` ([`destination_phone_number_key`]), so the spelling is what
+    /// is reported back rather than what the record is found by.
+    pub destination_phone_number: String,
+    /// When the override for this number was created, which is what `CreatedTimestamp`
+    /// reports. A later put updates the rule the number carries and leaves this instant as
+    /// it was: the rule was created once.
+    pub created_timestamp: SystemTime,
+    /// A `ProtectConfigurationRuleOverrideAction`: whether messages to this number are
+    /// allowed or blocked.
+    pub action: String,
+    /// The country the destination number belongs to, read off the number's own E.164
+    /// country code, or `None` when its leading digits name no country — which is why every
+    /// read of an override reports the member only some of the time.
+    pub iso_country_code: Option<String>,
+    /// When the rule expires, or `None` for a rule that does not expire, which is what an
+    /// override put with no `ExpirationTimestamp` carries.
+    pub expiration_timestamp: Option<SystemTime>,
 }
 
 impl ProtectConfiguration {
@@ -907,16 +1020,25 @@ pub struct OptOutList {
     pub opted_out_numbers: BTreeMap<String, OptedOutNumberRecord>,
 }
 
-/// The key an opted-out destination number is held under on its opt-out list: the number
-/// with the optional leading `+` stripped.
+/// The key a stored destination phone number is held under: the number with the optional
+/// leading `+` stripped.
 ///
 /// `PhoneNumber` (`^\+?[1-9][0-9]{1,18}$`) accepts one destination number written either
 /// way, so both spellings name the SAME number — the reading
 /// [`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::find_phone_number`] already
-/// takes of an origination identity — and a put, a read and a delete all address a stored
-/// opted-out number through this one function.
-pub fn opted_out_number_key(number: &str) -> String {
+/// takes of an origination identity. Stated once for the whole service, so every store a
+/// destination number is a key of (an opt-out list's opted-out numbers, a protect
+/// configuration's rule overrides) reads the two spellings as one number and a put, a read
+/// and a delete all address the same record.
+pub fn destination_phone_number_key(number: &str) -> String {
     number.strip_prefix('+').unwrap_or(number).to_string()
+}
+
+/// The key an opted-out destination number is held under on its opt-out list, which is
+/// [`destination_phone_number_key`] — the one reading this service takes of a destination
+/// number.
+pub fn opted_out_number_key(number: &str) -> String {
+    destination_phone_number_key(number)
 }
 
 /// A destination phone number opted out of one opt-out list.
@@ -1398,6 +1520,25 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             .map_or_else(|| SHARED_SENDER_ID.to_string(), |record| record.id.clone())
     }
 
+    /// The protect configuration and the rule override one
+    /// [`rule_set_number_override_resource`] key names, or `None` when this account holds
+    /// no such configuration or that configuration overrides that number no longer.
+    ///
+    /// The key is what an idempotency record points a rule-override put at, so this is how
+    /// a replayed `ClientToken` is answered from the record it already wrote rather than by
+    /// writing again.
+    pub fn rule_set_number_override_at(
+        &self,
+        resource: &str,
+    ) -> Option<(&ProtectConfiguration, &RuleSetNumberOverride)> {
+        let (protect_configuration_id, destination_phone_number) = resource.split_once('/')?;
+        let configuration = self.protect_configurations.get(protect_configuration_id)?;
+        let held = configuration
+            .rule_set_number_overrides
+            .get(&destination_phone_number_key(destination_phone_number))?;
+        Some((configuration, held))
+    }
+
     /// The protect configuration this account currently holds as its default one, or
     /// `None` while it holds none.
     ///
@@ -1618,7 +1759,12 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     /// Remember that `operation` created `resource` under `token` for the request
     /// `fingerprint`, dropping the oldest retained entry when the cap is reached.
     ///
-    /// This is the ONLY way to grow the token store, and the cap dominates its growth.
+    /// For an operation whose answer is reproduced from the record the token created, so
+    /// the entry remembers no answer of its own; an operation that REWRITES what it created
+    /// remembers one through [`Self::remember_client_token_answer`].
+    ///
+    /// This and [`Self::remember_client_token_answer`] are the ONLY ways to grow the token
+    /// store, and the cap dominates its growth.
     pub fn remember_client_token(
         &mut self,
         operation: &str,
@@ -1626,10 +1772,24 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         resource: &str,
         fingerprint: u64,
     ) {
+        self.remember_client_token_answer(operation, token, resource, fingerprint, None);
+    }
+
+    /// Remember a token entry that also carries the ANSWER the first request under it
+    /// produced — see [`ClientTokenAnswer`] for when an entry needs one.
+    pub fn remember_client_token_answer(
+        &mut self,
+        operation: &str,
+        token: &str,
+        resource: &str,
+        fingerprint: u64,
+        answer: Option<ClientTokenAnswer>,
+    ) {
         let key = client_token_key(operation, token);
         let record = ClientTokenRecord {
             resource: resource.to_string(),
             fingerprint,
+            answer,
         };
         if self.client_tokens.insert(key.clone(), record).is_none() {
             self.client_token_order.push_back(key);
@@ -1675,6 +1835,25 @@ pub struct ClientTokenRecord {
     pub resource: String,
     /// [`request_fingerprint`] of the request the token was first used with.
     pub fingerprint: u64,
+    /// The answer the first request under this token produced, for an operation that needs
+    /// it ([`ClientTokenAnswer`]), and `None` for one whose answer is reproduced from the
+    /// record [`Self::resource`] names.
+    pub answer: Option<ClientTokenAnswer>,
+}
+
+/// The answer the FIRST request under one `ClientToken` produced, remembered beside the
+/// token.
+///
+/// A replayed token has no second effect, so what a replay answers is what the first
+/// request answered. For an operation that MINTS a resource, that answer is the record the
+/// token created, which is where it is read from; for one that also REWRITES what it
+/// created — a put, whose later call changes the record a token already wrote — the record
+/// no longer holds it, so the first answer is kept here.
+#[derive(Debug, Clone)]
+pub enum ClientTokenAnswer {
+    /// The rule override `PutProtectConfigurationRuleSetNumberOverride` wrote, as it was
+    /// written.
+    RuleSetNumberOverride(RuleSetNumberOverride),
 }
 
 /// A fingerprint of the request members a `ClientToken` is scoped to, so a replay can be
@@ -1698,4 +1877,96 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State>)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The two readings every stored timestamp and every stored destination number go
+    //! through, weighed as the invariants they are.
+
+    use super::*;
+
+    /// A `Timestamp` a request carries is read in and reported back as the instant it names:
+    /// reading one in and reporting it answers the value that was submitted, whatever side
+    /// of the epoch it falls and however far out it reaches.
+    #[test]
+    fn a_submitted_timestamp_is_reported_as_the_instant_it_names() {
+        // (case, the instant in UNIX epoch seconds)
+        let rows: [(&str, i64); 6] = [
+            ("the epoch itself", 0),
+            ("one second after the epoch", 1),
+            ("one second before the epoch", -1),
+            ("a rule expiring in 2100", 4_102_444_800),
+            ("the first instant of 1970's predecessor year", -31_536_000),
+            ("an instant far past any lease", 253_402_300_799),
+        ];
+        for (case, seconds) in rows {
+            let reported =
+                to_timestamp(from_timestamp(::aws_smithy_types::DateTime::from_secs(seconds)));
+            assert_eq!(
+                reported.secs(),
+                seconds,
+                "case {case:?}: expected the submitted instant to be reported back, got {}",
+                reported.secs()
+            );
+        }
+    }
+
+    /// A `Timestamp` naming an instant no host clock holds is READ rather than panicked
+    /// over: the reading is total, so it answers an instant on the same side of the epoch,
+    /// no further from it than the one named.
+    #[test]
+    fn an_instant_past_the_host_clock_is_read_as_the_furthest_one_held() {
+        // (case, the instant in UNIX epoch seconds)
+        let rows: [(&str, i64); 4] = [
+            ("the largest instant a Timestamp can name", i64::MAX),
+            ("the smallest instant a Timestamp can name", i64::MIN),
+            ("one second inside the largest", i64::MAX - 1),
+            ("one second inside the smallest", i64::MIN + 1),
+        ];
+        for (case, seconds) in rows {
+            let reported =
+                to_timestamp(from_timestamp(::aws_smithy_types::DateTime::from_secs(seconds)))
+                    .secs();
+            let held = match seconds >= 0 {
+                true => (0..=seconds).contains(&reported),
+                false => (seconds..=0).contains(&reported),
+            };
+            assert!(
+                held,
+                "case {case:?}: expected an instant between the epoch and {seconds}, got \
+                 {reported}"
+            );
+        }
+    }
+
+    /// The optional leading `+` is not part of a destination number's identity: both
+    /// spellings of one number are held under one key, and two different numbers are not.
+    #[test]
+    fn both_spellings_of_one_destination_number_name_one_record() {
+        // (case, the number with the +, the same number without it)
+        let rows: [(&str, &str, &str); 4] = [
+            ("a United States number", "+12065550142", "12065550142"),
+            ("a German number", "+4915112345678", "4915112345678"),
+            ("the shortest number PhoneNumber admits", "+71", "71"),
+            (
+                "the longest number PhoneNumber admits",
+                "+1234567890123456789",
+                "1234567890123456789",
+            ),
+        ];
+        for (case, with_plus, without_plus) in rows {
+            assert_eq!(
+                destination_phone_number_key(with_plus),
+                destination_phone_number_key(without_plus),
+                "case {case:?}: expected both spellings to name one number, got \
+                 {with_plus:?} and {without_plus:?}"
+            );
+            assert_ne!(
+                destination_phone_number_key(with_plus),
+                destination_phone_number_key("+12065550143"),
+                "case {case:?}: expected another number to name another record"
+            );
+        }
+    }
 }

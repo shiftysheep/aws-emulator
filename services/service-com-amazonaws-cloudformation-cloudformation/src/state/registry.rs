@@ -1412,15 +1412,17 @@ impl StoredExtension {
 pub const AWS_PUBLISHED_VERSION_ID: &str = "00000001";
 
 /// The Amazon-Web-Services-published public extension the registry of this Region holds
-/// for a resource type, if this is one of the types the emulator implements.
+/// for a resource type, if this is one of the types that registry publishes.
 ///
 /// The public extensions Amazon Web Services publishes are in every account's registry
 /// without anybody registering them — `DescribeType` reads "an extension from the
 /// CloudFormation registry in your current account and Region", and `RegisterType` reserves
 /// the `AWS` namespace, so no account's own registration can own one of these names. The
-/// set the emulator holds is [`aws_published_resource_types`]: the resource types it
-/// actually provisions, and the ones no resource provider stands behind; a name outside
-/// that set is not in this registry, which is what makes the answer for it a
+/// set the emulator holds is [`aws_published_resource_types`]: every published resource type
+/// the workspace catalogues — the ones this emulator provisions, the ones it does not
+/// ([`crate::state::published_resource_types`], which is also where another publisher's
+/// published namespace is held), and the ones no resource provider stands behind; a name
+/// outside that set is not in this registry, which is what makes the answer for it a
 /// `TypeNotFoundException` instead of a record nothing stands behind.
 ///
 /// The record carries only what is known about such an extension: it is `PUBLIC`, it is
@@ -1436,7 +1438,7 @@ pub const AWS_PUBLISHED_VERSION_ID: &str = "00000001";
 /// description
 /// and the documentation URL are NOT known here, so they stay absent rather than invented.
 /// The record a single read of the Amazon-Web-Services-published registry answers with: the
-/// resource type this emulator provisions, or the extension this registry publishes
+/// resource type this registry publishes, or the extension this registry publishes
 /// ([`PUBLIC_EXTENSION_CATALOG`]) — both of which a listing reports too
 /// ([`aws_published_all`]), so the two reads cannot disagree about one extension.
 pub fn aws_published(region: &str, type_kind: &str, type_name: &str) -> Option<StoredExtension> {
@@ -1457,7 +1459,11 @@ pub fn aws_published(region: &str, type_kind: &str, type_name: &str) -> Option<S
 /// without anybody registering it, whether or not this emulator provisions one and whether or
 /// not the type publishes a return value — so the set is the catalogue of the resource types
 /// Amazon Web Services publishes at all ([`crate::state::resource_types::AWS_RESOURCE_TYPES`],
-/// read from the "AWS resource and property types reference"), together with the types whose
+/// read from the "AWS resource and property types reference"), together with the published
+/// types a template of this emulator may not declare because nothing here provisions a
+/// resource of them ([`crate::state::published_resource_types`] — a registry READ creates
+/// nothing, so the registry holds a record for those too, and for the published types of
+/// another publisher's namespace), the types whose
 /// provider's HANDLER BLOCK the workspace records
 /// ([`::service_common::cfn_provisioning`]) — a record about a type is a record OF that type,
 /// and an API that gates its actions on that block reads it here — and the types no resource
@@ -1492,6 +1498,16 @@ static AWS_PUBLISHED_RESOURCE_TYPES: ::std::sync::LazyLock<Vec<&'static str>> =
         crate::state::resource_types::AWS_RESOURCE_TYPES
             .iter()
             .copied()
+            .chain(
+                crate::state::published_resource_types::PUBLISHED_RESOURCE_TYPES
+                    .iter()
+                    .copied(),
+            )
+            .chain(
+                crate::state::published_resource_types::PUBLISHED_RESOURCE_TYPES_OF_ANOTHER_PUBLISHER
+                    .iter()
+                    .copied(),
+            )
             .chain(
                 crate::state::template::IMPLEMENTED_RESOURCE_TYPES
                     .iter()

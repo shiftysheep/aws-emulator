@@ -319,6 +319,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "A list of AMI watermark names to attach to the output AMI. Names are case-sensitive.
+        // The recipe does not allow duplicate names" (`amiWatermarks`). The modelled list bounds
+        // how many names it holds and what each one looks like but cannot require them to be
+        // DISTINCT, so a list naming one watermark twice is refused as that member's value, at
+        // the position of the entry that repeated the name
+        // ([`crate::state::duplicate_ami_watermark`]) — BEFORE the store is read, so nothing of
+        // the refused recipe is written.
+        if let Some((index, name)) = crate::state::duplicate_ami_watermark(
+            input.ami_watermarks.as_deref().unwrap_or_default(),
+        ) {
+            return Err(
+                CreateImageRecipeErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::duplicate_ami_watermark_message(index, name)),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "The base image for customizations specified in the image recipe. You can specify
         // the parent image using one of the following options: AMI ID, Image Builder image
         // Amazon Resource Name (ARN), ... Systems Manager (SSM) Parameter Store Parameter,

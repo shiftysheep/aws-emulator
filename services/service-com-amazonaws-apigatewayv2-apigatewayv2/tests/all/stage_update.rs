@@ -34,7 +34,10 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, assert_minted_id, call, emulator, error_code, instant, strip_nulls};
+use crate::api_lifecycle::{
+    as_str, assert_minted_id, call, emulator, error_code, instant, routes_for_staged_route_settings,
+    strip_nulls,
+};
 
 /// The upper bound of `StringWithLengthBetween0And1024`, the shape
 /// `UpdateStage$Description` targets.
@@ -366,6 +369,10 @@ async fn update_stage_replaces_the_members_it_names_and_keeps_the_rest() {
         if patch.get("deploymentId").is_some() {
             patch["deploymentId"] = json!(other_deployment_id);
         }
+        // A patch REPLACES the stage's route settings map, and every key of it names a route
+        // of the api being staged, so the api is given the routes this row's map names
+        // ([`routes_for_staged_route_settings`]).
+        routes_for_staged_route_settings(&emulator, row.case, &api_id, &patch).await;
         let (status, updated) = update_stage(&emulator, &api_id, &stage_name, &patch).await;
         assert_eq!(
             status, 200,

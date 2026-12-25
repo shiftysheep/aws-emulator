@@ -7,8 +7,9 @@
 //! The rule under test: the operation reports on the merge of the two commit
 //! specifiers, so a merge the evaluation finds no conflict in at all is reported as
 //! that merge — the resolved source and destination tips and their merge base, with no
-//! conflict metadata and no merge hunk — whatever path the request named, because no
-//! path of such a merge conflicts and the file is not what is missing. Only where the
+//! `conflictMetadata` member at all and no merge hunk — whatever path the request
+//! named, because no path of such a merge conflicts and the file is not what is
+//! missing. Only where the
 //! merge DOES conflict somewhere is a path that is not one of the conflicting ones
 //! refused, as the file that has no conflict to describe
 //! (`FileDoesNotExistException`, `errorKind client`, `httpError 400`;
@@ -251,42 +252,13 @@ fn assert_conflict_free(case: &str, payload: &Value, fixture: &Fixture) {
         "case {case:?}: a report that resumes nowhere carries no token, got {payload}"
     );
 
-    // No conflicting path is described: the metadata names no path, counts no
-    // conflict and reports no facet in disagreement.
-    let metadata = payload
-        .get("conflictMetadata")
-        .unwrap_or_else(|| panic!("case {case:?}: expected a conflictMetadata in {payload}"));
-    for member in [
-        "filePath",
-        "fileSizes",
-        "fileModes",
-        "objectTypes",
-        "isBinaryFile",
-        "mergeOperations",
-    ] {
-        assert!(
-            metadata.get(member).is_none(),
-            "case {case:?}: a merge with no conflicting path describes none, so the \
-             metadata carries no {member}, got {metadata}"
-        );
-    }
-    assert_eq!(
-        metadata
-            .get("numberOfConflicts")
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-        0,
-        "case {case:?}: expected no counted conflict, got {metadata}"
+    // No conflicting path is described: the report carries no conflictMetadata member
+    // at all, because there is no conflicting path for metadata to be about.
+    assert!(
+        payload.get("conflictMetadata").is_none(),
+        "case {case:?}: a merge with no conflicting path describes none, so the report \
+         carries no conflictMetadata at all, got {payload}"
     );
-    for member in ["contentConflict", "fileModeConflict", "objectTypeConflict"] {
-        assert!(
-            !metadata
-                .get(member)
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            "case {case:?}: expected no {member}, got {metadata}"
-        );
-    }
 }
 
 /// Is this merge, at this detail level, one the shared evaluation reconciles? Read

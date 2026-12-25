@@ -131,27 +131,58 @@ fn rows() -> Vec<Case> {
     ]
 }
 
-/// One utterance's samples: a waveform of [`UTTERANCE_SAMPLES`] samples with `words`
-/// written into their least significant bits, the way the speaking service writes its
-/// `pcm` stream.
-fn utterance_pcm(case: &str, words: &[&str]) -> Vec<u8> {
+/// One utterance of a fixture recording: what it declares about itself and what it says.
+///
+/// A speaker writes all three into the samples it emits
+/// (`service_common::spoken_audio::SpokenSpeech`), so a fixture that stands for audio this
+/// emulator spoke declares them the same way.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FixtureUtterance<'a> {
+    /// The language the utterance is spoken in, as the speaker declares it.
+    pub(crate) language: Option<&'a str>,
+    /// The voice that speaks it.
+    pub(crate) voice: Option<&'a str>,
+    /// Its words, in the order they are spoken.
+    pub(crate) words: &'a [&'a str],
+}
+
+impl<'a> FixtureUtterance<'a> {
+    /// An utterance of `words` that declares nothing else about itself.
+    pub(crate) fn of(words: &'a [&'a str]) -> Self {
+        Self {
+            language: None,
+            voice: None,
+            words,
+        }
+    }
+}
+
+/// One utterance's samples: a waveform of [`UTTERANCE_SAMPLES`] samples with the
+/// utterance's speech written into their least significant bits, the way the speaking
+/// service writes its `pcm` stream.
+fn utterance_pcm(case: &str, utterance: &FixtureUtterance<'_>) -> Vec<u8> {
     let mut pcm: Vec<u8> = (0..UTTERANCE_SAMPLES)
         .flat_map(|index| (((index as f32 * 0.03).sin() * 8_000.0) as i16).to_le_bytes())
         .collect();
-    if words.is_empty() {
+    if utterance.words.is_empty() {
         return pcm;
     }
-    let spoken: Vec<service_common::spoken_audio::SpokenWord> = words
-        .iter()
-        .enumerate()
-        .map(|(index, text)| service_common::spoken_audio::SpokenWord {
-            text: (*text).to_string(),
-            start_ms: index as u64 * WORD_STEP_MS,
-            end_ms: index as u64 * WORD_STEP_MS + WORD_MS,
-        })
-        .collect();
+    let speech = service_common::spoken_audio::SpokenSpeech {
+        language: utterance.language.map(str::to_string),
+        voice: utterance.voice.map(str::to_string),
+        words: utterance
+            .words
+            .iter()
+            .enumerate()
+            .map(|(index, text)| service_common::spoken_audio::SpokenWord {
+                text: (*text).to_string(),
+                start_ms: index as u64 * WORD_STEP_MS,
+                end_ms: index as u64 * WORD_STEP_MS + WORD_MS,
+            })
+            .collect(),
+    };
     assert!(
-        service_common::spoken_audio::write_into_pcm16le(&mut pcm, &spoken),
+        service_common::spoken_audio::write_speech_into_pcm16le(&mut pcm, &speech),
         "case {case:?}: the fixture utterance has room for its words"
     );
     pcm
@@ -162,9 +193,20 @@ fn utterance_pcm(case: &str, words: &[&str]) -> Vec<u8> {
 ///
 /// `pub(crate)` for the reason [`SAMPLE_RATE`] gives.
 pub(crate) fn media_bytes(case: &str, utterances: &[&[&str]]) -> Vec<u8> {
+    let declared: Vec<FixtureUtterance<'_>> = utterances
+        .iter()
+        .map(|words| FixtureUtterance::of(words))
+        .collect();
+    declared_media_bytes(case, &declared)
+}
+
+/// The media object of a recording whose utterances DECLARE what they are
+/// ([`FixtureUtterance`]) — the language they are spoken in and the voice that speaks
+/// them — spliced into one file the same way [`media_bytes`] splices its own.
+pub(crate) fn declared_media_bytes(case: &str, utterances: &[FixtureUtterance<'_>]) -> Vec<u8> {
     let spliced: Vec<u8> = utterances
         .iter()
-        .flat_map(|words| utterance_pcm(case, words))
+        .flat_map(|utterance| utterance_pcm(case, utterance))
         .collect();
     let spec = hound::WavSpec {
         channels: 1,

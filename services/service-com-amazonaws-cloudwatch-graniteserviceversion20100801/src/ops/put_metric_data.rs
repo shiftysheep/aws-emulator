@@ -1015,20 +1015,27 @@ pub(crate) fn entity_failure(
         // closed set to answer it. The Resolution notes in this issue's report say so.
         _ => return Some(invalid_type_value()),
     };
-    // A caller repairs the entity from the attribute it was not given, so the failure NAMES
-    // the attribute this type is identified by that the request left out, and the type it is
-    // required for — both read off the request. An entity missing more than one is reported
-    // for the first in the order its type needs them, which is the one a repair adds next.
-    if let Some(missing) = required
+    // The sentence states the IDENTITY the type is missing, and how it states it follows from
+    // how many attributes that identity is: a type identified by ONE attribute names that
+    // attribute (a service by its name — the recorded refusal of a service entity carrying no
+    // name says so), while a type identified by SEVERAL reports the attribute set as a whole,
+    // in the plural and naming none of them (a resource by what kind of resource it is and
+    // which one — the recorded refusal of a resource entity short of one of the two says so,
+    // naming neither). The type itself is read off the request in both.
+    if required
         .iter()
-        .find(|field| !attributes.contains_key(**field))
+        .any(|field| !attributes.contains_key(*field))
     {
         let entity_type = attributes.get(TYPE).map_or("", String::as_str);
+        let detail = match required {
+            [only] => {
+                format!("Missing required key attribute {only} for entity of type {entity_type}")
+            }
+            _ => format!("Missing required key attributes for entity of type {entity_type}"),
+        };
         return Some(EntityFailure {
             name: "MissingRequiredFields",
-            detail: format!(
-                "Missing required key attribute {missing} for entity of type {entity_type}"
-            ),
+            detail,
         });
     }
     None

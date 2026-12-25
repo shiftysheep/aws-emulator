@@ -20,10 +20,14 @@ use serde_json::{Map, Value};
 use crate::ops::types::{
     AccessDeniedException, AMISecuritySummary, AmiProductSummary, AssessmentSummary,
     AssessmentTargetFilter, AssessmentTargetSummary, ChangeSetSummaryListItem, ChangeSummary,
-    ContainerProductSummary, ContainerSecuritySummary, ControlAssessment, ControlError,
+    ContainerProductSummary, ContainerSecuritySummary, ContentAlternatives, ContentRecommendation,
+    ControlAssessment, ControlError,
     ControlSummary, DataProductSummary, Entity, EntitySummary, ErrorDetail, ErrorScope,
-    ExpressPrivateOfferConfigurationSummary, Filter, FrameworkFilters, FrameworkSummary,
+    ExpressPrivateOfferConfigurationSummary, FeatureRecommendation, FeatureRecommendations, Filter,
+    FollowUpQuestion, FrameworkFilters, FrameworkSummary, ListingFinding, ListingQualitySummary,
+    ListingRecommendations, ListingRecommendationsSummary,
     MachineLearningProductSummary, OfferSetSummary, OfferSummary, PrincipalOfferSummary,
+    ProductContentRecommendations,
     ResaleAuthorizationSummary, ResourceInUseException, ResourceNotFoundException,
     SaaSProductSummary, SubsidiaryAuthorizationSummary, Tag, ValidationException,
     AMI_PRODUCT_SORT_BY_VALUES,
@@ -44,6 +48,15 @@ use crate::ops::types::{
 };
 mod assessment_controls;
 pub use assessment_controls::*;
+
+/// The fields of a listing the listing frameworks read, and the quality tier
+/// they add up to.
+mod listing_fields;
+pub use listing_fields::*;
+
+/// What a control of the listing-recommendations framework produces.
+mod listing_recommendations;
+pub use listing_recommendations::*;
 
 /// The ARNs this service mints, and the identifiers that address a resource
 /// through one.
@@ -71,6 +84,11 @@ pub(crate) use pattern_classes::*;
 /// The form and bounds the values an entity's details carry have to satisfy.
 mod detail_contracts;
 pub use detail_contracts::*;
+
+/// Which stored record a resource ARN names, decided in one place for every
+/// surface addressed by one.
+mod held_record;
+pub use held_record::*;
 
 /// The only catalog this service serves.
 ///
@@ -976,50 +994,48 @@ pub const FRAMEWORK_LISTING_QUALITY: &str = "ListingQuality";
 /// resource assessed under the Listing Recommendations framework").
 pub const FRAMEWORK_LISTING_RECOMMENDATIONS: &str = "ListingRecommendations";
 
-/// The frameworks an assessment can have been performed against — what a request
-/// SELECTING by framework is judged against.
+/// The frameworks this catalog assesses against — the set both directions of a
+/// `FrameworkId` are judged against: the framework an assessment can have been
+/// performed against (what SELECTING by framework reads) and the framework
+/// "that defines the controls to run" (what STARTING one reads).
 ///
-/// The model names them in two places, each naming frameworks the other leaves
-/// out, so the set is their UNION, exactly as the sibling narrowing member
-/// `ListEntities$EntityType` reads the two places the model names entity types
-/// ([`ENTITY_TYPES`]):
+/// The model enumerates them in `FrameworkSummary`, "the framework-specific
+/// details of the assessed resource. Exactly one member is set, corresponding to
+/// the framework that was assessed", each of whose four members names its
+/// framework in its own doc (`AMISecuritySummary` -> `AMISecurity`,
+/// `ContainerSecuritySummary` -> `ContainerSecurity`, `ListingQualitySummary` ->
+/// `ListingQuality`, `ListingRecommendationsSummary` ->
+/// `ListingRecommendations`) (`smithy_query(query="shape",
+/// shape="FrameworkSummary")`). A framework that union declares a member for is
+/// one a resource can be assessed under, so each one here pairs with the entity
+/// types it assesses ([`entity_frameworks`]) and with the controls the emulator
+/// runs for it ([`framework_controls`]).
 ///
-/// * `FrameworkSummary` is "the framework-specific details of the assessed
-///   resource. Exactly one member is set, corresponding to the framework that
-///   was assessed", and each of its four members names its framework in its own
-///   doc (`AMISecuritySummary` -> `AMISecurity`, `ContainerSecuritySummary` ->
-///   `ContainerSecurity`, `ListingQualitySummary` -> `ListingQuality`,
-///   `ListingRecommendationsSummary` -> `ListingRecommendations`)
-///   (`smithy_query(query="shape", shape="FrameworkSummary")`);
-/// * `FrameworkFilters` declares a member for the two this catalog assesses
-///   against ([`ASSESSMENT_FRAMEWORKS`]).
+/// `FrameworkFilters` declares a member for two of them only
+/// ([`framework_filters_scope`]), which narrows how a page can be FILTERED by
+/// framework and not which frameworks exist.
 ///
-/// A framework the model names either way is one an assessment can have been
-/// performed against, so selecting by it answers a page — an empty one while
-/// this catalog holds no assessment of that framework — and only a value naming
-/// NO framework of the model names nothing the member can hold and is refused.
+/// A value naming NO framework of this set names nothing a `FrameworkSummary`
+/// member can hold, so it is refused rather than served.
 /// `FrameworkId`'s doc gives `AMISecurity` as the unversioned form and
 /// `DescribeAssessmentResponse$FrameworkId`'s the versioned one
 /// ("frameworkId@version (for example, AMISecurity@1.0)").
-pub const MODELLED_FRAMEWORKS: &[&str] = &[
+pub const ASSESSMENT_FRAMEWORKS: &[&str] = &[
     FRAMEWORK_AMI_SECURITY,
     FRAMEWORK_CONTAINER_SECURITY,
     FRAMEWORK_LISTING_QUALITY,
     FRAMEWORK_LISTING_RECOMMENDATIONS,
 ];
 
-/// The frameworks this catalog itself assesses against: the ones the model's
-/// `FrameworkFilters` members name (`AMISecurityFilters` -> `AMISecurity`,
-/// `ContainerSecurityFilters` -> `ContainerSecurity`), each pairing with the
-/// delivery form it evaluates ([`entity_framework`]) and with a set of controls
-/// the emulator can actually run ([`framework_controls`]).
-///
-/// This is what a request asking for an assessment to be RUN is judged against,
-/// since a framework this catalog defines no controls of defines no controls to
-/// run. The wider set a SELECTION by framework reads is
-/// [`MODELLED_FRAMEWORKS`].
-pub const ASSESSMENT_FRAMEWORKS: &[&str] =
-    &[FRAMEWORK_AMI_SECURITY, FRAMEWORK_CONTAINER_SECURITY];
+/// The frameworks that assess a LISTING rather than a delivery form: the two the
+/// model's `ListingQualitySummary` / `ListingRecommendationsSummary` members
+/// name, whose controls read what the entity's own details declare about the
+/// product ([`LISTING_FIELDS`]) rather than what one of its delivery options
+/// submitted.
+pub const LISTING_FRAMEWORKS: &[&str] = &[
+    FRAMEWORK_LISTING_QUALITY,
+    FRAMEWORK_LISTING_RECOMMENDATIONS,
+];
 
 /// The framework version an assessment of this catalog reports.
 ///
@@ -1031,23 +1047,65 @@ pub const ASSESSMENT_FRAMEWORKS: &[&str] =
 /// evaluates.
 pub const ASSESSMENT_FRAMEWORK_VERSION: &str = "1.0";
 
-/// The framework the catalog evaluates a product of `entity_type` against, or
-/// `None` for an entity type neither framework covers.
+/// The security framework the catalog evaluates the DELIVERY OPTIONS of a
+/// product of `entity_type` against, or `None` for an entity type neither
+/// security framework delivers.
 ///
 /// `ListAssessments` documents an assessment as "the result of evaluating a
 /// product or change set against a framework, such as AMI Security or Container
-/// Security", and the model pairs each framework with the delivery form it
-/// assesses — so an AMI product's delivery options are evaluated against
-/// [`FRAMEWORK_AMI_SECURITY`], a container product's against
-/// [`FRAMEWORK_CONTAINER_SECURITY`], and the catalog's other entity types
-/// ([`ENTITY_TYPES`]) against neither, since no framework of this service
-/// describes them.
-pub fn entity_framework(entity_type: &str) -> Option<&'static str> {
+/// Security", and the model pairs each security framework with the delivery form
+/// it assesses (`AMISecuritySummary` / `ContainerSecuritySummary` each name the
+/// `DeliveryOptionId` that was evaluated) — so an AMI product's delivery options
+/// are evaluated against [`FRAMEWORK_AMI_SECURITY`], a container product's
+/// against [`FRAMEWORK_CONTAINER_SECURITY`], and the catalog's other entity
+/// types ([`ENTITY_TYPES`]) against neither, since no delivery form of this
+/// service describes them.
+pub fn delivery_option_framework(entity_type: &str) -> Option<&'static str> {
     match entity_type {
         "AmiProduct" => Some(FRAMEWORK_AMI_SECURITY),
         "ContainerProduct" => Some(FRAMEWORK_CONTAINER_SECURITY),
         _ => None,
     }
+}
+
+/// Every framework this catalog assesses an entity of `entity_type` against:
+/// the security framework its delivery options are evaluated under
+/// ([`delivery_option_framework`]), if it has one, and the two frameworks that
+/// assess the LISTING itself ([`LISTING_FRAMEWORKS`]).
+///
+/// `StartAssessment` "starts an assessment of a product entity against a
+/// framework" and its `EntityId` is "the unique ID of the product entity to
+/// assess", so the entities a framework of this catalog assesses are the
+/// catalog's PRODUCTS ([`PRODUCT_ENTITY_TYPES`]): each of them is a listing,
+/// which is what the listing frameworks read, and the two whose delivery form a
+/// security framework describes are assessed under that framework as well. An
+/// entity of any other type is a listing of nothing a framework of this service
+/// describes, so no framework assesses it.
+pub fn entity_frameworks(entity_type: &str) -> Vec<&'static str> {
+    if !PRODUCT_ENTITY_TYPES.contains(&entity_type) {
+        return Vec::new();
+    }
+    delivery_option_framework(entity_type)
+        .into_iter()
+        .chain(LISTING_FRAMEWORKS.iter().copied())
+        .collect()
+}
+
+/// What the controls of `framework` read on an entity whose details are
+/// `details`: the delivery option the entity delivers for a framework that
+/// assesses a delivery form, and the entity's own listing members for one that
+/// assesses the listing — plus the delivery option id a `FrameworkSummary` of
+/// the run reports, which only a delivery form has.
+///
+/// This is the one place the two kinds of framework differ in WHAT they are run
+/// over: each framework's controls then read the members they declare out of
+/// whatever map this hands back ([`assess_control`]).
+pub fn assessed_members(framework: &str, details: &Value) -> (Option<String>, Map<String, Value>) {
+    if LISTING_FRAMEWORKS.contains(&framework) {
+        let members = details.as_object().cloned().unwrap_or_default();
+        return (None, members);
+    }
+    current_delivery_option(details)
 }
 
 /// The framework one `FrameworkFilters` member filters by, and the delivery
@@ -2042,9 +2100,21 @@ pub struct AssessmentRecord {
     /// The framework evaluated, one of [`ASSESSMENT_FRAMEWORKS`] — which
     /// `FrameworkSummary` member the report carries.
     pub framework: String,
-    /// The delivery option the framework evaluated, carried by both
-    /// `FrameworkSummary` members.
+    /// The delivery option the framework evaluated, carried by the two
+    /// `FrameworkSummary` members of the SECURITY frameworks; `None` for an
+    /// assessment of the listing itself, which evaluates no delivery option.
     pub delivery_option_id: Option<String>,
+    /// `ListingQualityTier`: the quality tier the LISTING reached
+    /// ([`listing_tier`]), for an assessment under one of the two frameworks
+    /// whose `FrameworkSummary` member reports one ([`LISTING_FRAMEWORKS`]);
+    /// `None` for an assessment of a delivery form, whose summary member has no
+    /// tier.
+    pub tier: Option<String>,
+    /// `EntityRevision`: "the revision of the entity that the tier was evaluated
+    /// against. To check whether the tier is out of date, compare this value
+    /// with the current revision of the entity" — the revision the entity was at
+    /// when this assessment read it, held beside the tier it was reached from.
+    pub entity_revision: Option<String>,
     /// `AssessmentTargetSummary$EntityId`: the entity assessed, if it was one.
     pub entity_id: Option<String>,
     /// `AssessmentTargetSummary$ChangeSetId`: the change set assessed, if it was
@@ -2088,8 +2158,29 @@ impl AssessmentRecord {
 
     /// `FrameworkSummary`: "The set member corresponds to the framework
     /// identified by `FrameworkId`".
+    ///
+    /// One member per framework the model declares one for: the two security
+    /// frameworks name the delivery option they evaluated, and the two listing
+    /// frameworks the tier the listing reached and the revision it was read at.
+    /// A record of a framework the union declares no member for reports none.
     pub fn framework_summary(&self) -> Option<FrameworkSummary> {
         match self.framework.as_str() {
+            FRAMEWORK_LISTING_QUALITY => Some(FrameworkSummary::ListingQualitySummary(
+                ListingQualitySummary {
+                    // `@required`: a record holding no tier reports no summary
+                    // rather than a tier this catalog never reached.
+                    tier: self.tier.clone()?,
+                    entity_revision: self.entity_revision.clone(),
+                },
+            )),
+            FRAMEWORK_LISTING_RECOMMENDATIONS => {
+                Some(FrameworkSummary::ListingRecommendationsSummary(
+                    ListingRecommendationsSummary {
+                        tier: self.tier.clone()?,
+                        entity_revision: self.entity_revision.clone(),
+                    },
+                ))
+            }
             FRAMEWORK_AMI_SECURITY => Some(FrameworkSummary::AMISecuritySummary(
                 AMISecuritySummary {
                     delivery_option_id: self.reported_delivery_option_id(),
@@ -2446,16 +2537,6 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         self.entities.get(entity_id_of(identifier))
     }
 
-    /// Whether this store holds the resource a resource ARN named.
-    ///
-    /// An entity's ARN names its `EntityType` as well as its id, so a record
-    /// whose type is not the one the ARN carries is NOT the resource that ARN
-    /// names.
-    pub fn holds_resource(&self, resource: &CatalogResource) -> bool {
-        self.held_resource(resource.id())
-            .is_some_and(|held| &held == resource)
-    }
-
     /// The resource this catalog holds a record of under `id`, of whatever kind
     /// that record is — the record any resource ARN carrying that id is read
     /// against.
@@ -2531,83 +2612,6 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             return None;
         }
         resource.policy_key()
-    }
-
-    /// The ARN the stored record carries for the resource a resource ARN named,
-    /// which is what an operation reporting the resource reports — never the
-    /// ARN the request was written with.
-    pub fn stored_resource_arn(&self, resource: &CatalogResource) -> Option<&str> {
-        match resource {
-            CatalogResource::Entity { entity_type, id } => self
-                .entities
-                .get(id)
-                .filter(|held| &held.entity_type == entity_type)
-                .map(|held| held.arn.as_str()),
-            CatalogResource::ChangeSet { id } => {
-                self.change_sets.get(id).map(|held| held.arn.as_str())
-            }
-            CatalogResource::Assessment { id } => {
-                self.assessments.get(id).map(|held| held.arn.as_str())
-            }
-        }
-    }
-
-    /// The tags the stored record carries for the resource a resource ARN
-    /// named: the one copy `StartChangeSet` wrote and `TagResource` updates,
-    /// held as the SET [`merge_tags`] keeps — one value per key.
-    pub fn resource_tags(&self, resource: &CatalogResource) -> Option<&[Tag]> {
-        match resource {
-            CatalogResource::Entity { entity_type, id } => self
-                .entities
-                .get(id)
-                .filter(|held| &held.entity_type == entity_type)
-                .map(|held| held.tags.as_slice()),
-            CatalogResource::ChangeSet { id } => {
-                self.change_sets.get(id).map(|held| held.tags.as_slice())
-            }
-            CatalogResource::Assessment { id } => {
-                self.assessments.get(id).map(|held| held.tags.as_slice())
-            }
-        }
-    }
-
-    /// Those same tags, for writing — beside the instant the record reports as
-    /// its last modification, so a tag write restamps the record it modifies
-    /// ([`ResourceTagsWrite::store`]).
-    pub fn resource_tags_write(
-        &mut self,
-        resource: &CatalogResource,
-    ) -> Option<ResourceTagsWrite<'_>> {
-        match resource {
-            CatalogResource::Entity { entity_type, id } => self
-                .entities
-                .get_mut(id)
-                .filter(|held| &held.entity_type == entity_type)
-                .map(|held| ResourceTagsWrite {
-                    tags: &mut held.tags,
-                    last_modified_date: Some(&mut held.last_modified_date),
-                }),
-            CatalogResource::ChangeSet { id } => {
-                self.change_sets.get_mut(id).map(|held| ResourceTagsWrite {
-                    tags: &mut held.tags,
-                    // A change set reports `StartTime` and `EndTime`, the
-                    // instants of the run it is: it publishes no member saying
-                    // when it was last modified, so tagging one moves no
-                    // timestamp of it.
-                    last_modified_date: None,
-                })
-            }
-            CatalogResource::Assessment { id } => {
-                self.assessments.get_mut(id).map(|held| ResourceTagsWrite {
-                    tags: &mut held.tags,
-                    // An assessment reports `CreatedAt` and `ExpiresAt`, the
-                    // instants of the evaluation it is: like a change set it
-                    // publishes no last-modified member, so tagging one moves
-                    // no timestamp of it.
-                    last_modified_date: None,
-                })
-            }
-        }
     }
 
     /// Materialise every change the clock owes: a change set past its due
@@ -2846,7 +2850,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             // applied to, so a change against an entity type no framework of
             // this catalog covers is evaluated against nothing, and so is one
             // that submitted no delivery option for a framework to assess.
-            let Some(framework) = entity_framework(&entity_type) else {
+            let Some(framework) = delivery_option_framework(&entity_type) else {
                 continue;
             };
             for option in &options {
@@ -2949,6 +2953,11 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             framework_id: versioned_framework_id(framework),
             framework: framework.to_string(),
             delivery_option_id: submitted_delivery_option_id(option).map(str::to_string),
+            // A delivery form's own `FrameworkSummary` member reports no tier
+            // and no entity revision: both belong to the frameworks that assess
+            // the LISTING.
+            tier: None,
+            entity_revision: None,
             entity_id: Some(entity_id.to_string()),
             change_set_id: Some(change_set_id.to_string()),
             result: assessment_result(&controls).to_string(),
@@ -3914,7 +3923,7 @@ fn is_version_suffix(version: &str) -> bool {
         && !version.contains("..")
 }
 
-/// The framework of [`MODELLED_FRAMEWORKS`] `framework_id` names, or `None`
+/// The framework of [`ASSESSMENT_FRAMEWORKS`] `framework_id` names, or `None`
 /// for a value naming no framework the model declares at all: one of them on
 /// its own — the unversioned form `ListAssessmentsRequest$FrameworkId` documents
 /// ("For example, AMISecurity") — or that framework at a version, the
@@ -3924,15 +3933,14 @@ fn is_version_suffix(version: &str) -> bool {
 /// is left is the one thing a published set decides: whether the value names a
 /// framework an assessment can have been performed against. One that does not
 /// names nothing such a member can hold; one that does names a framework a
-/// SELECTION narrows by, whether or not this catalog holds — or could run — an
-/// assessment of it.
+/// SELECTION narrows by, whether or not this catalog holds an assessment of it.
 pub fn assessment_framework(framework_id: &str) -> Option<&'static str> {
     let framework = match framework_id.split_once('@') {
         Some((framework, version)) if is_version_suffix(version) => framework,
         Some(_) => return None,
         None => framework_id,
     };
-    MODELLED_FRAMEWORKS
+    ASSESSMENT_FRAMEWORKS
         .iter()
         .copied()
         .find(|published| *published == framework)
@@ -3960,8 +3968,7 @@ pub fn is_assessment_framework_id(framework_id: &str) -> bool {
 
 /// The framework of [`ASSESSMENT_FRAMEWORKS`] `framework_id` names AT a version
 /// this catalog evaluates, and `None` for a value naming no framework this
-/// catalog assesses against — including a framework the model names that this
-/// catalog defines no controls of — or one of them at any OTHER version.
+/// catalog assesses against, or one of them at any OTHER version.
 ///
 /// This is what a `FrameworkId` naming "the framework that defines the controls
 /// to run" is read as: the controls a run is made of belong to one framework
@@ -3976,11 +3983,10 @@ pub fn is_assessment_framework_id(framework_id: &str) -> bool {
 /// A value naming a framework the model names, at ANY version, still names a
 /// framework an assessment can have been performed against
 /// ([`assessment_framework`]), which is what SELECTING by framework reads: a
-/// selection by a version this catalog did not evaluate, or by a framework it
-/// assesses nothing against, selects nothing rather than being refused.
+/// selection by a version this catalog did not evaluate selects nothing rather
+/// than being refused.
 pub fn evaluated_assessment_framework(framework_id: &str) -> Option<&'static str> {
-    let framework = assessment_framework(framework_id)
-        .filter(|framework| ASSESSMENT_FRAMEWORKS.contains(framework))?;
+    let framework = assessment_framework(framework_id)?;
     match framework_id.split_once('@') {
         Some((_, version)) if version != ASSESSMENT_FRAMEWORK_VERSION => None,
         _ => Some(framework),
@@ -3988,24 +3994,15 @@ pub fn evaluated_assessment_framework(framework_id: &str) -> Option<&'static str
 }
 
 /// The modelled `ValidationException` payload for a `FrameworkId` naming no
-/// framework the model declares at all ([`MODELLED_FRAMEWORKS`]), so nothing an
-/// assessment can have been performed against.
+/// framework the model declares at all ([`ASSESSMENT_FRAMEWORKS`]), so nothing
+/// an assessment can have been performed against.
 ///
 /// Stated like every other closed-set refusal of this service
 /// ([`invalid_choice`]), and the set it quotes is the unversioned ids
-/// `FrameworkId`'s own documentation gives, which is what a caller sends.
+/// `FrameworkId`'s own documentation gives, which is what a caller sends. Both
+/// directions of the member quote the same set, since both are judged against
+/// it: the frameworks this catalog assesses against.
 pub fn invalid_framework_id(framework_id: &str) -> ValidationException {
-    invalid_choice("framework", framework_id, MODELLED_FRAMEWORKS)
-}
-
-/// The modelled `ValidationException` payload for a `FrameworkId` naming no
-/// framework this catalog ASSESSES against ([`ASSESSMENT_FRAMEWORKS`]) — the
-/// refusal a request asking for an assessment to be RUN carries, since a
-/// framework this catalog defines no controls of defines no controls to run.
-///
-/// The same sentence as [`invalid_framework_id`], quoting the set the request
-/// had to name: the frameworks an assessment can be started against.
-pub fn unassessed_framework_id(framework_id: &str) -> ValidationException {
     invalid_choice("framework", framework_id, ASSESSMENT_FRAMEWORKS)
 }
 

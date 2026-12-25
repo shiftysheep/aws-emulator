@@ -198,16 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Past that verdict the listing REPORTS the builds this region's store holds at
         // the address the request named — the image and the version together — and
-        // refuses nothing: an address this account's own namespace holds no builds at,
-        // because no image was created under the identifier here or the image holds no
-        // such version, is an EMPTY PAGE rather than a refusal (recorded AWS behaviour),
-        // so a paginator walks a collection that is empty, or drains to empty, to its
-        // end.
+        // refuses no ADDRESS it can resolve: an address this account's own namespace holds
+        // no builds at, because no image was created under the identifier here or the image
+        // holds no such version, is an EMPTY PAGE rather than a refusal (recorded AWS
+        // behaviour), so a paginator walks a collection that is empty, or drains to empty,
+        // to its end. A version LABEL naming no generation this service can hold is no such
+        // address, and is refused below.
         let image_name = match store.resolve_image_access(&region, &input.image_identifier) {
-            crate::state::ImageAccess::Granted(name) => name,
-            crate::state::ImageAccess::Absent => {
-                return Ok(empty_page());
-            }
+            crate::state::ImageAccess::Granted(name) => Some(name),
+            crate::state::ImageAccess::Absent => None,
             crate::state::ImageAccess::Denied => {
                 return Err(ListMicrovmImageBuildsErrorModeled::AccessDeniedException(
                     AccessDeniedException {
@@ -229,6 +228,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        };
+
+        // The VERSION half of the address is judged as a GENERATION before the builds are
+        // collected (`crate::state::is_holdable_image_version`, the one test every call
+        // addressed at a version takes): a label naming a generation number past the count
+        // this service holds addresses nothing it can ever hold, so it is a bad REQUEST
+        // rather than a collection that happens to be empty.
+        if !crate::state::is_holdable_image_version(&input.image_version) {
+            return Err(ListMicrovmImageBuildsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_image_version_message(
+                        &input.image_version,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let Some(image_name) = image_name else {
+            return Ok(empty_page());
         };
 
         let Some(image) = store.image_named(&region, &image_name) else {

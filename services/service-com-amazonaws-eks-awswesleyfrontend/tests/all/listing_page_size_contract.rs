@@ -2,16 +2,18 @@
 
 //! WHICH page size each listing of this service refuses, end to end over the wire.
 //!
-//! RULE under test: **a page size is held to the bounds the LISTING publishes, and a
-//! listing that never pages publishes none — the listings that page refuse a `maxResults`
-//! outside their published range, at either end, while the add-on version CATALOG, which
-//! the recorded service answers WHOLE whatever the request asks for, serves every page
-//! size and ignores it: a listing with no page after the first cuts nothing at a page
-//! size, so the member bounds nothing. Every one of the paging listings' refusals is HTTP
-//! 400 `InvalidParameterException` in the page-size sentence its own operation states (this
-//! API has two, which `crate::page_size_refusal_wording` stands side by side), and it is
-//! answered before the request's resource is resolved, so the complaint is about the page the
-//! caller asked for and not about any cluster.**
+//! RULE under test: **a page size is held to the range the LISTING itself accepts, and a
+//! listing that never pages accepts every one — the listings that page refuse a `maxResults`
+//! outside their own range, at either end, while the add-on version CATALOG, which the
+//! recorded service answers WHOLE whatever the request asks for, serves every page size and
+//! ignores it: a listing with no page after the first cuts nothing at a page size, so the
+//! member bounds nothing. The range is the operation's own too — the published
+//! cluster-version calendar accepts a page size of zero, which asks for no page limit, where
+//! every other paging listing is held to the modelled minimum of one. Every one of the paging
+//! listings' refusals is HTTP 400 `InvalidParameterException` in the page-size sentence its
+//! own operation states (which sentence that is `crate::page_size_refusal_wording` stands
+//! side by side), and it is answered before the request's resource is resolved, so the
+//! complaint is about the page the caller asked for and not about any cluster.**
 //!
 //! The recorded corpus is what says which half a listing is in: `DescribeAddonVersions`
 //! answers a `maxResults` outside the range its member's documentation prints ("This value
@@ -25,7 +27,7 @@
 //! minimum and a negative page size.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    self, MAX_LIST_MAX_RESULTS, MIN_LIST_MAX_RESULTS,
+    self, MAX_LIST_MAX_RESULTS, MIN_CLUSTER_VERSIONS_MAX_RESULTS, MIN_LIST_MAX_RESULTS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -43,20 +45,51 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// service answers these two complaints in.
 const ABSENT_CLUSTER: &str = "page-size-no-such-cluster";
 
+/// Which page-size sentence a listing's operation states, as [`state`] words each of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wording {
+    /// The listings of the account's clusters and of the resources inside one.
+    ClusterScope,
+    /// The access-management and EKS Pod Identity reads.
+    NumberRange,
+    /// The published cluster-version calendar.
+    ClusterVersions,
+    /// The account's EKS Anywhere subscriptions, whose sentence reports the page size asked
+    /// for and the one bound it broke.
+    BrokenBound,
+}
+
+impl Wording {
+    /// The sentence this wording states for a page size of `asked`, outside the bounds.
+    fn sentence(self, asked: i64) -> String {
+        match self {
+            Self::ClusterScope => state::max_results_range_message(),
+            Self::NumberRange => state::max_results_number_range_message(),
+            Self::ClusterVersions => state::cluster_versions_max_results_message(),
+            Self::BrokenBound if asked > MAX_LIST_MAX_RESULTS => {
+                state::max_results_above_maximum_message(asked)
+            }
+            Self::BrokenBound => state::max_results_below_minimum_message(asked),
+        }
+    }
+}
+
 /// One listing: the case it is named by, the path it is addressed at, whether the
-/// range its model shape declares is one the listing ENFORCES, and which of this API's two
-/// page-size sentences its operation states.
+/// range its model shape declares is one the listing ENFORCES, the smallest page size it
+/// ACCEPTS, and the page-size sentence its operation states.
 struct Listing {
     case: &'static str,
     path: &'static str,
     /// `false` for a listing the recorded service answers whole whatever the page size
     /// says — the add-on version catalog, which has no page after the first.
     enforces_range: bool,
-    /// `true` for the access-management and EKS Pod Identity reads, which state the bound
-    /// as `maxResults must be a number between <min> and <max>.`; every other listing
-    /// states `maxResults needs to be between <min> and <max>`
-    /// (`crate::page_size_refusal_wording` stands the two side by side).
-    words_the_number_range: bool,
+    /// The smallest page size this listing accepts: the modelled minimum for most, and
+    /// zero for the published cluster-version calendar, which reads that value as "no
+    /// page limit" and answers the whole calendar.
+    minimum: i64,
+    /// The sentence this listing's own operation states for a page size outside the
+    /// range above (`crate::page_size_refusal_wording` stands them side by side).
+    wording: Wording,
 }
 
 /// Every listing of this service that takes a `maxResults`, with the half of the rule it
@@ -66,31 +99,43 @@ const LISTINGS: &[Listing] = &[
         case: "the add-on version catalog",
         path: "/addons/supported-versions",
         enforces_range: false,
-        words_the_number_range: false,
+        minimum: MIN_LIST_MAX_RESULTS,
+        wording: Wording::ClusterScope,
     },
     Listing {
         case: "the cluster listing",
         path: "/clusters",
         enforces_range: true,
-        words_the_number_range: false,
+        minimum: MIN_LIST_MAX_RESULTS,
+        wording: Wording::ClusterScope,
     },
     Listing {
         case: "the published cluster-version calendar",
         path: "/cluster-versions",
         enforces_range: true,
-        words_the_number_range: false,
+        minimum: MIN_CLUSTER_VERSIONS_MAX_RESULTS,
+        wording: Wording::ClusterVersions,
+    },
+    Listing {
+        case: "the account's EKS Anywhere subscriptions",
+        path: "/eks-anywhere-subscriptions",
+        enforces_range: true,
+        minimum: MIN_LIST_MAX_RESULTS,
+        wording: Wording::BrokenBound,
     },
     Listing {
         case: "a cluster's add-on listing",
         path: concat!("/clusters/", "page-size-no-such-cluster", "/addons"),
         enforces_range: true,
-        words_the_number_range: false,
+        minimum: MIN_LIST_MAX_RESULTS,
+        wording: Wording::ClusterScope,
     },
     Listing {
         case: "a cluster's node-group listing",
         path: concat!("/clusters/", "page-size-no-such-cluster", "/node-groups"),
         enforces_range: true,
-        words_the_number_range: false,
+        minimum: MIN_LIST_MAX_RESULTS,
+        wording: Wording::ClusterScope,
     },
     // The two listings whose model declares NO `InvalidParameterException` of their own:
     // the recorded service answers a page size outside the published range with that
@@ -107,7 +152,8 @@ const LISTINGS: &[Listing] = &[
             "/access-policies"
         ),
         enforces_range: true,
-        words_the_number_range: true,
+        minimum: MIN_LIST_MAX_RESULTS,
+        wording: Wording::NumberRange,
     },
     Listing {
         case: "a cluster's EKS Pod Identity associations",
@@ -117,7 +163,8 @@ const LISTINGS: &[Listing] = &[
             "/pod-identity-associations"
         ),
         enforces_range: true,
-        words_the_number_range: true,
+        minimum: MIN_LIST_MAX_RESULTS,
+        wording: Wording::NumberRange,
     },
 ];
 
@@ -135,7 +182,7 @@ async fn listed(router: &MultiServiceRouter, listing: &Listing, page_size: i64) 
 
 /// Hold one answer to this API's page-size refusal: the status, the code and the sentence
 /// `listing`'s own operation states, whose two numbers are the published bounds themselves.
-fn assert_page_size_refusal(case: &str, listing: &Listing, answer: &Answer) {
+fn assert_page_size_refusal(case: &str, listing: &Listing, page_size: i64, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected HTTP 400 for a page size outside the published bounds, got \
@@ -146,11 +193,7 @@ fn assert_page_size_refusal(case: &str, listing: &Listing, answer: &Answer) {
         code, INVALID_PARAMETER,
         "case {case:?}: expected {INVALID_PARAMETER}, got {code:?} in {answer:?}"
     );
-    let expected = if listing.words_the_number_range {
-        state::max_results_number_range_message()
-    } else {
-        state::max_results_range_message()
-    };
+    let expected = listing.wording.sentence(page_size);
     assert_eq!(
         answer.message(),
         expected,
@@ -174,7 +217,7 @@ async fn a_page_size_past_the_maximum_is_refused_only_where_the_listing_pages() 
             let case = format!("{} at maxResults={page_size}", listing.case);
             let answer = listed(&router, listing, page_size).await;
             if listing.enforces_range {
-                assert_page_size_refusal(&case, listing, &answer);
+                assert_page_size_refusal(&case, listing, page_size, &answer);
                 continue;
             }
             assert_eq!(
@@ -190,10 +233,10 @@ async fn a_page_size_past_the_maximum_is_refused_only_where_the_listing_pages() 
 async fn a_page_size_below_the_minimum_is_refused_only_where_the_listing_pages() {
     let router = emulator();
 
-    // Rows: every listing, at every size below the published minimum — the value one
+    // Rows: every listing, at every size below the smallest it accepts — the value one
     // below it, a negative page size and a far negative one, none of which names a page.
     for listing in LISTINGS {
-        for page_size in [MIN_LIST_MAX_RESULTS - 1, -MIN_LIST_MAX_RESULTS, -100] {
+        for page_size in [listing.minimum - 1, -MIN_LIST_MAX_RESULTS, -100] {
             let case = format!("{} at maxResults={page_size}", listing.case);
             let answer = listed(&router, listing, page_size).await;
             if !listing.enforces_range {
@@ -204,7 +247,7 @@ async fn a_page_size_below_the_minimum_is_refused_only_where_the_listing_pages()
                 );
                 continue;
             }
-            assert_page_size_refusal(&case, listing, &answer);
+            assert_page_size_refusal(&case, listing, page_size, &answer);
             // The complaint is about the page, not about the resource: the two listings
             // addressed by a cluster NAME name a cluster this suite never created, and the
             // answer is still the page-size sentence rather than a not-found.

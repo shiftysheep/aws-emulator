@@ -95,6 +95,10 @@
 //!   it. (A cross-service caller that has a resource policy of its own to satisfy reads it
 //!   where that question belongs — the alarm action that publishes to a topic asks the topic's
 //!   policy about the CloudWatch service principal, which is not this account's credential.)
+//!   What this does NOT cover is the call a service makes ON A CALLER'S BEHALF, which arrives
+//!   in a forward access session ([`::service_common::forward_access_sessions`]): the principal
+//!   behind that one is the caller it is being made for, so it is decided for that caller's own
+//!   principal against the same documents the caller's own call is decided against.
 //! * **The account's own published credential, presented from outside.** It holds no
 //!   identity-based policies, so it needs no grant. What it is NOT past is the explicit
 //!   `Deny` half of the decision: an explicit `Deny` in the resource's own policy refuses it
@@ -660,8 +664,21 @@ fn caller<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Caller {
-    let in_process = is_in_process_call(ctx);
-    let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
+    let presented = ::engine::extract_akid(&ctx.parts().headers);
+    // A call another emulated service is making ON THIS CALLER'S BEHALF arrives in a forward
+    // access session, which that service records under the access key id it signs the call with
+    // ([`::service_common::forward_access_sessions`]) — the one thing about a request a client
+    // cannot choose for itself. Such a session says HOW the call arrived and nothing about WHO
+    // it speaks for: the principal is the one the ORIGINATING request presented, so the same
+    // documents bind a caller's own publish and the one a service makes for it, and the call is
+    // NOT the service call this gate does not bound.
+    let forwarded = ::service_common::forward_access_sessions::session_of(
+        engine,
+        &presented,
+        ::std::time::SystemTime::now(),
+    );
+    let in_process = is_in_process_call(ctx) && forwarded.is_none();
+    let access_key_id = forwarded.map_or(presented, |session| session.caller_access_key_id);
     let Some(iam) = iam_store::service_state(engine) else {
         return account_caller(in_process);
     };

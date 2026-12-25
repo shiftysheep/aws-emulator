@@ -551,14 +551,51 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   expression and the length alike — so the window plane's execution and task reads
 ///   withhold the value the task READ above, the window listing and the schedule read
 ///   withhold too.
+/// * The EDIT of a window and the REGISTER of its target, the two window writes the list
+///   above was missing, each recorded in corpus `simparity-wire-aws-v1` over the window id it
+///   addresses its subject through: an `UpdateMaintenanceWindow` whose `WindowId` is past the
+///   length a window id carries and outside the expression the service publishes for it
+///   (`ssm-update-maintenance-window-id-and-name-length-edges` step `task#2` and
+///   `ssm-update-maintenance-window-id-and-name-pattern-edges` step `task#2`, both clauses
+///   stated `Value at 'windowId' …`, and the `Name` it renames the window to stated the same
+///   way) and a `RegisterTargetWithMaintenanceWindow` whose `WindowId` is outside that
+///   expression (`ssm-window-target-id-and-name-pattern-edge` steps `task#2` and `task#4`,
+///   and `ssm-window-target-resource-type-enum-edge` steps `task#2` and `task#3`) — so the
+///   window plane's WRITES withhold the value its reads withhold too.
+/// * The READ of one automation execution, the sibling of the stop above — fixture
+///   `ssm-automation-get-execution-id-above-fixed-length` step `task#1`, where a
+///   `GetAutomationExecution` whose `AutomationExecutionId` is past the length that id carries
+///   and outside the expression the service publishes for it is stated
+///   `Value at 'automationExecutionId' …` for both — so the automation plane's execution READ
+///   withholds the value its stop, start and reports withhold too.
+/// * The five operations below, each recorded in corpus `simparity-wire-aws-v1` and each over
+///   a member of its own: the document a `DeleteDocument` removes
+///   (`ssm-delete-document-name-and-version-pattern` step `task#5`, a `Name` outside the
+///   expression the service publishes for an addressed document, stated `Value at 'name' …`),
+///   the document a `GetDocument` reads (`ssm-get-document-format-outside-enum` step `task#2`,
+///   a `DocumentFormat` outside its enumerated type stated `Value at 'documentFormat' …`, and
+///   `ssm-get-document-name-and-version-name-pattern-edges` steps `task#3` and `task#5` over
+///   the same `Name` expression the describe and the version listing are stated with), the
+///   OpsItem a `DisassociateOpsItemRelatedItem` detaches a resource from
+///   (`ssm-disassociate-ops-item-related-item-ops-item-id-pattern` step `task#4`, an
+///   `OpsItemId` outside its expression stated `Value at 'opsItemId' …`), the window a
+///   `GetMaintenanceWindow` reads (`ssm-get-maintenance-window-id-one-past-fixed-length` step
+///   `task#1` and `ssm-get-maintenance-window-id-pattern-break` step `task#1`, a `WindowId`
+///   outside its expression and past the length its shape fixes, both clauses stated
+///   `Value at 'windowId' …`) and the registration an `UpdateMaintenanceWindowTarget` edits
+///   (`ssm-maintenance-window-target-update-id-lengths` step `task#5` and
+///   `ssm-maintenance-window-target-update-id-pattern-refused` step `task#3`, the same two
+///   clauses over the same member) — so the document plane's READ and DELETE withhold the
+///   value its describe, listing, sharing, create and update withhold too, the related-item
+///   DETACH withholds what the ATTACH withholds, and the window's own READ and its target's
+///   EDIT withhold what the window's other reads and writes withhold.
 ///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
 /// recorded: the same `Contains` is withheld by the managed-node describe and quoted back
-/// by `GetInventory` (fixture `ssm-w22n-traj-inventory-filter-mistakes`), the keys
+/// by `GetInventory` (fixture `ssm-w22n-traj-inventory-filter-mistakes`), and the keys
 /// `ListCloudConnectors`, `ListCommandInvocations` and `DescribeOpsItems` refuse are quoted
-/// too, and so is the `ResourceType` the REGISTER of a window's target refuses, beside the
-/// read of windows for a target that withholds it.
+/// too.
 const VALUELESS_OPERATIONS: &[&str] = &[
     "StartAutomationExecution",
     "StopAutomationExecution",
@@ -606,6 +643,14 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "GetMaintenanceWindowTask",
     "DescribeMaintenanceWindowExecutions",
     "DescribeMaintenanceWindowTasks",
+    "DeleteDocument",
+    "GetDocument",
+    "DisassociateOpsItemRelatedItem",
+    "GetMaintenanceWindow",
+    "UpdateMaintenanceWindowTarget",
+    "UpdateMaintenanceWindow",
+    "RegisterTargetWithMaintenanceWindow",
+    "GetAutomationExecution",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of
@@ -1162,7 +1207,7 @@ pub(super) fn validation_refusal_quoting_collections(
 ///
 /// This path has no modelled operation to read the request against (one that named a
 /// modelled operation is answered by the per-operation wrapper, which also knows WHICH
-/// operation), so its clauses quote the value — what every operation but the two of
+/// operation), so its clauses quote the value — what every operation but those of
 /// [`VALUELESS_OPERATIONS`] does.
 ///
 /// A caller the framework would not authenticate keeps the framework's 403 and its wording:
@@ -1329,7 +1374,7 @@ mod tests {
         }
     }
 
-    /// RULE 3: the two operations whose clauses state no value state none for every member
+    /// RULE 3: the operations whose clauses state no value state none for every member
     /// and every constraint class, and every other operation quotes the value the caller
     /// sent.
     #[test]

@@ -32,11 +32,11 @@ use crate::hosting_loop::{error_code, error_message, gamelift_arn, GameLift};
 
 /// Two instance types the model admits for a game server group (`smithy_query
 /// shape=GameServerGroupInstanceType`), which is the fewest a group may define.
-const INSTANCE_TYPES: [&str; 2] = ["c5.large", "m5.large"];
+pub(crate) const INSTANCE_TYPES: [&str; 2] = ["c5.large", "m5.large"];
 
 /// An IAM role ARN of the form the modelled `IamRoleArn` requires
 /// (`^arn:.*:role\/[\w+=,.@-]+$`).
-fn role_arn(role: &str) -> String {
+pub(crate) fn role_arn(role: &str) -> String {
     format!("arn:aws:iam::{}:role/{role}", engine::emulator_account_id())
 }
 
@@ -50,7 +50,7 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 /// A create request naming the two members every group needs beyond its name: the role and the
 /// launch template its instances come up from, plus the capacity range and the instance
 /// definitions.
-fn create_request(name: &str) -> Value {
+pub(crate) fn create_request(name: &str) -> Value {
     json!({
         "GameServerGroupName": name,
         "RoleArn": role_arn("gamelift-fleetiq"),
@@ -65,7 +65,7 @@ fn create_request(name: &str) -> Value {
 }
 
 /// The group a read of `selector` reports, which must be served.
-async fn described(gamelift: &GameLift, case: &str, selector: &str) -> Value {
+pub(crate) async fn described(gamelift: &GameLift, case: &str, selector: &str) -> Value {
     let body = gamelift
         .ok(
             "DescribeGameServerGroup",

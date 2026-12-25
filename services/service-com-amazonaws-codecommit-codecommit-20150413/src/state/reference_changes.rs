@@ -26,6 +26,12 @@
 //! [`super::REPOSITORY_TRIGGER_EVENT_ALL`], the one value that stands for every
 //! repository event.
 //!
+//! Which CLASS of event one write is, for the trigger that runs on it and for the record
+//! it delivers, is the change the CALL itself makes to the reference ([`ReferenceWrite`]):
+//! a call that writes the reference itself creates or moves it, a call that removes it is
+//! a removal, and a call that writes a COMMIT on a branch is an update of that branch's
+//! reference, including the commit that establishes a branch the repository did not hold.
+//!
 //! # Where it is applied
 //!
 //! At the ONE place a reference moves ([`Repository::set_branch_tip`]) and the one place
@@ -80,6 +86,47 @@ impl ReferenceEvent {
         events
             .iter()
             .any(|event| event == REPOSITORY_TRIGGER_EVENT_ALL || event == self.event())
+    }
+}
+
+/// What one CALL's own change to a reference is, which is the class of reference event
+/// the repository's triggers run on and report for it.
+///
+/// A trigger exists to tell a consumer WHICH kind of reference change happened — that is
+/// the documented reason `RepositoryTriggerEventEnum` has a value per kind
+/// (`smithy_query(query="shape",shape="RepositoryTriggerEventEnum")`) — and the kind is
+/// the change the CALL makes: a call that writes the reference itself creates it or moves
+/// it, while a call that writes a COMMIT on a branch moves that branch's tip, which is an
+/// update of its reference whether or not that commit is the one that establishes the
+/// branch. The reference's own transition, which is what
+/// [`super::repository_state_events`] publishes, is a separate reading of the same write:
+/// a reference with no previous commit id was created, whichever call put it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceWrite {
+    /// A call whose own change IS the reference: `CreateBranch`, and the git transport's
+    /// push of a ref name, which carries the object name the reference moved from.
+    Reference,
+    /// A call whose own change is a COMMIT written on a branch: `PutFile`,
+    /// `CreateCommit`, `DeleteFile` and the merges, each of which takes a `branchName`
+    /// and leaves that branch at the commit it wrote.
+    Commit,
+}
+
+impl ReferenceWrite {
+    /// The class of reference event this call's triggers run on and report, for a
+    /// reference that pointed at `previous` before it — `None` for a reference the
+    /// repository did not hold.
+    #[must_use]
+    pub fn trigger_event(self, previous: Option<&str>) -> ReferenceEvent {
+        match self {
+            // The reference itself is what this call writes, so its class is read off the
+            // reference: one the repository did not hold comes into existence, one it held
+            // moves between two commits.
+            Self::Reference if previous.is_none() => ReferenceEvent::Created,
+            // A commit written on a branch leaves that branch at a new tip, which is the
+            // update a consumer routing on `updateReference` is told about.
+            Self::Reference | Self::Commit => ReferenceEvent::Updated,
+        }
     }
 }
 

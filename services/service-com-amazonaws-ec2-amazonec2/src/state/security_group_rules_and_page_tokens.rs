@@ -1443,11 +1443,9 @@ fn specified_tags(
         }
     }
     if tags.len() > MAX_TAGS_PER_RESOURCE {
-        return Err(crate::scaffolded::ServiceError::tag_limit_exceeded(format!(
-            "The request carries {} tags, above the maximum of {max} per resource",
-            tags.len(),
-            max = MAX_TAGS_PER_RESOURCE,
-        )));
+        return Err(crate::scaffolded::ServiceError::tag_limit_exceeded(
+            tag_limit_exceeded_message(),
+        ));
     }
     let mut keys_seen: BTreeSet<&str> = BTreeSet::new();
     for tag in &tags {
@@ -1456,10 +1454,7 @@ fn specified_tags(
             return Err(refused("A tag key cannot be empty".to_string()));
         }
         if !sets_aws_managed_tags && key.starts_with(RESERVED_TAG_PREFIX) {
-            return Err(refused(format!(
-                "Tag key '{key}' is invalid: the '{prefix}' prefix is reserved",
-                prefix = RESERVED_TAG_PREFIX,
-            )));
+            return Err(refused(reserved_tag_prefix_message(key)));
         }
         if !keys_seen.insert(key) {
             return Err(refused(format!(
@@ -1990,13 +1985,53 @@ pub fn invalid_subnet_range<E>(cidr_block: &str) -> Scaffolded<E> {
 /// Refuse an IPv6 CIDR block the subnet's range rules do not admit: HTTP 400
 /// `InvalidSubnet.Range`, `The IPv6 CIDR '<block>' is invalid.`
 ///
-/// The IPv6 half of [`invalid_subnet_range`], and the same rule: a block of a size an IPv6
-/// subnet block may not have ([`is_subnet_ipv6_prefix_length`]) and one outside the IPv6 block
-/// of the VPC the subnet would sit in both earn it. EC2 names the FAMILY of the block it
+/// The IPv6 half of [`invalid_subnet_range`], and the same rule: a block outside the IPv6 block
+/// of the VPC the subnet would sit in earns it. EC2 names the FAMILY of the block it
 /// refused here, where the IPv4 sentence names none, so every operation that admits an IPv6
 /// block for a subnet — the create and the later association — answers this one.
+///
+/// A block whose SIZE is none of the published subnet block sizes is the same code under the
+/// sentence that enumerates those sizes ([`invalid_subnet_ipv6_prefix_length`]), where the IPv4
+/// side states one sentence for both rules.
 pub fn invalid_subnet_ipv6_range<E>(ipv6_cidr_block: &str) -> Scaffolded<E> {
     subnet_range_refusal(SUBNET_IPV6_FAMILY, ipv6_cidr_block)
+}
+
+/// Refuse an IPv6 CIDR block whose SIZE is none of the published subnet block sizes: HTTP 400
+/// `InvalidSubnet.Range`, `The CIDR '<block>' must be one of /44, /48, /52, /56, /60, /64`.
+///
+/// The same code as [`invalid_subnet_ipv6_range`] under a sentence that states the sizes
+/// themselves: a caller given only "is invalid" cannot tell WHICH sizes a subnet's block comes
+/// in, so the refusal of a size enumerates them. The list is read off the published catalogue
+/// ([`subnet_ipv6_prefix_lengths`]) rather than written out here, so a bound that moves moves
+/// the sentence with it, and the one variable part before it is the block the REQUEST sent.
+///
+/// Answered by the operation that ASSOCIATES a block with a subnet, whose recorded refusal
+/// carries it; `CreateSubnet` was recorded refusing the same size about the PARAMETER that
+/// carried the block instead, so the two calls keep their own recorded sentence.
+pub fn invalid_subnet_ipv6_prefix_length<E>(ipv6_cidr_block: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_SUBNET_RANGE,
+        400,
+        format!(
+            "The CIDR '{block}' must be one of {sizes}",
+            block = echoed_resource_id(ipv6_cidr_block),
+            sizes = subnet_ipv6_prefix_lengths()
+                .map(|prefix_length| format!("/{prefix_length}"))
+                .collect::<Vec<String>>()
+                .join(", "),
+        ),
+    )
+}
+
+/// The published IPv6 subnet block sizes, smallest prefix first: the lengths
+/// [`MIN_SUBNET_IPV6_PREFIX`]..=[`MAX_SUBNET_IPV6_PREFIX`] reaches in
+/// [`SUBNET_IPV6_PREFIX_INCREMENT`] steps.
+///
+/// The catalogue [`is_subnet_ipv6_prefix_length`] answers for, enumerated — so the predicate and
+/// the refusal that NAMES the sizes read one set of bounds.
+pub fn subnet_ipv6_prefix_lengths() -> impl Iterator<Item = u8> {
+    (MIN_SUBNET_IPV6_PREFIX..=MAX_SUBNET_IPV6_PREFIX).step_by(SUBNET_IPV6_PREFIX_INCREMENT as usize)
 }
 
 /// How EC2 names the address family of a block in a subnet refusal sentence — the

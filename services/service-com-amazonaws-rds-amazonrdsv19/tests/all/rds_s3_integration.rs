@@ -809,12 +809,16 @@ async fn a_role_that_does_not_trust_rds_cannot_be_associated() {
 
 /// Everything an export needs: a bucket, a KMS key, a role that may write it, and a DB
 /// snapshot of an instance whose database holds rows.
-struct ExportFixture {
-    router: MultiServiceRouter,
-    bucket: String,
-    role_arn: String,
-    key_id: String,
-    snapshot_arn: String,
+///
+/// `pub(crate)` with its fields and its builder below, so a sibling suite of this one test
+/// target drives `StartExportTask` against the same fixture rather than standing up a second
+/// copy of it.
+pub(crate) struct ExportFixture {
+    pub(crate) router: MultiServiceRouter,
+    pub(crate) bucket: String,
+    pub(crate) role_arn: String,
+    pub(crate) key_id: String,
+    pub(crate) snapshot_arn: String,
 }
 
 /// The tables the exported database holds: one with an integer key, text, real and 64-bit
@@ -848,7 +852,7 @@ const SEEDED_TABLES: &[(&str, &str, &[&str])] = &[
 
 /// Stand up an export's fixture: the instance, its seeded database, the snapshot taken of
 /// it, the bucket, the key and the role.
-async fn export_fixture(bucket: &str, role_name: &str) -> ExportFixture {
+pub(crate) async fn export_fixture(bucket: &str, role_name: &str) -> ExportFixture {
     let (router, engine) = emulator();
     let instance = "emu-export-source";
     available_instance(&router, instance, "mysql").await;

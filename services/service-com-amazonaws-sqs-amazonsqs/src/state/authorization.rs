@@ -429,13 +429,11 @@ pub fn account_resource(region: &str) -> String {
     super::queue_arn(region, "")
 }
 
-/// How many characters an AWS account id has, which is what makes a bare `Principal`
-/// value one ("a 12-digit account ID").
-const ACCOUNT_ID_LENGTH: usize = 12;
-
-/// Whether `value` is a bare AWS account id: twelve digits and nothing else.
+/// Whether `value` is a bare AWS account id ("a 12-digit account ID"), which is what makes a
+/// bare `Principal` value one — read through the one reading of that form this service has
+/// ([`super::names_an_account`]).
 fn is_account_id(value: &str) -> bool {
-    value.len() == ACCOUNT_ID_LENGTH && value.chars().all(|character| character.is_ascii_digit())
+    super::names_an_account(value)
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

@@ -212,6 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_CLIENT_TOKEN_CHARS, MAX_IMPORT_DISK_CONTAINERS,
             MAX_IMPORT_LICENSE_SPECIFICATIONS, MAX_KMS_KEY_ID_CHARS, MAX_STORED_BYTES,
             MAX_STORED_IMPORT_IMAGE_TASKS, MAX_TAGS_PER_RESOURCE, TRANSITION_DELAY,
+            tag_limit_exceeded_message,
             request_region, unusable_vm_import_service_role,
         };
 
@@ -409,10 +410,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if tags.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "An import image task carries at most {MAX_TAGS_PER_RESOURCE} tags, not {}",
-                tags.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
         if input
             .client_token

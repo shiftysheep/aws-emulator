@@ -111,6 +111,7 @@
 //! which covers a response no operation produced (a routing failure, a transport failure
 //! detected up front, a pre-dispatch authentication refusal).
 
+pub mod agreement_legal_term_page;
 pub mod authorization;
 mod clause_order;
 pub mod data_automation_tagging;
@@ -281,12 +282,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `model-customization-jobs`, …), matched by EXACT segment equality. `None` for
         // the RPC argument: every operation of this model is bound to a URI, so it names
         // no service out of band.
-        service_common::bedrock::claims_request(
+        if service_common::bedrock::claims_request(
             parts,
             self.definition(),
             crate::ROUTE_PATH_SEGMENTS,
             None,
-        )
+        ) {
+            return true;
+        }
+        // And a fetch of the LEGAL TERM document an agreement offer of a published model
+        // publishes the address of: that address is this service's own
+        // (`crate::state::legal_term_document_path`), under the reserved plane segment no
+        // modelled route of any service can collide with, and it is opened by whatever client
+        // holds it rather than by an SDK. The path is a CAPABILITY rather than a shape: it
+        // carries the authenticator this process minted for the document, checked before
+        // anything is served, so an address a caller assembled out of the plane's layout is
+        // claimed by nobody. Without this the router answers `404 UnknownService` for an
+        // address this service handed out. See [`agreement_legal_term_page`].
+        agreement_legal_term_page::claimed(parts)
     }
 
     fn override_operation(
@@ -370,8 +383,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // The addresses this service serves that no modelled operation describes: the
+        // legal-term document an agreement offer publishes for a client to fetch. It is
+        // answered here because the router consults this seam before it authenticates
+        // anything, which is how such a document is opened: by a browser, probe or test
+        // holding the address, with no credential of its own and no modelled operation named.
+        // What stands in for the read that handed the address out is the ADDRESS itself: the
+        // path carries the authenticator this process minted for the document
+        // (`crate::state`), which is verified before anything is served, so a path a caller
+        // assembled out of this plane's layout is answered by nothing.
+        agreement_legal_term_page::answer(req)
     }
 
     fn override_framework_error(
@@ -424,7 +445,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// ARN" test [`admits_an_arn`] makes against the input schema: a caller who puts an ARN into
 /// a member that is not one (a name, a description, a tag value) breaks that member's own
 /// rule, not an ARN rule, and the corpus records the constraint envelope for it.
-fn refused_arn(operation: Option<&str>, violation: &Violation) -> Option<String> {
+fn refused_arn(operation: Option<&str>, violation: &Violation, region: Option<&str>) -> Option<String> {
     let value = violation.value.as_deref()?;
     if let ViolationKind::Pattern(declared) = &violation.kind {
         if !pattern_admits_an_arn(declared) {
@@ -433,7 +454,7 @@ fn refused_arn(operation: Option<&str>, violation: &Violation) -> Option<String>
         if let Some(message) = crate::state::invalid_arn_format_message(value) {
             return Some(message);
         }
-        if let Some(sentence) = unreadable_identifier(operation, declared, value, false) {
+        if let Some(sentence) = unreadable_identifier(operation, declared, value, false, region) {
             return Some(sentence);
         }
         let unreadable = pattern_requires_an_arn(declared)
@@ -451,7 +472,7 @@ fn refused_arn(operation: Option<&str>, violation: &Violation) -> Option<String>
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
     ) {
         let declared = sole_declared_form(&violation.path)?;
-        return unreadable_identifier(operation, declared, value, true);
+        return unreadable_identifier(operation, declared, value, true, region);
     }
     None
 }
@@ -468,16 +489,26 @@ fn refused_arn(operation: Option<&str>, violation: &Violation) -> Option<String>
 /// shape of the resource id inside it, which only the modelled constraint states. An entry
 /// recorded for the values that NAME no resource of its type covers those, and a value
 /// `outside_the_length` of the member whatever it spells.
+///
+/// WHICH of the family's sentences it states follows from what this family READ in the value
+/// rather than from the clause the member's form broke
+/// ([`crate::state::SelfReadIdentifier::sentence_for`]): a value it read as its own ARN naming
+/// an endpoint this service does not serve is one it will not serve, and a family whose
+/// endpoints this service reads words that refusal its own way. `region` is the region the
+/// request addresses, and is `None` where the layer wording the refusal is handed the
+/// violations alone (`override_refusal`), which leaves the sentence for an identifier this
+/// service could not read.
 fn unreadable_identifier(
     operation: Option<&str>,
     declared: &str,
     value: &str,
     outside_the_length: bool,
+    region: Option<&str>,
 ) -> Option<String> {
     let identifier = crate::state::self_read_identifier_for(declared, operation)?;
     identifier
         .answers(value, pattern_requires_an_arn(declared), outside_the_length)
-        .then(|| identifier.sentence.to_string())
+        .then(|| identifier.sentence_for(value, region).to_string())
 }
 
 /// The ONE `@pattern` this service's inputs declare at `member_path`, when every shape the
@@ -545,30 +576,36 @@ impl<Op, Eng> Gated<Op, Eng> {
 /// the collections the request carried are not knowable there ([`worded_refusal_quoting`] is
 /// the same wording over the ones that are).
 fn worded_refusal(violations: &[Violation]) -> Option<Refused> {
-    worded_refusal_quoting(violations, &HashMap::new(), None)
+    worded_refusal_quoting(violations, &HashMap::new(), &HashMap::new(), None, None)
 }
 
 /// [`worded_refusal`], with the value each COLLECTION member of the request held
-/// (`lists`, keyed by the member path the walk reports that collection at).
+/// (`lists`, keyed by the member path the walk reports that collection at) and the value
+/// each MEMBER of it held (`carried`, keyed by the same paths).
 ///
 /// Reached from [`Gated`], which answers the same refusal one layer earlier for the request
 /// whose value the validating walk withheld — so both state one refusal in one voice. The
 /// lists are what a clause stated at a collection quotes: no violation carries the value
 /// that MEMBER held, only the elements that offended, so the list comes from the one read of
 /// the request that collected the violations and is handed to the formatter here rather than
-/// through the `override_refusal` seam, which is called with the violations alone.
+/// through the `override_refusal` seam, which is called with the violations alone. `carried`
+/// is the same for a clause stated on a member ITSELF, which quotes the value the request
+/// carried rather than the one the framework's walk chose to store
+/// (`validation::envelope`).
 fn worded_refusal_quoting(
     violations: &[Violation],
     lists: &HashMap<String, String>,
+    carried: &HashMap<String, String>,
     operation: Option<&str>,
+    region: Option<&str>,
 ) -> Option<Refused> {
     Some(Refused {
         code: VALIDATION_EXCEPTION.to_string(),
         message: violations
             .iter()
-            .find_map(|violation| refused_arn(operation, violation))
+            .find_map(|violation| refused_arn(operation, violation, region))
             .or_else(|| violations.iter().find_map(refused_policy_entry_quota))
-            .or_else(|| validation::envelope(violations, lists, operation))?,
+            .or_else(|| validation::envelope(violations, lists, carried, operation))?,
     })
 }
 
@@ -595,8 +632,12 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
 }
 
 /// The modelled input violations a reading of the request restores, with the value each
-/// COLLECTION member held ([`refusing_violations_of`]).
-type RefusingViolations = (Vec<Violation>, HashMap<String, String>);
+/// COLLECTION member held and the value each MEMBER held ([`refusing_violations_of`]).
+type RefusingViolations = (
+    Vec<Violation>,
+    HashMap<String, String>,
+    HashMap<String, String>,
+);
 
 /// What the gated serve path needs of the OPERATION it stands in front of: its identity, its
 /// input schema, and the two readings of the request that are generic over the operation's
@@ -617,7 +658,7 @@ struct OperationReadings {
     /// through its input shape ([`submitted_leaves_of`]).
     leaves: fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> Leaves,
     /// The modelled input violations a reading of the request restores, with the value each
-    /// collection member held ([`refusing_violations_of`]).
+    /// collection member held and the value each member held ([`refusing_violations_of`]).
     refusing: fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> RefusingViolations,
 }
 
@@ -654,13 +695,25 @@ fn submitted_leaves_of<Op: Operation>(
 }
 
 /// The modelled input violations `Op`'s own constraints produce for this request, with the
-/// value each COLLECTION member held — the shared walk, named here so [`serve`] reaches it
-/// through a function pointer rather than being compiled per operation.
+/// value each COLLECTION member held and the value each MEMBER held — the shared walks, named
+/// here so [`serve`] reaches them through a function pointer rather than being compiled per
+/// operation.
+///
+/// The values the members held are read only for a request that IS refused, and only through
+/// the shared walk that spells a member path the way the constraint walk does, so a clause
+/// quoting one quotes the value the request carried at exactly the member the clause names.
 fn refusing_violations_of<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> RefusingViolations {
-    ::service_common::validation::refusing_violations_with_lists::<Op>(protocol, req)
+    let (violations, lists) =
+        ::service_common::validation::refusing_violations_with_lists::<Op>(protocol, req);
+    let carried = if violations.is_empty() {
+        HashMap::new()
+    } else {
+        ::service_common::validation::submitted_request_rendered_lists::<Op>(protocol, req)
+    };
+    (violations, lists, carried)
 }
 
 /// One modelled operation's request, served behind the two decisions AWS takes in front of a
@@ -678,6 +731,12 @@ fn serve<'r, Eng: Send + Sync + 'static>(
 ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
     Box::pin(async move {
         let region = crate::state::request_region(ctx.parts());
+        // The modelled input constraints, read here rather than where they are ANSWERED (below,
+        // after the gates): the partition reading in front of the handler is taken over the
+        // values the member's own form admits, so which members the walk refused has to be
+        // known before that reading runs. Nothing is answered from it yet, so the order the
+        // refusals are stated in is unchanged.
+        let (refused, lists, carried) = (readings.refusing)(svc.definition().protocol(), req);
         // The protocol is read, used and dropped inside this one statement, and the
         // operation to delegate to is resolved into a value further down:
         // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across the
@@ -688,6 +747,7 @@ fn serve<'r, Eng: Send + Sync + 'static>(
             readings.input_schema,
             readings.name,
             &region,
+            &refused,
         );
         if let Some((path, value)) = read.cross_region {
             return rejection(
@@ -705,7 +765,11 @@ fn serve<'r, Eng: Send + Sync + 'static>(
         // the store and reported missing. Which resource types are read this way, and why it
         // is a catalog, is [`crate::state::PARTITION_READ_RESOURCE_TYPES`]; the region check
         // above runs FIRST, so an ARN that is foreign in both fields is reported as the
-        // region it names, which is what the corpus records for one.
+        // region it names, which is what the corpus records for one. The partition is read of
+        // the values the member's own FORM admits ([`request_arns`]), which the region is not:
+        // the corpus records an ARN of another region refused as one this endpoint will not
+        // serve whatever its form, and an ARN past the member's length whose partition field is
+        // the only foreign one refused as an ARN that could not be read.
         if let Some((path, value)) = read.another_partition {
             return rejection(
                 svc,
@@ -765,10 +829,17 @@ fn serve<'r, Eng: Send + Sync + 'static>(
         // through [`worded_refusal_quoting`], the seam's own formatter over both. A
         // refusal it declines is left to the walk behind the delegate exactly as before,
         // and the violations are the framework's own, so nothing is refused here that it
-        // would accept.
-        let (refused, lists) = (readings.refusing)(svc.definition().protocol(), req);
+        // would accept. The violations themselves are read at the top of this body, because
+        // the partition reading in front of the handler is taken over the values the member's
+        // form admits; they are ANSWERED here, in the order they were before.
         if !refused.is_empty() {
-            if let Some(stated) = worded_refusal_quoting(&refused, &lists, Some(readings.name)) {
+            if let Some(stated) = worded_refusal_quoting(
+                &refused,
+                &lists,
+                &carried,
+                Some(readings.name),
+                Some(&region),
+            ) {
                 return svc
                     .definition()
                     .refusal_response(ProtocolError::Invalid(refused), Some(stated), req);
@@ -817,7 +888,11 @@ struct RequestArns {
     ///
     /// Read at the same member set the region check is read at, and for the same reason: the
     /// MODEL decides which members carry an ARN, so a description or a tag value that happens
-    /// to contain one is not one of these.
+    /// to contain one is not one of these. Read of the values the member's own FORM admits:
+    /// a member the modelled walk refused carries a value this service could not read as that
+    /// resource's ARN, and the corpus records such a value answered as the ARN it could not
+    /// read rather than as a partition — while an ARN of another REGION is answered as one
+    /// this endpoint will not serve whatever its form.
     another_partition: Option<(String, String)>,
     /// The first ARN-bearing member whose value is an ARN of this service's own namespace
     /// naming an ACCOUNT other than the one this endpoint serves
@@ -854,6 +929,10 @@ type Leaves = Vec<(String, String)>;
 /// Neither ARN is reported for a body no codec can read, which is a failure the framework's
 /// own walk words.
 ///
+/// `refused` is the modelled violations this request's own constraints produce, which the
+/// PARTITION reading consults: the partition is read of the values a member's form admits,
+/// while the region is read of every value the member carried.
+///
 /// KNOWN BOUND: the leaf walk stops at the budget its module states
 /// (`MAX_RECORDED_LEAVES` = 256 leaves, `MAX_RECORDED_BYTES` = 64 KiB), so a request
 /// whose earlier strings exhaust it — a 200-entry tag list ahead of the ARN member, say —
@@ -869,7 +948,13 @@ fn request_arns(
     input_schema: &Schema,
     operation: &str,
     region: &str,
+    refused: &[Violation],
 ) -> RequestArns {
+    let refused_member = |member_path: &str| {
+        refused
+            .iter()
+            .any(|violation| violation.path == member_path)
+    };
     RequestArns {
         cross_region: leaves
             .iter()
@@ -883,6 +968,7 @@ fn request_arns(
             .iter()
             .find(|(member_path, value)| {
                 admits_an_arn(input_schema, member_path)
+                    && !refused_member(member_path)
                     && crate::state::arn_names_another_partition(value)
             })
             .cloned(),

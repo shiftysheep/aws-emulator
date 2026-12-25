@@ -22,18 +22,12 @@
 //! A replay of the same `clientRequestToken` answers with the router that token already
 //! minted (`@idempotencyToken`), and a create asking for a `promptRouterName` another router
 //! of this account and region already holds is refused 400 — the name "must be unique within
-//! your Amazon Web Services account in the current region". WHICH modelled refusal it is
-//! turns on what the rest of the request asks for:
-//!
-//! * a request whose other members are the ones the router holding the name was created with
-//!   asks for a router that already exists, which is the resource-state conflict
-//!   `ConflictException` (400) is modelled for, and the sentence names the name asked for and
-//!   the id of the router holding it
-//!   ([`crate::state::prompt_router_already_exists_message`]) so the caller can read or adopt
-//!   that router;
-//! * a request asking for a DIFFERENT router under a name already taken submits a
-//!   `promptRouterName` this account cannot take, which is 400 `ValidationException` naming
-//!   that name ([`crate::state::duplicate_prompt_router_message`]).
+//! your Amazon Web Services account in the current region", so the router holding it is
+//! already there and the create cannot have it. That is the resource-state conflict
+//! `ConflictException` (400) is modelled for, whatever the rest of the request asks for, and
+//! the sentence names the name asked for and the id of the router holding it
+//! ([`crate::state::prompt_router_already_exists_message`]) so the caller can read, adopt or
+//! delete that router.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -242,27 +236,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(held_by) = store.prompt_router_names.get(&name_key).cloned() {
             // The name a create submits "must be unique within your Amazon Web Services
             // account in the current region", so a create under a name another router of this
-            // account and region holds is refused — as the CONFLICT with that router when the
-            // request asks for the router that already exists, and as a fault of the
-            // submitted `promptRouterName` when it asks for a different one under a name
-            // already taken.
-            let asks_for_the_held_router = store
-                .prompt_router(&held_by)
-                .is_some_and(|held| describes_the_same_router(held, &input));
-            if asks_for_the_held_router {
-                return Err(CreatePromptRouterErrorModeled::ConflictException(
-                    ConflictException {
-                        message: Some(crate::state::prompt_router_already_exists_message(
-                            &input.prompt_router_name,
-                            crate::state::prompt_router_id_of(&held_by),
-                        )),
-                    },
-                )
-                .into());
-            }
-            return Err(validation(crate::state::duplicate_prompt_router_message(
-                &input.prompt_router_name,
-            )));
+            // account and region holds collides with a router that is already there: the
+            // resource-state conflict, reported with the name asked for and the id of the
+            // router that holds it.
+            return Err(CreatePromptRouterErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::prompt_router_already_exists_message(
+                        &input.prompt_router_name,
+                        crate::state::prompt_router_id_of(&held_by),
+                    )),
+                },
+            )
+            .into());
         }
 
         // The account's prompt router quota. Enforcing it here is also what bounds this
@@ -324,51 +309,5 @@ fn validation(message: String) -> CreatePromptRouterError {
         message: Some(message),
     })
     .into()
-}
-
-/// Whether `request` asks for the router `held` ALREADY IS: every member of the create beside
-/// the name itself and the `@idempotencyToken` (which names the request, not the router) spells
-/// what the stored router carries.
-///
-/// This is what tells the two refusals of a taken name apart — a re-submission of a router that
-/// exists from a create asking for a different router under a name already taken — so it
-/// compares the router's whole configuration: its description, the target models in request
-/// order, the fallback model, the routing criteria and the tags it carries.
-fn describes_the_same_router(
-    held: &crate::state::PromptRouter,
-    request: &CreatePromptRouterInput,
-) -> bool {
-    held.description == request.description
-        && same_target_model(&held.fallback_model, &request.fallback_model)
-        && held
-            .routing_criteria
-            .response_quality_difference
-            .total_cmp(&request.routing_criteria.response_quality_difference)
-            .is_eq()
-        && held.models.len() == request.models.len()
-        && held
-            .models
-            .iter()
-            .zip(request.models.iter())
-            .all(|(held_model, asked)| same_target_model(held_model, asked))
-        && same_tags(&held.tags, request.tags.as_deref().unwrap_or_default())
-}
-
-/// Whether two `PromptRouterTargetModel`s name the same foundation model: the shape carries
-/// the one member `modelArn`.
-fn same_target_model(held: &PromptRouterTargetModel, asked: &PromptRouterTargetModel) -> bool {
-    held.model_arn == asked.model_arn
-}
-
-/// Whether two tag lists carry the same key/value pairs, in the order a create spelled them:
-/// `TagList` is a list, so the pairs are compared position by position.
-fn same_tags(held: &[Tag], asked: &[Tag]) -> bool {
-    held.len() == asked.len()
-        && held
-            .iter()
-            .zip(asked.iter())
-            .all(|(held_tag, asked_tag)| {
-                held_tag.key == asked_tag.key && held_tag.value == asked_tag.value
-            })
 }
 

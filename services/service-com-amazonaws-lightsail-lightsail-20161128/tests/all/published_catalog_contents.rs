@@ -152,7 +152,7 @@ const WINDOWS_MIN_POWER: i64 = 500;
 /// rebuilt as a set and published by that build's date. An operating system whose
 /// own release the catalog names carries that release instead, so this is the
 /// version of SOME entries and not of the whole listing.
-const IMAGE_BUILD_VERSION: &str = "2026.09.17";
+const IMAGE_BUILD_VERSION: &str = "2026.12.10";
 
 #[tokio::test]
 async fn the_blueprint_catalog_opens_with_the_windows_images_it_publishes() {

@@ -47,6 +47,11 @@ const KEY_ID: &str = "1234abcd-12ab-34cd-56ef-1234567890ab";
 const KEY_ARN: &str = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
 const KEY_ALIAS: &str = "alias/compliance-cmk";
 
+/// The published `EncryptionType` value that blocks NOTHING, which a set naming it carries
+/// alone: the other value of that enum (`ENCRYPTION_TYPE_VALUES`, whose two entries are this
+/// one and the customer-key type [`SSE_C_ENCRYPTION_TYPE`]).
+const NO_BLOCKED_TYPE: &str = ENCRYPTION_TYPE_VALUES[0];
+
 /// `DELETE /<bucket>?encryption` — `DeleteBucketEncryption`, with any bound headers.
 ///
 /// `pub(crate)`: the suite that pins when a bucket blocks an encryption type at all
@@ -164,24 +169,17 @@ fn reset_rows() -> Vec<(&'static str, Vec<Rule>)> {
             vec![Rule::bucket_key_only(true)],
         ),
         (
-            "every published EncryptionType blocked, in the model's order",
-            vec![Rule::by_default("AES256").blocking(&ENCRYPTION_TYPE_VALUES)],
+            "the customer-key type blocked",
+            vec![Rule::by_default("AES256").blocking(&[SSE_C_ENCRYPTION_TYPE])],
         ),
         (
-            "the published EncryptionType values in the other order",
+            "the value that blocks nothing, which such a set names alone",
             vec![Rule::by_default("aws:kms")
                 .with_key(KEY_ID)
-                .blocking(&["SSE-C", "NONE"])],
+                .blocking(&[NO_BLOCKED_TYPE])],
         ),
         (
-            "two rules, reported in the order they arrived",
-            vec![
-                Rule::by_default("aws:kms:dsse").with_key(KEY_ARN),
-                Rule::by_default("AES256").with_bucket_key(false),
-            ],
-        ),
-        (
-            "exactly as many rules as this emulator records for one bucket",
+            "exactly as many rules as a configuration carries",
             (0..MAX_SERVER_SIDE_ENCRYPTION_RULES)
                 .map(|index| Rule::bucket_key_only(index % 2 == 0))
                 .collect(),
@@ -401,11 +399,8 @@ async fn a_write_after_the_delete_inherits_the_restored_default() {
             vec![Rule::bucket_key_only(true)],
         ),
         (
-            "two rules, the second of which names the algorithm",
-            vec![
-                Rule::bucket_key_only(false),
-                Rule::by_default("aws:kms").with_key(KEY_ALIAS),
-            ],
+            "a KMS default naming its key by alias",
+            vec![Rule::by_default("aws:kms").with_key(KEY_ALIAS)],
         ),
     ]
     .into_iter()

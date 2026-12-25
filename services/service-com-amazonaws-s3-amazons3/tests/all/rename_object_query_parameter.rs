@@ -35,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_s3_amazons3::scaffolded::NOT_IMPLEMENTED_QUERY_PARAMETER_MESSAGE;
 use service_com_amazonaws_s3_amazons3::service::object_write::{
-    RENAME_OBJECT_PARAMETER, RENAME_SOURCE_HEADER,
+    MISSING_RENAME_SOURCE_MESSAGE, RENAME_OBJECT_PARAMETER, RENAME_SOURCE_HEADER,
 };
 use service_com_amazonaws_s3_amazons3::state::{
     NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_HEADER_MESSAGE, NOT_IMPLEMENTED_STATUS,
@@ -85,18 +85,18 @@ fn rows() -> Vec<Row> {
             destination_held: false,
         },
         Row {
-            case: "the parameter spelled with an empty value, the bucket in front of the key",
+            case: "the parameter spelled with an empty value, a nested destination key",
             query: "?renameObject=",
             key: "renamed/logs/2026/nested.bin",
-            source: Some("<bucket>/source.bin"),
+            source: Some("source.bin"),
             headers: &[],
             destination_held: false,
         },
         Row {
-            case: "another parameter travelling in front of it, a leading slash on the source",
+            case: "another parameter travelling in front of it",
             query: "?x-id=RenameObject&renameObject",
             key: "renamed/with-another-parameter.bin",
-            source: Some("/<bucket>/source.bin"),
+            source: Some("source.bin"),
             headers: &[],
             destination_held: false,
         },
@@ -176,6 +176,13 @@ async fn ask_for_the_rename(router: &MultiServiceRouter, bucket_name: &str, row:
 /// member it requires, so a request missing either is shaped like an ordinary write.
 fn routed_as_rename(row: &Row) -> bool {
     row.query.contains(RENAME_OBJECT_PARAMETER) && row.source.is_some()
+}
+
+/// Whether the request a row describes ASKS for a rename and states no source: the parameter
+/// addresses the rename and the header is the member such a request cannot leave out, so a
+/// bucket that serves renames answers it by naming the header it is missing.
+fn asks_for_a_rename_without_a_source(row: &Row) -> bool {
+    row.query.contains(RENAME_OBJECT_PARAMETER) && row.source.is_none()
 }
 
 /// RULE: a request that asks a GENERAL PURPOSE bucket for a rename is refused HTTP 501
@@ -327,7 +334,8 @@ async fn a_rename_addressed_to_a_general_purpose_bucket_is_not_implemented() {
 /// RULE, the other side of it: a DIRECTORY bucket is the kind S3 serves renames for, so none of
 /// the same requests is refused for the header or the parameter there — the ones addressed to
 /// the rename MOVE the object (the destination holds what the source held and the source holds
-/// nothing), and the ones that are shaped like an ordinary write are that write.
+/// nothing), the ones that ask for a rename and state no source are refused for the member they
+/// are missing, and the ones that are shaped like an ordinary write are that write.
 #[tokio::test]
 async fn a_directory_bucket_refuses_neither_the_header_nor_the_parameter() {
     let router = router();
@@ -355,6 +363,36 @@ async fn a_directory_bucket_refuses_neither_the_header_nor_the_parameter() {
         }
 
         let answered = ask_for_the_rename(&router, name, &row).await;
+        // A request that ASKS for a rename and states no source is refused for the member it is
+        // missing rather than stored as a write of its own bytes: the bucket serves renames, so
+        // the parameter is honoured and the source is the one member such a request owes.
+        if asks_for_a_rename_without_a_source(&row) {
+            assert_eq!(
+                (answered.status, answered.error_code().as_str()),
+                (400, "InvalidRequest"),
+                "case {case:?}: a rename with no source must be refused, got {} {:?} with body \
+                 {:?}",
+                answered.status,
+                answered.error_code(),
+                text(&answered)
+            );
+            assert_eq!(
+                answered.element("Message").as_deref(),
+                Some(MISSING_RENAME_SOURCE_MESSAGE),
+                "case {case:?}: expected the sentence naming the missing header, got {:?}",
+                answered.element("Message")
+            );
+            let unwritten = get_object(&router, name, row.key, "", &[]).await;
+            assert_eq!(
+                unwritten.status,
+                404,
+                "case {case:?}: a refused rename must store nothing at the destination, got {} \
+                 with body {:?}",
+                unwritten.status,
+                text(&unwritten)
+            );
+            continue;
+        }
         assert_eq!(
             answered.status,
             200,

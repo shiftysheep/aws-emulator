@@ -15,73 +15,15 @@
 //! structure in the model — `MySQLSettings` for a MySQL endpoint, `PostgreSQLSettings` for
 //! a PostgreSQL one, and so on — which is the same catalog `DescribeEndpointSettings`
 //! publishes per engine, so the set is read off the model's own schemas
-//! ([`ENGINE_ENDPOINT_SETTINGS`]) rather than written out a second time here.
+//! ([`super::endpoint_setting_catalog::endpoint_settings_schema`]) rather than written out a
+//! second time here.
 //!
 //! One setting has two spellings: the model and the settings report name it with a leading
 //! capital (`MySQLSettings$EventsPollInterval`), while the member's own doc writes it as the
 //! connection attribute a caller sends ("Example: `eventsPollInterval=5;`"). They are the
 //! same setting, so a name is matched against the published set WITHOUT regard to case.
 
-use aws_smithy_schema::Schema;
-
-use crate::ops::types::{
-    DmsTransferSettings, DocDbSettings, DynamoDbSettings, ElasticsearchSettings, GcpMySQLSettings,
-    IBMDb2Settings, KafkaSettings, KinesisSettings, MicrosoftSQLServerSettings, MongoDbSettings,
-    MySQLSettings, NeptuneSettings, OracleSettings, PostgreSQLSettings, RedisSettings,
-    RedshiftSettings, S3Settings, SybaseSettings, TimestreamSettings,
-};
-
-/// Every engine an endpoint can be created for, paired with the settings structure whose
-/// members are the settings that engine publishes.
-///
-/// The engine names are the ones `CreateEndpoint$EngineName` publishes (the same catalog
-/// [`super::ENDPOINT_ENGINES`] carries), and each is paired with the settings shape whose
-/// own doc names that data store — `Endpoint` models one settings member per engine family,
-/// so the engines of one family share a shape: the MySQL-compatible engines read
-/// `MySQLSettings`, the PostgreSQL-compatible ones `PostgreSQLSettings`, and the two
-/// spellings DMS publishes for one data store (`docdb` and `documentdb`, `elasticsearch`
-/// and `opensearch`) read the same shape as each other.
-const ENGINE_ENDPOINT_SETTINGS: &[(&[&str], &Schema)] = &[
-    (
-        &["mysql", "mariadb", "aurora", "aurora-serverless"],
-        &MySQLSettings::SCHEMA,
-    ),
-    (&["gcp-mysql"], &GcpMySQLSettings::SCHEMA),
-    (
-        &[
-            "postgres",
-            "aurora-postgresql",
-            "aurora-postgresql-serverless",
-            "babelfish",
-        ],
-        &PostgreSQLSettings::SCHEMA,
-    ),
-    (&["oracle"], &OracleSettings::SCHEMA),
-    (
-        &["sqlserver", "azuredb", "azure-sql-managed-instance"],
-        &MicrosoftSQLServerSettings::SCHEMA,
-    ),
-    (&["sybase"], &SybaseSettings::SCHEMA),
-    (&["db2", "db2-zos"], &IBMDb2Settings::SCHEMA),
-    (&["mongodb"], &MongoDbSettings::SCHEMA),
-    (&["docdb", "documentdb"], &DocDbSettings::SCHEMA),
-    (&["s3"], &S3Settings::SCHEMA),
-    (&["dynamodb"], &DynamoDbSettings::SCHEMA),
-    (&["kinesis"], &KinesisSettings::SCHEMA),
-    (&["kafka"], &KafkaSettings::SCHEMA),
-    (
-        &["elasticsearch", "opensearch"],
-        &ElasticsearchSettings::SCHEMA,
-    ),
-    (&["neptune"], &NeptuneSettings::SCHEMA),
-    (
-        &["redshift", "redshift-serverless"],
-        &RedshiftSettings::SCHEMA,
-    ),
-    (&["redis"], &RedisSettings::SCHEMA),
-    (&["timestream"], &TimestreamSettings::SCHEMA),
-    (&["dms-transfer"], &DmsTransferSettings::SCHEMA),
-];
+use super::endpoint_setting_catalog::endpoint_settings_schema;
 
 /// The endpoint settings `engine_name` publishes, or `None` for a value that names no
 /// engine this service runs an endpoint for.
@@ -90,12 +32,7 @@ const ENGINE_ENDPOINT_SETTINGS: &[(&[&str], &Schema)] = &[
 /// attribute bag sent for one grounds no refusal: the reading is silent unless the engine
 /// is one whose settings the service knows.
 pub fn endpoint_setting_names(engine_name: &str) -> Option<Vec<&'static str>> {
-    let schema = ENGINE_ENDPOINT_SETTINGS.iter().find_map(|(engines, schema)| {
-        engines
-            .iter()
-            .any(|engine| engine.eq_ignore_ascii_case(engine_name))
-            .then_some(*schema)
-    })?;
+    let schema = endpoint_settings_schema(engine_name)?;
     Some(
         schema
             .members()

@@ -266,7 +266,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An evaluator REGISTERED at a level evaluates at that level alone, so what the
         // request asks to have evaluated has to address it.
         if let Some(level) = evaluator.level.as_deref() {
-            check_level(level, input.evaluation_target.as_ref(), &references)?;
+            check_level(
+                &input.evaluator_id,
+                level,
+                input.evaluation_target.as_ref(),
+                &references,
+            )?;
         }
         let units = target_units(
             input.evaluation_target.as_ref(),
@@ -467,6 +472,13 @@ const TARGET_SPAN_IDS: &str = "evaluationTarget.spanIds";
 
 /// The `evaluationTarget.traceIds` member path a refusal names.
 const TARGET_TRACE_IDS: &str = "evaluationTarget.traceIds";
+
+/// The `evaluationTarget` member traces are named under, as a message naming the member
+/// itself spells it.
+const TRACE_IDS_MEMBER: &str = "traceIds";
+
+/// The `evaluationTarget` member tool calls are named under, spelled the same way.
+const SPAN_IDS_MEMBER: &str = "spanIds";
 
 /// The `evaluationReferenceInputs` member path a refusal names.
 const REFERENCE_INPUTS: &str = "evaluationReferenceInputs";
@@ -1475,6 +1487,7 @@ const PAYLOAD_LEVEL_MEMBER: &str = "evaluationLevel";
 /// (`evaluationReferenceInputs`), so a reference input addressing a single SPAN addresses
 /// no level reference inputs are supplied at, whatever the evaluator's own level.
 fn check_level(
+    evaluator_id: &str,
     level: &str,
     target: Option<&EvaluationTarget>,
     references: &[ReferenceInput<'_>],
@@ -1490,25 +1503,29 @@ fn check_level(
             FIELD_VALIDATION_FAILED,
         ));
     }
-    let named = match target {
+    // The member the target names its units in, and the ONE evaluator level whose units
+    // those are: span ids name tool calls, trace ids name traces. A session-level
+    // evaluator evaluates the whole session the submitted spans are, which no list of ids
+    // names, so neither member addresses it.
+    let (member, addressed) = match target {
         None => return Ok(()),
-        Some(EvaluationTarget::spanIds(_)) => TARGET_SPAN_IDS,
-        Some(EvaluationTarget::traceIds(_)) => TARGET_TRACE_IDS,
+        Some(EvaluationTarget::spanIds(_)) => {
+            (SPAN_IDS_MEMBER, crate::state::EVALUATOR_LEVEL_TOOL_CALL)
+        }
+        Some(EvaluationTarget::traceIds(_)) => {
+            (TRACE_IDS_MEMBER, crate::state::EVALUATOR_LEVEL_TRACE)
+        }
     };
-    let addresses = match level {
-        crate::state::EVALUATOR_LEVEL_TOOL_CALL => named == TARGET_SPAN_IDS,
-        crate::state::EVALUATOR_LEVEL_TRACE => named == TARGET_TRACE_IDS,
-        // A session-level evaluator evaluates the whole session the submitted spans are,
-        // which no list of ids names.
-        _ => false,
-    };
-    match addresses {
+    match level == addressed {
         true => Ok(()),
+        // The refusal names the evaluator that was asked for and the level it is defined
+        // at, and states the rule positively: the units a target names belong to one
+        // level, so only an evaluator of that level can be given them.
         false => Err(refused(
             EVALUATION_TARGET,
             format!(
-                "{named} does not name units of the {level} level the evaluator is defined \
-                 at. Target the evaluation at that level and retry."
+                "Evaluator {evaluator_id} (level: {level}) cannot be used with {member}. \
+                 Only {addressed} level evaluators are allowed with {member}."
             ),
             FIELD_VALIDATION_FAILED,
         )),

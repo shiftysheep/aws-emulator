@@ -74,7 +74,11 @@ const INVOCATION_FAILED_PREFIX: &str = "CustomEmailSender invocation failed due 
 
 /// The deployment of the forwarder: a `python3.12` function reading the queue out of its own
 /// environment.
-fn forwarder_deployment(queue_url: &str) -> Deployment<'_> {
+///
+/// `pub(crate)`: the one spelling of the forwarding trigger function this crate has, so a suite
+/// that needs a sender which relays the code rather than opening it deploys THIS one
+/// (`crate::custom_sender_sign_up_delivery_estates`).
+pub(crate) fn forwarder_deployment(queue_url: &str) -> Deployment<'_> {
     Deployment {
         runtime: "python3.12",
         module: "sender.py",
@@ -85,7 +89,9 @@ fn forwarder_deployment(queue_url: &str) -> Deployment<'_> {
 
 /// The handler the trigger function runs: it forwards what it was handed to a queue and
 /// decrypts nothing, so the code travels on exactly as this service wrote it.
-const FORWARDER: &str = r#"
+///
+/// `pub(crate)` for the reason [`forwarder_deployment`] is.
+pub(crate) const FORWARDER: &str = r#"
 import json, os, boto3
 
 _sqs = boto3.client("sqs")

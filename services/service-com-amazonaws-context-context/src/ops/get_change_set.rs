@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetChangeSet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetChangeSet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetChangeSet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +178,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetChangeSet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetChangeSetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // A change set belongs to "The agent context that owns the change set, by its
+        // ID or ARN", so a request naming an agent context this account does not hold
+        // addresses no change set either.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetChangeSet"))
+        // The lookup settles the store first: a change set walks DRAFT -> … ->
+        // PUBLISHED, and each step was owed at the instant the activity that wrote it
+        // recorded, whether or not anybody called. Reporting them is the only write
+        // this `@readonly` operation performs.
+        let Some(change_set) =
+            store.settled_change_set(&input.agent_context_id, &input.change_set_id, now)
+        else {
+            if store
+                .settled_agent_context(&input.agent_context_id, now)
+                .is_none()
+            {
+                return Err(GetChangeSetErrorModeled::ResourceNotFoundException(
+                    crate::state::agent_context_not_found(&region, &input.agent_context_id),
+                )
+                .into());
+            }
+            return Err(GetChangeSetErrorModeled::ResourceNotFoundException(
+                crate::state::change_set_not_found(&input.change_set_id),
+            )
+            .into());
+        };
+
+        Ok(GetChangeSetOutput {
+            id: change_set.id,
+            agent_context_id: change_set.agent_context_id,
+            status: change_set.status,
+            created_at: crate::state::timestamp(change_set.created_at),
+            updated_at: crate::state::timestamp(change_set.updated_at),
+            access_control: Some(change_set.access_control),
+            generated_by: change_set.generated_by,
+            // "Absent when AWS Context gave no reason": the activities this service
+            // writes change sets for give none.
+            status_reason: None,
+            change_set_version: change_set.version,
+            // "Absent for a change that no connection produced."
+            connection_arn: None,
+        })
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The change set store is unavailable.";

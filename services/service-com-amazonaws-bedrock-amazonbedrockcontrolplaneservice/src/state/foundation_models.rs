@@ -178,18 +178,19 @@ pub(super) const GPT_5_6_LAUNCH: &str = "2026-08-13T17:00:00Z";
 /// feature names, so two rows list the features they share in the same order. The features a
 /// summary reports out of a table of their own rather than off the row — a token count
 /// ([`COUNT_TOKENS_MODELS`]), prompt optimization ([`PROMPT_OPTIMIZATION_MODELS`]) and the
-/// batch-inference scopes ([`BATCH_INFERENCE_FEATURE_IN_REGION`]) — are not among these
-/// values, because no row carries them.
+/// batch-inference scopes ([`BATCH_INFERENCE_FEATURE_IN_REGION`],
+/// [`BATCH_INFERENCE_FEATURE_CROSS_REGION`]) — are not among these values, because no row
+/// carries them.
 ///
 /// Batch inference is published per REGION SCOPE — a model a job may run where it is offered
-/// is not thereby a model a job in another region may run — so each scope is a value of its
-/// own ([`FEATURE_BATCH_INFERENCE`], [`FEATURE_CROSS_REGION_BATCH_INFERENCE`]), and
-/// `batchSupported` answers one member per scope out of them. Whether the batch-inference
-/// FEATURE is offered for the model in a scope is published in its own right
-/// ([`BATCH_INFERENCE_FEATURE_IN_REGION`]) and read there instead.
+/// is not thereby a model a job in another region may run — and a summary reports each scope
+/// TWICE: once as whether a job accepts the model in it (`batchSupported`) and once as
+/// whether the feature is offered for the model in it
+/// (`featuresSupported.batchInference`). Two reports of ONE published fact cannot disagree,
+/// so the scope's own published list is the single place it is stated
+/// ([`model_batch_supported`], [`model_cross_region_batch_supported`]) and no row carries a
+/// second copy of it.
 pub const PUBLISHED_FEATURE_VALUES: &[&str] = &[
-    FEATURE_BATCH_INFERENCE,
-    FEATURE_CROSS_REGION_BATCH_INFERENCE,
     FEATURE_INTELLIGENT_PROMPT_ROUTING,
     FEATURE_LATENCY_OPTIMIZATION,
     FEATURE_PROMPT_CACHING,
@@ -198,46 +199,19 @@ pub const PUBLISHED_FEATURE_VALUES: &[&str] = &[
 /// `featuresSupported` — no feature's table lists the model, which is where a freshly
 /// offered model starts.
 pub(super) const NO_FEATURES: &[&str] = &[];
-/// `featuresSupported` — a model batch inference runs, in the region it is offered in and
-/// from another, and no other feature lists.
-pub(super) const BATCH_ONLY: &[&str] =
-    &[FEATURE_BATCH_INFERENCE, FEATURE_CROSS_REGION_BATCH_INFERENCE];
-/// `featuresSupported` — a model batch inference runs only in the region it is offered in:
-/// the cross-region scope's own table does not list it.
-pub(super) const IN_REGION_BATCH_ONLY: &[&str] = &[FEATURE_BATCH_INFERENCE];
-/// `featuresSupported` — a model batch inference runs in both scopes and a prompt router
-/// routes to.
-pub(super) const BATCH_AND_ROUTING: &[&str] = &[
-    FEATURE_BATCH_INFERENCE,
-    FEATURE_CROSS_REGION_BATCH_INFERENCE,
-    FEATURE_INTELLIGENT_PROMPT_ROUTING,
-];
-/// `featuresSupported` — a model batch inference runs in both scopes and a prompt prefix may
-/// be cached for.
-pub(super) const BATCH_AND_CACHING: &[&str] = &[
-    FEATURE_BATCH_INFERENCE,
-    FEATURE_CROSS_REGION_BATCH_INFERENCE,
-    FEATURE_PROMPT_CACHING,
-];
+/// `featuresSupported` — a model a prompt router routes to, and which no other feature's
+/// table lists.
+pub(super) const ROUTING_ONLY: &[&str] = &[FEATURE_INTELLIGENT_PROMPT_ROUTING];
 /// `featuresSupported` — a model only prompt caching's table lists.
 pub(super) const CACHING_ONLY: &[&str] = &[FEATURE_PROMPT_CACHING];
-/// `featuresSupported` — a model batch inference runs only from ANOTHER region, and whose
-/// prompt prefix may be cached: the in-region scope's own supported-models table does not
-/// list it while the cross-region scope's does, which is as published a pairing as the
-/// reverse ([`IN_REGION_BATCH_ONLY`]).
-pub(super) const CROSS_REGION_BATCH_AND_CACHING: &[&str] = &[
-    FEATURE_CROSS_REGION_BATCH_INFERENCE,
-    FEATURE_PROMPT_CACHING,
-];
-/// `featuresSupported` — a model batch inference runs in both scopes, a prompt router routes
-/// to, a prompt prefix may be cached for and latency-optimized inference is offered over.
+/// `featuresSupported` — a model a prompt router routes to, whose prompt prefix may be cached
+/// and over which latency-optimized inference is offered: every feature a row can carry.
 ///
 /// Prompt optimization is NOT among them: it is published in the feature's own
-/// supported-models table ([`PROMPT_OPTIMIZATION_MODELS`]) rather than on a row, so a row
-/// that publishes every feature a row can carry still says nothing about it.
-pub(super) const BATCH_ROUTING_CACHING_AND_LATENCY: &[&str] = &[
-    FEATURE_BATCH_INFERENCE,
-    FEATURE_CROSS_REGION_BATCH_INFERENCE,
+/// supported-models table ([`PROMPT_OPTIMIZATION_MODELS`]) rather than on a row, and so are
+/// the batch-inference scopes ([`PUBLISHED_FEATURE_VALUES`]) — so a row that publishes every
+/// feature a row can carry still says nothing about either.
+pub(super) const ROUTING_CACHING_AND_LATENCY: &[&str] = &[
     FEATURE_INTELLIGENT_PROMPT_ROUTING,
     FEATURE_LATENCY_OPTIMIZATION,
     FEATURE_PROMPT_CACHING,
@@ -524,7 +498,7 @@ const COHERE_COMMAND: FoundationModel = FoundationModel {
     response_streaming_supported: true,
     customizations_supported: NO_CUSTOMIZATION,
     inference_types_supported: ON_DEMAND,
-    features_supported: BATCH_ONLY,
+    features_supported: NO_FEATURES,
     lifecycle_status: LIFECYCLE_LEGACY,
     start_of_life_time: "2023-09-28T00:00:00Z",
     legacy_window: Some(LegacyWindow {
@@ -579,7 +553,7 @@ const LLAMA_3_1_70B: FoundationModel = deprecated(
         "Meta",
         "Llama 3.1",
         IN_TEXT,
-        BATCH_ONLY,
+        NO_FEATURES,
         "2024-07-23T00:00:00Z",
     ),
     PUBLISHED_LEGACY_WINDOW,
@@ -598,7 +572,7 @@ const LLAMA_3_1_8B: FoundationModel = deprecated(
         "Meta",
         "Llama 3.1",
         IN_TEXT,
-        BATCH_ONLY,
+        NO_FEATURES,
         "2024-07-23T00:00:00Z",
     )),
     PUBLISHED_LEGACY_WINDOW,
@@ -613,7 +587,7 @@ const LLAMA_3_3_70B: FoundationModel = deprecated(
         "Meta",
         "Llama 3.3",
         IN_TEXT,
-        BATCH_ONLY,
+        NO_FEATURES,
         "2024-12-06T00:00:00Z",
     ),
     PUBLISHED_LEGACY_WINDOW,
@@ -694,7 +668,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Amazon",
         "Nova 2",
         IN_TEXT_IMAGE_AND_VIDEO,
-        BATCH_AND_CACHING,
+        CACHING_ONLY,
         "2025-12-03T00:00:00Z",
     )),
     speech_model(
@@ -717,7 +691,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ROUTING_CACHING_AND_LATENCY,
+        features_supported: ROUTING_CACHING_AND_LATENCY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-12-03T00:00:00Z",
         legacy_window: None,
@@ -732,7 +706,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ROUTING_CACHING_AND_LATENCY,
+        features_supported: ROUTING_CACHING_AND_LATENCY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-12-03T00:00:00Z",
         legacy_window: None,
@@ -747,7 +721,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ROUTING_CACHING_AND_LATENCY,
+        features_supported: ROUTING_CACHING_AND_LATENCY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-12-03T00:00:00Z",
         legacy_window: None,
@@ -764,9 +738,9 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "2024-12-01T00:00:00Z",
     ),
     // The Titan and Cohere embedding rows below publish batch inference per REGION SCOPE, as
-    // each scope's own supported-models table lists them: a row listed in neither publishes
-    // no batch inference at all, and one listed for the region it is offered in alone
-    // publishes IN_REGION_BATCH_ONLY.
+    // each scope's own supported-models table lists them
+    // ([`BATCH_INFERENCE_FEATURE_IN_REGION`], [`BATCH_INFERENCE_FEATURE_CROSS_REGION`]); no
+    // row states it, so their rows carry only the features a row publishes.
     embedding_model(
         "amazon.titan-embed-g1-text-02",
         "Titan Embed G1 Text",
@@ -803,7 +777,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Amazon",
             "Titan",
             IN_TEXT_AND_IMAGE,
-            IN_REGION_BATCH_ONLY,
+            NO_FEATURES,
             "2023-11-29T00:00:00Z",
         )),
         FINE_TUNING,
@@ -840,7 +814,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: false,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: IN_REGION_BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-04-30T00:00:00Z",
         legacy_window: None,
@@ -888,8 +862,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Anthropic",
         "Claude Haiku",
         IN_TEXT_AND_IMAGE,
-        BATCH_ROUTING_CACHING_AND_LATENCY,
-        "2025-10-01T00:00:00Z",
+        CACHING_ONLY,
+        "2025-10-15T17:00:00Z",
     )),
     inference_profile_only(text_model(
         "anthropic.claude-haiku-5-5",
@@ -907,7 +881,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Anthropic",
             "Claude Opus",
             IN_TEXT_AND_IMAGE,
-            BATCH_AND_CACHING,
+            CACHING_ONLY,
             "2025-08-05T00:00:00Z",
         )),
         // The legacy window this catalogue states for the model: it entered legacy state on
@@ -928,7 +902,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Anthropic",
             "Claude Opus",
             IN_TEXT_AND_IMAGE,
-            BATCH_AND_CACHING,
+            CACHING_ONLY,
             "2025-11-01T00:00:00Z",
         )),
         PUBLISHED_LEGACY_WINDOW_WITH_EXTENDED_ACCESS,
@@ -939,7 +913,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Anthropic",
         "Claude Opus",
         IN_TEXT_AND_IMAGE,
-        CROSS_REGION_BATCH_AND_CACHING,
+        CACHING_ONLY,
         "2026-02-05T00:00:00Z",
     )),
     inference_profile_only(text_model(
@@ -966,7 +940,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Anthropic",
         "Claude Opus",
         IN_TEXT_AND_IMAGE,
-        CROSS_REGION_BATCH_AND_CACHING,
+        CACHING_ONLY,
         "2026-08-25T00:00:00Z",
     )),
     inference_profile_only(text_model(
@@ -985,7 +959,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Anthropic",
             "Claude Sonnet",
             IN_TEXT_AND_IMAGE,
-            BATCH_AND_CACHING,
+            CACHING_ONLY,
             "2025-09-29T00:00:00Z",
         )),
         PUBLISHED_LEGACY_WINDOW_WITH_EXTENDED_ACCESS,
@@ -996,7 +970,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Anthropic",
         "Claude Sonnet",
         IN_TEXT_AND_IMAGE,
-        CROSS_REGION_BATCH_AND_CACHING,
+        CACHING_ONLY,
         "2026-02-24T00:00:00Z",
     )),
     inference_profile_only(text_model(
@@ -1096,7 +1070,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "DeepSeek",
         "DeepSeek V3",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-12-01T00:00:00Z",
     ),
     // Google Gemma.
@@ -1106,7 +1080,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Google",
         "Gemma 3",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-01-20T00:00:00Z",
     ),
     text_model(
@@ -1115,7 +1089,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Google",
         "Gemma 3",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-01-20T00:00:00Z",
     ),
     text_model(
@@ -1124,7 +1098,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Google",
         "Gemma 3",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-01-20T00:00:00Z",
     ),
     // Luma AI generates a CLIP rather than a conversation: what it answers is a VIDEO, which
@@ -1166,7 +1140,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-04-18T00:00:00Z",
         legacy_window: Some(PUBLISHED_LEGACY_WINDOW),
@@ -1178,7 +1152,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Meta",
             "Llama 3",
             IN_TEXT,
-            BATCH_ONLY,
+            NO_FEATURES,
             "2024-04-18T00:00:00Z",
         ),
         PUBLISHED_LEGACY_WINDOW,
@@ -1192,7 +1166,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Meta",
             "Llama 4",
             IN_TEXT_AND_IMAGE,
-            BATCH_ONLY,
+            NO_FEATURES,
             "2025-04-29T00:00:00Z",
         )),
         PUBLISHED_LEGACY_WINDOW,
@@ -1204,7 +1178,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Meta",
             "Llama 4",
             IN_TEXT_AND_IMAGE,
-            BATCH_ONLY,
+            NO_FEATURES,
             "2025-04-29T00:00:00Z",
         )),
         PUBLISHED_LEGACY_WINDOW,
@@ -1216,7 +1190,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "MiniMax",
         "MiniMax M2",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-11-11T00:00:00Z",
     ),
     text_model(
@@ -1225,7 +1199,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "MiniMax",
         "MiniMax M2",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-01-13T00:00:00Z",
     ),
     text_model(
@@ -1234,7 +1208,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "MiniMax",
         "MiniMax M2",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-04-07T00:00:00Z",
     ),
     // Mistral AI.
@@ -1244,7 +1218,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Devstral 2",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-01-27T00:00:00Z",
     ),
     text_model(
@@ -1253,7 +1227,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Magistral",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-09-18T00:00:00Z",
     ),
     text_model(
@@ -1262,7 +1236,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Ministral 3",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-10-16T00:00:00Z",
     ),
     text_model(
@@ -1271,7 +1245,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Ministral 3",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-10-16T00:00:00Z",
     ),
     text_model(
@@ -1280,7 +1254,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Ministral 3",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-10-16T00:00:00Z",
     ),
     deprecated(
@@ -1290,7 +1264,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "Mistral AI",
             "Mistral",
             IN_TEXT,
-            BATCH_ONLY,
+            NO_FEATURES,
             "2023-11-29T00:00:00Z",
         ),
         PUBLISHED_LEGACY_WINDOW,
@@ -1305,7 +1279,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-04-02T00:00:00Z",
         legacy_window: None,
@@ -1316,7 +1290,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Mistral Large",
         IN_TEXT,
-        BATCH_ONLY,
+        NO_FEATURES,
         "2024-07-24T00:00:00Z",
     ),
     text_model(
@@ -1325,7 +1299,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Mistral Large",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-12-02T00:00:00Z",
     ),
     FoundationModel {
@@ -1338,7 +1312,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-03-01T00:00:00Z",
         legacy_window: Some(PUBLISHED_LEGACY_WINDOW),
@@ -1349,7 +1323,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Pixtral",
         IN_TEXT_AND_IMAGE,
-        BATCH_ONLY,
+        NO_FEATURES,
         "2025-02-24T00:00:00Z",
     )),
     text_model(
@@ -1358,7 +1332,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Voxtral",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-07-15T00:00:00Z",
     ),
     text_model(
@@ -1367,7 +1341,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Mistral AI",
         "Voxtral",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-07-15T00:00:00Z",
     ),
     // Moonshot AI.
@@ -1377,7 +1351,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Moonshot AI",
         "Kimi K2",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-11-06T00:00:00Z",
     ),
     FoundationModel {
@@ -1390,7 +1364,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: IN_REGION_BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2025-12-09T17:00:00Z",
         legacy_window: None,
@@ -1425,7 +1399,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "NVIDIA",
         "Nemotron Nano V2 VL",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-12-02T00:00:00Z",
     ),
     text_model(
@@ -1434,7 +1408,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "NVIDIA",
         "Nemotron Nano 3",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-02-09T00:00:00Z",
     ),
     text_model(
@@ -1443,7 +1417,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "NVIDIA",
         "Nemotron Nano",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-08-18T00:00:00Z",
     ),
     text_model(
@@ -1452,7 +1426,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "NVIDIA",
         "Nemotron Super 3",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-03-16T00:00:00Z",
     ),
     // OpenAI — the models whose own OpenAI-compatible endpoints Amazon Bedrock serves
@@ -1605,7 +1579,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-OSS",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-10-29T00:00:00Z",
     ),
     text_model(
@@ -1614,7 +1588,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-OSS",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-10-29T00:00:00Z",
     ),
     // Qwen.
@@ -1660,7 +1634,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Qwen",
         "Qwen3 Next",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-10-14T00:00:00Z",
     ),
     text_model(
@@ -1669,7 +1643,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Qwen",
         "Qwen3 VL",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2025-11-18T00:00:00Z",
     ),
     // Stability AI — image generation and the image-editing models beside it, each of which
@@ -1872,7 +1846,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Writer",
         "Palmyra Vision",
         IN_TEXT_AND_IMAGE,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-02-17T00:00:00Z",
     ),
     // The Palmyra X line is reached through a cross-region inference profile alone, and both
@@ -1927,7 +1901,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Z AI",
         "GLM-4",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-01-06T00:00:00Z",
     ),
     text_model(
@@ -1936,7 +1910,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Z AI",
         "GLM-4",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-01-06T00:00:00Z",
     ),
     text_model(
@@ -1945,7 +1919,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Z AI",
         "GLM-5",
         IN_TEXT,
-        IN_REGION_BATCH_ONLY,
+        NO_FEATURES,
         "2026-05-12T00:00:00Z",
     ),
     inference_profile_only(text_model(
@@ -2240,7 +2214,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_AND_ROUTING,
+        features_supported: ROUTING_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-06-20T00:00:00Z",
         legacy_window: None,
@@ -2255,7 +2229,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_AND_ROUTING,
+        features_supported: ROUTING_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-10-22T00:00:00Z",
         legacy_window: None,
@@ -2270,7 +2244,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_AND_ROUTING,
+        features_supported: ROUTING_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-03-13T00:00:00Z",
         legacy_window: None,
@@ -2285,7 +2259,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-03-04T00:00:00Z",
         legacy_window: None,
@@ -2302,7 +2276,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
         legacy_window: None,
@@ -2317,7 +2291,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
         legacy_window: None,
@@ -2332,7 +2306,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
         legacy_window: None,
@@ -2347,7 +2321,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
         inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
+        features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
         legacy_window: None,
@@ -2474,14 +2448,6 @@ pub(super) const OPENAI_MODEL_PROVIDER: &str = "OpenAI";
 /// operation INPUTS.
 pub(super) const MODALITY_SPEECH: &str = "SPEECH";
 
-/// `featuresSupported` — a model invocation job submitted in the region the model is offered
-/// in may run it over a dataset ("Supported models and Regions for batch inference").
-pub(super) const FEATURE_BATCH_INFERENCE: &str = "BATCH_INFERENCE";
-/// `featuresSupported` — a model invocation job submitted in ANOTHER region may run the model
-/// over a dataset: batch inference publishes its supported models per region scope, and the
-/// cross-region scope has its own table, so a model listed for one scope is not thereby
-/// listed for the other.
-pub(super) const FEATURE_CROSS_REGION_BATCH_INFERENCE: &str = "CROSS_REGION_BATCH_INFERENCE";
 /// `featuresSupported` — a prompt router may route a prompt to the model ("Supported models
 /// and Regions for intelligent prompt routing").
 pub(super) const FEATURE_INTELLIGENT_PROMPT_ROUTING: &str = "INTELLIGENT_PROMPT_ROUTING";
@@ -2609,12 +2575,17 @@ pub fn model_latency_optimization_supported(model: &FoundationModel) -> bool {
 /// reports it: a job runs the base model itself, runs it from another region, and runs a
 /// CUSTOMIZATION of it.
 ///
-/// Each of the three is read off the row's published features rather than off one batch bit,
-/// because each is published in its own right: the base model's scope and the cross-region
-/// scope have a supported-models table each ([`FEATURE_BATCH_INFERENCE`],
-/// [`FEATURE_CROSS_REGION_BATCH_INFERENCE`]), and running a customization needs the model to
-/// accept a customization at all, so it holds of a model whose `customizationsSupported` is
-/// not empty and of no other.
+/// Each of the three is read off the published list of the SCOPE it answers about rather than
+/// off one batch bit, because each is published in its own right: the base model's scope and
+/// the cross-region scope have a supported-models table each
+/// ([`BATCH_INFERENCE_FEATURE_IN_REGION`], [`BATCH_INFERENCE_FEATURE_CROSS_REGION`]), and
+/// running a customization needs the model to accept a customization at all, so it holds of a
+/// model whose `customizationsSupported` is not empty and of no other.
+///
+/// The same two lists `featuresSupported.batchInference` answers out of
+/// ([`model_batch_inference_support`]), so these members and that record cannot disagree
+/// about one published fact: whether a job submitted in a scope may run the model is stated
+/// ONCE, by the scope's own list.
 #[must_use]
 pub fn model_batch_support(model: &FoundationModel) -> BatchSupport {
     let in_region = model_batch_supported(model);
@@ -2626,19 +2597,21 @@ pub fn model_batch_support(model: &FoundationModel) -> BatchSupport {
 }
 
 /// Whether a model invocation job submitted in the region `model` is offered in may run it
-/// over a dataset.
+/// over a dataset: the in-region scope's own published list
+/// ([`BATCH_INFERENCE_FEATURE_IN_REGION`]) and nothing else — a row carries no second copy of
+/// it, so the two members a summary reports the scope through answer alike.
 #[must_use]
 pub fn model_batch_supported(model: &FoundationModel) -> bool {
-    model_publishes_feature(model, FEATURE_BATCH_INFERENCE)
+    BATCH_INFERENCE_FEATURE_IN_REGION.contains(&model.model_id)
 }
 
 /// Whether a model invocation job submitted in ANOTHER region may run `model` over a
-/// dataset: the cross-region scope of batch inference, published for the model in its own
-/// right, so a model a job may run where it is offered is not thereby one a job elsewhere
-/// may run.
+/// dataset: the cross-region scope's own published list
+/// ([`BATCH_INFERENCE_FEATURE_CROSS_REGION`]), published for the model in its own right, so a
+/// model a job may run where it is offered is not thereby one a job elsewhere may run.
 #[must_use]
 pub fn model_cross_region_batch_supported(model: &FoundationModel) -> bool {
-    model_publishes_feature(model, FEATURE_CROSS_REGION_BATCH_INFERENCE)
+    BATCH_INFERENCE_FEATURE_CROSS_REGION.contains(&model.model_id)
 }
 
 /// The invocation APIs `model` is reachable through, as the RECORD a summary reports them
@@ -2845,16 +2818,17 @@ pub fn model_bidirectional_streaming_supported(model: &FoundationModel) -> bool 
 /// record reports it in: a job runs the model from the region the model is offered in, and
 /// from another region, and each scope is its own answer.
 ///
-/// Read off the batch-inference FEATURE's OWN supported-models tables
-/// ([`BATCH_INFERENCE_FEATURE_IN_REGION`], [`BATCH_INFERENCE_FEATURE_CROSS_REGION`]) rather
-/// than off whether a job ACCEPTS the model ([`model_batch_support`]): the catalog publishes
-/// the two as attributes in their own right, so a model the feature's table lists in a scope
-/// is not thereby a model a job accepts in it, and the reverse holds too.
+/// Read off the batch-inference FEATURE's OWN supported-models lists through the same two
+/// readings `batchSupported` answers out of ([`model_batch_supported`],
+/// [`model_cross_region_batch_supported`]): the catalog publishes a model's batch inference
+/// per region scope and states each scope ONCE, so the two members a summary reports a scope
+/// through — whether a job accepts the model in it and whether the feature is offered for the
+/// model in it — cannot disagree about it.
 #[must_use]
 pub fn model_batch_inference_support(model: &FoundationModel) -> BatchInferenceSupport {
     BatchInferenceSupport {
-        cross_region: Some(BATCH_INFERENCE_FEATURE_CROSS_REGION.contains(&model.model_id)),
-        in_region: Some(BATCH_INFERENCE_FEATURE_IN_REGION.contains(&model.model_id)),
+        cross_region: Some(model_cross_region_batch_supported(model)),
+        in_region: Some(model_batch_supported(model)),
     }
 }
 
@@ -3223,20 +3197,61 @@ pub fn model_user_document_formats(model: &FoundationModel) -> Vec<String> {
 /// string the Converse record reports it in, or `None` for a model with no published entry
 /// of its own.
 ///
-/// Published per MODEL: a provider-specific field is part of the provider's own API rather
-/// than of the Converse request, and which of its fields a model accepts is published with
-/// that model's own entry ([`CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS`]) — so two revisions
-/// of one line differ, and an entry that documents no extra field at all publishes the EMPTY
-/// schema ([`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`]) rather than nothing: a schema with no
+/// Published per MODEL first and per PROVIDER LINE second, the way a generation ceiling is
+/// ([`model_max_output_tokens`]): a provider-specific field is part of the provider's own API
+/// rather than of the Converse request, so which of its fields a model accepts is published
+/// with that model's own entry where that entry departs from its line
+/// ([`CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS`]) — two revisions of one line differ, and an
+/// entry that documents no extra field at all publishes the EMPTY schema
+/// ([`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`]) rather than nothing, because a schema with no
 /// property in it says the entry was written and the model takes no provider-specific field,
-/// which is an answer a client can act on. A model the table does not name has no entry to
-/// report, and the member is left out for it.
+/// which is an answer a client can act on. A model whose entry does not depart from its line
+/// publishes what the LINE publishes for every model it serves
+/// ([`provider_line_additional_request_fields_schema`]), and a model neither states a schema
+/// for has none to report, so the member is left out for it.
 #[must_use]
 pub fn model_additional_request_fields_schema(model: &FoundationModel) -> Option<String> {
     CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS
         .iter()
         .find(|(model_id, _)| *model_id == model.model_id)
         .map(|(_, schema)| (*schema).to_string())
+        .or_else(|| provider_line_additional_request_fields_schema(model))
+}
+
+/// The schema the LINE `model` is served under publishes for every model of it, or `None` for
+/// a line that publishes its fields per model alone.
+///
+/// Of the lines this catalog carries it is the Anthropic Claude line that publishes one set of
+/// provider-specific fields for the whole line — the sampling cut-off and the reasoning budget
+/// of its own API ([`anthropic_additional_request_fields_schema`]) — bounded by the model's
+/// OWN generation ceiling, so a model of the line whose ceiling differs publishes the same
+/// fields with its own bound rather than a sibling's.
+fn provider_line_additional_request_fields_schema(model: &FoundationModel) -> Option<String> {
+    if model.provider_name != ANTHROPIC_MODEL_PROVIDER {
+        return None;
+    }
+    let ceiling = model_max_output_tokens(model)?;
+    Some(anthropic_additional_request_fields_schema(ceiling))
+}
+
+/// The provider-specific request fields the Anthropic Claude line publishes, as the
+/// JSON-encoded schema the Converse record reports: the sampling cut-off `top_k` the line
+/// accepts, and the reasoning the line lets a request turn on and spend a budget of.
+///
+/// The budget's largest value is one token under `max_output_tokens`, the model's own
+/// generation ceiling, because the reasoning and the answer it leads to are generated under
+/// that one ceiling — so a request that spent the whole ceiling on reasoning would leave the
+/// answer nothing.
+fn anthropic_additional_request_fields_schema(max_output_tokens: i32) -> String {
+    format!(
+        concat!(
+            r#"{{"top_k":{{"type":"number","default":250,"minimum":0,"maximum":500}},"#,
+            r#""reasoningConfig":{{"enabled":{{"type":"boolean","default":false}},"#,
+            r#""budgetTokens":{{"type":"integer","default":2048,"minimum":1024,"#,
+            r#""maximum":{}}}}}}}"#,
+        ),
+        max_output_tokens - 1
+    )
 }
 
 /// The set of stop sequences `model`'s published entry halts a conversation at before a
@@ -3339,22 +3354,6 @@ pub const CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS: &[&str] = &[
 /// In `modelId` order, so a row is looked up where a reader expects it.
 pub(super) const CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
     ("amazon.nova-2-lite-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
-    (
-        "anthropic.claude-haiku-4-5-20251001-v1:0",
-        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
-    ),
-    (
-        "anthropic.claude-opus-4-1-20250805-v1:0",
-        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
-    ),
-    (
-        "anthropic.claude-opus-4-5-20251101-v1:0",
-        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
-    ),
-    (
-        "anthropic.claude-sonnet-4-5-20250929-v1:0",
-        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
-    ),
     ("deepseek.v3-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
     ("mistral.devstral-2-123b", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
     (
@@ -3495,17 +3494,19 @@ fn provider_max_output_tokens(provider_name: &str) -> Option<i32> {
 /// The size of the answer `model` generates when a Converse request asks for none —
 /// `maxTokensDefault` — or `None` for a model whose line publishes no such figure.
 ///
-/// Published for the model's LINE ([`CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT`]), like the
-/// ceiling beside it ([`model_max_output_tokens`]): the default answer size belongs to the
-/// line a provider serves its models under, so every model of a line that publishes one
-/// reports it and a model of a line that publishes none reports nothing rather than a figure
-/// derived from the ceiling.
+/// Published for the model's LINE ([`CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING`]), like
+/// the ceiling beside it ([`model_max_output_tokens`]): the default answer size belongs to the
+/// line a provider serves its models under, and the Claude line this catalog carries publishes
+/// it as the model's OWN ceiling — a request that names no size is answered up to as much as
+/// the model may be asked for — so a model of that line whose ceiling differs reports its own
+/// figure rather than a sibling's. A model of a line that publishes no default reports none
+/// rather than a figure derived from the ceiling.
 #[must_use]
 pub fn model_max_tokens_default(model: &FoundationModel) -> Option<i32> {
-    CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT
-        .iter()
-        .find(|(provider, _)| *provider == model.provider_name)
-        .map(|(_, default)| *default)
+    if !CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING.contains(&model.provider_name) {
+        return None;
+    }
+    model_max_output_tokens(model)
 }
 
 /// The ceiling on generated tokens each model's provider publishes for it, by `modelId`:
@@ -3525,6 +3526,7 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
     ("anthropic.claude-3-5-sonnet-20241022-v2:0", 8192),
     ("anthropic.claude-3-haiku-20240307-v1:0", 4096),
     ("anthropic.claude-3-sonnet-20240229-v1:0", 4096),
+    ("anthropic.claude-opus-4-1-20250805-v1:0", 32_000),
     ("cohere.command-light-text-v14", 4096),
     ("cohere.command-text-v14", 4096),
     ("meta.llama3-1-70b-instruct-v1:0", 2048),
@@ -3539,6 +3541,7 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
     ("mistral.mistral-large-2402-v1:0", 8192),
     ("mistral.mistral-large-2407-v1:0", 8192),
     ("mistral.mixtral-8x7b-instruct-v0:1", 4096),
+    ("qwen.qwen3-235b-a22b-2507-v1:0", 262_144),
 ];
 
 /// The ceiling on generated tokens each provider publishes for the LINE this catalog
@@ -3550,32 +3553,32 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
 /// model ("Inference parameters for foundation models" in the Amazon Bedrock User Guide
 /// states a ceiling per provider line, and names a model of its own only where that model
 /// departs from the line) — which is why a row this table covers needs no row of its own.
-/// The Claude line is published at a 64K generation ceiling and the other two at 128K, as
-/// the recorded catalog reports for them.
+/// The Claude line is published at a 64,000-token generation ceiling and the other two at
+/// 128K, as the recorded catalog reports for them.
 ///
 /// A provider that publishes a figure per model and none for the line is in no row, and a
 /// model of its line the per-model table does not name reports no ceiling rather than one
 /// borrowed from a sibling.
 pub(super) const CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
-    (ANTHROPIC_MODEL_PROVIDER, 65_536),
+    (ANTHROPIC_MODEL_PROVIDER, 64_000),
     (NEMOTRON_MODEL_PROVIDER, 131_072),
     (OPENAI_MODEL_PROVIDER, 131_072),
 ];
 
-/// The size each provider publishes as the answer its LINE generates when a Converse request
-/// asks for none, by `providerName`: `maxTokensDefault`, the figure a client reads to know
-/// how large an answer it gets without naming a size.
+/// The provider lines whose published default answer size is the model's OWN generation
+/// ceiling, by `providerName`: the lines where a Converse request that names no size is
+/// answered up to as much as the model may be asked for.
 ///
-/// Read per provider LINE for the reason [`CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS`] is: the
-/// default answer size is published with the line a provider serves its models under rather
-/// than invented per model, and the Claude line this catalog carries publishes 8192 against
-/// its 64K ceiling — a default well under the ceiling, which is what makes it worth
-/// publishing at all.
+/// Read per provider LINE for the reason [`CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS`] is: what a
+/// model generates when a request asks for nothing is published with the line a provider
+/// serves its models under rather than invented per model, and the Claude line this catalog
+/// carries publishes that figure AT its ceiling, so the two figures a model of it reports are
+/// one published value.
 ///
 /// A provider that publishes no default for its line is in no row, and a model of that line
 /// reports no `maxTokensDefault` rather than one borrowed from another provider.
-pub(super) const CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT: &[(&str, i32)] =
-    &[(ANTHROPIC_MODEL_PROVIDER, 8192)];
+pub(super) const CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING: &[&str] =
+    &[ANTHROPIC_MODEL_PROVIDER];
 
 /// The `providerName` of the Claude lines this catalog carries.
 pub(super) const ANTHROPIC_MODEL_PROVIDER: &str = "Anthropic";
@@ -3636,7 +3639,6 @@ pub(super) const REASONING_MODELS: &[(&str, bool)] = &[
     ("openai.gpt-oss-20b-1:0", false),
     ("openai.gpt-oss-safeguard-120b", true),
     ("openai.gpt-oss-safeguard-20b", true),
-    ("qwen.qwen3-235b-a22b-2507-v1:0", false),
     ("qwen.qwen3-32b-v1:0", false),
     ("qwen.qwen3-next-80b-a3b", false),
     ("qwen.qwen3-vl-235b-a22b", false),

@@ -754,14 +754,32 @@ async fn pagination_walks_every_row_once() {
         resumed.body
     );
 
-    // `maxResults` is modelled 1..100 (`smithy_query query="operation"
-    // operation="DescribeClusterVersions"`), so a value outside it is refused with
-    // a client error rather than paging nothing or faulting.
-    for (case, value) in [
-        ("zero", "0"),
-        ("above the modelled maximum", "101"),
-        ("negative", "-1"),
-    ] {
+    // The range this listing ACCEPTS is wider at the low end than its member declares:
+    // a `maxResults` of zero asks for NO page limit and is answered the whole filtered
+    // listing with no token, while a value above the maximum and a negative page name
+    // no page at all and are refused with a client error
+    // (`smithy-model/LOCAL-ADDITIONS.md`).
+    let unlimited = describe_versions(&router, "includeAll=true&maxResults=0").await;
+    assert_eq!(
+        unlimited.status, 200,
+        "case maxResults zero: expected HTTP 200, got {} ({:?})",
+        unlimited.status, unlimited.body
+    );
+    assert_eq!(
+        reported_versions(&unlimited),
+        whole,
+        "case maxResults zero: expected the whole listing, got {:?}",
+        unlimited.body
+    );
+    assert!(
+        unlimited
+            .body
+            .get("nextToken")
+            .is_none_or(serde_json::Value::is_null),
+        "case maxResults zero: expected no nextToken, got {:?}",
+        unlimited.body.get("nextToken")
+    );
+    for (case, value) in [("above the maximum", "101"), ("negative", "-1")] {
         let answer = describe_versions(&router, &format!("maxResults={value}")).await;
         assert_eq!(
             answer.status, 400,

@@ -11,9 +11,10 @@
 //! this call, so the clock owes the rule no later transition.
 //!
 //! The preconditions the new settings have to satisfy are the rule-write preconditions in
-//! [`crate::state`], the same ones `CreateResolverRule` enforces: which forwarding members
-//! the rule's type admits, the bound on one rule's target-address list, and that an
-//! endpoint named is a stored OUTBOUND one.
+//! [`crate::state`]: which forwarding members the rule's type admits (judged here as the
+//! UPDATE fault, [`crate::state::rule_update_member_forbidden`], because the rule exists
+//! already), the bound on one rule's target-address list, and that an endpoint named is a
+//! stored OUTBOUND one — the last two exactly as `CreateResolverRule` enforces them.
 //!
 //! ## Shape of an operation
 //!
@@ -218,9 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let rule_type = current.rule_type.clone();
 
         // Which forwarding members a rule may carry follows from its TYPE, so
-        // the new settings are held to the same precondition the create was,
-        // against the type the STORED rule has.
-        if let Some(fault) = crate::state::forwarding_target_forbidden(
+        // the new settings are held to that precondition against the type the
+        // STORED rule has — but as the UPDATE fault, since the rule exists
+        // already and the members its type fixes are immutable rather than
+        // merely unavailable ([`crate::state::rule_update_member_forbidden`]).
+        // Only the members the new settings actually name are judged, so a
+        // request that renames such a rule is served.
+        if let Some(fault) = crate::state::rule_update_member_forbidden(
             &rule_type,
             config.target_ips.is_some(),
             config.resolver_endpoint_id.is_some(),
@@ -288,14 +293,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // only the members the new settings name are written, and a request
         // that names none writes nothing at all — it does not move the rule's
         // `ModificationTime` and does not restate the step it stands in.
+        let carries_settings = config.name.is_some()
+            || config.target_ips.is_some()
+            || config.resolver_endpoint_id.is_some();
         let mut written = false;
         if let Some(name) = config.name.clone() {
             record.name = Some(name);
             written = true;
         }
+        // Target addresses belong to a rule that forwards queries onward, and
+        // only to such a rule ([`crate::state::rule_type_holds_target_ips`]), so
+        // a rule of another type is left holding none: the addresses named for
+        // it ask for no change the rule can carry, and every later read reports
+        // the rule with none, exactly as the read before this call did.
         if let Some(targets) = new_target_ips {
-            record.target_ips = targets;
-            written = true;
+            if crate::state::rule_type_holds_target_ips(&rule_type) {
+                record.target_ips = targets;
+                written = true;
+            }
         }
         if let Some(endpoint_id) = config.resolver_endpoint_id.clone() {
             record.resolver_endpoint_id = Some(endpoint_id);
@@ -303,12 +318,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if written {
             record.modification_time = crate::state::now_rfc3339();
-            // "A detailed description of the status of a Resolver rule": the
-            // settings this call wrote are in effect when it answers, so the
-            // step the rule now stands in is the one this update reached, and
-            // the sentence describing it is stamped on the record under the
-            // trace of THIS request — so every later projection of the rule
-            // describes it by the change rather than by its creation.
+        }
+        // "A detailed description of the status of a Resolver rule": the new
+        // settings this call carried are in effect when it answers — as far as
+        // the rule's type carries them at all — so the step the rule now stands
+        // in is the one this update reached, and the sentence describing it is
+        // stamped on the record under the trace of THIS request, so every later
+        // projection of the rule describes it by the update rather than by its
+        // creation. A request that carries NO new setting asks the rule for
+        // nothing, so it reaches no step and leaves the sentence the last call
+        // that did stamped.
+        if carries_settings {
             record.status_message = Some(crate::state::rule_status_message(
                 crate::state::RULE_STATUS_MESSAGE_UPDATED,
                 &trace_root,

@@ -57,6 +57,21 @@ pub const DEFAULT_INSTANCE_TYPE: &str = "m1.small";
 /// tags."
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
+/// How EC2 refuses a tag write that would leave a resource holding more tags than it may carry:
+/// `The resultant tag set must not have more than <maximum> user tags.`
+///
+/// The sentence states the RULE and nothing of the request — not the resource, not how many tags
+/// it would have carried — so every operation that writes tags answers it in the same words,
+/// whether the request itself names too many or the resource's stored set is what the write
+/// would take past the bound. The one variable part is [`MAX_TAGS_PER_RESOURCE`], the bound
+/// those operations are held to, so the sentence cannot state a limit the service does not
+/// enforce.
+///
+/// The ONE place that sentence is written, beside the bound it states.
+pub fn tag_limit_exceeded_message() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user tags.")
+}
+
 /// The maximum number of tags one request may name for REMOVAL.
 ///
 /// Documented on `DeleteTagsRequest$Tags` ("Constraints: Up to 1000 tags"); the model
@@ -217,9 +232,15 @@ pub const MAX_KERNEL_OR_RAMDISK_ID_CHARS: usize = 21;
 /// cloned into every instance the request mints.
 pub const MAX_SECURITY_GROUPS_PER_INSTANCE: usize = 16;
 
-/// The most characters a tag key may carry. From `Tag$Key`'s own doc: "Tag keys are
-/// case-sensitive and accept a maximum of 127 Unicode characters."
-pub const MAX_TAG_KEY_CHARS: usize = 127;
+/// The most characters a tag key may carry: the length EC2's own refusal of a longer key
+/// states, "Tag key exceeds the maximum length of 128 characters"
+/// ([`crate::state::tag_key_problem`] words it).
+///
+/// `Tag$Key`'s doc states 127 ("Tag keys are case-sensitive and accept a maximum of 127
+/// Unicode characters"), one BELOW what the service stores: a key of this length is accepted
+/// and only a longer one refused, and the refusal names this number, so the doc's count is
+/// stale where the service's own answer is not.
+pub const MAX_TAG_KEY_CHARS: usize = 128;
 
 /// The most characters a tag value may carry. From `Tag$Value`'s own doc: "Tag
 /// values are case-sensitive and accept a maximum of 256 Unicode characters."

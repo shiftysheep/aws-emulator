@@ -32,9 +32,16 @@
 //! name), which of the fleet's optional properties the template carries — the launch
 //! template's metadata options, block devices and tag specifications, the group's health check,
 //! cooldown, scale-in protection and propagated tags, the cluster's settings and the provider's
-//! own tags — and WHAT the cluster's workload is when the teardown is asked for (the task the
-//! row placed released first, or still running on the provider's capacity). Every row's estate
-//! must deploy, hold capacity, place a task and come down again.
+//! own tags — WHICH member the group is placed by (a subnet of the account's network, and an
+//! Availability Zone of its Region), what holds the group at capacity (`DesiredCapacity`, and
+//! the `MinSize` floor alone), which of the two forms `autoScalingGroupArn` admits the
+//! provider's binding is spelled in (the group's name, and its full ARN), whether the provider
+//! takes managed termination protection over a group that protects its new instances, whether
+//! the cluster is associated with `FARGATE` beside the group's own provider, whether the group
+//! is GATED on the signal its own host sends (a `CreationPolicy` and the helper script AWS
+//! documents for it), and WHAT the cluster's workload is when the teardown is asked for (the
+//! task the row placed released first, or still running on the provider's capacity). Every
+//! row's estate must deploy, hold capacity, place a task and come down again.
 //!
 //! The owning services are all mounted beside CloudFormation on one engine (`harness.rs`), so
 //! every value read back is the one the deployment wrote through that service's own API.
@@ -77,6 +84,28 @@ enum Profile {
     Name,
 }
 
+/// How one row's declaration says WHERE the group places its machines — the two members
+/// `AWS::AutoScaling::AutoScalingGroup` admits for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// `VPCZoneIdentifier: [<subnet>]`.
+    Subnet,
+    /// `AvailabilityZones: [<zone>]`, which is the other member a group may be placed by.
+    Zone,
+}
+
+/// How one row's declaration names the Auto Scaling group its capacity provider binds —
+/// `AutoScalingGroupProvider$autoScalingGroupArn` is "the Amazon Resource Name (ARN) that
+/// identifies the Auto Scaling group, or the Auto Scaling group name", so both forms name the
+/// same group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    /// `AutoScalingGroupArn: !Ref Asg`, which is the group's name.
+    Name,
+    /// The group's full ARN, built by the template itself.
+    Arn,
+}
+
 /// One row: the estate it declares and the names its resources take, so no two rows collide.
 struct Row {
     case: &'static str,
@@ -100,6 +129,23 @@ struct Row {
     /// does not leaves that task running on the provider's capacity, which is the state a
     /// client that simply tears its estate down asks from.
     release_the_task: bool,
+    /// Which member the group is placed by.
+    placement: Placement,
+    /// Which form the provider's binding onto the group takes.
+    binding: Binding,
+    /// Whether the group declares `DesiredCapacity` at all. A group that declares none is held
+    /// at the capacity its `MinSize` floor states, which is the capacity it launches.
+    desired_capacity: bool,
+    /// Whether the provider declares `ManagedTerminationProtection: ENABLED`, which Amazon ECS
+    /// admits only over a group whose new instances are protected from scale-in \u2014 so such a row
+    /// declares that protection on the group as well.
+    managed_termination_protection: bool,
+    /// Whether the association lists `FARGATE` beside the group's own provider, as a template
+    /// that wants both capacities on one cluster does.
+    with_fargate: bool,
+    /// Whether the group is GATED on the signal its own host sends: a `CreationPolicy` asking
+    /// for one signal, and user data that sends it with the helper script AWS documents.
+    signalled: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -116,6 +162,12 @@ const ROWS: &[Row] = &[
         cluster_extras: "",
         provider_extras: "",
         release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: false,
     },
     Row {
         case: "the image named by the dynamic reference, the profile by name, and a launch \
@@ -146,6 +198,12 @@ const ROWS: &[Row] = &[
         cluster_extras: "",
         provider_extras: "",
         release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: false,
     },
     Row {
         case: "a group, cluster and provider carrying the operational properties such a \
@@ -178,6 +236,12 @@ const ROWS: &[Row] = &[
             "          Value: platform\n",
         ),
         release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: false,
     },
     Row {
         case: "the estate torn down with the task it placed still running on its capacity",
@@ -192,11 +256,137 @@ const ROWS: &[Row] = &[
         cluster_extras: "",
         provider_extras: "",
         release_the_task: false,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: false,
+    },
+    Row {
+        case: "the group placed by Availability Zone rather than by subnet",
+        stack: "cpestate-zoned",
+        cluster: "cpestate-zoned-cluster",
+        provider: "cpestate-zoned-provider",
+        family: "cpestate-zoned-task",
+        resolved_image: true,
+        profile: Profile::Arn,
+        launch_template_extras: "",
+        group_extras: "",
+        cluster_extras: "",
+        provider_extras: "",
+        release_the_task: true,
+        placement: Placement::Zone,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: false,
+    },
+    Row {
+        case: "the provider binding its group by the group's full ARN",
+        stack: "cpestate-bound",
+        cluster: "cpestate-bound-cluster",
+        provider: "cpestate-bound-provider",
+        family: "cpestate-bound-task",
+        resolved_image: true,
+        profile: Profile::Arn,
+        launch_template_extras: "",
+        group_extras: "",
+        cluster_extras: "",
+        provider_extras: "",
+        release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Arn,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: false,
+    },
+    Row {
+        case: "the group held at capacity by its floor alone, declaring no DesiredCapacity",
+        stack: "cpestate-floored",
+        cluster: "cpestate-floored-cluster",
+        provider: "cpestate-floored-provider",
+        family: "cpestate-floored-task",
+        resolved_image: true,
+        profile: Profile::Arn,
+        launch_template_extras: "",
+        group_extras: "",
+        cluster_extras: "",
+        provider_extras: "",
+        release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: false,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: false,
+    },
+    Row {
+        case: "managed termination protection over a group that protects its new instances",
+        stack: "cpestate-protected",
+        cluster: "cpestate-protected-cluster",
+        provider: "cpestate-protected-provider",
+        family: "cpestate-protected-task",
+        resolved_image: true,
+        profile: Profile::Arn,
+        launch_template_extras: "",
+        group_extras: "",
+        cluster_extras: "",
+        provider_extras: "",
+        release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: true,
+        with_fargate: false,
+        signalled: false,
+    },
+    Row {
+        case: "the cluster associated with FARGATE beside the group's own provider",
+        stack: "cpestate-mixed",
+        cluster: "cpestate-mixed-cluster",
+        provider: "cpestate-mixed-provider",
+        family: "cpestate-mixed-task",
+        resolved_image: true,
+        profile: Profile::Arn,
+        launch_template_extras: "",
+        group_extras: "",
+        cluster_extras: "",
+        provider_extras: "",
+        release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: true,
+        signalled: false,
+    },
+    Row {
+        case: "the group gated on the signal its own host sends",
+        stack: "cpestate-signalled",
+        cluster: "cpestate-signalled-cluster",
+        provider: "cpestate-signalled-provider",
+        family: "cpestate-signalled-task",
+        resolved_image: true,
+        profile: Profile::Arn,
+        launch_template_extras: "",
+        group_extras: "",
+        cluster_extras: "",
+        provider_extras: "",
+        release_the_task: true,
+        placement: Placement::Subnet,
+        binding: Binding::Name,
+        desired_capacity: true,
+        managed_termination_protection: false,
+        with_fargate: false,
+        signalled: true,
     },
 ];
 
 /// The template one row deploys.
-fn template(row: &Row, image: &str, subnet: &str, security_group: &str) -> String {
+fn template(row: &Row, image: &str, subnet: &str, zone: &str, security_group: &str) -> String {
     let profile = match row.profile {
         Profile::Arn => concat!(
             "        IamInstanceProfile:\n",
@@ -206,6 +396,52 @@ fn template(row: &Row, image: &str, subnet: &str, security_group: &str) -> Strin
             "        IamInstanceProfile:\n",
             "          Name: !Ref InstanceProfile\n",
         ),
+    };
+    // What the group is placed by, and what it is held at: a group declaring no
+    // `DesiredCapacity` is held at the floor its `MinSize` states.
+    let placement = match row.placement {
+        Placement::Subnet => format!("      VPCZoneIdentifier:\n        - {subnet}\n"),
+        Placement::Zone => format!("      AvailabilityZones:\n        - {zone}\n"),
+    };
+    let desired = match row.desired_capacity {
+        true => "      DesiredCapacity: \"1\"\n",
+        false => "",
+    };
+    // "Managed termination protection ... requires that the Auto Scaling group ... have
+    // instance protection from scale-in enabled" (`AutoScalingGroupProvider`), so a row that
+    // asks for it declares that protection on the group.
+    let (termination_protection, scale_in_protection) = match row.managed_termination_protection {
+        true => (
+            "ENABLED",
+            "      NewInstancesProtectedFromScaleIn: true\n",
+        ),
+        false => ("DISABLED", ""),
+    };
+    // The signal a gated group waits for, sent by the host's own bootstrap with the helper
+    // script AWS documents for it.
+    let (creation_policy, signal) = match row.signalled {
+        true => (
+            concat!(
+                "    CreationPolicy:\n",
+                "      ResourceSignal:\n",
+                "        Count: 1\n",
+                "        Timeout: PT5M\n",
+            ),
+            "/opt/aws/bin/cfn-signal -e 0 --stack ${AWS::StackName} --resource Asg \
+             --region ${AWS::Region}\\n",
+        ),
+        false => ("", ""),
+    };
+    let binding = match row.binding {
+        Binding::Name => "!Ref Asg",
+        Binding::Arn => {
+            "!Sub \"arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}\
+             :autoScalingGroup:*:autoScalingGroupName/${Asg}\""
+        }
+    };
+    let fargate = match row.with_fargate {
+        true => "        - FARGATE\n",
+        false => "",
     };
     format!(
         r##"Resources:
@@ -240,16 +476,13 @@ fn template(row: &Row, image: &str, subnet: &str, security_group: &str) -> Strin
 {profile}        SecurityGroupIds:
           - {security_group}
 {launch_template_extras}        UserData:
-          Fn::Base64: !Sub "#!/bin/bash\necho ECS_CLUSTER={cluster} >> /etc/ecs/ecs.config\n"
+          Fn::Base64: !Sub "#!/bin/bash\necho ECS_CLUSTER={cluster} >> /etc/ecs/ecs.config\n{signal}"
   Asg:
     Type: AWS::AutoScaling::AutoScalingGroup
-    Properties:
+{creation_policy}    Properties:
       MinSize: "1"
       MaxSize: "1"
-      DesiredCapacity: "1"
-      VPCZoneIdentifier:
-        - {subnet}
-      LaunchTemplate:
+{desired}{placement}{scale_in_protection}      LaunchTemplate:
         LaunchTemplateId: !Ref LaunchTemplate
         Version: !GetAtt LaunchTemplate.LatestVersionNumber
 {group_extras}  Provider:
@@ -257,18 +490,18 @@ fn template(row: &Row, image: &str, subnet: &str, security_group: &str) -> Strin
     Properties:
       Name: {provider}
       AutoScalingGroupProvider:
-        AutoScalingGroupArn: !Ref Asg
+        AutoScalingGroupArn: {binding}
         ManagedScaling:
           Status: ENABLED
           TargetCapacity: 100
-        ManagedTerminationProtection: DISABLED
+        ManagedTerminationProtection: {termination_protection}
 {provider_extras}  Associations:
     Type: AWS::ECS::ClusterCapacityProviderAssociations
     Properties:
       Cluster: !Ref Cluster
       CapacityProviders:
         - !Ref Provider
-      DefaultCapacityProviderStrategy:
+{fargate}      DefaultCapacityProviderStrategy:
         - CapacityProvider: !Ref Provider
           Weight: 1
 "##,
@@ -324,6 +557,11 @@ async fn a_declared_capacity_provider_estate_holds_capacity_and_comes_down_again
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("case {setup:?}: no default subnet in {subnets}"));
+    // That subnet's own zone, which is what a row placing its group by zone names.
+    let zone = xml_texts(&subnets, "availabilityZone")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("case {setup:?}: no zone on the default subnet in {subnets}"));
     let (code, groups) = ec2(
         &router,
         "DescribeSecurityGroups",
@@ -348,7 +586,7 @@ async fn a_declared_capacity_provider_estate_holds_capacity_and_comes_down_again
             true => resolved_image.clone(),
             false => ECS_OPTIMIZED_IMAGE_REFERENCE.to_string(),
         };
-        let body = template(row, &image, &subnet, &security_group);
+        let body = template(row, &image, &subnet, &zone, &security_group);
         let (code, created) = create_stack(
             &router,
             row.stack,

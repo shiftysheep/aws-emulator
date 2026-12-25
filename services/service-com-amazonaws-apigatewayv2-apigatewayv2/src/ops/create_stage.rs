@@ -178,7 +178,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
 
         // The request's own members are checked before any resource is resolved: each
         // is a rule on the REQUEST, so it holds whatever the store holds. Every message
@@ -188,10 +187,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tag value are both bounded even though the model states neither bound, so an entry
         // outside those windows is refused before anything is minted
         // (`crate::state::tag_entry_bounds`, the one place every writer of a tag collection of
-        // this service reads them from).
+        // this service reads them from), as is a key in the reserved `aws:` namespace a caller
+        // may not write at all (`crate::state::tag_key_bound`, which owns that namespace and
+        // the path it is open on).
         crate::state::tag_entry_bounds::validate_tag_entries(
             crate::state::tag_key_bound::TAGS_MEMBER,
             input.tags.as_ref(),
+            crate::state::tag_key_bound::tag_key_origin(ctx),
         )
         .map_err(bad_request)?;
         // And the SIZE of that collection: a resource carries a bounded number of tags, so a
@@ -313,6 +315,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ];
         crate::state::validate_protocol_restricted_members(&api.protocol_type, &restricted)
             .map_err(bad_request)?;
+        // And each KEY of that map names a route OF THIS API: "Route settings for the stage,
+        // by routeKey" (`CreateStage$RouteSettings`), so settings keyed by a route key the api
+        // holds no route for would throttle and meter nothing at all — the resource the
+        // request named and nothing holds, the modelled `NotFoundException`. Asked before the
+        // stage is inserted, so a refused create mints no stage
+        // (`crate::state::route_key::unresolved_route_settings_key`, the one place both
+        // writers of a stage's route settings resolve a key from).
+        if let Some(route_settings) = input.route_settings.as_ref() {
+            if let Some(unresolved) =
+                crate::state::route_key::unresolved_route_settings_key(api, route_settings)
+            {
+                return Err(CreateStageErrorModeled::NotFoundException(NotFoundException {
+                    message: Some(
+                        crate::state::route_key::route_settings_route_not_found_message(
+                            unresolved,
+                        ),
+                    ),
+                    resource_type: ::std::option::Option::None,
+                })
+                .into());
+            }
+        }
         // The protocol decides which route settings the service materialises for the
         // stage, so it is read out of the api record before the record below borrows it.
         let protocol_type = api.protocol_type.clone();
@@ -397,7 +421,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &protocol_type,
                 input.default_route_settings,
             )),
-            route_settings: input.route_settings.unwrap_or_default().into_iter().collect(),
+            // Keyed by the route key in the form this service STORES route keys in
+            // (`crate::state::normalized_route_key`), which is the form the key was resolved
+            // against the api's routes in above: the settings of a route are read back by the
+            // key its route carries, so an entry keyed in any other case would meter nothing.
+            route_settings: input
+                .route_settings
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(route_key, settings)| {
+                    (
+                        crate::state::normalized_route_key(&protocol_type, &route_key),
+                        settings,
+                    )
+                })
+                .collect(),
             stage_variables,
             last_deployment_status_message,
             created_date: now,

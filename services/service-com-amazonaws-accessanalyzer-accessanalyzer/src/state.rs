@@ -102,35 +102,6 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// `OPERATIONS.md` reports it — the `service` segment of every analyzer ARN.
 pub const ARN_SERVICE: &str = "access-analyzer";
 
-/// The Smithy namespace this service's shapes are declared in, as every shape id of its
-/// model carries it (`com.amazonaws.accessanalyzer#AccessAnalyzer`).
-pub const MODEL_NAMESPACE: &str = "com.amazonaws.accessanalyzer";
-
-/// What this service's wire appends to the error SHAPE it names in `x-amzn-errortype`: the
-/// separator and the locator of the namespace that declares the shape.
-///
-/// A REST client resolves the shape from the text BEFORE the separator, so the locator is not
-/// part of the name — but it is what this service's wire carries, and a client that reads or
-/// validates the whole header value sees it. Derived from [`MODEL_NAMESPACE`] through the
-/// shared renderer, which is also what the layers wrapping this service's operations and its
-/// generated definition qualify with, so one call can never report two forms.
-pub fn error_type_locator() -> &'static str {
-    static LOCATOR: ::std::sync::LazyLock<String> = ::std::sync::LazyLock::new(|| {
-        ::service_common::error_type_locator::namespace_locator(MODEL_NAMESPACE)
-    });
-    &LOCATOR
-}
-
-/// How this service's wire names the error SHAPE `shape` in `x-amzn-errortype`: the shape's
-/// name followed by [`error_type_locator`].
-///
-/// What the shared layers put on every response the framework renders and every response an
-/// operation answers; a layer that writes its own response names a shape through this, so one
-/// service cannot report two forms.
-pub fn qualified_error_type(shape: &str) -> String {
-    format!("{shape}{}", error_type_locator())
-}
-
 /// The `resourceType` an analyzer-scoped `ConflictException` /
 /// `ResourceNotFoundException` reports: the ARN's own resource-type segment.
 pub const ANALYZER_RESOURCE_TYPE: &str = "analyzer";

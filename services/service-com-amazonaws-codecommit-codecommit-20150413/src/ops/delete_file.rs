@@ -471,7 +471,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // moves to it, through the one place a branch tip moves, so every OPEN pull
         // request reading from it follows the new tip; the commits earlier than it
         // keep the file.
-        let published = repository.set_branch_tip(&input.branch_name, &commit_id, now, Some(&actor));
+        let published =
+            repository.commit_on_branch(&input.branch_name, &commit_id, now, Some(&actor));
         repository.last_modified_date = now;
         // Keep the history bounded: the oldest commits no ref reaches are dropped
         // here, together with every git object no remaining ref reaches.

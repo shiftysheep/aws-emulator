@@ -6,10 +6,12 @@
 //! leaves of the members an earlier one stored.
 //!
 //! The rule these cases pin, in one sentence: a read of an existing configuration set always
-//! reports its `DeliveryOptions` structure, carrying exactly the members a write configured
-//! and nothing else — so a set nothing configured delivery for reads back as an EMPTY
-//! structure (no `TlsPolicy` inside it), and a later write that states one member leaves the
-//! members an earlier write stored absent rather than retaining them.
+//! reports its `DeliveryOptions` structure, carrying the members a write configured and the
+//! shared-pool delivery mode the set is delivered under — the one a write stated, or the
+//! `ACCOUNT` value the member documents for a set that states none — so a set nothing
+//! configured delivery for reads back under that defaulted mode and with no `TlsPolicy` inside
+//! it, and a later write that states one member leaves the members an earlier write stored
+//! absent rather than retaining them.
 //!
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` with this service
 //! registered — through the shared harness in the sibling [`crate::configuration_sets`]
@@ -23,7 +25,7 @@
 
 use serde_json::{json, Value};
 
-use crate::configuration_sets::{Reply, Ses};
+use crate::configuration_sets::{reported_delivery_options, Reply, Ses};
 
 /// The domain the sends in this suite are from, verified before any of them is made.
 const SENDER_DOMAIN: &str = "senders.example.com";
@@ -132,31 +134,31 @@ fn rows() -> Vec<Row> {
             case: "the delivery window alone replaces the stored policy",
             set: "lifecycle-window",
             written: json!({"MaxDeliverySeconds": 900}),
-            reported: json!({"MaxDeliverySeconds": 900}),
+            reported: reported_delivery_options(json!({"MaxDeliverySeconds": 900})),
         },
         Row {
             case: "the sending pool alone replaces the stored policy",
             set: "lifecycle_pool",
             written: json!({"SendingPoolName": POOL}),
-            reported: json!({"SendingPoolName": POOL}),
+            reported: reported_delivery_options(json!({"SendingPoolName": POOL})),
         },
         Row {
             case: "the shared-pool delivery mode alone replaces the stored policy",
             set: "lifecycle-mode",
             written: json!({"SharedPoolDeliveryMode": "REGIONAL"}),
-            reported: json!({"SharedPoolDeliveryMode": "REGIONAL"}),
+            reported: reported_delivery_options(json!({"SharedPoolDeliveryMode": "REGIONAL"})),
         },
         Row {
             case: "the policy written to its other value",
             set: "lifecycle-policy",
             written: json!({"TlsPolicy": "OPTIONAL"}),
-            reported: json!({"TlsPolicy": "OPTIONAL"}),
+            reported: reported_delivery_options(json!({"TlsPolicy": "OPTIONAL"})),
         },
         Row {
-            case: "a write that states no member leaves the structure empty",
+            case: "a write that states no member leaves the set on the account's mode",
             set: "lifecycle-none",
             written: json!({}),
-            reported: json!({}),
+            reported: reported_delivery_options(json!({})),
         },
     ]
 }
@@ -182,14 +184,15 @@ async fn a_sets_delivery_options_are_reported_at_every_stage_of_its_lifecycle() 
             created.message()
         );
 
-        // Nothing has configured the set's delivery: the read reports the structure, with
-        // nothing inside it — the TLS policy included, which no write has stated.
+        // Nothing has configured the set's delivery: the read reports the structure, stating
+        // the mode such a set is delivered under and nothing else — the TLS policy included,
+        // which no write has stated.
         let fresh = reported(&ses, case, set).await;
+        let defaulted = reported_delivery_options(json!({}));
         assert_eq!(
-            fresh,
-            json!({}),
-            "case {case:?}: a freshly created set must report an empty DeliveryOptions \
-             structure, got {fresh:?}"
+            fresh, defaulted,
+            "case {case:?}: a freshly created set must report the delivery structure \
+             {defaulted:?}, got {fresh:?}"
         );
         assert_eq!(
             fresh.get("TlsPolicy"),
@@ -208,9 +211,9 @@ async fn a_sets_delivery_options_are_reported_at_every_stage_of_its_lifecycle() 
             first.message()
         );
         let stored = reported(&ses, case, set).await;
+        let with_policy = reported_delivery_options(json!({"TlsPolicy": "REQUIRE"}));
         assert_eq!(
-            stored,
-            json!({"TlsPolicy": "REQUIRE"}),
+            stored, with_policy,
             "case {case:?}: expected the written policy to be read back, got {stored:?}"
         );
 
@@ -218,8 +221,7 @@ async fn a_sets_delivery_options_are_reported_at_every_stage_of_its_lifecycle() 
         send_through(&ses, case, set).await;
         let after_send = reported(&ses, case, set).await;
         assert_eq!(
-            after_send,
-            json!({"TlsPolicy": "REQUIRE"}),
+            after_send, with_policy,
             "case {case:?}: a send through the set must leave its delivery options as they \
              were, got {after_send:?}"
         );

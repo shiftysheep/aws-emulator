@@ -1795,7 +1795,38 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// [`Self::member_accounts`] and the scope in force through
     /// [`Self::governing_admin_scope`], both clock-derived: one request decides
     /// from ONE reading of a clock that is not monotonic.
+    ///
+    /// "All accounts" here is the accounts THIS store records as the
+    /// organisation's and no more. Membership of an organization is AWS
+    /// Organizations' own state, so a HANDLER resolving a request against a
+    /// policy's scope takes [`policy_scope_in_organization`], which weighs the
+    /// policy's scope against this store's records TOGETHER with the roster that
+    /// service holds ([`organization_member_accounts`]) — the one answer every
+    /// surface of this crate gives to "is this account a member account of the
+    /// organization?".
     pub fn policy_scope_accounts(&self, policy: &Policy, now: SystemTime) -> BTreeSet<String> {
+        self.policy_scope_accounts_within(policy, self.member_accounts(now), now)
+    }
+
+    /// [`Self::policy_scope_accounts`] with the organisation's accounts handed
+    /// in: the policy-scope rule itself, stated ONCE, over whatever set the
+    /// caller resolved "all accounts" to.
+    ///
+    /// `organization` is the accounts the caller's organization holds — for a
+    /// handler serving a request, this store's own records together with the
+    /// roster AWS Organizations holds ([`organization_member_accounts`]), which
+    /// has to be read before this store's guard is taken and so cannot be read
+    /// from here. Everything else about the scope — which map specifies it, which
+    /// values of a map name accounts, and how the administrative scope in force
+    /// narrows the result — is the rule documented on
+    /// [`Self::policy_scope_accounts`] and lives only here, so no two readers of
+    /// one policy can disagree about it.
+    pub fn policy_scope_accounts_within(
+        &self,
+        policy: &Policy,
+        organization: BTreeSet<String>,
+        now: SystemTime,
+    ) -> BTreeSet<String> {
         /// The account ids a scope map names, or none when it names no account.
         fn scoped_accounts(
             map: Option<&HashMap<String, Vec<String>>>,
@@ -1823,7 +1854,7 @@ impl ComAmazonawsFmsAwsfms20180101State {
             scoped_accounts(policy.include_map.as_ref())
         } else {
             let excluded = scoped_accounts(policy.exclude_map.as_ref());
-            self.member_accounts(now)
+            organization
                 .into_iter()
                 .filter(|account| !excluded.contains(account))
                 .collect()
@@ -1855,6 +1886,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// request decides from ONE reading of a clock that is not monotonic, so a
     /// handler cannot resolve a named account against one reading and the page it
     /// serves against another.
+    ///
+    /// Like [`Self::policy_scope_accounts`], this resolves the account against
+    /// the accounts THIS store records; a handler serving a request takes
+    /// [`policy_applies_to_organization_account`], which weighs it against the
+    /// organization's membership.
     pub fn policy_applies_to_account(
         &self,
         policy: &Policy,
@@ -2019,6 +2055,84 @@ impl ComAmazonawsFmsAwsfms20180101State {
             "policy",
             &record.policy_id,
             POLICY_STATUS_OUT_OF_ADMIN_SCOPE,
+        ))
+    }
+
+    /// Why the caller may not CREATE a policy of `security_service_type` in
+    /// `region`, or `None` when it may — the rule
+    /// [`Self::policy_mutation_refusal`] applies to a stored policy, applied to
+    /// the policy a create would mint.
+    ///
+    /// An administrative scope says what the administrator holding it may do
+    /// with a policy BEFORE the policy exists as much as after:
+    /// `AdminScope$PolicyTypeScope` "defines the Firewall Manager policy types
+    /// that the specified Firewall Manager administrator can create and manage"
+    /// and `AdminScope$RegionScope` "defines the Amazon Web Services Regions
+    /// that the specified Firewall Manager administrator can perform actions
+    /// in". So a policy the scope in force does not cover is not the
+    /// administrator's to mint: creating it would be creating, in one call,
+    /// exactly the policy the same scope reports `OUT_OF_ADMIN_SCOPE` and so
+    /// forbids its creator to "edit or delete".
+    ///
+    /// Answers `Some` on exactly the (policy type, Region) pairs
+    /// [`Self::policy_status`] derives [`POLICY_STATUS_OUT_OF_ADMIN_SCOPE`] from
+    /// — the same two grants, read through the same two helpers — so the store
+    /// cannot hold a policy whose creation this refuses, and refuses nothing
+    /// whose status would be [`POLICY_STATUS_ACTIVE`]. With no scope in force
+    /// the caller administers the organization as its default administrator,
+    /// which nothing narrows, so nothing is refused.
+    ///
+    /// It takes `now` for the reason [`Self::policy_status`] does: the scope in
+    /// force is clock-derived.
+    pub fn policy_creation_refusal(
+        &self,
+        security_service_type: &str,
+        region: &str,
+        now: SystemTime,
+    ) -> Option<InvalidOperationException> {
+        let scope = self.governing_admin_scope(now)?;
+        let mut uncovered: Vec<String> = Vec::new();
+        if !admin_scope_manages_policy_type(scope, security_service_type) {
+            uncovered.push(format!("the policy type {security_service_type}"));
+        }
+        if !admin_scope_manages_region(scope, region) {
+            uncovered.push(format!("the Region {region}"));
+        }
+        if uncovered.is_empty() {
+            return None;
+        }
+        Some(out_of_admin_scope_creation_refusal("policy", &uncovered))
+    }
+
+    /// Why the caller may not CREATE a resource set in `region`, or `None` when
+    /// it may — the resource-set reading of the rule
+    /// [`Self::policy_creation_refusal`] applies to a policy.
+    ///
+    /// The REGION SCOPE alone decides it, which is where this differs from a
+    /// policy's creation: a resource set carries no policy type, and
+    /// `ResourceSet$ResourceSetStatus` names only "an admin's Region scope",
+    /// while `AdminScope$RegionScope` "defines the Amazon Web Services Regions
+    /// that the specified Firewall Manager administrator can perform actions
+    /// in". Creating a resource set in a Region the scope in force does not
+    /// cover would mint, in one call, exactly the set the same scope reports
+    /// [`RESOURCE_SET_STATUS_OUT_OF_ADMIN_SCOPE`] and so forbids its creator to
+    /// edit or delete.
+    ///
+    /// Answers `Some` on exactly the Region
+    /// [`Self::resource_set_status`] derives
+    /// [`RESOURCE_SET_STATUS_OUT_OF_ADMIN_SCOPE`] from.
+    pub fn resource_set_creation_refusal(
+        &self,
+        region: &str,
+        now: SystemTime,
+    ) -> Option<InvalidOperationException> {
+        let scope = self.governing_admin_scope(now)?;
+        if admin_scope_manages_region(scope, region) {
+            return None;
+        }
+        Some(out_of_admin_scope_creation_refusal(
+            "resource set",
+            &[format!("the Region {region}")],
         ))
     }
 
@@ -2689,6 +2803,40 @@ fn out_of_admin_scope_refusal(
             "{resource} {identifier} is {status} for Firewall Manager administrator {}: the \
              administrator can view the {resource}, but they can't edit or delete the {resource}",
             ::engine::emulator_account_id()
+        )),
+    }
+}
+
+/// The modelled refusal of the CREATION of a resource of the kind `resource`
+/// ("policy", "resource set") that the administrative scope in force does not
+/// cover, naming each grant the scope withholds (`uncovered`).
+///
+/// An `AdminScope` "defines the resources that the Firewall Manager
+/// administrator can manage", and its two members the refusal draws on say so
+/// of a resource that does not exist yet as much as of one that does:
+/// `PolicyTypeScope` names the policy types the administrator "can create and
+/// manage" and `RegionScope` the Regions it "can perform actions in". So a
+/// resource outside it is not the administrator's to mint, and the refusal is
+/// worded ONCE here for every kind of resource whose status derives from such a
+/// scope ([`ComAmazonawsFmsAwsfms20180101State::policy_creation_refusal`],
+/// [`ComAmazonawsFmsAwsfms20180101State::resource_set_creation_refusal`]).
+///
+/// It is NOT [`out_of_admin_scope_refusal`]: that one refuses a mutation of a
+/// STORED resource, and its sentence — "the administrator can view the
+/// \<resource\>, but they can't edit or delete the \<resource\>" — is about a
+/// resource there is something to view. The message here instead names the
+/// administrator and each grant its scope withholds, which is what the caller
+/// needs to widen the scope (`PutAdminAccount`) and retry.
+fn out_of_admin_scope_creation_refusal(
+    resource: &str,
+    uncovered: &[String],
+) -> InvalidOperationException {
+    InvalidOperationException {
+        message: Some(format!(
+            "Firewall Manager administrator {} cannot create this {resource}: its administrative \
+             scope does not cover {}",
+            ::engine::emulator_account_id(),
+            uncovered.join(" or ")
         )),
     }
 }
@@ -3625,6 +3773,11 @@ pub fn arn_owner_account(uri: &str) -> Option<String> {
 /// [`ComAmazonawsFmsAwsfms20180101State::member_accounts`] does: one request
 /// decides from ONE reading of a clock that is not monotonic, so the roster a
 /// batch classifies its items against is the one its own gate was decided from.
+///
+/// This is what THIS service records about the organization. Membership of an
+/// organization is AWS Organizations' own state, so an operation that weighs an
+/// account against the organization's membership takes these together with the
+/// roster that service records ([`organization_member_accounts`]).
 pub fn organization_accounts(
     store: &ComAmazonawsFmsAwsfms20180101State,
     discoverable: BTreeSet<String>,

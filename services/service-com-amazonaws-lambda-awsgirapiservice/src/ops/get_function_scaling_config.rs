@@ -19,9 +19,9 @@
 //! REFUSED rather than answered for (see
 //! [`crate::state::FunctionRecord::require_capacity_provider_configuration`]). A qualifier
 //! that is served but has had no `PutFunctionScalingConfig` call is not an error: the
-//! answer reports the configuration the SERVICE scales that qualifier by, because a
-//! Managed Instances function is scaled from the moment it exists, as both the
-//! configuration requested for it and the one in effect (see
+//! answer reports the configuration the SERVICE scales that qualifier by as the one in
+//! effect, because a Managed Instances function is scaled from the moment it exists, and
+//! reports no requested configuration, because nothing has been asked for it (see
 //! [`crate::state::FunctionRecord::reported_function_scaling_config`]).
 //!
 //! ## Shape of an operation

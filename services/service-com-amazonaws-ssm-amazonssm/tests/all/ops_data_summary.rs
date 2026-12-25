@@ -1151,9 +1151,10 @@ async fn a_value_violating_two_modelled_constraints_states_both_clauses() {
 ///
 /// The rows span the three forms this service publishes, each over a shape the model declares
 /// a `@pattern` for: `OpsAggregatorType` with the anchor it opens with and without the one it
-/// closes with, `DocumentName` with neither anchor, and `InventoryItemTypeName` exactly as the
-/// model declares it. The first expression is asserted at two member paths — a top-level
-/// aggregator and one nested inside it — because what is published belongs to the shape.
+/// closes with, `InventoryDeletionId` with neither anchor, and `InventoryItemTypeName` exactly
+/// as the model declares it. The first expression is asserted at two member paths — a
+/// top-level aggregator and one nested inside it — because what is published belongs to the
+/// shape.
 #[tokio::test]
 async fn a_pattern_clause_names_the_expression_the_service_publishes() {
     let (router, _engine) = service();
@@ -1194,10 +1195,17 @@ async fn a_pattern_clause_names_the_expression_the_service_publishes() {
             ),
         ),
         (
-            "a document name outside its expression, published without either anchor",
-            "GetDocument",
-            json!({ "Name": "no" }),
-            clause("name", "no", r"[a-zA-Z0-9_\-.:/]{3,128}"),
+            // `InventoryDeletionId` (`smithy_query(query="shape",shape="InventoryDeletionId")`:
+            // `^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`), published
+            // without the pair the model wrote around it.
+            "a deletion id outside its expression, published without either anchor",
+            "DescribeInventoryDeletions",
+            json!({ "DeletionId": "not-a-valid-deletion-id" }),
+            clause(
+                "deletionId",
+                "not-a-valid-deletion-id",
+                "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
+            ),
         ),
         (
             "an inventory type name, published exactly as the model declares it",

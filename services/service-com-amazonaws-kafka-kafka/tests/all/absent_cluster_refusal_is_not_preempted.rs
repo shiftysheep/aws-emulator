@@ -12,24 +12,31 @@
 //! service's ABSENCE — HTTP 404, wire code `NotFoundException`,
 //! `invalidParameter` naming the cluster member and the service's one fixed
 //! not-found sentence as the whole message — AHEAD of every gate that judges
-//! something else: the per-member syntax of the request BODY, and the
+//! something else: the VALUE of a member of the request BODY, and the
 //! authorization seam, which decides a value standing for no cluster resource at
 //! all and not a reference this endpoint merely holds nothing under. Neither of
 //! those may preempt the absence, so a client branching on the status class and
 //! the error code is told to create or re-resolve the cluster rather than sent to
 //! correct a body member or to remediate a policy.
 //!
+//! What the absence does NOT come ahead of is whether the request can be READ at
+//! all: a body member an operation reads as an ARN of a particular kind —
+//! `BatchAssociateScramSecret`'s `SecretArnList` — is judged on its own shape
+//! from the request alone, so an entry that is no such reference is refused
+//! before any cluster is looked up (`scram_secret_reference_order.rs` carries
+//! that table). The association appears here with a readable list, which is what
+//! makes its row an absence.
+//!
 //! The rows span what the rule generalises over: which operation answers and how
 //! it is addressed (a path label on a POST under `/v1/clusters/{ClusterArn}`, and
 //! a body member on a POST to `/v1/vpc-connection`), which other member of the
-//! request is at fault (`secretArnList`, `vpcId`, `clientSubnets`,
-//! `securityGroups`, `authentication`), what makes that member refusable (free
-//! text where an ARN belongs, an empty entry, a secret's name rather than its
-//! ARN, another service's ARN beside a usable entry, a value that is no EC2 id,
-//! an empty list, an unpublished scheme, and a body unusable in every member at
-//! once) — crossed with the three ways a reference of the minted shape resolves
-//! to nothing on this endpoint: a cluster that was never created, one that was
-//! created here and deleted, and a live cluster of another region's endpoint.
+//! request is at fault (`vpcId`, `clientSubnets`, `securityGroups`,
+//! `authentication`), what makes that member refusable (a value that is no EC2
+//! id, an empty list, an unpublished scheme, and a body unusable in every member
+//! at once) — crossed with the three ways a reference of the minted shape
+//! resolves to nothing on this endpoint: a cluster that was never created, one
+//! that was created here and deleted, and a live cluster of another region's
+//! endpoint.
 //!
 //! The controls pin the other side, so the suite cannot pass against a handler
 //! that refuses everything: the IDENTICAL requests against a cluster this
@@ -104,7 +111,10 @@ fn rows() -> Vec<Row> {
     let scram = |case: &str, list: Vec<String>| Row {
         case: format!("BatchAssociateScramSecret with {case}"),
         call: Call::AssociateScramSecret(list),
-        once_resolved: Some("secretArnList"),
+        // A readable batch is SERVED once its cluster resolves rather than refused
+        // about a member, so this row's control is the acceptance asserted at the
+        // end of the suite rather than the per-member refusal loop.
+        once_resolved: None,
     };
     let connection = |case: &str, request: ConnectionRequest, member: Option<&'static str>| Row {
         case: format!("CreateVpcConnection with {case}"),
@@ -113,23 +123,14 @@ fn rows() -> Vec<Row> {
     };
 
     vec![
-        // The recorded instance of the path-addressed half: a secret reference
-        // that is no ARN at all, which the body's own syntax gate would refuse.
+        // The path-addressed half: a batch this operation CAN read — every entry a
+        // Secrets Manager secret reference — so the only thing wrong with the
+        // request is the cluster it is addressed to, and the absence is what
+        // answers. An entry it cannot read is the request's own readability and is
+        // decided before any cluster is resolved (`scram_secret_reference_order`).
         scram(
-            "a secretArnList entry that is no ARN at all",
-            vec!["not-an-arn".to_string()],
-        ),
-        scram("an empty secretArnList entry", vec![String::new()]),
-        scram(
-            "a secret's name rather than its ARN",
-            vec!["AmazonMSK_orders-1a2b3c".to_string()],
-        ),
-        scram(
-            "another service's ARN beside a usable entry",
-            vec![
-                secret_arn("orders-1a2b3c"),
-                "arn:aws:s3:::a-bucket/a-key".to_string(),
-            ],
+            "a readable secretArnList",
+            vec![secret_arn("orders-1a2b3c")],
         ),
         // And the body-addressed half, one unusable member at a time.
         connection(
@@ -350,8 +351,21 @@ async fn an_absent_cluster_is_answered_before_every_other_gate() {
         );
     }
 
-    // And the request that is wrong in NOTHING is served against that same held
-    // cluster, so the body the table built really is one this service accepts.
+    // And the requests that are wrong in NOTHING are served against the held
+    // clusters, so the bodies the table built really are ones this service accepts.
+    let associated = emulator
+        .call(
+            "POST",
+            &format!("/v1/clusters/{}/scram-secrets", pct(&scram_live)),
+            Some(json!({ "secretArnList": [secret_arn("orders-1a2b3c")] })),
+        )
+        .await;
+    assert_eq!(
+        associated.status, 200,
+        "expected a readable batch against a held, settled SASL/SCRAM cluster to be served, got {} \
+         {}",
+        associated.status, associated.body
+    );
     let accepted = emulator
         .create_vpc_connection(&ConnectionRequest::to(&connection_live))
         .await;

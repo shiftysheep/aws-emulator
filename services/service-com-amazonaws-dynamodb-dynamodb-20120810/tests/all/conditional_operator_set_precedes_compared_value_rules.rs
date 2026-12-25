@@ -161,12 +161,12 @@ const CARRIERS: [Carrier; 5] = [
 /// The WHOLE message `operation` states for a combining member carrying `value`: the clause its
 /// own form publishes, inside the envelope that operation counts such a clause in.
 ///
-/// The single-item DELETE and the KEYED read name the member path and the rejected value; every
-/// other carrier states the requirement alone. The three single-item writes count the clause;
-/// the two paged reads state it bare.
+/// The single-item PUT and DELETE and the KEYED read name the member path and the rejected
+/// value; every other carrier states the requirement alone. The three single-item writes count
+/// the clause; the two paged reads state it bare.
 fn operator_refusal(operation: &str, value: &str) -> String {
     let clause = match operation {
-        "DeleteItem" | "Query" => enum_value_set_clause(value, MEMBER_PATH, &DECLARED),
+        "DeleteItem" | "PutItem" | "Query" => enum_value_set_clause(value, MEMBER_PATH, &DECLARED),
         _ => format!(
             "Failed to satisfy constraint: Member must satisfy enum value set: \
              {REQUIREMENT_ALONE_SET}"

@@ -11,7 +11,8 @@
 //! may do is read from the role's own policies rather than from the caller's.
 
 use crate::ops::types::{
-    DatasetExperimentConfig, ExperimentConfig, ExperimentDetails, ExperimentTarget,
+    AgentCoreRuntimeTarget, CustomTarget, DatasetExperimentConfig, ExperimentConfig,
+    ExperimentDetails, ExperimentTarget, HttpsEndpointTarget, TargetConfig, TargetDefinition,
 };
 
 /// The resource type an experiment's ARN carries, after this service's ARN namespace: the
@@ -57,11 +58,6 @@ pub const RESULTS_LOG_GROUP_LOOKUP_ACTION: &str = "logs:DescribeLogGroups";
 /// The vendor namespace a CloudWatch Logs resource ARN carries.
 const LOGS_ARN_NAMESPACE: &str = "logs";
 
-/// How many runs an experiment has when it is created: none has been started yet, so both
-/// `runCount` ("The number of runs of the experiment, including live control runs") and
-/// `targetRunCount` count nothing.
-pub const EXPERIMENT_RUNS_AT_CREATION: i32 = 0;
-
 /// The log-group namespace this service's execution role writes and CREATES run results
 /// under.
 ///
@@ -81,6 +77,15 @@ pub const RESULTS_LOG_GROUP_PREFIX: &str = "/aws/cloudwatch/experiments/";
 pub const RESULTS_LOG_GROUP_INVALID: &str = "RESULTS_LOG_GROUP_INVALID: \
      experimentConfig.dataset.resultsLogGroup must start with /aws/cloudwatch/experiments/, \
      where the execution role writes and creates results log groups";
+
+/// The whole text a refusal of an experiment write that asks for no change at all carries.
+///
+/// `UpdateExperiment`'s own doc states the requirement: "A request must set at least one of
+/// name, description, experimentConfig, or baselineRunId, and the target and type cannot be
+/// changed." The sentence is the requirement as the model words it, carrying nothing of the
+/// request.
+pub const UPDATE_EXPERIMENT_MEMBER_REQUIRED: &str =
+    "A request must set at least one of name, description, experimentConfig, or baselineRunId.";
 
 /// One experiment as it is stored.
 ///
@@ -105,12 +110,29 @@ pub struct StoredExperiment {
     pub target: ExperimentTarget,
     /// `ExperimentDetails$experimentType`.
     pub experiment_type: String,
-    /// `ExperimentDetails$experimentConfig` — "The configuration for the experiment's type".
+    /// `ExperimentDetails$experimentConfig` — "The configuration for the experiment's type",
+    /// as last written: "The name, description, and configuration can be changed later, but
+    /// the target and type cannot" (`CreateExperiment`).
     pub experiment_config: ExperimentConfig,
-    /// `ExperimentDetails$runCount`.
-    pub run_count: i32,
-    /// `ExperimentDetails$targetRunCount`.
-    pub target_run_count: i32,
+    /// `ExperimentDetails$baselineRunId` — "The ID of the run chosen as the experiment's
+    /// baseline with UpdateExperiment", absent until a write chooses one.
+    pub baseline_run_id: Option<String>,
+    /// The ids of the runs that have been DELETED from this experiment, newest last.
+    ///
+    /// `DeleteExperimentRun`: "Records in the experiment's results log group, in the log
+    /// stream {experimentId}/{runId}, are kept, so a deleted run's ID cannot be reused:
+    /// PutExperimentRunResults fails with a ConflictException (RUN_ID_DELETED)." The records
+    /// outlive the run, so the id does too — the experiment remembers which ids it has
+    /// written records under, and a report under one of them is refused rather than appended
+    /// to another run's stream. Bounded: a delete is a per-REQUEST write that no live record
+    /// bounds, so the experiment remembers the most recent [`DELETED_RUN_MEMORY`] of them
+    /// ([`StoredExperiment::remember_deleted_run`]).
+    pub deleted_run_ids: ::std::collections::VecDeque<String>,
+    /// The runs of this experiment, keyed by the `runId` that identifies one within the
+    /// experiment. `runCount`, `targetRunCount` and `latestRun` are readings of this map
+    /// ([`super::experiment_run`]), and the runs go with the experiment when it is deleted
+    /// ("Deletes an experiment and its runs").
+    pub runs: ::std::collections::HashMap<String, super::StoredExperimentRun>,
     /// `ExperimentDetails$createdAt`.
     pub created_at: ::aws_smithy_types::DateTime,
     /// `ExperimentDetails$updatedAt`.
@@ -131,10 +153,11 @@ impl StoredExperiment {
 
 /// The experiment as every read of it answers: `ExperimentDetails`, projected off the record.
 ///
-/// `latestRun` and `baselineRunId` are absent until a run is reported for the experiment and
-/// one of its runs is chosen as the baseline — "Absent when no baseline is set"
-/// (`ExperimentDetails$baselineRunId`) — and no run reaches this record yet, so a fresh
-/// experiment reports neither.
+/// The members that count or summarise runs are READ off the runs the record holds rather
+/// than remembered, so a run created or ended for the experiment moves them without any
+/// reader recomputing one; `latestRun` and `baselineRunId` are absent until a run is reported
+/// for the experiment and one of its runs is chosen as the baseline — "Absent when no
+/// baseline is set" (`ExperimentDetails$baselineRunId`).
 pub fn experiment_details(stored: &StoredExperiment) -> ExperimentDetails {
     ExperimentDetails {
         experiment_id: stored.experiment_id.clone(),
@@ -144,12 +167,99 @@ pub fn experiment_details(stored: &StoredExperiment) -> ExperimentDetails {
         target: stored.target.clone(),
         experiment_type: stored.experiment_type.clone(),
         experiment_config: stored.experiment_config.clone(),
-        run_count: stored.run_count,
-        target_run_count: stored.target_run_count,
-        latest_run: None,
-        baseline_run_id: None,
+        run_count: stored.run_count(),
+        target_run_count: stored.target_run_count(),
+        latest_run: stored.latest_run(),
+        baseline_run_id: stored.baseline_run_id.clone(),
         created_at: stored.created_at,
         updated_at: stored.updated_at,
+    }
+}
+
+/// How many deleted run ids one experiment remembers.
+///
+/// A deleted id is held after the run it named is gone, so — unlike the runs themselves, which
+/// [`super::RUN_QUOTA`] bounds — nothing live bounds how many of them a create-and-delete cycle
+/// can leave behind. This is the emulator's OWN bound on that memory, beside the other per-kind
+/// bounds of this service, set far above any workflow an emulator serves; the oldest id is
+/// forgotten when a newer one arrives.
+pub const DELETED_RUN_MEMORY: usize = 1_000;
+
+impl StoredExperiment {
+    /// The experiment's own record WITHOUT the runs it holds.
+    ///
+    /// What a reader that reports on ONE run needs to know about its experiment — its identity,
+    /// its target and its configuration — taken as a value so that reading can happen with no
+    /// state guard held. The runs are what make a copy of the record expensive, and a report
+    /// about one run needs none of the others.
+    #[must_use]
+    pub fn without_runs(&self) -> Self {
+        Self {
+            seq: self.seq,
+            experiment_id: self.experiment_id.clone(),
+            experiment_arn: self.experiment_arn.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            target: self.target.clone(),
+            experiment_type: self.experiment_type.clone(),
+            experiment_config: self.experiment_config.clone(),
+            baseline_run_id: self.baseline_run_id.clone(),
+            deleted_run_ids: ::std::collections::VecDeque::new(),
+            runs: ::std::collections::HashMap::new(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            tags: self.tags.clone(),
+        }
+    }
+
+    /// Whether a run under `run_id` was deleted from this experiment, which is what a report
+    /// under that id is refused for.
+    #[must_use]
+    pub fn holds_deleted_run(&self, run_id: &str) -> bool {
+        self.deleted_run_ids.iter().any(|held| held == run_id)
+    }
+
+    /// Remember that the run under `run_id` was deleted, forgetting the oldest remembered id
+    /// once [`DELETED_RUN_MEMORY`] of them are held.
+    pub fn remember_deleted_run(&mut self, run_id: &str) {
+        if self.holds_deleted_run(run_id) {
+            return;
+        }
+        while self.deleted_run_ids.len() >= DELETED_RUN_MEMORY {
+            self.deleted_run_ids.pop_front();
+        }
+        self.deleted_run_ids.push_back(run_id.to_string());
+    }
+}
+
+/// The experiment's own target as a RUN's target, which is what a run whose creating call
+/// named none tested.
+///
+/// `ExperimentRunDetails$target` is a `TargetConfig` — "The version of the experiment's target
+/// that the run tested" — while the experiment declares its target as an `ExperimentTarget`
+/// carrying a `TargetDefinition`. The two unions name the same three kinds of target, so this
+/// is the reading of the experiment's own definition as the configuration a run tested: the
+/// AgentCore runtime it is reached at, the HTTPS endpoint it is reached at, or the target the
+/// caller drives itself, which carries no address of its own.
+pub fn target_config_of(target: &ExperimentTarget) -> TargetConfig {
+    match &target.definition {
+        TargetDefinition::agentCoreRuntime(runtime) => {
+            TargetConfig::agentCoreRuntime(AgentCoreRuntimeTarget {
+                endpoint_arn: runtime.runtime_arn.clone(),
+                request_template: None,
+                version: None,
+            })
+        }
+        TargetDefinition::httpsEndpoint(endpoint) => {
+            TargetConfig::httpsEndpoint(HttpsEndpointTarget {
+                url: Some(endpoint.base_url.clone()),
+                version: None,
+            })
+        }
+        TargetDefinition::Custom(_) => TargetConfig::Custom(CustomTarget {
+            version: None,
+            endpoint: None,
+        }),
     }
 }
 
@@ -168,6 +278,21 @@ pub fn experiment_config_rejection(config: &ExperimentConfig) -> Option<String> 
         .results_log_group
         .starts_with(RESULTS_LOG_GROUP_PREFIX))
     .then(|| RESULTS_LOG_GROUP_INVALID.to_string())
+}
+
+/// Whether two dataset configurations are the SAME configuration.
+///
+/// `ExperimentConfig` carries no equality of its own, and a write that carries the
+/// configuration the experiment already holds changes nothing: it neither moves the
+/// experiment's `updatedAt` nor asks for the configuration change that a run in flight
+/// blocks. Every member of the configuration counts, because
+/// `UpdateExperimentInput$experimentConfig` "Replaces the configuration in full".
+pub fn same_experiment_config(left: &ExperimentConfig, right: &ExperimentConfig) -> bool {
+    let (ExperimentConfig::Dataset(left), ExperimentConfig::Dataset(right)) = (left, right);
+    left.execution_role_arn == right.execution_role_arn
+        && left.results_log_group == right.results_log_group
+        && left.trace_log_groups == right.trace_log_groups
+        && left.collect_trace_stats == right.collect_trace_stats
 }
 
 /// A fresh `experimentId`.
@@ -489,5 +614,64 @@ mod tests {
                 "case {log_group:?}: expected admitted {admitted}, got {rejection:?}"
             );
         }
+    }
+
+    /// What an experiment remembers about the runs DELETED from it is bounded: a create-and-
+    /// delete cycle cannot grow the record without end, the most recently deleted ids are the
+    /// ones a report is refused for, and deleting the same id twice remembers it once.
+    #[test]
+    fn an_experiment_remembers_a_bounded_number_of_deleted_runs() {
+        let mut experiment = StoredExperiment {
+            seq: 1,
+            experiment_id: "exp-00000000000000000000000000".to_string(),
+            experiment_arn: "arn:aws:cloudwatch:us-east-1:000000000000:experiment/exp-0"
+                .to_string(),
+            name: None,
+            description: None,
+            target: ExperimentTarget {
+                name: None,
+                service_name: "answers".to_string(),
+                environment: "prod".to_string(),
+                definition: TargetDefinition::Custom(crate::ops::types::TargetUnitValue {}),
+            },
+            experiment_type: "DATASET".to_string(),
+            experiment_config: ExperimentConfig::Dataset(DatasetExperimentConfig {
+                execution_role_arn: "arn:aws:iam::000000000000:role/Runner".to_string(),
+                results_log_group: format!("{RESULTS_LOG_GROUP_PREFIX}answers"),
+                trace_log_groups: None,
+                collect_trace_stats: None,
+            }),
+            baseline_run_id: None,
+            deleted_run_ids: ::std::collections::VecDeque::new(),
+            runs: ::std::collections::HashMap::new(),
+            created_at: ::aws_smithy_types::DateTime::from_secs(1_700_000_000),
+            updated_at: ::aws_smithy_types::DateTime::from_secs(1_700_000_000),
+            tags: ::std::collections::HashMap::new(),
+        };
+        for deleted in 0..DELETED_RUN_MEMORY + 10 {
+            experiment.remember_deleted_run(&format!("run-{deleted}"));
+            assert!(
+                experiment.deleted_run_ids.len() <= DELETED_RUN_MEMORY,
+                "delete {deleted}: expected at most {DELETED_RUN_MEMORY} remembered ids, got {}",
+                experiment.deleted_run_ids.len()
+            );
+        }
+        let newest = format!("run-{}", DELETED_RUN_MEMORY + 9);
+        assert!(
+            experiment.holds_deleted_run(&newest),
+            "the most recently deleted id is the one a report under it is refused for"
+        );
+        assert!(
+            !experiment.holds_deleted_run("run-0"),
+            "the oldest deleted id is forgotten once the memory is full"
+        );
+        let held = experiment.deleted_run_ids.len();
+        experiment.remember_deleted_run(&newest);
+        assert_eq!(
+            experiment.deleted_run_ids.len(),
+            held,
+            "deleting the same id twice remembers it once, got {}",
+            experiment.deleted_run_ids.len()
+        );
     }
 }

@@ -27,20 +27,36 @@
 //! ## What a read establishes, and what it does not
 //!
 //! The refusal and the grant both follow from what the object store ANSWERED about the
-//! bucket's Object Ownership setting:
+//! bucket — whether it holds one of that name at all, and the Object Ownership setting it
+//! reports for it:
 //!
-//! * it reports the bucket-owner-enforced setting, so ACLs are disabled and the
-//!   configuration is refused ([`AccessLogsTarget::AclsDisabled`]);
+//! * it reports the bucket-owner-enforced setting, so ACLs are disabled and no grant can ever
+//!   be carried, and the configuration is refused ([`AccessLogsTarget::NoAclAccess`]);
+//! * it answers that it holds NO SUCH BUCKET, which is the same verdict reached the other way
+//!   round — there is no access control list to carry the grant — so the configuration is
+//!   refused in the same sentence (the service is pointed at a destination the object store
+//!   says is not there, the resolution
+//!   [`::service_common::s3_client::bucket_is_absent`] states for every service that stores
+//!   such a destination);
 //! * it reports another setting, or answers that the bucket has no ownership controls
 //!   associated with it at all — which is the state a withdrawn `OwnershipControls` leaves a
 //!   bucket in, and one whose ACLs affect permissions again — so the configuration is
 //!   accepted and the log-delivery grant is applied
 //!   ([`AccessLogsTarget::AclsEnabled`]);
-//! * nothing answered about that bucket — no object store is mounted to ask, the store does
-//!   not hold the bucket, or the read was refused — so NOTHING is established about it
+//! * nothing answered about that bucket — no object store is mounted to ask, or what it
+//!   answered established nothing about the bucket — so NOTHING is established about it
 //!   ([`AccessLogsTarget::Unestablished`]). A configuration is then neither refused (the
 //!   caller is not told something no read found out) nor followed by a grant on a bucket
 //!   nothing confirmed.
+//!
+//! The bucket is asked about by the NAME its address states, at Amazon S3's GLOBAL endpoint
+//! ([`::service_common::s3_client::s3_global_client`]): a bucket name is global to Amazon S3
+//! while a bucket lives in ONE Region and is served at that Region's endpoint, and the address
+//! a `LoggingConfig$Bucket` carries need not state that Region at all (the region-less
+//! `<bucket>.s3.amazonaws.com` form states none, and a regional form states whichever Region
+//! the client wrote). So the answer is about the bucket rather than about where the address
+//! pointed, and a log bucket outside the Region the address named is judged exactly as one
+//! inside it.
 //!
 //! The grant is applied only once the configuration has been STORED, so a create or update
 //! that is refused for any other reason leaves the target bucket's ACL exactly as it was.
@@ -87,15 +103,15 @@ pub enum AccessLogsTarget {
     /// Amazon S3 bucket address at all — so there is nothing to refuse and nothing to
     /// grant.
     NotEnabled,
-    /// Logging is enabled against a bucket the object store reports ACLs ENABLED on, held
-    /// in the Region its address addresses.
-    AclsEnabled { bucket: String, region: String },
-    /// Logging is enabled against a bucket the object store reports ACLs DISABLED on, which
-    /// no access log could be delivered to. The value carried is the one the request's
+    /// Logging is enabled against a bucket the object store reports ACLs ENABLED on.
+    AclsEnabled { bucket: String },
+    /// Logging is enabled against a bucket the object store answered CANNOT carry the
+    /// log-delivery grant — its ACLs are disabled, or the store holds no such bucket — so no
+    /// access log could ever be delivered to it. The value carried is the one the request's
     /// `Logging.Bucket` named, which is what the refusal reports back.
-    AclsDisabled { specified: String },
+    NoAclAccess { specified: String },
     /// Logging is enabled against a bucket nothing answered about: no object store is
-    /// mounted to ask, it does not hold the bucket, or it refused the read.
+    /// mounted to ask, or its answer established nothing about the bucket.
     Unestablished,
 }
 
@@ -103,12 +119,12 @@ impl AccessLogsTarget {
     /// The sentence a submitted configuration is REFUSED with, or `None` for a target
     /// nothing established against the rule.
     ///
-    /// Only the bucket-owner-enforced answer is a refusal: it is the one answer that says
-    /// the grant standard logging needs can never exist on that bucket.
+    /// Only an answer that says the grant standard logging needs can never exist on that
+    /// bucket is a refusal.
     #[must_use]
     pub fn refusal(&self) -> Option<String> {
         match self {
-            Self::AclsDisabled { specified } => Some(acl_access_not_enabled_message(specified)),
+            Self::NoAclAccess { specified } => Some(acl_access_not_enabled_message(specified)),
             _ => None,
         }
     }
@@ -127,10 +143,10 @@ impl AccessLogsTarget {
     /// on the call that stored it. A store that refused the change is WARNED about, because a
     /// deployment in which no log bucket can be granted to is worth noticing.
     pub async fn grant_log_delivery(&self, ctx: &::smithy_server_runtime::OperationContext<'_>) {
-        let Self::AclsEnabled { bucket, region } = self else {
+        let Self::AclsEnabled { bucket } = self else {
             return;
         };
-        let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+        let client = ::service_common::s3_client::s3_global_client(ctx.callback());
         let current = match client.get_bucket_acl().bucket(bucket).send().await {
             Ok(current) => current,
             Err(error) => {
@@ -268,17 +284,18 @@ async fn resolve_logging_target(
     };
     // "The Amazon S3 bucket to store the access logs in, for example,
     // `amzn-s3-demo-bucket.s3.amazonaws.com`" (`LoggingConfig$Bucket`): the member carries
-    // the bucket's ADDRESS, so the bucket it names and the Region that address addresses
-    // are read by the one reading of an Amazon S3 bucket address this crate has
-    // (`crate::service::origin_access`, which reads an S3 origin's own address the same way)
-    // — at Amazon S3's published host form AND at the address a service of this emulator
-    // publishes for a bucket it holds, which is the one a client that read an address out of
-    // this emulator passes back in.
-    let Some((bucket, region)) = crate::service::origin_access::s3_bucket_address(domain_name)
+    // the bucket's ADDRESS, so the bucket it names is read by the one reading of an Amazon S3
+    // bucket address this crate has (`crate::service::origin_access`, which reads an S3
+    // origin's own address the same way) — at Amazon S3's published host form AND at the
+    // address a service of this emulator publishes for a bucket it holds, which is the one a
+    // client that read an address out of this emulator passes back in. The Region that
+    // address addresses is NOT what the bucket is asked about at: see the module header.
+    let Some((bucket, _addressed_region)) =
+        crate::service::origin_access::s3_bucket_address(domain_name)
     else {
         return AccessLogsTarget::NotEnabled;
     };
-    let client = ::service_common::s3_client::s3_client(ctx.callback(), &region);
+    let client = ::service_common::s3_client::s3_global_client(ctx.callback());
     match client
         .get_bucket_ownership_controls()
         .bucket(&bucket)
@@ -295,10 +312,10 @@ async fn resolve_logging_target(
                 .and_then(<[_]>::last)
                 .map(|rule| rule.object_ownership().as_str().to_string());
             match effective.as_deref() {
-                Some(BUCKET_OWNER_ENFORCED) => AccessLogsTarget::AclsDisabled {
+                Some(BUCKET_OWNER_ENFORCED) => AccessLogsTarget::NoAclAccess {
                     specified: domain_name.to_string(),
                 },
-                Some(_) => AccessLogsTarget::AclsEnabled { bucket, region },
+                Some(_) => AccessLogsTarget::AclsEnabled { bucket },
                 // A container carrying no rule settles nothing about the bucket.
                 None => AccessLogsTarget::Unestablished,
             }
@@ -307,7 +324,22 @@ async fn resolve_logging_target(
         // withdrawn container leaves it in — and a bucket without controls is one whose
         // ACLs affect permissions.
         Err(error) if error.code() == Some(OWNERSHIP_CONTROLS_NOT_FOUND) => {
-            AccessLogsTarget::AclsEnabled { bucket, region }
+            AccessLogsTarget::AclsEnabled { bucket }
+        }
+        // The store ANSWERED that it holds nothing at that address, which is a fact about the
+        // bucket the configuration named rather than a read that failed: a bucket that is not
+        // there carries no access control list, so the grant standard logging needs can no
+        // more exist on it than on a bucket whose ACLs are disabled. Classified by the one
+        // reading of an object store's answer this tree has
+        // (`service_common::s3_object_read`), so this service and every other agree about
+        // which answers mean "the store holds nothing there".
+        Err(error)
+            if ::service_common::s3_object_read::answered_refusal(&error)
+                == ::service_common::s3_object_read::ObjectRead::Absent =>
+        {
+            AccessLogsTarget::NoAclAccess {
+                specified: domain_name.to_string(),
+            }
         }
         Err(error) => {
             ::tracing::debug!(
@@ -401,15 +433,23 @@ mod tests {
         }
     }
 
-    /// RULE: the bucket-owner-enforced answer is the one that refuses the configuration;
-    /// every other outcome of the read refuses nothing.
+    /// RULE: the answers that say the log-delivery grant can never exist on the bucket are
+    /// the ones that refuse the configuration; every other outcome of the read refuses
+    /// nothing. The rows span every outcome the read has, whichever answer produced it.
     #[test]
-    fn only_a_bucket_with_acls_disabled_is_refused() {
+    fn only_a_bucket_that_can_carry_no_grant_is_refused() {
         let rows: &[(&str, AccessLogsTarget, bool)] = &[
             (
                 "a bucket with ACLs disabled",
-                AccessLogsTarget::AclsDisabled {
+                AccessLogsTarget::NoAclAccess {
                     specified: "logs.s3.amazonaws.com".to_string(),
+                },
+                true,
+            ),
+            (
+                "a bucket the object store holds none of",
+                AccessLogsTarget::NoAclAccess {
+                    specified: "absent-logs.s3.us-west-2.amazonaws.com".to_string(),
                 },
                 true,
             ),
@@ -417,7 +457,6 @@ mod tests {
                 "a bucket with ACLs enabled",
                 AccessLogsTarget::AclsEnabled {
                     bucket: "logs".to_string(),
-                    region: "us-east-1".to_string(),
                 },
                 false,
             ),

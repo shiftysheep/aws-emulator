@@ -11,10 +11,15 @@
 //! deleted succeeds, so you can safely retry."
 //!
 //! So a connection is "used" exactly while some agent context's `connectionMappings`
-//! still name it; the refusal names the agent contexts that caused the conflict; and
-//! once nothing names it the delete is accepted, the connection reads `DELETING`
-//! (`ConnectionStatus`: "The connection is being deleted") and its record is gone once
-//! the cleanup finishes — whether a retry finishes it or the clock does.
+//! still name it; the refusal names the connection by its ARN and reports the agent
+//! contexts that caused the conflict in `resourceId`/`resourceType` rather than in its
+//! message text; and once nothing names it the delete is accepted. What the accepted
+//! delete still has to remove is "the connectivity resources behind the connection: the
+//! AWS Glue connection", which AWS Context holds only behind a third-party connection
+//! (`deletionMode` "has no effect on `GLUE_DATA_CATALOG` and `BEDROCK_KNOWLEDGE_BASE`
+//! connections"): such a connection reads `DELETING` (`ConnectionStatus`: "The connection
+//! is being deleted") until the cleanup finishes — whether a retry finishes it or the
+//! clock does — while a connection with nothing behind it is gone with the call.
 //!
 //! The rows span what the rule generalises over: the identifier FORM the request sent
 //! (bare id, ARN), the `deletionMode` it carried (absent, each value the model
@@ -44,6 +49,15 @@ use context::ops::types::{
 ///
 /// Source: `smithy_query(query="shape", shape="DeletionMode")` — RETAIN and DELETE.
 const DELETION_MODES: &[Option<&str>] = &[None, Some("RETAIN"), Some("DELETE")];
+
+/// The connection types AWS Context provisions connectivity resources behind, so that
+/// deleting one has something to remove after the call.
+///
+/// Source: `smithy_query(query="shape", shape="DataSourceReference")` lists every
+/// `ConnectionType` — GLUE_DATA_CATALOG, BEDROCK_KNOWLEDGE_BASE, DATABRICKS, SNOWFLAKE
+/// — and `deletionMode`'s doc says it "has no effect on `GLUE_DATA_CATALOG` and
+/// `BEDROCK_KNOWLEDGE_BASE` connections", leaving these two.
+const CONNECTIVITY_BACKED_TYPES: &[&str] = &["DATABRICKS", "SNOWFLAKE"];
 
 /// How long a poll keeps looking before it calls the cleanup lost. Far above the span
 /// the service records, so a loaded or slow host still passes.
@@ -128,12 +142,12 @@ async fn a_connection_an_agent_context_maps_is_refused() {
             )
             .await;
 
+        // The refusal's one variable part is the connection's ARN, whichever form the
+        // request addressed it with; the agent contexts belong in `resourceId`.
         let expected = format!(
-            "Connection {} is used by agent context(s) {}. Remove the connection from each agent \
-             context with UpdateAgentContext, and wait until AWS Context has removed the \
-             connection's data from the agent context, before you retry.",
-            target.id,
-            expected_users.join(", ")
+            "Connection {} is linked by one or more graphs; unlink via UpdateAgentContext \
+             first, then retry DeleteConnection",
+            expected_connection_arn(&target.id)
         );
         let code = members.get("__type").map(String::as_str).unwrap_or_default();
         let message = members.get("message").map(String::as_str).unwrap_or_default();
@@ -156,6 +170,13 @@ async fn a_connection_an_agent_context_maps_is_refused() {
             "case {case:?}: expected resourceType \"agent-context\", got {:?}",
             members.get("resourceType")
         );
+        for user in &expected_users {
+            assert!(
+                !message.contains(user.as_str()),
+                "case {case:?}: the message must not name the mapping agent context {user:?}, \
+                 got {message:?}"
+            );
+        }
 
         // A refused delete persisted nothing: the connection is still usable.
         assert_eq!(
@@ -259,17 +280,23 @@ async fn a_connection_nothing_maps_is_deleted() {
 
         delete_connection(&wire, case, &connection.id, *deletion_mode).await;
 
-        // The connection is being deleted, which is a state of its own: the caller
-        // reads it back before the cleanup finishes.
-        assert_eq!(
-            read_connection(&wire, case, &connection.id).await.status,
-            "DELETING",
-            "case {case:?}: an accepted delete must report the connection as DELETING"
-        );
+        if CONNECTIVITY_BACKED_TYPES.contains(connection_type) {
+            // The connectivity resources behind a third-party connection are still
+            // being removed, which is a state of its own: the caller reads it back
+            // before the cleanup finishes.
+            assert_eq!(
+                read_connection(&wire, case, &connection.id).await.status,
+                "DELETING",
+                "case {case:?}: a connection with connectivity resources behind it must read \
+                 DELETING while they are removed"
+            );
 
-        // "If the connection stays DELETING, call DeleteConnection again to finish
-        // the cleanup."
-        delete_connection(&wire, case, &connection.id, *deletion_mode).await;
+            // "If the connection stays DELETING, call DeleteConnection again to finish
+            // the cleanup."
+            delete_connection(&wire, case, &connection.id, *deletion_mode).await;
+        }
+
+        // Whatever was behind it has been removed, so the record is gone.
         let (status, code, message) = wire
             .refused(
                 case,
@@ -290,6 +317,9 @@ async fn a_connection_nothing_maps_is_deleted() {
             "case {case:?}: a finished cleanup leaves no record, got ({status}, {code:?}, \
              {message:?})"
         );
+
+        // The delete stays safe to retry once the record is gone.
+        delete_connection(&wire, case, &connection.id, *deletion_mode).await;
     }
 }
 
@@ -297,7 +327,17 @@ async fn a_connection_nothing_maps_is_deleted() {
 async fn a_deleting_connection_disappears_once_its_cleanup_falls_due() {
     let wire = Wire::new();
     let case = "a connection left to the clock";
-    let connection = wire.create_connection(case, "a-source").await;
+    // A connection with connectivity resources behind it is the one whose removal
+    // outlives the call that asked for it.
+    let connection: CreateConnectionOutput = wire
+        .served(
+            case,
+            "CreateConnection",
+            CREATE_CONNECTION_INPUT_SCHEMA,
+            &connection_input(CONNECTIVITY_BACKED_TYPES[0]),
+            201,
+        )
+        .await;
 
     delete_connection(&wire, case, &connection.id, None).await;
     assert_eq!(

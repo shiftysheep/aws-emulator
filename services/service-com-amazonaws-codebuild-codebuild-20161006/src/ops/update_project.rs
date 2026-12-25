@@ -506,6 +506,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same discipline for the resulting SECONDARY SOURCE VERSIONS: each names the
+        // secondary source it is the version of
+        // (`crate::state::secondary_source_versions_violation`), so an update that would leave
+        // the project with a version of no source — whichever of the two members this request
+        // changed — is refused and the project stays as it was.
+        if let Some(message) = crate::state::secondary_source_versions_violation(
+            project
+                .secondary_source_versions
+                .as_deref()
+                .unwrap_or_default(),
+            project.secondary_sources.as_deref().unwrap_or_default(),
+        ) {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // The same discipline for the resulting BADGE: a badge reports the state of the builds
         // of the project's repository (`crate::state::badge_source_violation`), so an update
         // that would leave a badge enabled on a source that has none — whichever of the two
@@ -580,6 +607,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateProjectErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // The same discipline for the resulting BATCH REPORT MODE: the mode says how the build
+        // statuses of a batch are reported to the source provider, so it belongs only to a
+        // source configured to report them (`crate::state::batch_report_mode_violation`) —
+        // whichever of the two members this request changed — and an update that would leave
+        // the project with a mode nothing acts on is refused.
+        if let Some(message) = project.source.as_ref().and_then(|source| {
+            crate::state::batch_report_mode_violation(
+                project
+                    .build_batch_config
+                    .as_ref()
+                    .and_then(|config| config.batch_report_mode.as_deref()),
+                source,
+            )
+        }) {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The same discipline for the resulting ENCRYPTION KEY: the project's output artifacts
+        // are encrypted under the key it carries, so a value that names no key
+        // (`crate::state::encryption_key_violation`) is refused and the project keeps the key
+        // it had. The stored key is already the resource it names
+        // (`crate::state::resolved_encryption_key`), so only a key this request handed over can
+        // be at fault here.
+        if let Some(message) = project
+            .encryption_key
+            .as_deref()
+            .and_then(crate::state::encryption_key_violation)
+        {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
                 },
             )
             .into());

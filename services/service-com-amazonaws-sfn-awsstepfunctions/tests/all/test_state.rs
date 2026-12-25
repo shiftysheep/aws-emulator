@@ -264,7 +264,7 @@ async fn test_state_answers_what_the_single_state_produced() {
             // one whose form names no task at all is refused before the state is run
             // (`task_resource_forms`).
             case: "a Task state whose Resource names no call is not run",
-            definition: r#"{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}"#,
+            definition: r#"{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}"#,
             input: Some(r#"{"first_name":"Alejandro"}"#),
             status: "FAILED",
             output: None,

@@ -5,8 +5,9 @@
 //!
 //! Every request below states a `ClientToken`, which is what a code-generated client sends
 //! ("The SDK generates one automatically when the field is omitted") and what makes each row
-//! replayable; that a create stating NO token is refused for that member is pinned by
-//! `crate::an_idempotency_token_is_required`. What is pinned HERE is the whole
+//! replayable; that a create stating NO token is served just the same is pinned by
+//! `crate::a_create_is_served_whether_or_not_it_states_a_token`. What is pinned HERE is the
+//! whole
 //! BODY a served create answers.
 //!
 //! The rule under test: **a create answers the operation's WHOLE modelled success body,
@@ -48,24 +49,17 @@ use engine::InMemoryEngine;
 use service_com_amazonaws_eventbridgev2_awseventsv2 as eventsv2;
 
 use eventsv2::ops::create_event_bus::CreateEventBus;
-use eventsv2::ops::describe_event_bus::DescribeEventBus;
-use eventsv2::ops::types::{CreateEventBusInput, DescribeEventBusInput, StorageConfiguration};
+use eventsv2::ops::types::{CreateEventBusInput, StorageConfiguration};
 
 use crate::modelled_input_refusal::{
-    fresh_client_token, refusal, rendered, Wire, INVALID_INPUT_EXCEPTION, REGION,
+    assert_created_bus, fresh_client_token, refusal, rendered, Wire, DEFAULT_RETENTION,
+    INVALID_INPUT_EXCEPTION,
 };
 
 /// The published bounds of `RetentionPeriodInDays`.
 /// Source: `smithy_query(query="shape", shape="StorageConfiguration")` — `@range` 1..365.
 const RETENTION_FLOOR: i32 = 1;
 const RETENTION_CEILING: i32 = 365;
-
-/// The effective retention period of a bus whose create named no `StorageConfiguration`.
-///
-/// `StorageConfigurationOutput` is documented as the storage configuration "of an event bus,
-/// as returned on reads", so a bus always has one; recorded behaviour puts the default at a
-/// single day, which is also the floor of the member's own `@range`.
-const DEFAULT_RETENTION: i32 = 1;
 
 /// The published maximum length of `EventBusName`.
 /// Source: `smithy_query(query="operation", operation="CreateEventBus")` — `Name` is
@@ -76,14 +70,6 @@ const EVENT_BUS_NAME_MAX: usize = 256;
 /// Source: `smithy_query(query="operation", operation="CreateEventBus")` —
 /// `InvalidInputException`, `httpError` 400.
 const INVALID_INPUT_STATUS: u16 = 400;
-
-/// The lifecycle state a create reports, per the operation's own documentation.
-/// Source: `smithy_query(query="shape", shape="BusState")` — `CREATING`.
-const CREATING: &str = "CREATING";
-
-/// The number of characters of the identifier segment of an `EventBusArn`.
-/// Source: the member's `@pattern`, whose last segment is `[a-z0-9]{25}`.
-const BUS_ID_LEN: usize = 25;
 
 /// How far from the instants bracketing a call its reported `CreationTime` may sit and still
 /// be the time of that call. Generous on purpose: this is not a measurement of how fast the
@@ -101,8 +87,8 @@ struct Row {
 }
 
 impl Row {
-    /// The request this row sends: `Name` and the idempotency token every call of this
-    /// service that takes one requires, the storage configuration and the description only
+    /// The request this row sends: `Name` and the idempotency token a code-generated client
+    /// fills in, the storage configuration and the description only
     /// where the row states them.
     fn request(&self) -> CreateEventBusInput {
         CreateEventBusInput {
@@ -189,77 +175,33 @@ fn epoch_secs(instant: SystemTime) -> i64 {
         .as_secs() as i64
 }
 
-/// Assert `arn` is the ARN of a bus called `name`: the prefix the service mints under, the
-/// name as its own segment, and an identifier segment of the width and alphabet the member's
-/// `@pattern` pins.
-fn assert_bus_arn(case: &str, arn: &str, name: &str) {
-    let prefix = format!(
-        "arn:aws:events:{REGION}:{}:event-busv2/{name}/",
-        ::engine::emulator_account_id()
-    );
-    let bus_id = arn.strip_prefix(&prefix).unwrap_or_else(|| {
-        panic!("case {case:?}: expected an EventBusArn starting {prefix:?}, got {arn:?}")
-    });
-    assert_eq!(
-        bus_id.chars().count(),
-        BUS_ID_LEN,
-        "case {case:?}: the ARN's identifier segment must be {BUS_ID_LEN} characters, got \
-         {bus_id:?} in {arn:?}"
-    );
-    assert!(
-        bus_id
-            .chars()
-            .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
-        "case {case:?}: the ARN's identifier segment must be lower-case alphanumeric, got \
-         {bus_id:?} in {arn:?}"
-    );
-}
-
-/// The whole success body of ONE create, member by member, with the bus it minted read back
-/// through `DescribeEventBus`. Answers the ARN it minted.
+/// The whole success body of ONE create, with the TIMESTAMPS this suite is about read off it.
+///
+/// The body member by member — the ARN's form, the name, `CREATING`, the effective storage
+/// configuration, the description, and the read-back through `DescribeEventBus` — is the
+/// crate's one projection of a served create
+/// ([`crate::modelled_input_refusal::assert_created_bus`]); what is added here is that the two
+/// timestamps are the clock's. Answers the ARN it minted.
 async fn assert_minted(wire: &Wire, row: &Row) -> String {
     let case = row.case;
-    let name = row.name.as_str();
     let before = SystemTime::now();
-    let created = wire
-        .ok::<CreateEventBus<InMemoryEngine>>(case, &row.request())
-        .await;
+    let created = assert_created_bus(wire, case, &row.request(), row.effective_retention()).await;
     let after = SystemTime::now();
 
-    assert_eq!(
-        created.name.as_deref(),
-        Some(name),
-        "case {case:?}: expected the requested Name {name:?}, got {:?}",
-        created.name
-    );
     let arn = created
         .event_bus_arn
         .clone()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a minted EventBusArn, got {created:?}"));
-    assert_bus_arn(case, &arn, name);
-    assert_eq!(
-        created.state.as_deref(),
-        Some(CREATING),
-        "case {case:?}: expected State {CREATING}, got {:?}",
-        created.state
-    );
-
-    let storage = created.storage_configuration.clone().unwrap_or_else(|| {
-        panic!("case {case:?}: expected a StorageConfiguration, got {created:?}")
-    });
-    assert_eq!(
-        storage.retention_period_in_days,
-        Some(row.effective_retention()),
-        "case {case:?}: expected RetentionPeriodInDays {:?}, got {:?}",
-        row.effective_retention(),
-        storage.retention_period_in_days
-    );
+        .expect("the shared projection asserts a served create reports an EventBusArn");
+    let storage = created
+        .storage_configuration
+        .clone()
+        .expect("the shared projection asserts a served create reports a StorageConfiguration");
     let creation_time = created
         .creation_time
-        .unwrap_or_else(|| panic!("case {case:?}: expected a CreationTime, got {created:?}"));
-    let window_start = storage.retention_window_start_time.unwrap_or_else(|| {
-        panic!("case {case:?}: expected a RetentionWindowStartTime, got {storage:?}")
-    });
+        .expect("the shared projection asserts a served create reports a CreationTime");
+    let window_start = storage
+        .retention_window_start_time
+        .expect("the shared projection asserts a RetentionWindowStartTime");
     // Events from before the bus existed cannot have been stored, so the window the bus
     // reports never opens before the bus itself; and it is a time already reached.
     assert!(
@@ -281,50 +223,6 @@ async fn assert_minted(wire: &Wire, row: &Row) -> String {
         creation_time.secs(),
         epoch_secs(before),
         epoch_secs(after)
-    );
-
-    match row.description {
-        Some(stated) => assert_eq!(
-            created.description.as_deref(),
-            Some(stated),
-            "case {case:?}: expected the Description the create named, got {:?}",
-            created.description
-        ),
-        None => assert!(
-            created.description.as_deref().is_none_or(str::is_empty),
-            "case {case:?}: a create naming no Description must report none, got {:?}",
-            created.description
-        ),
-    }
-
-    // The body is backed by a stored bus: the resource's own read reports the same bus.
-    let read = wire
-        .ok::<DescribeEventBus<InMemoryEngine>>(
-            case,
-            &DescribeEventBusInput {
-                event_bus_arn: arn.clone(),
-            },
-        )
-        .await;
-    assert_eq!(
-        read.event_bus_arn.as_deref(),
-        Some(arn.as_str()),
-        "case {case:?}: the read must report the bus the create minted, got {:?}",
-        read.event_bus_arn
-    );
-    assert_eq!(
-        read.name.as_deref(),
-        Some(name),
-        "case {case:?}: the stored bus must carry the requested name, got {:?}",
-        read.name
-    );
-    assert_eq!(
-        read.storage_configuration
-            .as_ref()
-            .and_then(|storage| storage.retention_period_in_days),
-        Some(row.effective_retention()),
-        "case {case:?}: the stored bus must carry the effective retention period, got {:?}",
-        read.storage_configuration
     );
     arn
 }

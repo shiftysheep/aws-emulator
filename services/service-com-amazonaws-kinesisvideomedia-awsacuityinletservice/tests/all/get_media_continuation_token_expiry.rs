@@ -12,7 +12,9 @@
 //! > — `NotAuthorizedException`, HTTP 401, "The caller is not authorized to perform an
 //! > operation on the given stream, or the token has expired" — and serves nothing. A token
 //! > whose window has closed is never handed out again either: a later read of the same
-//! > position mints a fresh one.
+//! > position mints a fresh one. No token an EARLIER call minted is handed out again at all:
+//! > every token a read hands back states that read's own instant, so the client always has
+//! > the whole window to present what it was handed.
 //!
 //! The rows span what the rule generalises over: HOW LONG AGO the token was minted (as it
 //! was handed out, half a window, most of a window, exactly one window, two windows), WHICH
@@ -342,4 +344,113 @@ async fn a_read_past_a_cursors_window_mints_a_fresh_token_for_that_position() {
         )
         .await;
     assert_refused_as_expired("the expired cursor after a re-read", &refused, &expired, name);
+}
+
+/// RULE: every token a read hands back is minted BY that read — a cursor an earlier call
+/// minted at the same position is never handed out a second time, however much of its own
+/// window is still open — so what a client is handed is current for the whole window.
+#[tokio::test]
+async fn a_read_hands_back_a_token_minted_by_itself_whatever_an_earlier_read_minted() {
+    let window = media::state::CONTINUATION_TOKEN_LIFETIME;
+    // Generous room before the window's edge, since the emulator's own clock runs on while a
+    // row is served; where the edge falls to the millisecond is pinned against stated instants
+    // by the unit table of `crate::…state::continuation_token` instead.
+    let margin = window / 5;
+
+    // Rows differ along HOW MUCH of the earlier cursor's window had already passed when the
+    // second read resolved to its position — none of it, half, most of it, and all but a
+    // millisecond, which is all the earlier call's token had left — and along WHICH cursor of
+    // the log the two reads share: the first chunk's, which resumes with media, and the one at
+    // the end of the log, which resumes with none.
+    let elapsed: &[(&str, Duration)] = &[
+        ("minted by the first read", Duration::ZERO),
+        ("half a window old", window / 2),
+        ("most of a window old", window - margin),
+        (
+            "a millisecond from its own expiry",
+            window - Duration::from_millis(1),
+        ),
+    ];
+    let cursors: &[(&str, usize)] = &[
+        ("the first chunk's cursor", 0),
+        ("the cursor at the end of the log", MEDIA.len() - 1),
+    ];
+
+    let rows: Vec<(&str, Duration, &str, usize)> = elapsed
+        .iter()
+        .copied()
+        .flat_map(|(elapsed_case, aged_by)| {
+            cursors
+                .iter()
+                .copied()
+                .map(move |(cursor_case, cursor)| (elapsed_case, aged_by, cursor_case, cursor))
+        })
+        .collect();
+
+    for (index, (elapsed_case, aged_by, cursor_case, cursor)) in rows.into_iter().enumerate() {
+        let case = format!("{cursor_case}, {elapsed_case}");
+        // One stream per row, so the only cursor history the second read meets is this row's.
+        let harness = Harness::new();
+        let name = format!("token-of-its-own-read-{index}");
+        let (arn, tokens) = seeded_stream(&harness, &name).await;
+        // The cursor the first read handed out at this position, as a client that paused for
+        // part of its window would hold it.
+        let earlier = minted_earlier(&harness, &arn, &tokens[cursor], aged_by);
+
+        let reread = harness
+            .get_media(
+                &serde_json::json!({ "StreamName": name }),
+                serde_json::json!({ "StartSelectorType": "EARLIEST" }),
+            )
+            .await;
+        assert_eq!(
+            status(&reread),
+            200,
+            "case {case:?}: the re-read must be served, got {} ({})",
+            status(&reread),
+            error_code(&reread)
+        );
+        let handed: Vec<String> = split_payload(&case, reread.body(), MEDIA)
+            .iter()
+            .map(|chunk| chunk.tag(CONTINUATION_TOKEN_TAG))
+            .collect();
+        let fresh = handed[cursor].clone();
+        assert_ne!(
+            fresh, earlier,
+            "case {case:?}: the read must hand back a credential of its own, got the one minted \
+             {aged_by:?} earlier"
+        );
+
+        // What this read handed back is current for the whole window: presented when all but
+        // `margin` of a window has passed it still resumes, and it is refused only once the
+        // window itself has — which the earlier cursor's text would already have been for
+        // every row but the first.
+        let late = minted_earlier(&harness, &arn, &fresh, window - margin);
+        let resumed = harness
+            .get_media(
+                &serde_json::json!({ "StreamName": name }),
+                selector(&late),
+            )
+            .await;
+        assert_eq!(
+            status(&resumed),
+            200,
+            "case {case:?}: the token this read handed back must still resume {:?} after it was \
+             handed out, got {} ({}) {:?}",
+            window - margin,
+            status(&resumed),
+            error_code(&resumed),
+            json(&resumed)
+        );
+
+        // And no longer than the window: aged the remaining `margin` on top, it is past it.
+        let past = minted_earlier(&harness, &arn, &late, margin);
+        let refused = harness
+            .get_media(
+                &serde_json::json!({ "StreamName": name }),
+                selector(&past),
+            )
+            .await;
+        assert_refused_as_expired(&case, &refused, &past, &name);
+    }
 }

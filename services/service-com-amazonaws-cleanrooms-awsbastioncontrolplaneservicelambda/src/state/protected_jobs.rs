@@ -1818,8 +1818,13 @@ mod tests {
         assert_eq!(error_code(&answered), "AccessDeniedException");
         assert_eq!(
             error_message(&answered),
-            st::authorization_denied_message("StartProtectedJob", &not_mine.arn),
-            "the denial must name the principal, the action and the resource: {answered}"
+            st::member_ability_denied_message(
+                &not_mine.id,
+                &not_mine.collaboration_id,
+                st::ABILITY_CAN_RUN_JOB
+            ),
+            "the denial must name the membership, its collaboration and the ability to add: \
+             {answered}"
         );
 
         // A membership whose collaboration has been deleted.

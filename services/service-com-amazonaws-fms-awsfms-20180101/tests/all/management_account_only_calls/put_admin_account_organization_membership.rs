@@ -35,11 +35,16 @@
 //!   is answered from this service's own state — the state this test target's
 //!   other suites drive.
 //!
-//! And the admission does not stop at the administrator record: the accounts this
-//! store records as the organization's are what `ListMemberAccounts` reports,
-//! what a discovery request's `MemberAccountIds` is weighed against, and what a
+//! And the admission does not stop at the administrator record: the accounts
+//! this store records as the organization's are what `ListMemberAccounts`
+//! reports, and together with the roster AWS Organizations holds they are what a
+//! discovery request's `MemberAccountIds` is weighed against and what a
 //! resource's account field is weighed against when the resource is associated
-//! with a resource set — so a refused write leaves the account outside all three.
+//! with a resource set — so a refused write leaves the account outside all
+//! three, while an account Organizations records as the organization's is inside
+//! the latter two whatever this store holds for it
+//! ([`an_account_organizations_records_as_a_member_is_served_the_discovery`],
+//! [`a_resource_of_an_account_organizations_records_is_associable`]).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -420,6 +425,233 @@ async fn a_refused_write_leaves_the_account_outside_every_organization_surface()
             reason, expected,
             "case {case:?}: a resource's account is weighed against the same organization, got \
              {reason:?} in {body}"
+        );
+    }
+}
+
+/// One `ListDiscoveredResources` call for `account`, signed for `region`.
+async fn discover(router: &MultiServiceRouter, account: &str, region: &str) -> (u16, Value) {
+    call_in(
+        router,
+        "ListDiscoveredResources",
+        &json!({
+            "MemberAccountIds": [account],
+            "ResourceType": state::RESOURCE_TYPE_EC2_INSTANCE,
+        }),
+        region,
+    )
+    .await
+}
+
+/// A resource set whose `ResourceTypeList` admits the instance ARNs the
+/// association rows below carry, so a failed item is reported against the
+/// account field and not against the resource type.
+async fn resource_set_for_instances(router: &MultiServiceRouter, name: &str) -> String {
+    let (status, created) = call(
+        router,
+        "PutResourceSet",
+        &json!({
+            "ResourceSet": {
+                "Name": name,
+                "ResourceTypeList": [state::RESOURCE_TYPE_EC2_INSTANCE],
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup PutResourceSet must answer 200, got {status} with {created}"
+    );
+    created["ResourceSet"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("PutResourceSet must mint an Id, got {created}"))
+        .to_string()
+}
+
+/// The `FailedItemReason` `operation` reports for `uri`, or `None` when it
+/// reported no failure for it.
+async fn failure_reason(
+    router: &MultiServiceRouter,
+    operation: &str,
+    resource_set: &str,
+    uri: &str,
+) -> Option<String> {
+    let (status, body) = call(
+        router,
+        operation,
+        &json!({ "ResourceSetIdentifier": resource_set, "Items": [uri] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "{operation} must answer 200, got {status} with {body}"
+    );
+    body["FailedItems"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .find(|item| item["URI"].as_str() == Some(uri))
+        .and_then(|item| item["Reason"].as_str().map(str::to_string))
+}
+
+/// Assert that Organizations records every account of [`MEMBER_ACCOUNTS`] as
+/// belonging to the caller's organization while this service records none of
+/// them — the state both rules below are about.
+async fn assert_recorded_only_by_organizations(router: &MultiServiceRouter, roster: &[String]) {
+    let recorded = reported_member_accounts(router, "the seeded organization").await;
+    for account in MEMBER_ACCOUNTS {
+        assert!(
+            roster.contains(&account.to_string()) && !recorded.contains(account),
+            "case {account}: this case is only about anything while AWS Organizations records \
+             the account and this service records nothing for it, got the roster {roster:?} and \
+             the accounts this service reports {recorded:?}"
+        );
+    }
+}
+
+/// RULE: membership of the caller's organization is AWS Organizations' own
+/// state, so a request member documented to name an account of that organization
+/// — here `ListDiscoveredResourcesRequest$MemberAccountIds`, "The account must be
+/// a member of your organization" (`smithy_query(query="doc",
+/// shape="com.amazonaws.fms#ListDiscoveredResourcesRequest",
+/// member="MemberAccountIds")`) — is SERVED for every account Organizations
+/// records as belonging to it, however little Firewall Manager has been told
+/// about that account, and refused with the modelled `InvalidInputException` only
+/// for an account neither Organizations nor this service records as the
+/// organization's.
+///
+/// The accepted rows are Organizations members this store holds nothing for: no
+/// administrator record, no policy scope map naming them and no resource of their
+/// own ([`assert_recorded_only_by_organizations`]), so each is served the EMPTY
+/// page a member account that owns nothing answers with. They span the forms the
+/// modelled `AWSAccountId` admits (`smithy_query(query="shape",
+/// shape="com.amazonaws.fms#AWSAccountId")`: `^[0-9]+$`, length 1..1024) and the
+/// Region the request is signed for, which names no account and so decides
+/// nothing; the refused rows span the same forms on the other side of the rule.
+#[tokio::test]
+async fn an_account_organizations_records_as_a_member_is_served_the_discovery() {
+    let (router, engine) = emulator_with_engine();
+    let roster = seed_organization(&engine);
+    associate_admin(&router).await;
+    assert_recorded_only_by_organizations(&router, &roster).await;
+
+    for account in MEMBER_ACCOUNTS {
+        for region in [REGION, OTHER_REGION] {
+            let (status, body) = discover(&router, account, region).await;
+            assert_eq!(
+                (status, &body["Items"]),
+                (200, &json!([])),
+                "case {account} in {region}: an account the organization holds that owns nothing \
+                 must be served an empty page, got {status} with {body}"
+            );
+            assert!(
+                body["NextToken"].is_null(),
+                "case {account} in {region}: an empty page carries no NextToken, got {body}"
+            );
+        }
+    }
+
+    for account in non_member_accounts() {
+        let (status, body) = discover(&router, &account, REGION).await;
+        let code = error_code(&body);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidInputException"),
+            "case {account}: an account no organization holds must be refused the discovery, got \
+             {status} / {code:?} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            non_member_account_refusal("MemberAccountIds", &account),
+            "case {account}: expected the membership refusal, got {body}"
+        );
+        assert!(
+            body["Items"].is_null() && body["NextToken"].is_null(),
+            "case {account}: a refused call must report nothing, got {body}"
+        );
+    }
+}
+
+/// The same membership on the other surface that weighs an account against it: a
+/// resource is associable with a resource set only from an account of the
+/// organization, so a resource whose ARN names an account AWS Organizations
+/// records as belonging to it is taken, and one naming an account neither roster
+/// holds is reported `NOT_VALID_ACCOUNT_ID` — the two surfaces reading ONE
+/// membership, as the suite doc states.
+#[tokio::test]
+async fn a_resource_of_an_account_organizations_records_is_associable() {
+    let (router, engine) = emulator_with_engine();
+    let roster = seed_organization(&engine);
+    associate_admin(&router).await;
+    assert_recorded_only_by_organizations(&router, &roster).await;
+
+    let resource_set = resource_set_for_instances(&router, "fms-organizations-roster").await;
+    let rows = MEMBER_ACCOUNTS
+        .iter()
+        .map(|account| ((*account).to_string(), false))
+        .chain(
+            non_member_accounts()
+                .into_iter()
+                .map(|account| (account, true)),
+        );
+    for (account, outside) in rows {
+        let uri = format!("arn:aws:ec2:{REGION}:{account}:instance/i-0123456789abcdef0");
+        let expected = outside.then(|| "NOT_VALID_ACCOUNT_ID".to_string());
+        for operation in ["BatchAssociateResource", "BatchDisassociateResource"] {
+            let reason = failure_reason(&router, operation, &resource_set, &uri).await;
+            assert_eq!(
+                reason, expected,
+                "case {account} on {operation}: a resource's account is weighed against the \
+                 accounts the organization holds, expected {expected:?}, got {reason:?}"
+            );
+        }
+    }
+}
+
+/// The control on the other membership state: while AWS Organizations records no
+/// organization for the caller there is no roster to resolve an account against,
+/// so a discovery request is answered from this service's own records — the
+/// administrator this service onboarded is served, and an account it records
+/// nothing for is refused.
+#[tokio::test]
+async fn with_no_organization_recorded_the_discovery_is_answered_from_firewall_manager_state() {
+    let (router, engine) = emulator_with_engine();
+    with_organization(&engine, |store| store.clear_membership());
+    associate_admin(&router).await;
+
+    // The accounts this service itself records as the organization's: the
+    // administrator the association made, and one its own write onboarded.
+    put_admin_account(
+        &router,
+        "no organization recorded",
+        MEMBER_ACCOUNT,
+        Some(&full_scope()),
+    )
+    .await;
+    for account in [ACCOUNT, MEMBER_ACCOUNT] {
+        let (status, body) = discover(&router, account, REGION).await;
+        assert_eq!(
+            (status, &body["Items"]),
+            (200, &json!([])),
+            "case {account}: an account this service records as the organization's must be \
+             served, got {status} with {body}"
+        );
+    }
+
+    for account in non_member_accounts() {
+        let (status, body) = discover(&router, &account, REGION).await;
+        let code = error_code(&body);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidInputException"),
+            "case {account}: with no organization recorded an account this service records \
+             nothing for must be refused, got {status} / {code:?} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            non_member_account_refusal("MemberAccountIds", &account),
+            "case {account}: expected the membership refusal, got {body}"
         );
     }
 }

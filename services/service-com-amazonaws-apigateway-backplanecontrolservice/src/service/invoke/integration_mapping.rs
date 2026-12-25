@@ -251,6 +251,12 @@ pub struct Performed {
     /// The configuration error the backend's answer was, or `None` for an answer API Gateway
     /// could use.
     pub configuration_error: Option<&'static str>,
+    /// The `GatewayResponseType` API Gateway authored this answer THROUGH, for an answer the
+    /// GATEWAY itself worded because the integration produced none it could use, and `None` for
+    /// the backend's own answer. It is what `$context.error.responseType` names
+    /// ([`super::stage_logs::Recorded::answered_through`]), which no reader of the response
+    /// could recover: one status is shared by several response types.
+    pub authored_through: Option<&'static str>,
     /// What the call EXCHANGED at the integration's own two transformation points: the
     /// integration request as the integration's `requestTemplates` and `passthroughBehavior`
     /// made it, and the answer that came back before the integration response mapped it.
@@ -305,6 +311,9 @@ impl Performed {
         Self {
             answer,
             configuration_error: None,
+            // The api's OWN RECORDS produced this answer, which is no fault of the call's
+            // performance for a gateway response to have been authored for.
+            authored_through: None,
             exchanged: Some(super::stage_logs::Exchanged {
                 sent: crossed.clone(),
                 sent_headers: Vec::new(),
@@ -340,6 +349,7 @@ pub async fn performed_integration(
             return served.map(|answered| Performed {
                 answer: integration_response::passed_answer(answered.response),
                 configuration_error: answered.configuration_error,
+                authored_through: answered.authored_through,
                 exchanged: answered.exchanged,
             });
         }
@@ -347,6 +357,9 @@ pub async fn performed_integration(
             return served.map(|served| Performed {
                 answer: served.answer,
                 configuration_error: None,
+                // The service the integration named ANSWERED the call, so this answer is the
+                // backend's and no gateway response of the api authored it.
+                authored_through: None,
                 exchanged: Some(served.exchanged),
             });
         }

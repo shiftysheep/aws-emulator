@@ -2280,7 +2280,7 @@ fn checkpoint(
             .shard_cursors
             .insert(shard.to_string(), ShardCursor::AfterSequenceNumber(sequence_number));
     }
-    mapping.last_processing_result = Some(result.to_string());
+    mapping.record_processing_pass(result);
 }
 
 /// How long the newest record of a batch had been in the shard when the batch was read,

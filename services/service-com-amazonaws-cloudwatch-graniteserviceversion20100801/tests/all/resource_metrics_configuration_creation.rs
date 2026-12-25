@@ -337,8 +337,8 @@ async fn refuses_a_resource_no_detailed_metrics_are_collected_for() {
     // `smithy_query(query="shape",shape="ResourceArn")`), so each one reaches the handler.
     let cases: [(&str, String, Option<&[&str]>); 7] = [
         (
-            "a queue",
-            format!("arn:aws:sqs:us-east-1:{ACCOUNT}:orders"),
+            "a stream",
+            format!("arn:aws:kinesis:us-east-1:{ACCOUNT}:stream/orders"),
             None,
         ),
         (

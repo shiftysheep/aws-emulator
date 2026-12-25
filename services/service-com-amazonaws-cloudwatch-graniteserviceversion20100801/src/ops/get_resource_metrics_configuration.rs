@@ -71,8 +71,9 @@
 //!   shared store being unreachable is a server failure, and this operation's own error list
 //!   declares no shape for one.
 //!
-//! A request naming a resource whose detailed metrics this service collects none of is refused
-//! with the request-validation class in this service's own wording (HTTP 400 `ValidationError`,
+//! A request whose ARN names no resource type, or names a resource whose detailed metrics this
+//! service collects none of, is refused with the request-validation class in this service's own
+//! wording (HTTP 400 `ValidationError`, [`crate::state::MISSING_RESOURCE_TYPE`] and
 //! [`crate::state::UNSUPPORTED_RESOURCE_TYPE`]), which the model declares no shape for. A request
 //! naming a resource of a kind it DOES collect them for, that nothing is held for, is the
 //! modelled `ResourceNotFoundException` naming the ARN it was made with
@@ -175,16 +176,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The ARN is judged as a VALUE before anything is looked up: a resource whose detailed
-        // metrics this service collects none of can hold no configuration at all, so naming one
-        // is a fault of the request rather than a configuration that happens to be missing — and
-        // the two are different answers to a client deciding whether to create the configuration
-        // or repair the request ([`crate::state::collects_detailed_metrics`], the one rule every
-        // resource metrics configuration operation reads).
-        if !crate::state::collects_detailed_metrics(&input.resource_arn) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::UNSUPPORTED_RESOURCE_TYPE,
-            ));
+        // The ARN is judged as a VALUE before anything is looked up: a resource part that states
+        // no resource type says nothing about what kind of resource is meant, and a resource
+        // whose detailed metrics this service collects none of can hold no configuration at all
+        // — so naming either is a fault of the request rather than a configuration that happens
+        // to be missing, and those are different answers to a client deciding whether to create
+        // the configuration or repair the request
+        // ([`crate::state::resource_arn_fault`], the one judgement every resource metrics
+        // configuration operation makes).
+        if let Some(fault) = crate::state::resource_arn_fault(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(fault));
         }
 
         let store = state.lock();

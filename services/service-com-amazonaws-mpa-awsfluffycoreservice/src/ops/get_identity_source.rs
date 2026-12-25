@@ -268,10 +268,11 @@ fn detail(source: &crate::state::IdentitySource) -> GetIdentitySourceOutput {
             IdentitySourceParametersForGet::IamIdentityCenter(IamIdentityCenterForGet {
                 instance_arn: Some(source.instance_arn.clone()),
                 // The approval portal recorded on the source when its association with
-                // the IAM Identity Center instance was established
-                // (`crate::state::IdentitySource::activate`) — never recomputed here, so
-                // this read and `ListIdentitySources` report one portal per source, and
-                // none while the source is still `CREATING`.
+                // the IAM Identity Center instance was established, which is what leaving
+                // `CREATING` does
+                // (`crate::state::IdentitySource::associate_with_instance`) — never
+                // recomputed here, so this read and `ListIdentitySources` report one
+                // portal per source, and none while the source is still `CREATING`.
                 approval_portal_url: source.approval_portal_url.clone(),
                 region: Some(source.instance_region.clone()),
             })

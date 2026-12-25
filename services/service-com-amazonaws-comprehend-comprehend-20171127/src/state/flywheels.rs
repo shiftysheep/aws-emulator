@@ -212,8 +212,8 @@ impl Flywheel {
             status: Some(self.status.clone()),
             model_type: self.model_type.clone(),
             message: self.message.clone(),
-            creation_time: Some(::aws_smithy_types::DateTime::from(self.creation_time)),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_time)),
+            creation_time: Some(reported_instant(self.creation_time)),
+            last_modified_time: Some(reported_instant(self.last_modified_time)),
             latest_flywheel_iteration: self.latest_flywheel_iteration.clone(),
         }
     }
@@ -234,8 +234,8 @@ impl Flywheel {
             status: Some(self.status.clone()),
             model_type: self.model_type.clone(),
             message: self.message.clone(),
-            creation_time: Some(::aws_smithy_types::DateTime::from(self.creation_time)),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_time)),
+            creation_time: Some(reported_instant(self.creation_time)),
+            last_modified_time: Some(reported_instant(self.last_modified_time)),
             latest_flywheel_iteration: self.latest_flywheel_iteration.clone(),
         }
     }

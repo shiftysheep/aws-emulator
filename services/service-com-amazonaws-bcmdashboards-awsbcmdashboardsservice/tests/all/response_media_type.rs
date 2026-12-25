@@ -22,6 +22,11 @@
 //! with the OPERATION family it belongs to. Every row states the media type it expects, so a
 //! row that starts announcing another value fails here.
 //!
+//! A second table spans the other dimension of the front door's own answers: every operation
+//! family that door serves, crossed with a success and with the error that operation raises
+//! about stored state — the dimension a stamp applied per operation, or per status, would
+//! diverge on.
+//!
 //! The REQUEST side stays awsJson1_0: the calls below are sent under
 //! `content-type: application/x-amz-json-1.0` (see [`super::dashboard_lifecycle::call`])
 //! and every one of them is understood. `tests/all/shared_media_type_rule.rs` varies that
@@ -36,6 +41,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::EmulatedService;
 
 use super::dashboard_lifecycle::{ok_call, router};
+use super::scheduled_report_lifecycle::{source_dashboard, EXECUTION_ROLE_ARN};
 
 /// The media type the model's `awsJson1_0` protocol trait implies, which every response the
 /// framework renders in front of this service's front door carries, read from the service's
@@ -315,6 +321,143 @@ async fn every_routed_response_announces_the_media_type_of_the_layer_that_answer
             label: "a handler success: a delete",
             operation: "DeleteDashboard",
             body: json!({"arn": arn}),
+            status: 200,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+    ];
+
+    for case in &cases {
+        let response = send(&router, case.operation, &case.body).await;
+        assert_media_type(case.label, &response, case.status, case.media_type);
+    }
+}
+
+/// The front door's own value is announced on EVERY operation family it serves and on BOTH
+/// statuses its answers carry: the rows below cross the scheduled-report family and the
+/// dashboard write and policy paths with a success and with the error each raises about
+/// stored state, so a value that holds only on the operations one recording exercised fails
+/// here.
+///
+/// The table above spans the LAYER that answered; this one spans the OPERATION and the
+/// STATUS, which is the dimension a per-operation stamp would diverge on.
+#[tokio::test]
+async fn every_front_door_operation_announces_it_on_a_success_and_on_an_error_about_stored_state() {
+    let router = router();
+    let (dashboard_arn, widget_id) = source_dashboard(&router, "Media Type Report Source").await;
+    // A well-formed `DashboardArn` for a dashboard nothing is stored under: the created
+    // one with its resource id replaced, so the account id stays the engine's.
+    let (prefix, _) = dashboard_arn
+        .rsplit_once('/')
+        .expect("an arn naming a resource");
+    let unknown_dashboard = format!("{prefix}/no-such-dashboard");
+    // A well-formed `ScheduledReportArn` (pattern
+    // `^arn:aws[-a-z0-9]*:bcm-dashboards::[0-9]{12}:scheduled-report/(\*|[-a-z0-9]+)$`,
+    // source: `smithy_query(query="operation",operation="GetScheduledReport")`) that no
+    // report in this store is keyed by.
+    let unknown_report = "arn:aws:bcm-dashboards::123456789012:scheduled-report/never-created";
+
+    // The create is a row of its own as well as the fixture the rows below address.
+    let created = send(
+        &router,
+        "CreateScheduledReport",
+        &json!({"scheduledReport": {
+            "name": "Media Type Report",
+            "dashboardArn": dashboard_arn,
+            "scheduledReportExecutionRoleArn": EXECUTION_ROLE_ARN,
+            "scheduleConfig": {"scheduleExpression": "cron(0 8 1 * ? *)"},
+            "widgetIds": [widget_id],
+        }}),
+    )
+    .await;
+    assert_media_type(
+        "a handler success: a scheduled-report create",
+        &created,
+        200,
+        FRONT_DOOR_MEDIA_TYPE,
+    );
+    let report: Value =
+        serde_json::from_slice(created.body()).expect("the create answers a JSON document");
+    let report_arn = report["arn"]
+        .as_str()
+        .expect("the create mints a scheduled-report arn")
+        .to_string();
+
+    let cases = [
+        Case {
+            label: "a handler success: a scheduled-report read",
+            operation: "GetScheduledReport",
+            body: json!({"arn": report_arn}),
+            status: 200,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "a handler success: a scheduled-report update",
+            operation: "UpdateScheduledReport",
+            body: json!({"arn": report_arn, "name": "Media Type Report-2"}),
+            status: 200,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "a handler success: a dry-run execution",
+            operation: "ExecuteScheduledReport",
+            body: json!({"arn": report_arn, "dryRun": true}),
+            status: 200,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "a handler success: a page of the scheduled-report listing",
+            operation: "ListScheduledReports",
+            // `maxResults` is `@range` min 1 max 100, source:
+            // `smithy_query(query="operation",operation="ListScheduledReports")`.
+            body: json!({"maxResults": 1}),
+            status: 200,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "an error about stored state: a read of a scheduled report nothing is \
+                    stored under",
+            operation: "GetScheduledReport",
+            body: json!({"arn": unknown_report}),
+            status: 400,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "an error about stored state: a delete of a scheduled report nothing is \
+                    stored under",
+            operation: "DeleteScheduledReport",
+            body: json!({"arn": unknown_report}),
+            status: 400,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "an error about stored state: an execution of a scheduled report nothing \
+                    is stored under",
+            operation: "ExecuteScheduledReport",
+            body: json!({"arn": unknown_report}),
+            status: 400,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "an error about stored state: an update of a dashboard nothing is stored \
+                    under",
+            operation: "UpdateDashboard",
+            body: json!({"arn": unknown_dashboard, "name": "Renamed Dashboard"}),
+            status: 400,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        Case {
+            label: "an error about stored state: a policy read of a dashboard nothing is \
+                    stored under",
+            operation: "GetResourcePolicy",
+            body: json!({"resourceArn": unknown_dashboard}),
+            status: 400,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+        // Last: it removes the report the rows above address.
+        Case {
+            label: "a handler success: a scheduled-report delete",
+            operation: "DeleteScheduledReport",
+            body: json!({"arn": report_arn}),
             status: 200,
             media_type: FRONT_DOOR_MEDIA_TYPE,
         },

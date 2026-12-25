@@ -289,10 +289,10 @@ async fn a_listing_naming_no_queue_or_asking_outside_the_result_range_is_refused
     // (case, request, expected status, expected error code — empty for the rows that must
     // be accepted). "The default is 1 ... The upper limit is 10"
     // (ListMessageMoveTasksRequest$MaxResults), so 1 and 10 are the published bounds and
-    // 0, -1 and 11 are outside them. A value that is not written as an ARN at all is a fault
-    // in that parameter's VALUE, refused `InvalidParameterValue` with the format an ARN has;
-    // a well-formed ARN of another account or service names a resource that does not exist
-    // here.
+    // 0, -1 and 11 are outside them. A value that is not WRITTEN as an Amazon SQS queue ARN
+    // is a fault in that parameter's VALUE, refused `InvalidParameterValue` with the format
+    // an ARN has; a value that IS written as one names a resource, so one of another account
+    // or of a queue nothing holds names a resource that does not exist here.
     let rows: &[(&str, Value, u16, &str)] = &[
         (
             "MaxResults at the published lower bound of 1",
@@ -339,8 +339,8 @@ async fn a_listing_naming_no_queue_or_asking_outside_the_result_range_is_refused
         (
             "a SourceArn naming another service",
             json!({"SourceArn": format!("arn:aws:sns:us-east-1:{}:refused-listing", account())}),
-            404,
-            "ResourceNotFoundException",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn that is not an ARN at all",
@@ -355,18 +355,18 @@ async fn a_listing_naming_no_queue_or_asking_outside_the_result_range_is_refused
             "InvalidParameterValue",
         ),
         (
-            "a SourceArn with an empty region segment",
-            json!({"SourceArn": format!("arn:aws:sqs::{}:refused-listing", account())}),
-            400,
-            "InvalidParameterValue",
+            "a SourceArn with an empty region segment, naming no queue",
+            json!({"SourceArn": format!("arn:aws:sqs::{}:refused-listing-absent", account())}),
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "a SourceArn whose queue name is longer than a queue name may be",
             json!({
                 "SourceArn": format!("arn:aws:sqs:us-east-1:{}:{}", account(), "q".repeat(81)),
             }),
-            400,
-            "InvalidParameterValue",
+            404,
+            "ResourceNotFoundException",
         ),
     ];
 

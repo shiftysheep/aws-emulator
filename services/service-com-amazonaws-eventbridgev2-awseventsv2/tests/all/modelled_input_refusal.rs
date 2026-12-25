@@ -19,13 +19,12 @@
 //! requests are held to.
 //!
 //! RULE 2 — the `@idempotencyToken` `ClientToken` each create of this service models, which
-//! the model leaves OPTIONAL (a code-generated client fills it in) and which recorded
-//! behaviour requires on the wire: a request stating one
+//! the model leaves OPTIONAL (a code-generated client fills it in): a request stating one
 //! is served and mints its resource, a repeat
 //! carrying the same token replays the one resource that token minted, and a second create
-//! of a name already taken under a token of its own is the name collision. What a create
-//! stating NO value in that member is answered is
-//! `crate::an_idempotency_token_is_required`'s rule.
+//! of a name already taken under a token of its own is the name collision. That a create
+//! stating NO value in that member is served just the same is
+//! `crate::a_create_is_served_whether_or_not_it_states_a_token`'s rule.
 //!
 //! RULE 3 — `DescribeEventBus` resolves the whole `EventBusArn` it is given, identifier
 //! segment included: an ARN carrying an identifier this service never minted addresses no
@@ -60,11 +59,11 @@ use eventsv2::ops::list_event_sources::ListEventSources;
 use eventsv2::ops::list_subscribers::ListSubscribers;
 use eventsv2::ops::put_events::PutEvents;
 use eventsv2::ops::types::{
-    AwsServiceEventsSourceConfiguration, CreateEventBusInput, CreateEventSourceInput,
-    CreateSubscriberInput, DeleteEventBusInput, DescribeEventBusInput, DescribeEventSourceInput,
-    DescribeSubscriberInput, EventSourceConfiguration, InvokeConfiguration, ListEventBusesInput,
-    ListEventSourcesInput, ListSubscribersInput, PutEventsInput, PutEventsRequestEntry,
-    StorageConfiguration,
+    AwsServiceEventsSourceConfiguration, CreateEventBusInput, CreateEventBusOutput,
+    CreateEventSourceInput, CreateSubscriberInput, DeleteEventBusInput, DescribeEventBusInput,
+    DescribeEventSourceInput, DescribeSubscriberInput, EventSourceConfiguration,
+    InvokeConfiguration, ListEventBusesInput, ListEventSourcesInput, ListSubscribersInput,
+    PutEventsInput, PutEventsRequestEntry, StorageConfiguration,
 };
 
 /// The region every request below is signed for, which the minted ARNs carry.
@@ -118,8 +117,16 @@ const RETENTION_MIN: i32 = 1;
 const RETENTION_MAX: i32 = 365;
 
 /// The retention period a bus created without a storage configuration holds, which every
-/// read of it reports.
-const DEFAULT_RETENTION: i32 = eventsv2::state::DEFAULT_RETENTION_PERIOD_IN_DAYS;
+/// read of it reports: recorded behaviour puts the service default at a single day, which is
+/// also the floor of `RetentionPeriodInDays`' own `@range`.
+///
+/// Visible to the crate's other suites, so no suite states a default of its own.
+pub(crate) const DEFAULT_RETENTION: i32 = 1;
+
+/// The lifecycle state a fresh create reports: provisioning is asynchronous, and the operation
+/// documents that "the bus is returned in the CREATING state".
+/// Source: `smithy_query(query="shape", shape="BusState")`.
+pub(crate) const CREATING: &str = "CREATING";
 
 /// `EventBusArn`'s modelled `@pattern`, quoted the same way.
 /// Source: `smithy_query(query="operation", operation="DescribeEventBus")`.
@@ -127,7 +134,8 @@ const EVENT_BUS_ARN_PATTERN: &str = r"arn:aws(-[a-z0-9]+)*:events:[a-z][a-z0-9]*
 
 /// Width of the identifier segment of an `EventBusArn`: the modelled pattern pins it at
 /// exactly `[a-z0-9]{25}`.
-const BUS_ID_LEN: usize = eventsv2::state::BUS_ID_LEN;
+/// Source: `smithy_query(query="operation", operation="CreateEventBus")` — `EventBusArn`.
+const BUS_ID_LEN: usize = 25;
 
 /// The role a subscriber's `InvokeConfiguration` names.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/event-delivery";
@@ -445,8 +453,9 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that STATES the member not at all, which this service refuses for that
-/// member (`crate::an_idempotency_token_is_required`), and `Some("")` the one that
+/// `None` is the request that STATES the member not at all, which this service SERVES, the call
+/// being idempotent on no token (`crate::a_create_is_served_whether_or_not_it_states_a_token`),
+/// and `Some("")` the one that
 /// states it with a value its `@length` 1..64 cannot carry, refused in the constraint
 /// envelope (`crate::idempotency_token_value_boundary`). A case that means a create REPLAYABLE
 /// under a token of its own states one, or passes the request through [`with_client_token`].
@@ -607,6 +616,136 @@ pub(crate) async fn subscriber_names(wire: &Wire, case: &str, bus: &str) -> Vec<
     .into_iter()
     .filter_map(|held| held.name)
     .collect()
+}
+
+/// Assert `arn` is the ARN of a bus called `name`: the prefix this service mints under, the
+/// name as its own segment, and an identifier segment of the width and alphabet the member's
+/// own `@pattern` pins.
+///
+/// The reading of that form the create suites share, so they cannot disagree about what a
+/// minted `EventBusArn` looks like.
+pub(crate) fn assert_bus_arn(case: &str, arn: &str, name: &str) {
+    let prefix = format!(
+        "arn:aws:events:{REGION}:{}:event-busv2/{name}/",
+        ::engine::emulator_account_id()
+    );
+    let bus_id = arn.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected an EventBusArn starting {prefix:?}, got {arn:?}")
+    });
+    assert_eq!(
+        bus_id.chars().count(),
+        BUS_ID_LEN,
+        "case {case:?}: the ARN's identifier segment must be {BUS_ID_LEN} characters, got \
+         {bus_id:?} in {arn:?}"
+    );
+    assert!(
+        bus_id
+            .chars()
+            .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+        "case {case:?}: the ARN's identifier segment must be lower-case alphanumeric, got \
+         {bus_id:?} in {arn:?}"
+    );
+}
+
+/// Send `request` as a create and assert the WHOLE modelled success body of the bus it minted:
+/// the `EventBusArn` of the form the member's `@pattern` pins, the `Name` the request named,
+/// `State` `CREATING` (provisioning is asynchronous, as the operation documents), a
+/// `CreationTime`, a `StorageConfiguration` carrying `effective_retention` beside a
+/// `RetentionWindowStartTime`, and the `Description` exactly where the request named one.
+/// The bus is then read back through `DescribeEventBus`, so the body is backed by a stored
+/// resource rather than assembled from the request.
+///
+/// The reading of that body the create suites share: a suite states the rows it means and
+/// the extra members it asserts, not this projection again. Hands back the whole output, so a
+/// caller can go on to assert what its own rule is about.
+pub(crate) async fn assert_created_bus(
+    wire: &Wire,
+    case: &str,
+    request: &CreateEventBusInput,
+    effective_retention: i32,
+) -> CreateEventBusOutput {
+    let name = request.name.as_str();
+    // `Wire::ok` holds the answer to 200: a create the model accepts earns no refusal.
+    let created = wire
+        .ok::<CreateEventBus<InMemoryEngine>>(case, request)
+        .await;
+
+    let arn = created.event_bus_arn.clone().unwrap_or_else(|| {
+        panic!("case {case:?}: a served create must mint an EventBusArn, got {created:?}")
+    });
+    assert_bus_arn(case, &arn, name);
+    assert_eq!(
+        created.name.as_deref(),
+        Some(name),
+        "case {case:?}: expected the requested Name {name:?}, got {:?}",
+        created.name
+    );
+    assert_eq!(
+        created.state.as_deref(),
+        Some(CREATING),
+        "case {case:?}: a fresh create must report State {CREATING}, got {:?}",
+        created.state
+    );
+    assert!(
+        created.creation_time.is_some(),
+        "case {case:?}: a served create must report a CreationTime, got {created:?}"
+    );
+    let storage = created.storage_configuration.clone().unwrap_or_else(|| {
+        panic!("case {case:?}: a served create must report a StorageConfiguration, got {created:?}")
+    });
+    assert_eq!(
+        storage.retention_period_in_days,
+        Some(effective_retention),
+        "case {case:?}: expected RetentionPeriodInDays {effective_retention:?}, got {:?}",
+        storage.retention_period_in_days
+    );
+    assert!(
+        storage.retention_window_start_time.is_some(),
+        "case {case:?}: a served create must report a RetentionWindowStartTime, got {storage:?}"
+    );
+    match request.description.as_deref() {
+        Some(stated) => assert_eq!(
+            created.description.as_deref(),
+            Some(stated),
+            "case {case:?}: expected the Description the create named, got {:?}",
+            created.description
+        ),
+        None => assert!(
+            created.description.as_deref().is_none_or(str::is_empty),
+            "case {case:?}: a create naming no Description must report none, got {:?}",
+            created.description
+        ),
+    }
+
+    let read = wire
+        .ok::<DescribeEventBus<InMemoryEngine>>(
+            case,
+            &DescribeEventBusInput {
+                event_bus_arn: arn.clone(),
+            },
+        )
+        .await;
+    assert_eq!(
+        read.event_bus_arn.as_deref(),
+        Some(arn.as_str()),
+        "case {case:?}: the read must report the bus the create minted, got {:?}",
+        read.event_bus_arn
+    );
+    assert_eq!(
+        read.name.as_deref(),
+        Some(name),
+        "case {case:?}: the stored bus must carry the requested Name, got {:?}",
+        read.name
+    );
+    assert_eq!(
+        read.storage_configuration
+            .as_ref()
+            .and_then(|stored| stored.retention_period_in_days),
+        Some(effective_retention),
+        "case {case:?}: the stored bus must carry the effective retention period, got {:?}",
+        read.storage_configuration
+    );
+    created
 }
 
 /// Assert `status` and the body are the refusal `code`, carrying exactly `message` where the
@@ -904,10 +1043,10 @@ async fn every_wrapped_operation_reports_the_auth_schemes_of_the_operation_it_fr
 /// RULE 2 on the create whose whole output the model states: a request stating the
 /// `ClientToken` the model gives it is served and mints the bus — over rows varying the
 /// name grammar and the storage configuration, so neither the answer nor the mint is keyed
-/// to one request shape — and the bus it reports is the bus the store holds. What the same
-/// row stating that member not at all is answered is
-/// `crate::an_idempotency_token_is_required`'s rule, driven across every call
-/// that takes it.
+/// to one request shape — and the bus it reports is the bus the store holds. That the same
+/// row stating that member not at all is served just the same is
+/// `crate::a_create_is_served_whether_or_not_it_states_a_token`'s rule, driven across every
+/// call that takes it.
 #[tokio::test]
 async fn a_bus_create_is_served_when_it_states_the_idempotency_token() {
     let wire = Wire::new();
@@ -942,83 +1081,25 @@ async fn a_bus_create_is_served_when_it_states_the_idempotency_token() {
             client_token: None,
             ..Default::default()
         });
-        // The token the harness states is the member a code-generated client fills in, so
-        // this is a well-formed create: it is served, and what it reports
-        // is the bus it minted.
-        let created = wire
-            .ok::<CreateEventBus<InMemoryEngine>>(case, &create)
-            .await;
-
-        assert_eq!(
-            created.name.as_deref(),
-            Some(name),
-            "case {case:?}: expected the requested name {name:?}, got {:?}",
-            created.name
-        );
-        let arn = created.event_bus_arn.clone().unwrap_or_else(|| {
-            panic!("case {case:?}: expected a minted EventBusArn, got {created:?}")
-        });
-        let prefix = format!("arn:aws:events:{REGION}:{ACCOUNT}:event-busv2/{name}/");
-        assert!(
-            arn.starts_with(&prefix) && arn.len() == prefix.len() + BUS_ID_LEN,
-            "case {case:?}: expected an ARN {prefix}<{BUS_ID_LEN} characters>, got {arn:?}"
-        );
-        assert_eq!(
-            created.state.as_deref(),
-            Some("CREATING"),
-            "case {case:?}: expected the bus reported CREATING, got {:?}",
-            created.state
-        );
-        assert!(
-            created.creation_time.is_some(),
-            "case {case:?}: expected a CreationTime, got {created:?}"
-        );
-        let storage = created.storage_configuration.clone().unwrap_or_else(|| {
-            panic!("case {case:?}: expected a StorageConfiguration, got {created:?}")
-        });
         // The effective retention period: what the request named, or the service default
         // when it named none.
         let effective = retention.unwrap_or(DEFAULT_RETENTION);
-        assert_eq!(
-            storage.retention_period_in_days,
-            Some(effective),
-            "case {case:?}: expected RetentionPeriodInDays {effective}, got {:?}",
-            storage.retention_period_in_days
-        );
+        // The token the harness states is the member a code-generated client fills in, so
+        // this is a well-formed create: it is served, and what it reports is the bus it
+        // minted, projected member by member and read back by [`assert_created_bus`].
+        let created = assert_created_bus(&wire, case, &create, effective).await;
+
+        let arn = created
+            .event_bus_arn
+            .clone()
+            .expect("the projection asserts a served create reports an EventBusArn");
+        // What this row adds to the projection: the effective period a bus holds is a value
+        // the member's own `@range` admits, whether the request named it or the service
+        // defaulted it.
         assert!(
             (RETENTION_MIN..=RETENTION_MAX).contains(&effective),
             "case {case:?}: the effective retention period must sit inside the modelled \
              range {RETENTION_MIN}..={RETENTION_MAX}, got {effective}"
-        );
-        assert!(
-            storage.retention_window_start_time.is_some(),
-            "case {case:?}: expected a RetentionWindowStartTime, got {storage:?}"
-        );
-
-        // The bus the create reported is the bus the store holds: read it back under the
-        // ARN it minted.
-        let read = wire
-            .ok::<DescribeEventBus<InMemoryEngine>>(
-                case,
-                &DescribeEventBusInput {
-                    event_bus_arn: arn.clone(),
-                },
-            )
-            .await;
-        assert_eq!(
-            read.name.as_deref(),
-            Some(name),
-            "case {case:?}: the stored bus must carry the requested name, got {:?}",
-            read.name
-        );
-        assert_eq!(
-            read.storage_configuration
-                .as_ref()
-                .and_then(|storage| storage.retention_period_in_days),
-            Some(effective),
-            "case {case:?}: the stored bus must carry the effective retention period, got \
-             {:?}",
-            read.storage_configuration
         );
         minted.push(arn);
     }

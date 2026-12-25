@@ -27,9 +27,9 @@ pub const ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
 pub struct Reply {
     pub status: u16,
     /// The wire error code, exactly as the response carried it: restJson1 resolves an error
-    /// shape from `x-amzn-errortype`, falling back to the body's `__type`. This service's
-    /// wire qualifies the header's shape name with the locator of the namespace that
-    /// declares it, so [`Reply::code`] is what reads the SHAPE back out of it.
+    /// shape from `x-amzn-errortype`, falling back to the body's `__type`. The header carries
+    /// the error shape's own name, and [`Reply::code`] is what reads the SHAPE out of either
+    /// place.
     pub error_code: Option<String>,
     pub body: Value,
     /// How many bytes of body the response carried, so a suite can tell a response
@@ -38,8 +38,8 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// The error SHAPE the response names: the text before the locator separator, which is
-    /// what an SDK resolves the shape from. A response naming none answers the empty string.
+    /// The error SHAPE the response names, read out of whichever place named it: the body's
+    /// `__type` may arrive namespaced. A response naming none answers the empty string.
     pub fn code(&self) -> &str {
         self.error_code
             .as_deref()
@@ -47,8 +47,8 @@ impl Reply {
             .unwrap_or("")
     }
 
-    /// The `x-amzn-errortype` value WHOLE, locator included — for the suite that pins the
-    /// form the header names a shape in rather than the shape itself.
+    /// The `x-amzn-errortype` value WHOLE — for the suites that pin the token this service's
+    /// wire names a shape in rather than the shape they resolve from it.
     pub fn error_type(&self) -> &str {
         self.error_code.as_deref().unwrap_or("")
     }

@@ -521,29 +521,27 @@ impl DbClusterRecord {
 
     /// `ReaderEndpoint`: the load-balanced reader endpoint.
     ///
+    /// A HOST and nothing else, as [`Self::endpoint`] is: `DBCluster` gives the cluster one
+    /// `Port` member for both of its endpoints ([`Self::published_port`]), so a client composes
+    /// each published host with that one port and neither member carries a port of its own.
+    ///
     /// A DIFFERENT value from [`Self::endpoint`] for every cluster: the two members front two
     /// different paths of one cluster — the primary's, which takes writes, and the read-only
     /// one — so a client that was handed both can tell them apart and reach each. For a cluster
-    /// this emulator serves a plane for that is the address of the cluster's own READ-ONLY
-    /// socket, which is a second socket over the same cluster volume
-    /// ([`cluster_data_plane::serve_cluster`]): the core binds every listener of a resource on
-    /// ONE interface and gives each its own port, so the read path's own PORT travels in this
-    /// value — the one `Port` member `DBCluster` carries names the WRITE path's socket, and a
-    /// client that composed it with this host would open its session on the primary and have its
-    /// writes taken rather than refused.
+    /// this emulator serves a plane for, the read path has a second socket of its own over the
+    /// same cluster volume ([`cluster_data_plane::serve_cluster`]) and is published at the
+    /// OTHER SPELLING of the interface that socket is bound on
+    /// ([`cluster_data_plane::PublishedPath::OtherSpelling`]), which that plane records as an
+    /// address of its own at the cluster's published port: the core binds every listener of a
+    /// resource on one interface at a port it assigns itself, so the spelling of the host is
+    /// what tells the two paths apart at the single port the record publishes for both.
     ///
     /// A cluster this emulator serves no plane for keeps the name its own control plane would
     /// give it, under the published `cluster-ro-` label, so the two names differ in that label
     /// and in nothing else.
     pub fn reader_endpoint(&self) -> String {
         if let Some(served) = &self.served_reader_endpoint {
-            if served.port == self.published_port() {
-                return served.host.clone();
-            }
-            return ::service_common::data_plane_addressing::host_port_authority(
-                &served.host,
-                u16::try_from(served.port).unwrap_or_default(),
-            );
+            return cluster_data_plane::PublishedPath::OtherSpelling.published_host(&served.host);
         }
         match &self.served_endpoint {
             Some(served) => served.host.clone(),
@@ -2203,10 +2201,6 @@ pub fn supported_ca_certificate_identifiers() -> Vec<String> {
         .collect()
 }
 
-/// `DBEngineVersion$DBEngineDescription` — "The description of the database engine", which
-/// is the product's own full name.
-pub const DOCDB_ENGINE_DESCRIPTION: &str = "Amazon DocumentDB (with MongoDB compatibility)";
-
 /// How a version description names the product: `DBEngineVersionDescription` states the
 /// product and the version it describes (`Amazon DocumentDB 5.0.0`).
 pub const DOCDB_PRODUCT: &str = "Amazon DocumentDB";
@@ -2302,6 +2296,11 @@ pub fn engine_version_description(version: &str) -> String {
 /// limits that differ between Amazon DocumentDB engine versions"; no limit this emulator
 /// publishes differs between the versions of this engine, so the member is left absent
 /// rather than invented.
+///
+/// `DBEngineDescription` is left absent too: the recorded engine-version record of THIS view
+/// of the door carries no such element, and the one description it does carry is the
+/// version's ([`engine_version_description`]). A member the door does not render is not
+/// published because the model declares it.
 pub fn engine_version_to_shape(version: &str) -> DBEngineVersion {
     let exportable = exportable_log_types(version);
     let capabilities = ::service_common::docdb_engine_catalog::VERSION_CAPABILITIES;
@@ -2309,7 +2308,7 @@ pub fn engine_version_to_shape(version: &str) -> DBEngineVersion {
         engine: Some(DOCDB_ENGINE.to_string()),
         engine_version: Some(version.to_string()),
         db_parameter_group_family: Some(parameter_group_family(version)),
-        db_engine_description: Some(DOCDB_ENGINE_DESCRIPTION.to_string()),
+        db_engine_description: None,
         db_engine_version_description: Some(engine_version_description(version)),
         valid_upgrade_target: Some(valid_upgrade_targets(version)),
         supports_log_exports_to_cloudwatch_logs: Some(!exportable.is_empty()),

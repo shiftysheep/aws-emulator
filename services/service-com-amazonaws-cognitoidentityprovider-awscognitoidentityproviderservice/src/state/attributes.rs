@@ -2015,6 +2015,186 @@ pub fn schema_declaration_refusal(
     })
 }
 
+/// The sentence a schema write is refused with when it would change a STANDARD
+/// attribute's data type or mark it developer-only
+/// ([`standard_schema_attribute_change_refusal`]).
+///
+/// The variable part is the standard attribute the entry named; the sentence names
+/// both members it refuses, as Amazon Cognito states them, because either of them
+/// earns it.
+#[must_use]
+pub fn standard_schema_attribute_change_message(name: &str) -> String {
+    format!(
+        "You can not change AttributeDataType or set developerOnlyAttribute for standard schema \
+         attribute {name}"
+    )
+}
+
+/// The refusal a requested schema earns for redeclaring a STANDARD attribute's own
+/// kind, or `None` where every entry naming one changes only the properties such an
+/// entry may change.
+///
+/// A create's schema "can add custom attributes and modify the properties of
+/// default attributes" (`CreateUserPool.Schema` in this service's model), and what
+/// a standard attribute IS — the type of value it holds, and whether it is a
+/// developer-only attribute of the pool's own namespace — is not among those
+/// properties: every pool's `email` is a `String` attribute its users may hold, so
+/// an entry that retypes it or hides it behind the developer namespace describes an
+/// attribute no pool has, and the write is refused rather than stored.
+///
+/// Read over the attributes this writer would store under the STANDARD names
+/// ([`stored_schema_attribute_name`]), so only a create can earn it: an add appends
+/// custom attributes alone, each held under a namespace prefix. An entry that
+/// restates the type the standard attribute already has changes nothing and is
+/// admitted.
+pub fn standard_schema_attribute_change_refusal(
+    requested: &[SchemaAttributeType],
+    writer: SchemaWriter,
+) -> Option<String> {
+    requested.iter().find_map(|attribute| {
+        if declares_a_custom_attribute(attribute, writer) {
+            return None;
+        }
+        let name = attribute.name.as_deref()?;
+        let declared = standard_attribute_data_type(name)?;
+        let retyped = attribute
+            .attribute_data_type
+            .as_deref()
+            .is_some_and(|data_type| data_type != declared);
+        let hidden = attribute.developer_only_attribute.unwrap_or(false);
+        (retyped || hidden).then(|| standard_schema_attribute_change_message(name))
+    })
+}
+
+/// The sentence a schema write is refused with when it names one CUSTOM attribute
+/// more than once ([`duplicate_schema_attribute_refusal`]).
+///
+/// The variable part is the attribute names themselves, as the pool's schema would
+/// HOLD them ([`stored_schema_attribute_name`]) and in the order the request names
+/// them, so a caller reads back the names it repeated.
+#[must_use]
+pub fn duplicate_schema_attribute_message(names: &[String]) -> String {
+    format!(
+        "Duplicate custom attribute names {} are not allowed in a user pool schema.",
+        names.join(", ")
+    )
+}
+
+/// The refusal a requested schema earns for naming one custom attribute twice, or
+/// `None` where every custom attribute it names is named once.
+///
+/// One attribute is stored under exactly one name, so a schema naming the same
+/// custom attribute twice describes two attributes the pool would hold as one:
+/// which of the two declarations the pool kept would be decided by nothing the
+/// caller stated, so the write is refused rather than stored with whichever won.
+///
+/// For the CREATE that configures a pool's whole schema. The ADD that grows one
+/// collides a repeated name with the entry ahead of it instead — the first is
+/// stored and the second finds the name taken — and states that collision in the
+/// structured record a name the pool already declares earns (the add's own
+/// `not_unique_message`), which is the refusal Amazon Cognito is recorded
+/// answering an add with.
+///
+/// Judged over the names this writer would STORE the attributes under
+/// ([`stored_schema_attribute_name`]), so two declarations of one attribute are
+/// the same name however each was spelled, and over the CUSTOM attributes alone: a
+/// create's schema "can add custom attributes and modify the properties of default
+/// attributes" (`CreateUserPool.Schema` in this service's model), so an entry
+/// naming a standard attribute modifies that attribute rather than adding one.
+pub fn duplicate_schema_attribute_refusal(
+    requested: &[SchemaAttributeType],
+    writer: SchemaWriter,
+) -> Option<String> {
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    let mut duplicated: Vec<String> = Vec::new();
+    for attribute in requested {
+        if !declares_a_custom_attribute(attribute, writer) {
+            continue;
+        }
+        let name = stored_schema_attribute_name(attribute, writer);
+        if name.is_empty() {
+            continue;
+        }
+        if !named.insert(name.clone()) && !duplicated.contains(&name) {
+            duplicated.push(name);
+        }
+    }
+    (!duplicated.is_empty()).then(|| duplicate_schema_attribute_message(&duplicated))
+}
+
+/// The sentence a schema write is refused with when `name`'s declared bounds put
+/// its MAXIMUM below its MINIMUM ([`schema_bound_order_refusal`]).
+///
+/// Amazon Cognito states it per ATTRIBUTE, named as the pool's schema HOLDS it
+/// ([`stored_schema_attribute_name`]), and quotes neither bound: what is wrong is
+/// the pair, which the sentence names in words — a `String` attribute's bounds
+/// being LENGTHS and a `Number` attribute's VALUES, which is the one word each
+/// sentence differs in.
+#[must_use]
+pub fn schema_bound_order_message(name: &str, data_type: &str) -> String {
+    if data_type == NUMBER_ATTRIBUTE_DATA_TYPE {
+        return format!("Attribute {name} cannot have a max value smaller than it's min value");
+    }
+    format!("Attribute {name} cannot have a max length shorter than it's min length")
+}
+
+/// The refusal a requested schema earns for declaring a window no value could
+/// ever fall in, or `None` where every attribute's maximum is at least its
+/// minimum.
+///
+/// A `String` attribute's `MinLength` and `MaxLength` are "the minimum [and
+/// maximum] length of a string attribute value"
+/// (`StringAttributeConstraintsType` in this service's model) and a `Number`
+/// attribute's `MinValue` and `MaxValue` "the minimum [and maximum] value of an
+/// attribute that is of the number data type" (`NumberAttributeConstraintsType`),
+/// so each pair bounds ONE quantity from below and from above: a maximum below the
+/// minimum describes an empty window — no value the pool could store for that
+/// attribute — so the write is refused rather than stored.
+///
+/// The ONE statement of that rule for the operations that write a pool's schema —
+/// the create that configures it and the add that grows it — judged over the
+/// bounds the request actually carries, on the constraints structure of each
+/// attribute's own data type ([`schema_attribute_constraints`]), and only where
+/// both bounds name a number: text that names none declares no bound at all and
+/// is refused for that instead ([`schema_declaration_refusal`]).
+pub fn schema_bound_order_refusal(
+    requested: &[SchemaAttributeType],
+    writer: SchemaWriter,
+) -> Option<String> {
+    requested.iter().find_map(|attribute| {
+        let data_type = attribute
+            .attribute_data_type
+            .as_deref()
+            .unwrap_or(DEFAULT_ATTRIBUTE_DATA_TYPE);
+        let (min, max) = if data_type == NUMBER_ATTRIBUTE_DATA_TYPE {
+            let constraints = attribute.number_attribute_constraints.as_ref();
+            (
+                declared_number(constraints.and_then(|held| held.min_value.as_deref()))
+                    .map(|(_, value)| value),
+                declared_number(constraints.and_then(|held| held.max_value.as_deref()))
+                    .map(|(_, value)| value),
+            )
+        } else {
+            let constraints = attribute.string_attribute_constraints.as_ref();
+            (
+                declared_length(constraints.and_then(|held| held.min_length.as_deref()))
+                    .map(|(_, length)| length as f64),
+                declared_length(constraints.and_then(|held| held.max_length.as_deref()))
+                    .map(|(_, length)| length as f64),
+            )
+        };
+        let (Some(min), Some(max)) = (min, max) else {
+            return None;
+        };
+        (max < min).then(|| {
+            schema_bound_order_message(
+                &stored_schema_attribute_name(attribute, writer),
+                data_type,
+            )
+        })
+    })
+}
+
 /// The sentence a schema write is refused with when `name`'s declared length
 /// bound is longer than `maximum` characters
 /// ([`schema_length_bound_refusal`]).

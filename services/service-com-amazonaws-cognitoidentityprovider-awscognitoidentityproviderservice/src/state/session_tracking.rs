@@ -78,6 +78,33 @@ pub fn session_tracking_needs_managed_login_message() -> String {
     )
 }
 
+/// The sentence `CreateUserPoolDomain` refuses a domain that would NOT serve
+/// managed login with, while the pool it is asked for tracks its users' sessions
+/// ([`UserPool::domain_branding_breaks_session_tracking`]).
+///
+/// The whole sentence is the fixed text of this refusal; the version in it is
+/// the branding stack such a pool's domains have to serve ("a version of `2`
+/// indicates managed login", `CreateUserPoolDomain.ManagedLoginVersion` in this
+/// service's model), so it is read from [`MANAGED_LOGIN_BRANDING`] rather than
+/// written out.
+#[must_use]
+pub fn domain_needs_managed_login_message() -> String {
+    format!(
+        "Domains for a user pool with user session tracking enabled must use managed login \
+         (ManagedLoginVersion {MANAGED_LOGIN_BRANDING})."
+    )
+}
+
+/// The sentence `UpdateUserPoolDomain` refuses a request that would move a domain
+/// of a session-tracking pool off managed login with.
+///
+/// Fixed text in full, with no variable part: the refusal reports the transition
+/// the pool's session tracking forbids and names neither the pool nor the domain
+/// the request already carries.
+pub const DOMAIN_CANNOT_LEAVE_MANAGED_LOGIN_MESSAGE: &str =
+    "Cannot change a domain to the hosted UI (classic) while user session tracking is enabled \
+     for the user pool.";
+
 /// The pool-wide session configuration one `SetUserPoolSessionConfiguration`
 /// stored, or the documented defaults for a pool none has reached.
 ///
@@ -156,6 +183,25 @@ impl UserPool {
             .any(|stored| stored.managed_login_version != MANAGED_LOGIN_BRANDING);
         (tracking == USER_SESSION_TRACKING_ENABLED && classic)
             .then(session_tracking_needs_managed_login_message)
+    }
+
+    /// Whether a domain of this pool SERVING `version` is a configuration the
+    /// pool cannot hold, because of the session tracking it is configured with.
+    ///
+    /// The same coupling [`Self::session_tracking_branding_refusal`] asks of the
+    /// pool's stored domains when tracking is switched on, asked the other way
+    /// round — of a branding version a domain of the pool is about to serve while
+    /// tracking is already on. Server-side session tracking is part of the
+    /// managed login stack, so a pool that tracks its users' sessions serves
+    /// sign-in on managed login alone ([`MANAGED_LOGIN_BRANDING`]) and a domain
+    /// left on hosted UI (classic) — by a create asking for that version, for a
+    /// version the member names nothing for, or for none at all, or by an update
+    /// moving the domain there — is one it cannot hold. A pool that tracks no
+    /// sessions asks nothing of the branding, exactly as turning tracking off
+    /// asks nothing of it.
+    #[must_use]
+    pub fn domain_branding_breaks_session_tracking(&self, version: i32) -> bool {
+        version != MANAGED_LOGIN_BRANDING && self.tracks_user_sessions()
     }
 
     /// Replace this pool's session configuration with `configuration`.

@@ -744,3 +744,120 @@ async fn each_failed_entry_states_the_sentence_of_its_code() {
         );
     }
 }
+
+/// One row of the other half of rule 3: which of the named versions the destination already
+/// holds at other content, and where the request names it.
+#[derive(Debug)]
+struct Blocked {
+    case: &'static str,
+    package: &'static str,
+    /// The versions the request names, in order; every one of them is published into the
+    /// source repository.
+    versions: &'static [&'static str],
+    /// The one of [`Blocked::versions`] the destination already holds, at other content.
+    conflict: &'static str,
+}
+
+/// RULE 3 for the pair a blocked copy reports: the version the destination already holds
+/// states the `ALREADY_EXISTS` sentence and every sibling the stopped call did not write
+/// states the `SKIPPED` one — each naming only the version the REQUEST asked for.
+#[tokio::test]
+async fn a_blocked_copy_states_the_already_exists_and_skipped_sentences() {
+    // Rows differ along what the rule generalises over: where the conflicting version sits
+    // in the request's list, how many siblings the stop skips, and the shape of the version
+    // strings the sentences are built from.
+    let rows = vec![
+        Blocked {
+            case: "the conflict named first",
+            package: "blocked-first",
+            versions: &["5.0.0", "5.1.0"],
+            conflict: "5.0.0",
+        },
+        Blocked {
+            case: "the conflict named last, after a pre-release sibling",
+            package: "blocked-last",
+            versions: &["9.0.0-rc.2", "9.0.0"],
+            conflict: "9.0.0",
+        },
+        Blocked {
+            case: "two siblings around a pre-release conflict",
+            package: "blocked-middle",
+            versions: &["1.0.0", "2.0.0-alpha.1", "3.0.0"],
+            conflict: "2.0.0-alpha.1",
+        },
+    ];
+
+    let router = emulator_with_repositories().await;
+    for row in &rows {
+        let Blocked {
+            case,
+            package,
+            versions,
+            conflict,
+        } = row;
+
+        for (index, version) in versions.iter().enumerate() {
+            let seed = u8::try_from(index).unwrap_or(0);
+            let source = publication(SOURCE, package, version, binary_content(64, seed));
+            given_published(&router, &source, case).await;
+        }
+        // Other content under the same name: that is the ALREADY_EXISTS conflict, and it is
+        // the only version the destination holds when the copy runs.
+        let destination = publication(DESTINATION, package, conflict, binary_content(96, 200));
+        given_published(&router, &destination, case).await;
+
+        let answer = copy(&router, package, json!({ "versions": versions })).await;
+        let mut expected: Vec<(String, String, String)> = versions
+            .iter()
+            .map(|version| {
+                if version == conflict {
+                    (
+                        (*version).to_string(),
+                        "ALREADY_EXISTS".to_string(),
+                        format!("Version {version} already exists"),
+                    )
+                } else {
+                    (
+                        (*version).to_string(),
+                        "SKIPPED".to_string(),
+                        format!("Version {version} was skipped"),
+                    )
+                }
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(
+            failed(&answer),
+            expected,
+            "case {case:?}: expected the per-code sentences, got {answer:?}"
+        );
+        assert_eq!(
+            successful(&answer),
+            Vec::new(),
+            "case {case:?}: a stopped copy reports no success, got {answer:?}"
+        );
+
+        // A sentence names the version the request asked for and nothing the store keeps for
+        // itself: no repository id, no rendering of a stored coordinate, no repository or
+        // package name.
+        for (version, _, message) in failed(&answer) {
+            for internal in ["repoId", "Entity", "packageCoordinate", *package, DESTINATION] {
+                assert!(
+                    !message.contains(internal),
+                    "case {case:?}: the {version} sentence must not carry {internal:?}, \
+                     got {message:?}"
+                );
+            }
+        }
+
+        // And the stop really wrote nothing: the destination still holds only the version it
+        // already had.
+        for version in versions.iter().filter(|version| *version != conflict) {
+            let described = describe(&router, DESTINATION, package, version).await;
+            assert_eq!(
+                described.status, 404,
+                "case {case:?}: {version} must not have been written, got {described:?}"
+            );
+        }
+    }
+}

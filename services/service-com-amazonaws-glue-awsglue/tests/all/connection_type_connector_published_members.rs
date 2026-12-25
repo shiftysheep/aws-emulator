@@ -57,9 +57,9 @@ struct PublishedRow {
 /// service-account key.
 const PUBLISHED_ROWS: &[PublishedRow] = &[
     PublishedRow {
-        case: "an ads platform addressed by a developer token and a manager account",
+        case: "an ads platform addressed by a developer token",
         connection_type: "GOOGLEADS",
-        connection_properties: &["DEVELOPER_TOKEN", "MANAGER_ID"],
+        connection_properties: &["DEVELOPER_TOKEN"],
         credentials: &[],
     },
     PublishedRow {
@@ -244,20 +244,29 @@ const AUTHENTICATION_ROWS: &[AuthenticationRow] = &[
 ];
 
 /// How the catalog words what each authentication type IS, in the `AllowedValues` of the
-/// `AuthenticationType` property.
+/// `AuthenticationType` property of `connection_type`.
+///
+/// The credentials a CONNECTOR defines the keys of are words the connector's own catalog
+/// records where it records any — the credential that connector authenticates with, named as
+/// the kind of authentication it is — so the wording is read per connection type and not per
+/// kind alone.
 ///
 /// ONE copy, shared: `crate::connection_type_authentication_descriptor` walks every entry of
 /// the catalog against the same wording, so neither suite can expect a different one.
-pub fn published_wording(authentication_type: &str) -> &'static str {
-    match authentication_type {
-        "CUSTOM" => "Custom Authentication",
-        "OAUTH2" => "OAUTH2 Authentication",
+pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'static str {
+    match (connection_type, authentication_type) {
+        // The connector whose credential is the personal access token its provider issues.
+        ("ASANA", "CUSTOM") => "PAT Authentication",
+        (_, "CUSTOM") => "Custom Authentication",
+        (_, "OAUTH2") => "OAUTH2 Authentication",
         // An account's own user name and password are published as the WORD the kind is named
         // by rather than as the value's own spelling, which is also the label the value is
         // published under.
-        "BASIC" => "Basic Authentication",
-        "IAM" => "IAM Authentication",
-        other => panic!("the catalog publishes no other authentication type, got {other}"),
+        (_, "BASIC") => "Basic Authentication",
+        (_, "IAM") => "IAM Authentication",
+        (_, other) => {
+            panic!("the catalog publishes no other authentication type, got {other}")
+        }
     }
 }
 
@@ -303,7 +312,7 @@ async fn the_published_authentication_types_are_the_connectors_own() {
             let published = value["Value"].as_str().unwrap_or_default();
             assert_eq!(
                 value.get("Description").and_then(Value::as_str),
-                Some(published_wording(published)),
+                Some(published_wording(row.connection_type, published)),
                 "case {case:?}: {published} describes itself as the catalog words it, got {value}"
             );
             assert_eq!(
@@ -383,9 +392,15 @@ async fn the_shared_credential_members_carry_the_published_wording_and_requireme
             &read["AuthenticationConfiguration"]["OAuth2Properties"]["AuthorizationCodeUrl"];
         assert_eq!(
             endpoint.get("Required").and_then(Value::as_bool),
-            Some(true),
-            "case {connection_type}: the address the user is sent to is due of every create \
-             that makes that exchange, got {endpoint}"
+            Some(false),
+            "case {connection_type}: the address the user is sent to is stated within the \
+             authorization exchange rather than required of every create, got {endpoint}"
+        );
+        assert_eq!(
+            endpoint["ConditionallyRequired"][0]["OAuth2GrantType"].as_str(),
+            Some("AUTHORIZATION_CODE"),
+            "case {connection_type}: the address is due of the grant whose leg sends the user to \
+             it, got {endpoint}"
         );
     }
 }

@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 use service_common::iam_authorization as authz;
 use service_common::iam_role::assumed_role_session_arn;
 
+use super::assumed_role_session::session_name_in;
 use super::denied_call_classification::{
     assert_names_call, downstream_sentence, CREATE_OPERATION, DENIED_CALL_CODE, DENIED_CREATE_CODE,
 };
@@ -56,10 +57,10 @@ const PARAMETER: &str = "AWS::SSM::Parameter";
 /// A second such type, in the Amazon CloudWatch Logs service's own store.
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
-/// The name of the SESSION this service's handler calls are made under, which an
-/// authorization refusal of such a call is about: the recorded refusal of a Cloud Control
-/// request's downstream call names `assumed-role/<role name>/AWSCloudControlAPI`.
-const SESSION_NAME: &str = "AWSCloudControlAPI";
+// The name of the SESSION this service's handler calls are made under is one minted for the
+// REQUEST, not a literal: a refusal names a session of the role the request carried, so an
+// expectation is built with the session the message it is compared against stated
+// (`super::assumed_role_session::session_name_in`, the suite that holds that rule).
 
 /// The name the Amazon SQS client the `AWS::SQS::Queue` handler reaches that service through
 /// carries, which its rendering of an exception names the service by.
@@ -71,13 +72,13 @@ const DENIED_STATUS: u16 = 403;
 /// The language version every policy document below declares.
 const POLICY_VERSION: &str = "2012-10-17";
 
-/// The sentence the owning service refuses `action` on `resource` with, for a call made as a
-/// session of `role_arn` that NO document of the role allows — IAM's default deny, worded by
-/// the tree's one wording of such a refusal.
-fn unallowed_sentence(role_arn: &str, action: &str, resource: &str) -> String {
+/// The sentence the owning service refuses `action` on `resource` with, for a call made as the
+/// session `session` of `role_arn` that NO document of the role allows — IAM's default deny,
+/// worded by the tree's one wording of such a refusal.
+fn unallowed_sentence(role_arn: &str, session: &str, action: &str, resource: &str) -> String {
     let reported = authz::reported_action(action);
     authz::not_authorized_by_identity_policy(
-        &assumed_role_session_arn(role_arn, SESSION_NAME),
+        &assumed_role_session_arn(role_arn, session),
         &reported,
         resource,
         &authz::no_identity_policy_allows(&reported),
@@ -86,10 +87,10 @@ fn unallowed_sentence(role_arn: &str, action: &str, resource: &str) -> String {
 
 /// The sentence that service refuses it with when an explicit `Deny` of the role's own
 /// document withheld the grant.
-fn denied_sentence(role_arn: &str, action: &str, resource: &str) -> String {
+fn denied_sentence(role_arn: &str, session: &str, action: &str, resource: &str) -> String {
     let reported = authz::reported_action(action);
     authz::not_authorized_by_identity_policy(
-        &assumed_role_session_arn(role_arn, SESSION_NAME),
+        &assumed_role_session_arn(role_arn, session),
         &reported,
         resource,
         authz::IDENTITY_POLICY_EXPLICIT_DENY,
@@ -138,7 +139,12 @@ async fn a_denied_create_propagates_the_owning_services_refusal_under_access_den
     // The owning service's own refusal of the call, then the client's rendering of the call it
     // was made on.
     let call = relayed_call(&reported, case);
-    let expected = unallowed_sentence(&role, "sqs:CreateQueue", &queue_arn(name));
+    let expected = unallowed_sentence(
+        &role,
+        &session_name_in(case, &call.sentence, &role),
+        "sqs:CreateQueue",
+        &queue_arn(name),
+    );
     assert_eq!(
         call.sentence, expected,
         "case {case:?}: expected the owning service's own refusal {expected:?}, got {:?}",
@@ -346,10 +352,14 @@ async fn a_denied_change_or_removal_states_the_handlers_catch_all() {
              {reported:?}"
         );
         // The owning service's own refusal of that very call is the text this path withholds:
-        // none of it, and none of the identity it names, reaches the message.
-        let withheld = denied_sentence(&role, action, &queue_arn(name));
+        // none of it, and none of the identity it names, reaches the message. The sentence it
+        // would have stated is built with a session of its own, which is what a refusal of this
+        // class names ([`denied_sentence`]).
+        let withheld = denied_sentence(&role, "a-session", action, &queue_arn(name));
         assert!(
-            !reported.contains(&withheld) && !reported.contains(&role),
+            !reported.contains(&withheld)
+                && !reported.contains(&role)
+                && !reported.contains("is not authorized to perform"),
             "case {case:?}: this path relays nothing the downstream service said, yet the \
              message carries it: {reported:?}"
         );

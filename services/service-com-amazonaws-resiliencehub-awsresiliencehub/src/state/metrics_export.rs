@@ -205,9 +205,13 @@ impl super::ComAmazonawsResiliencehubAwsresiliencehubState {
 /// UUID from the operating system's random source, carrying nothing the request
 /// supplied, no minting instant and no ordering a client could read another task's
 /// handle out of, and unique — 122 random bits — within a run and across a restart.
+///
+/// Spelled by [`super::mint_identifier`], the one minter every identifier this
+/// service generates comes from, so a handle is the same class of identifier as the
+/// id segment of an ARN this service mints.
 #[must_use]
 pub fn mint_metrics_export_id() -> String {
-    ::uuid::Uuid::new_v4().hyphenated().to_string()
+    super::mint_identifier()
 }
 
 /// The bucket a request's export goes into: the one it named, and the service's own

@@ -244,6 +244,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         let removed = slot.detach(now);
+        // A policy over the STREAM decides requests the DynamoDB Streams service serves,
+        // so its removal has to reach that service's own store too: the gate in front of
+        // every stream read evaluates the document there, and a document that was removed
+        // here while still held there would keep granting reads the account has revoked.
+        if resource.target == crate::state::PolicyTarget::Stream {
+            crate::state::publish_stream_resource_policy(
+                crate::state::streams_state(&*self.engine).as_ref(),
+                &resource.arn,
+                None,
+            );
+        }
 
         ::tracing::info!(
             operation = Self::NAME,

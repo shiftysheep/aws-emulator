@@ -1538,9 +1538,13 @@ pub const MAX_BASE64_CHARS: usize = 10_000;
 /// 10,000 characters.
 pub const MAX_HASH_CHARS: usize = 10_000;
 
-/// The most bytes a `Fail` state's `Error` and `Cause` may carry: the maxima of the
+/// The most an error name and a cause this service reports may hold: the maxima of the
 /// modelled `SensitiveError` (0..256) and `SensitiveCause` (0..32768) shapes
-/// `DescribeExecution` reports them through. A longer one is refused at create time.
+/// `DescribeExecution` and the history report them through.
+///
+/// A `@length` on a string counts CHARACTERS, so a cause is held to that many characters
+/// ([`clip_cause`]) however many bytes they take; a longer `Error` on a `Fail` state is
+/// refused at create time.
 pub const MAX_ERROR_BYTES: usize = 256;
 
 /// See [`MAX_ERROR_BYTES`].
@@ -1953,6 +1957,15 @@ pub struct ParkedWait {
     pub raw_input: Value,
     /// How far into the run the wait RUNS OUT, which is when the continuation happens.
     pub at: Duration,
+    /// The `Parallel` states that `Wait` state is nested INSIDE, outermost first, and empty
+    /// for one at the top level of the definition.
+    ///
+    /// It is the same record a parked job carries ([`ParkedJob::frames`]) and for the same
+    /// reason: a branch is walked inside its state's own turn, so a `Wait` inside one holds
+    /// the execution at that branch, and the walk that continues it has to re-enter the
+    /// state and carry on in the branch that waited while the branches that had finished
+    /// keep what they produced.
+    pub frames: Vec<ParkedFrame>,
 }
 
 /// The task a `Task` state scheduled and SUSPENDED at, as the walk computed it:
@@ -3245,6 +3258,7 @@ pub fn resume_wait(
     start: SystemTime,
     context: &Context,
     from: &RedriveStep,
+    frames: &[ParkedFrame],
     entered_at: Option<i64>,
     elapsed: Duration,
     first_event_id: i64,
@@ -3252,10 +3266,16 @@ pub fn resume_wait(
     tasks: &dyn Tasks,
 ) -> Option<Run> {
     let state_input: Value = serde_json::from_str(&from.state_input).ok()?;
+    // Which state of the definition the walk begins at: the `Wait` state itself for one at
+    // the top level, and the outermost `Parallel` around it for one nested inside one —
+    // the walk re-enters them and reaches the `Wait` state through its frames.
+    let begins_at = frames
+        .first()
+        .map_or(from.state_name.as_str(), |frame| frame.state_name.as_str());
     let declares_it = serde_json::from_str::<Value>(definition)
         .ok()?
         .get("States")?
-        .get(&from.state_name)
+        .get(begins_at)
         .is_some();
     declares_it.then(|| {
         interpret(
@@ -3263,7 +3283,12 @@ pub fn resume_wait(
             input,
             start,
             context,
-            Entry::AfterWait(from.state_name.clone(), state_input, entered_at),
+            Entry::AfterWait(
+                frames.to_vec(),
+                from.state_name.clone(),
+                state_input,
+                entered_at,
+            ),
             elapsed,
             first_event_id,
             settle,
@@ -3516,7 +3541,11 @@ enum Entry {
     /// entered with: the state runs exactly as [`Entry::At`] runs one, with the one
     /// difference that its wait is behind the execution rather than ahead of it, so the
     /// walk leaves it at once and carries on from its `Next`.
-    AfterWait(String, Value, Option<i64>),
+    ///
+    /// The frames are the `Parallel` states it sits inside — empty for one at the top level
+    /// of the definition — which the walk re-enters and picks up at each of them
+    /// ([`ParkedWait::frames`]), exactly as [`Entry::AtNested`] does.
+    AfterWait(Vec<ParkedFrame>, String, Value, Option<i64>),
     /// At the `Map` state whose MAP RUN has now finished its items: the state runs exactly
     /// as [`Entry::At`] runs one, and the frames are the concurrent states it sits inside —
     /// empty for one at the top level of the definition — which the walk re-enters and
@@ -3658,28 +3687,42 @@ pub fn trimmed_error(error: &str) -> String {
     if error.len() <= MAX_ERROR_BYTES {
         return error.to_string();
     }
-    let mut end = MAX_ERROR_BYTES - ERROR_ELLIPSIS.len();
+    let mut end = MAX_ERROR_BYTES - TRIM_ELLIPSIS.len();
     while end > 0 && !error.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{ERROR_ELLIPSIS}", &error[..end])
+    format!("{}{TRIM_ELLIPSIS}", &error[..end])
 }
 
-/// What marks an error name [`trimmed_error`] cut, and is counted inside the maximum
-/// the name is reported through.
-const ERROR_ELLIPSIS: &str = "...";
+/// What marks a name or a cause this service CUT to the bytes the member reporting it
+/// carries, and is counted inside that maximum.
+const TRIM_ELLIPSIS: &str = "...";
 
-/// `cause` within the bytes the modelled `SensitiveCause` carries, cut at a character
-/// boundary.
-fn clip_cause(cause: String) -> String {
-    if cause.len() <= MAX_CAUSE_BYTES {
+/// `cause` within the CHARACTERS the modelled `SensitiveCause` carries, MARKED as cut
+/// ([`TRIM_ELLIPSIS`]) where it was cut, exactly as an over-long error name is
+/// ([`trimmed_error`]): a cause is a sentence about what happened, and one cut short still
+/// says it — what the mark adds is that the rest of it was cut.
+///
+/// The count is of CHARACTERS and not of bytes, because that is what a `@length` on a
+/// string counts: a cause of twenty thousand two-byte characters is forty thousand bytes
+/// and is carried WHOLE, since the member's maximum is a count of characters that it is
+/// well inside.
+///
+/// `pub`, because every reader that reports a cause is held to the same bound: the
+/// execution's own ([`failed`]) and each history event that records a failure
+/// (`crate::ops::get_execution_history`), so the two readings of one failure say the same
+/// thing. The whole cause stays on the record, which is what a synchronous response and an
+/// execution's log carry.
+#[must_use]
+pub fn clip_cause(cause: String) -> String {
+    if cause.chars().count() <= MAX_CAUSE_BYTES {
         return cause;
     }
-    let mut end = MAX_CAUSE_BYTES;
-    while end > 0 && !cause.is_char_boundary(end) {
-        end -= 1;
-    }
-    cause[..end].to_string()
+    let kept: String = cause
+        .chars()
+        .take(MAX_CAUSE_BYTES - TRIM_ELLIPSIS.chars().count())
+        .collect();
+    format!("{kept}{TRIM_ELLIPSIS}")
 }
 
 /// The characters the modelled `EvaluationFailureLocation` (0..256) carries, which is

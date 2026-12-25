@@ -460,7 +460,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The reference moves through the one place a branch tip moves, so
             // every OPEN pull request reading from it follows the new tip.
             let now = std::time::SystemTime::now();
-            published = repository.set_branch_tip(
+            published = repository.commit_on_branch(
                 &target,
                 &merged_commit_id,
                 now,

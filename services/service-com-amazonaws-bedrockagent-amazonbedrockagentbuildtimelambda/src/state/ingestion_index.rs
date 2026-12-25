@@ -32,9 +32,15 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-/// The metadata field a knowledge base records a chunk's TEXT under in its vector store,
-/// as the published knowledge-base metadata fields name it. A retrieval of the chunk
-/// answers this value as the result's content.
+/// The field a chunk's TEXT travels under between the plane that ingests it and the plane
+/// that retrieves it, as the published knowledge-base metadata fields name it for a vector
+/// index whose text field is not mapped by the storage configuration. A retrieval of the
+/// chunk answers this value as the result's content.
+///
+/// Each STORE holds that text under its own key — the `textField` an OpenSearch Serverless
+/// index maps, and `crate::state::S3_VECTORS_CHUNK_TEXT_METADATA_KEY` in an Amazon S3
+/// Vectors index — so each store's arm translates this field into the key it holds, and back
+/// out of it on the read.
 pub const CHUNK_TEXT_METADATA_KEY: &str = "AMAZON_BEDROCK_TEXT_CHUNK";
 
 /// The metadata field a chunk's own id is recorded under. See

@@ -142,7 +142,12 @@ async fn the_authentication_type_descriptor_is_the_published_one() {
         let expected: Vec<(String, String)> = row
             .authentication_types
             .iter()
-            .map(|kind| ((*kind).to_string(), published_wording(kind).to_string()))
+            .map(|kind| {
+                (
+                    (*kind).to_string(),
+                    published_wording(row.connection_type, kind).to_string(),
+                )
+            })
             .collect();
         assert_eq!(
             allowed_values(property),
@@ -181,7 +186,7 @@ async fn every_catalog_entry_publishes_that_same_descriptor() {
         for (value, description) in allowed_values(property) {
             assert_eq!(
                 description,
-                published_wording(&value),
+                published_wording(entry.connection_type, &value),
                 "case {case}: the value {value:?} must describe itself, got {property}"
             );
         }

@@ -345,14 +345,13 @@ const MIRRORED: &[Mirrored] = &[
 ];
 
 /// RULE: the `Repository$repositoryUri` published for a repository minted under a pull through
-/// cache rule's prefix is the registry's own name — the owning account's registry id, then the
-/// literal labels `dkr` and `ecr`, then the holding Region — over an address this emulator ANSWERS
+/// cache rule's prefix is an address this emulator ANSWERS
 /// that registry's registry API at, followed by one `/` and exactly the repository's own name,
 /// however many segments that name carries. So a consumer that splits the value on the first `/`
-/// recovers the registry holding the mirror ahead of the multi-segment path, and a client holding
+/// has the authority to dial ahead of the multi-segment path, and a client holding
 /// nothing but the value opens a connection to it and is served that registry.
 #[tokio::test]
-async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_labelled_authority() {
+async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_served_address() {
     for row in MIRRORED {
         let (router, engine) = emulator_with_engine();
         let case = format!("{}, in {}", row.case, row.region);
@@ -392,35 +391,20 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_la
              {path:?}"
         );
 
-        // The NAME half: the labels, walked here rather than through this service's own reader.
-        // The port is the address half, which `assert_published_registry_authority` holds.
+        // The ADDRESS half: a registry DNS name of AWS's layout is never what is published, since
+        // nothing on this machine resolves one; `assert_published_registry_authority` holds the
+        // host and the port to an address this emulator answers at. The labels are spelled out
+        // here rather than read through this service's own reader, so a value carrying them fails
+        // this row even where that reader were taught to accept it.
         let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
-        let labels: Vec<&str> = host.split('.').collect();
-        assert!(
-            labels.len() > 4,
-            "case {case:?}: expected <registryId>.dkr.ecr.<region>.<zone> ahead of {cached:?} in \
-             {uri:?}, got {host:?}"
-        );
-        assert_eq!(
-            labels[0], REGISTRY_ID,
-            "case {case:?}: expected the authority of {uri:?} to lead with the account owning the \
-             registry, got {host:?}"
-        );
-        assert_eq!(
-            [labels[1], labels[2]],
-            FIXED_REGISTRY_LABELS,
-            "case {case:?}: expected the fixed `dkr` and `ecr` labels between the account and the \
-             Region of {uri:?}, got {host:?}"
-        );
-        assert_eq!(
-            labels[3], row.region,
-            "case {case:?}: expected the Region holding the mirror after those labels in {uri:?}, \
-             got {host:?}"
+        let registry_layout = format!(
+            "{REGISTRY_ID}.{}.{}.{}.",
+            FIXED_REGISTRY_LABELS[0], FIXED_REGISTRY_LABELS[1], row.region
         );
         assert!(
-            labels[4..].iter().all(|label| !label.is_empty()),
-            "case {case:?}: expected a zone this emulator answers that registry in after the \
-             Region label of {uri:?}, got {host:?}"
+            !host.starts_with(&registry_layout),
+            "case {case:?}: expected an address this emulator answers at ahead of {cached:?} in \
+             {uri:?} rather than the registry DNS layout {registry_layout:?}, got {host:?}"
         );
         assert_published_registry_authority(&case, &authority);
         assert_eq!(
@@ -436,7 +420,7 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_la
             "case {case:?}: expected the published URI of {cached:?}, got {uri:?}"
         );
 
-        // PUBLISHED and SERVED: the address those labels stand over serves the registry of this
+        // PUBLISHED and SERVED: the address published serves the registry of this
         // Region, and a client holding nothing but the value opens a connection to it and is
         // answered the version check every registry client makes first.
         assert_eq!(

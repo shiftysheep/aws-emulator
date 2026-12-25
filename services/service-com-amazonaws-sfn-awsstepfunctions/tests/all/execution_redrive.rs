@@ -60,7 +60,7 @@ const ECHO_DEFINITION: &str =
 /// A definition whose only state names an integration this emulator makes no call for (a
 /// service whose wire facts it does not carry), so the execution ends `FAILED` with ASL's
 /// own `States.Runtime`.
-const TASK_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#;
+const TASK_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}}}"#;
 
 /// A definition that waits long enough that the execution stays non-terminal for the
 /// whole test.

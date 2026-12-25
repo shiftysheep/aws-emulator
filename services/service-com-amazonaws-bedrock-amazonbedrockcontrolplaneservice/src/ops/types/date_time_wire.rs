@@ -50,7 +50,8 @@
 //! carries past the sixth is dropped. Amazon Bedrock reports an instant at the precision the
 //! VALUE holds, so the fraction of the text this service writes is taken from the value
 //! itself ([`date_time_text`]) rather than from that rendering: an instant on a whole second
-//! reports no fraction, and one holding digits past the microsecond reports them.
+//! reports no fraction, and one holding digits past the microsecond — a published row written
+//! at nanosecond resolution — reports all nine of them, the last included when it is a zero.
 //!
 //! WHAT A VALUE HOLDS is decided where the instant is projected out of state, not here: an
 //! instant this service RECORDED is projected at millisecond resolution
@@ -102,6 +103,19 @@ const MILLISECOND_DIGITS: usize = 3;
 /// fraction states.
 const NANOSECOND_DIGITS: usize = 9;
 
+/// How many digits of an RFC 3339 fraction a MICROSECOND states: the finest width the
+/// rendering crate writes, and the coarsest a value this service holds can be written at and
+/// still be a value of the two resolutions below.
+///
+/// The values this service reports come at two resolutions: an instant it RECORDED is written
+/// at the millisecond resolution an Amazon Bedrock control-plane record carries
+/// (`crate::state::date_time`), and a PUBLISHED catalogue row carries the instant its own
+/// published text states, which AWS writes at nanosecond resolution. So a value holding digits
+/// past this width is a nanosecond-resolution one, and states all
+/// [`NANOSECOND_DIGITS`] of them — the last included when it is a zero — while a coarser value
+/// states the digits it holds.
+const MICROSECOND_DIGITS: usize = 6;
+
 /// `value` rendered by the crate that owns the calendar, split into the text up to the
 /// second and the fractional digits that rendering kept.
 ///
@@ -120,15 +134,18 @@ fn rendered_parts(value: &DateTime) -> Result<(String, String), SerdeError> {
     Ok((seconds.to_string(), fraction.to_string()))
 }
 
-/// `value` as the RFC 3339 text of a `date-time` member: the instant with the WHOLE fraction
-/// it holds, trailing zeros trimmed, and no fraction at all when it falls on a whole second.
+/// `value` as the RFC 3339 text of a `date-time` member: the instant with the fraction it
+/// holds, at the resolution that value was written at, and no fraction at all when it falls
+/// on a whole second.
 ///
 /// The fraction is read off the value ([`DateTime::subsec_nanos`]) rather than off the
 /// crate's own rendering, which states it at microsecond width: an instant held at a finer
 /// precision would lose its last digits there, and those digits are part of the value a
-/// client reads back and compares. Trimming the trailing zeros keeps the form that rendering
-/// produces for every instant it does state in full, so an instant of millisecond or
-/// microsecond precision is written exactly as before.
+/// client reads back and compares. A value holding digits past the microsecond is one written
+/// at NANOSECOND resolution ([`MICROSECOND_DIGITS`]), so it states all nine digits of its
+/// fraction, the last included when it is a zero; a value at or coarser than the microsecond
+/// states the digits it holds, which is the form that rendering produces for every instant it
+/// does state in full.
 pub fn date_time_text(value: &DateTime) -> Result<String, SerdeError> {
     let (seconds, _) = rendered_parts(value)?;
     let nanos = value.subsec_nanos();
@@ -136,7 +153,11 @@ pub fn date_time_text(value: &DateTime) -> Result<String, SerdeError> {
         return Ok(format!("{seconds}Z"));
     }
     let digits = format!("{nanos:0>width$}", width = NANOSECOND_DIGITS);
-    let digits = digits.trim_end_matches('0');
+    let held = digits.trim_end_matches('0');
+    let digits = match held.len() > MICROSECOND_DIGITS {
+        true => digits.as_str(),
+        false => held,
+    };
     Ok(format!("{seconds}.{digits}Z"))
 }
 

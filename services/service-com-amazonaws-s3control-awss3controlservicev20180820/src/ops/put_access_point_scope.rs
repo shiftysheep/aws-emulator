@@ -192,7 +192,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // REPLACED, not merged: this call "creates or replaces the access point
         // scope", so the scope the access point carries afterwards is exactly
         // the one this request sent.
-        record.scope = Some(input.scope.clone());
+        let replaced = record.scope.replace(input.scope.clone());
+        let arn = record.arn.clone();
+        // And the scope now confines the access point's DATA PATH: the store that serves
+        // Amazon S3's object operations refuses a request addressed to the access point for a
+        // key outside the prefixes the scope names, or asking for an operation it does not
+        // name, so the scope is published there ([`crate::state::access_point_routes`]) —
+        // which is what makes it enforced from the moment it is put. Published with this
+        // service's own guard released, which is the lock order that module states — and a
+        // scope that could not be published is not reported as stored either: the record keeps
+        // the scope it carried, so the caller's next read finds the access point exactly as it
+        // was.
+        drop(store);
+        if !crate::state::access_point_routes::publish_scope(
+            &*self.engine,
+            &arn,
+            Some(&input.scope),
+        ) {
+            if let Some(state) = crate::state::service_state(&*self.engine) {
+                if let Some(record) = state.lock().access_points.get_mut(&key) {
+                    record.scope = replaced;
+                }
+            }
+            return Err(crate::state::state_unavailable());
+        }
         Ok(PutAccessPointScopeOutput)
     }
 }

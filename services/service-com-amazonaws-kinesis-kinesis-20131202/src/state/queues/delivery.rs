@@ -45,6 +45,15 @@ pub struct QueueDelivery {
     /// The instant the record becomes visible in the queue again — the end of its visibility
     /// timeout. A record that has never been delivered is visible from the instant it arrived.
     pub visible_at: SystemTime,
+    /// When the delivery the record is CURRENTLY in flight for began — the instant the
+    /// visibility timeout that delivery granted is measured from. `None` on a record no
+    /// delivery is outstanding for: one the queue has never delivered, and one a restore has
+    /// put back in the queue.
+    pub delivered_at: Option<SystemTime>,
+    /// Which receive issued the handle the record's current delivery is held under — the
+    /// queue's own receive path or its dead-letter path. `None` on a record the queue has never
+    /// delivered, and on one a restore has put back in the queue.
+    pub issued_on: Option<QueueRecordPath>,
     /// How many receipt handles this queue has issued for the record, so each delivery's handle
     /// differs from every earlier one ([`receipt_handle`]).
     pub deliveries: u64,
@@ -55,6 +64,47 @@ impl QueueDelivery {
     /// for the duration of its visibility timeout" (`ReceiveQueueRecords`).
     pub fn is_in_flight(&self, now: SystemTime) -> bool {
         now < self.visible_at
+    }
+
+    /// Whether the record is in flight at `now` AS A RECEIVE ASKING FOR `asked` SEES IT: "The
+    /// duration, in seconds, that the records returned by this request are in flight and not
+    /// visible to any consumer instance"
+    /// (`ReceiveQueueRecordsInput$VisibilityTimeoutSeconds`) — the span belongs to the REQUEST,
+    /// so the span this one observes is the shorter of what the record's current delivery
+    /// granted and what this request names (the queue's own timeout when it names none),
+    /// counted from that delivery.
+    ///
+    /// So a record a consumer took for a long span and never acknowledged is visible again to a
+    /// consumer that asks for a short one, which is the at-least-once guarantee the queue
+    /// exists for; a record no delivery is outstanding for is visible exactly when its stored
+    /// instant says.
+    pub fn is_in_flight_for(&self, now: SystemTime, asked: Duration) -> bool {
+        let bound = match self.delivered_at {
+            Some(delivered_at) => self
+                .visible_at
+                .min(delivered_at.checked_add(asked).unwrap_or(self.visible_at)),
+            None => self.visible_at,
+        };
+        now < bound
+    }
+
+    /// Whether a visibility change to `asked` at `now` would take the record's TOTAL time in
+    /// flight past the longest one delivery may hold it ([`MAX_VISIBILITY_TIMEOUT_SECONDS`]):
+    /// the span is counted from the delivery the record is in flight for, so an extension is
+    /// bounded by what is left of that record's budget rather than by its own value alone.
+    ///
+    /// Whole seconds, which is the unit the member carries and the one the refusal names; a
+    /// record no delivery is outstanding for has its whole budget left.
+    pub fn in_flight_total_beyond_the_limit(&self, now: SystemTime, asked: Duration) -> bool {
+        let Some(delivered_at) = self.delivered_at else {
+            return false;
+        };
+        let in_flight_for = now
+            .duration_since(delivered_at)
+            .unwrap_or_default()
+            .as_secs();
+        in_flight_for.saturating_add(asked.as_secs())
+            > u64::try_from(MAX_VISIBILITY_TIMEOUT_SECONDS).unwrap_or_default()
     }
 
     /// Whether the record has been received as many times as the queue's dead-letter
@@ -91,19 +141,24 @@ impl QueueDelivery {
         !self.is_in_flight(now) && !self.is_dead_letter(queue, now)
     }
 
-    /// Hand the record to a consumer at `now` for `visibility_timeout`: the receive count
-    /// grows, the first-receive instant is pinned if this is the first delivery, and a NEW
-    /// receipt handle is issued, which is the handle the record is then acknowledged, made
-    /// visible or restored under.
+    /// Hand the record to a consumer at `now` for `visibility_timeout`, on the path `path` the
+    /// receive serving it addresses: the receive count grows, the first-receive instant is
+    /// pinned if this is the first delivery, and a NEW receipt handle is issued, which is the
+    /// handle the record is then acknowledged, made visible or restored under — through the
+    /// operations of the path that issued it, while this delivery lasts
+    /// ([`Queue::path_of_handle`]).
     pub fn deliver(
         &mut self,
         queue_arn: &str,
         now: SystemTime,
         visibility_timeout: Duration,
+        path: QueueRecordPath,
     ) -> QueueRecord {
         self.receive_count = self.receive_count.saturating_add(1);
         self.first_received_at = Some(self.first_received_at.unwrap_or(now));
         self.deliveries = self.deliveries.saturating_add(1);
+        self.delivered_at = Some(now);
+        self.issued_on = Some(path);
         let handle = receipt_handle(queue_arn, &self.record_id, self.deliveries);
         self.receipt_handle = Some(handle);
         self.visible_at = now

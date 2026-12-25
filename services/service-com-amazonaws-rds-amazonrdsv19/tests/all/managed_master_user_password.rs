@@ -65,6 +65,13 @@ pub(crate) const ACCOUNT: &str = "000000000000";
 /// `pub(crate)` so the sibling suites that drive the same path mount it the same way rather
 /// than standing up a second copy.
 pub(crate) fn emulator() -> MultiServiceRouter {
+    emulator_with_engine().0
+}
+
+/// [`emulator`] with the shared engine it was built on, for a suite that reads this
+/// service's own store beside the secret — the address of the listener the core opened for
+/// a resource's engine, which no modelled member of the managed-secret path carries.
+pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Verifying signatures is the emulator's concern, not this service's; these tests
@@ -81,7 +88,7 @@ pub(crate) fn emulator() -> MultiServiceRouter {
     router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
         Arc::clone(&engine),
     ));
-    router
+    (router, engine)
 }
 
 /// A Secrets Manager client over this emulator's own in-process callback, for [`REGION`].

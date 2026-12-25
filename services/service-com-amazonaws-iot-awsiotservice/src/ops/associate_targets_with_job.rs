@@ -243,8 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 job.target_selection.as_deref(),
             )));
         }
-        let job_status =
-            crate::state::job_progress(job, &executions.lock(), now).status;
+        let job_status = crate::state::job_progress(job, &executions.lock(), now).status;
         if job_status != ::service_common::iot_jobs::JOB_STATUS_IN_PROGRESS {
             return Err(invalid(format!(
                 "The job status must currently be IN_PROGRESS; job {} is in status {job_status}",

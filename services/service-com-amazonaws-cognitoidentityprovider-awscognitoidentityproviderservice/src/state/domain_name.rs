@@ -57,6 +57,19 @@ pub fn domain_name_form_message(pattern: &str) -> String {
     )
 }
 
+/// Whether `domain` is a name a user pool's hosted domain CAN have: every label of it is one
+/// a domain name is built from ([`is_domain_label`]), which admits both forms — the single
+/// label a prefix domain's name is and the fully-qualified name a custom domain's is.
+///
+/// For the operations that ADDRESS a domain by its name rather than asking for one: such an
+/// operation resolves the name it was given, and a value no stored domain could ever be named
+/// by resolves differently from one that simply names no domain of the pool asked about — a
+/// distinction `DeleteUserPoolDomain` words in two sentences.
+#[must_use]
+pub fn names_a_domain(domain: &str) -> bool {
+    domain.split('.').all(is_domain_label)
+}
+
 /// The refusal `domain` earns as the name of a domain of this kind, or `None` when it is a
 /// name that kind may take.
 ///

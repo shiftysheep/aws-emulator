@@ -612,11 +612,12 @@ async fn the_review_status_of_a_domain_follows_the_managed_list() {
     }
 }
 
-/// `QueryOptions` filter and sort the domains the operation reports, and
-/// `MaxResults`/`NextToken` cut them into pages: the name filter keeps the
-/// domains whose name contains the substring however it is spelled, the sort
-/// order reverses the order the domains were recorded in, and a cursor minted for
-/// one query is not one another query accepts.
+/// `QueryOptions` filter and sort the domains the operation reports in the rule's
+/// own review view — the only view they are supported with — and
+/// `MaxResults`/`NextToken` cut either view's domains into pages: the name filter
+/// keeps the domains whose name contains the substring however it is spelled, the
+/// sort order reverses the order the domains were recorded in, and a cursor minted
+/// for one query is not one another query accepts.
 #[tokio::test]
 async fn query_options_filter_sort_and_page_the_reported_domains() {
     let router = emulator();
@@ -642,6 +643,17 @@ async fn query_options_filter_sort_and_page_the_reported_domains() {
         "FirewallRuleGroupId": group,
         "FirewallDomainListId": created.list_id,
     });
+    // The view `QueryOptions` belong to: the rule's own, which reports every
+    // domain it has on record — each of these is on the managed list, so the
+    // status that selects them is `ALLOWED`, and this view names a domain without
+    // the trailing dot the managed list reports it with.
+    let by_rule = json!({
+        "FirewallRuleGroupId": group,
+        "FirewallThreatProtectionId": created.threat_protection_id,
+    });
+    let recorded_names: Vec<String> = recorded.iter().map(|domain| (*domain).to_string()).collect();
+    let mut recorded_newest_first = recorded_names.clone();
+    recorded_newest_first.reverse();
 
     // "If you don't specify a value, the operation sorts by TIME_ADDED" "in
     // descending order": the domain recorded last is reported first.
@@ -658,10 +670,17 @@ async fn query_options_filter_sort_and_page_the_reported_domains() {
     // Each `SortBy` the model declares is accepted, and `ASC` reverses the order
     // `DESC` reports.
     for sort_by in ["TIME_ADDED", "DAILY_TOTAL", "TOTAL_REQUESTS"] {
-        for (order, expected) in [("ASC", &canonical), ("DESC", &newest_first)] {
+        for (order, expected) in [
+            ("ASC", &recorded_names),
+            ("DESC", &recorded_newest_first),
+        ] {
             let case = format!("{sort_by} {order}");
-            let mut body = by_list.clone();
-            body["QueryOptions"] = json!({ "SortBy": sort_by, "SortOrder": order });
+            let mut body = by_rule.clone();
+            body["QueryOptions"] = json!({
+                "DomainStatus": FIREWALL_DOMAIN_STATUS_ALLOWED,
+                "SortBy": sort_by,
+                "SortOrder": order,
+            });
             let sorted = walk_rule_domains(&router, body, None, &case).await;
             assert_eq!(
                 domain_names(&sorted),
@@ -680,8 +699,11 @@ async fn query_options_filter_sort_and_page_the_reported_domains() {
         ("rooted name", "second.beta.example.test.", 1),
         ("no match", "gamma", 0),
     ] {
-        let mut body = by_list.clone();
-        body["QueryOptions"] = json!({ "DomainNameFilter": filter });
+        let mut body = by_rule.clone();
+        body["QueryOptions"] = json!({
+            "DomainStatus": FIREWALL_DOMAIN_STATUS_ALLOWED,
+            "DomainNameFilter": filter,
+        });
         let filtered = walk_rule_domains(&router, body, None, case).await;
         assert_eq!(
             filtered.len(),

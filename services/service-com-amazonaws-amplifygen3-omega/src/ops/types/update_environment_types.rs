@@ -125,6 +125,12 @@ pub struct EnvironmentUpdateNetworkConfigRequest {
     pub compute_network_connector_arn: Option<String>,
 }
 
+/// The model's response shape for this operation, which declares NO members.
+///
+/// The operation answers with the updated environment's representation instead, so it
+/// serializes through the shape that models that representation
+/// (`GetEnvironmentResponse`, as `GetEnvironmentOutput`); this declaration is kept because
+/// the model still declares the shape.
 #[smithy_macros::smithy(shape = "com.amazonaws.amplifygen3#UpdateEnvironmentResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateEnvironmentOutput {

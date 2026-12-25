@@ -97,6 +97,71 @@ pub(crate) fn int(value: &Value, member: &str, case: &str) -> i64 {
         .unwrap_or_else(|| panic!("case {case:?}: {member} is missing or not an integer in {value:?}"))
 }
 
+/// What every hop between `positions` costs on the road network, from this service's own
+/// `CalculateRouteMatrix` under `travel_mode` and `objective`: `[from][to]` is the distance in
+/// metres and the duration in seconds between those two positions.
+///
+/// One cost function backs the matrix, the direct route and an optimized-waypoint connection,
+/// so a suite that needs to know what a hop costs reads it here rather than restating the
+/// network's own arithmetic.
+pub(crate) async fn matrix_costs(
+    router: &MultiServiceRouter,
+    positions: &[[f64; 2]],
+    travel_mode: &str,
+    objective: &str,
+    case: &str,
+) -> Vec<Vec<(i64, i64)>> {
+    let stops: Vec<Value> = positions
+        .iter()
+        .map(|position| json!({ "Position": position }))
+        .collect();
+    // The documented limits of an UNBOUNDED matrix are 15 origins and 100 pairs, so a matrix
+    // over more stops than that is asked for inside a routing boundary: a circle around the
+    // stops wide enough that every one of them, and the travel between them, lies inside it.
+    let centre = positions.first().copied().unwrap_or([0.0, 0.0]);
+    let radius = positions
+        .iter()
+        .map(|position| great_circle_m(centre, *position))
+        .fold(0.0_f64, f64::max)
+        + 10_000.0;
+    let (status, answer, _) = post(
+        router,
+        MATRIX,
+        &json!({
+            "Origins": stops,
+            "Destinations": stops,
+            "TravelMode": travel_mode,
+            "OptimizeRoutingFor": objective,
+            "RoutingBoundary": { "Geometry": { "Circle": { "Center": centre, "Radius": radius } } },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the matrix over these positions is a valid request, got {status} with \
+         {answer:?}"
+    );
+    answer["RouteMatrix"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: RouteMatrix is required, got {answer:?}"))
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: a matrix row is a list, got {row:?}"))
+                .iter()
+                .map(|cell| {
+                    assert!(
+                        cell["Error"].is_null(),
+                        "case {case:?}: these positions are on one landmass, so the network \
+                         routes them, got {cell:?}"
+                    );
+                    (int(cell, "Distance", case), int(cell, "Duration", case))
+                })
+                .collect()
+        })
+        .collect()
+}
+
 pub(crate) const ROUTES: &str = "/v2/routes";
 pub(crate) const MATRIX: &str = "/v2/route-matrix";
 pub(crate) const SNAP: &str = "/v2/snap-to-roads";

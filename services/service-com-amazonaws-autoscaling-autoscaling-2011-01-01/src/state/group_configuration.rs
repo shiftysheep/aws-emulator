@@ -1880,18 +1880,26 @@ pub const RETENTION_WITHOUT_ABANDON_HOOK_MESSAGE: &str =
      result ABANDON. Configure a terminate lifecycle hook with ABANDON result, or remove \
      InstanceLifecyclePolicy and try again.";
 
-/// The refusal for a request whose instance lifecycle policy retains the instances of
-/// abandoned terminations while the lifecycle hooks it configures can never abandon one, and
-/// `None` when the two hold together.
+/// The refusal for a request that states an instance lifecycle policy retaining the instances
+/// of abandoned terminations while the terminate lifecycle hooks the SAME request configures
+/// contradict it, and `None` otherwise.
 ///
 /// The trigger fires "when a termination lifecycle hook is abandoned due to failure, timeout,
 /// or explicit abandonment" (`RetentionTriggers$TerminateHookAbandon`), and only a hook of the
-/// scale-in transition whose `DefaultResult` is `ABANDON` resolves that way on its own: a
-/// policy configured without one is a standing instruction nothing can ever carry out, so the
-/// request is refused instead of stored. A hook that states no `DefaultResult` takes the
-/// documented default for the member ("the default value is `ABANDON`",
-/// [`super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT`]), so leaving it out satisfies
-/// the rule exactly as stating it does.
+/// scale-in transition whose `DefaultResult` is `ABANDON` resolves that way on its own. The
+/// policy and a group's lifecycle hooks are independently mutable members, each writable on
+/// its own (`PutLifecycleHook` puts a hook onto a group that already carries the policy), so a
+/// request that configures NO terminate hook says nothing about the result and is accepted
+/// with the policy stored — the hook that lets it fire may follow in its own call. What cannot
+/// hold together is a single request that configures terminate hooks of which none can abandon
+/// a termination: it states the retention and, in the same breath, that every termination it
+/// configures resolves another way, so it is refused instead of stored.
+///
+/// A hook that states no `DefaultResult` takes the documented default for the member ("the
+/// default value is `ABANDON`", [`super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT`]),
+/// so leaving it out satisfies the rule exactly as stating it does, and a hook of any other
+/// transition is not a termination's hook at all, so it neither satisfies the rule nor
+/// contradicts it.
 ///
 /// Decided from the request's own members alone, before anything is resolved or stored: the
 /// hooks in question are the ones the SAME request configures, which is what the sentence
@@ -1903,15 +1911,27 @@ pub fn instance_lifecycle_policy_error<E>(
     if !retains_abandoned_terminations(instance_lifecycle_policy) {
         return None;
     }
-    let abandons_a_termination = hooks.unwrap_or_default().iter().any(|hook| {
-        hook.lifecycle_transition == super::lifecycle_actions::TRANSITION_TERMINATING
-            && hook
-                .default_result
-                .as_deref()
-                .unwrap_or(super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT)
-                == super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT
-    });
-    (!abandons_a_termination).then(|| {
+    // The terminate hooks this request configures, and whether any of them abandons the
+    // termination it holds: a request that configures NONE says nothing about the result, so
+    // the policy stands on its own and the hook it needs in order to fire is a later write of
+    // the same group.
+    let mut configures_a_terminate_hook = false;
+    let mut abandons_a_termination = false;
+    for hook in hooks.unwrap_or_default() {
+        if hook.lifecycle_transition != super::lifecycle_actions::TRANSITION_TERMINATING {
+            continue;
+        }
+        configures_a_terminate_hook = true;
+        if hook
+            .default_result
+            .as_deref()
+            .unwrap_or(super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT)
+            == super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT
+        {
+            abandons_a_termination = true;
+        }
+    }
+    (configures_a_terminate_hook && !abandons_a_termination).then(|| {
         Scaffolded::invalid_query_parameter(RETENTION_WITHOUT_ABANDON_HOOK_MESSAGE)
     })
 }

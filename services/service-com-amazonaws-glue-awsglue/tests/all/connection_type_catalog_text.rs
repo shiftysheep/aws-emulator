@@ -64,8 +64,10 @@ const CATALOG_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsServiceManagedAuthorization",
 ];
 
-/// The flag a registration states, which the catalog publishes for no connector of its own.
-const REGISTERED_ONLY_FLAG: &str = "SupportsResourceRetrieval";
+/// The flag published for a connector driven by a REST CONFIGURATION — one an account
+/// registered, or one the catalog publishes as a REST integration — and for no catalogued
+/// connector of the service's own.
+const REST_DRIVEN_ONLY_FLAG: &str = "SupportsResourceRetrieval";
 
 /// Read one connection type's options, which must be answered.
 async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
@@ -338,20 +340,30 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
 }
 
 /// The flags a READ of one connection type publishes are the catalog's three and, beside them,
-/// whether the connector retrieves the resources of its source — a flag a read publishes for
-/// every kind of type and a LISTING's brief publishes for none, so a brief carries the
-/// catalog's three alone.
+/// whether the connector retrieves the resources of its source — published for a connector a
+/// REST CONFIGURATION drives, whose entity configurations are what state how its entities are
+/// reached (a type an account registered, and one the catalog publishes as a REST integration),
+/// and for no catalogued connector of the service's own. A LISTING's brief publishes it for
+/// none, so every brief carries the catalog's three alone.
+///
+/// The rows span the kinds the rule divides: the two kinds a REST configuration drives, and a
+/// catalogued connector of each family the service reaches a source by.
 #[tokio::test]
-async fn the_resource_retrieval_flag_is_published_by_a_read_and_by_no_brief() {
+async fn the_resource_retrieval_flag_is_published_for_a_rest_driven_connector_alone() {
     let router = emulator();
     given_registration(&router).await;
     let briefs = briefs_of(&router).await;
 
-    for (case, connection_type) in [
-        ("a registered REST connector", REGISTERED_TYPE),
-        ("a SaaS source read over the vendor's API", "ADOBEANALYTICS"),
-        ("a relational engine reached over JDBC", "POSTGRESQL"),
-        ("a VPC path", "NETWORK"),
+    for (case, connection_type, rest_driven) in [
+        ("a registered REST connector", REGISTERED_TYPE, true),
+        ("a published REST integration", "TYPEFORM", true),
+        (
+            "a SaaS source read over the vendor's API",
+            "ADOBEANALYTICS",
+            false,
+        ),
+        ("a relational engine reached over JDBC", "POSTGRESQL", false),
+        ("a VPC path", "NETWORK", false),
     ] {
         let read = describe(&router, connection_type).await;
         let capabilities = &read["Capabilities"];
@@ -367,17 +379,17 @@ async fn the_resource_retrieval_flag_is_published_by_a_read_and_by_no_brief() {
             .unwrap_or_default();
         let expected: BTreeSet<&str> = CATALOG_CAPABILITY_FLAGS
             .into_iter()
-            .chain([REGISTERED_ONLY_FLAG])
+            .chain(rest_driven.then_some(REST_DRIVEN_ONLY_FLAG))
             .collect();
         assert_eq!(
             published, expected,
             "case {case:?}: expected the flags {expected:?}, got {capabilities}"
         );
         assert_eq!(
-            capabilities.get(REGISTERED_ONLY_FLAG).and_then(Value::as_bool),
-            Some(false),
-            "case {case:?}: this service routes to no connector's resources, so no type is \
-             published as retrieving any, got {capabilities}"
+            capabilities.get(REST_DRIVEN_ONLY_FLAG).and_then(Value::as_bool),
+            rest_driven.then_some(false),
+            "case {case:?}: this service routes to no connector's resources, so a type that \
+             publishes the flag publishes it as retrieving none, got {capabilities}"
         );
 
         let brief = briefs.get(connection_type).unwrap_or_else(|| {
@@ -388,8 +400,8 @@ async fn the_resource_retrieval_flag_is_published_by_a_read_and_by_no_brief() {
         });
         let listed = &brief["Capabilities"];
         assert!(
-            listed.get(REGISTERED_ONLY_FLAG).is_none(),
-            "case {case:?}: expected no {REGISTERED_ONLY_FLAG} in a brief, got {listed}"
+            listed.get(REST_DRIVEN_ONLY_FLAG).is_none(),
+            "case {case:?}: expected no {REST_DRIVEN_ONLY_FLAG} in a brief, got {listed}"
         );
         for flag in CATALOG_CAPABILITY_FLAGS {
             assert_eq!(

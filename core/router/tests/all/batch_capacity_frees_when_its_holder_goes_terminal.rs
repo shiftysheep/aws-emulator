@@ -560,8 +560,14 @@ async fn drive(
     // holding the capacity at once, because together they reserve more than the maximum.
     let deadline = Instant::now() + DEADLINE;
     let ended = loop {
-        let holding = described(router, case, &holder).await;
+        // The HELD job is read FIRST and the holder SECOND, because the two reads are taken at
+        // different instants and a status only ever moves towards terminal: a holder still
+        // non-terminal at the LATER instant was non-terminal at the earlier one too, so the pair
+        // describes one instant at which the holder held the capacity. Read the other way round,
+        // a holder that went terminal between the two reads would be judged against a held job
+        // that had already, correctly, taken the capacity it freed.
         let waiting = described(router, case, &held).await;
+        let holding = described(router, case, &holder).await;
         if !terminal(holding["status"].as_str().unwrap_or_default()) {
             assert!(
                 !(holds_its_turn(&holding) && holds_its_turn(&waiting)),

@@ -860,6 +860,10 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             // Services manages for it.
             table_type: TableType::Customer,
             managed_by_service: None,
+            // A migration migrates a table into this bucket rather than copying
+            // another table of this service, so the record is a replica of
+            // nothing.
+            replicated_from_table_arn: None,
             namespace: namespace_names,
             namespace_id,
             table_bucket_id: bucket_id,
@@ -1089,7 +1093,11 @@ pub const MIGRATION_HAS_NO_VALID_PLAN_MESSAGE: &str =
 /// disassociated from replication: "You can only disassociate a replica table. If
 /// you call this operation on a table that isn't a replica table, including a
 /// table that you have already disassociated, the request fails"
-/// (`DisassociateTableReplication`) — the `ConflictException` (HTTP 409) the
-/// operation models, since what refuses the call is the state of a previous
-/// write. FIXED text: it names the class and takes nothing from the request.
-pub const TABLE_IS_NOT_A_REPLICA_MESSAGE: &str = "The specified table is not a replica table.";
+/// (`DisassociateTableReplication`) — the `BadRequestException` (HTTP 400) the
+/// operation models, since what refuses the call is a property of the table the
+/// request names rather than "a conflict with a previous write" a caller "can
+/// retry" (`ConflictException`). FIXED text: it names the class and takes
+/// nothing from the request.
+pub const TABLE_IS_NOT_A_REPLICA_MESSAGE: &str =
+    "The specified table is not a replica table, so it cannot be disassociated from \
+     replication.";

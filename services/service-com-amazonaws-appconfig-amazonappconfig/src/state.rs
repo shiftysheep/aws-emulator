@@ -71,6 +71,9 @@ pub mod extension_actions;
 /// methods every operation reaches them through.
 mod extension_store;
 pub mod feature_flags;
+/// When inside its own interval the share of targets one growth step of a paced rollout
+/// reaches has received the configuration.
+pub mod growth_delivery;
 /// Resolving an application, environment or configuration-profile identifier by id or by
 /// the resource's name, which every operation taking one of those members does.
 mod identifiers;
@@ -2686,8 +2689,8 @@ impl Deployment {
     /// asked for: reaching a share of the targets, entering the final bake and completing
     /// are each transitions AppConfig performs AFTER this call, owed by the clock and
     /// materialised by [`Deployment::materialize`] once the instant they fall due has
-    /// passed — the FIRST share of a paced rollout among them, one growth interval into
-    /// the window ([`Self::rollout_schedule`]).
+    /// passed — the FIRST share of a paced rollout among them, one delivery into the
+    /// window's first interval ([`Self::rollout_schedule`]).
     ///
     /// [`Deployment::materialize`] is called once here, which moves nothing for a strategy
     /// that paces a stage and performs the WHOLE deployment for one that paces none
@@ -3107,18 +3110,17 @@ impl Deployment {
     /// it falls due and the cumulative percentage of targets it reaches
     /// ([`Self::growth_grid`]).
     ///
-    /// A step is one INTERVAL of the rollout window, each paced by one interval
-    /// ([`Self::growth_interval`]), and a step's share is the share that HAS RECEIVED the
-    /// configuration by the END of its interval — `GrowthFactor` is "the percentage of
-    /// targets that received a deployed configuration during each interval", so the share an
-    /// interval adds has been added once that interval is over. Step `n` therefore falls due
-    /// one interval after step `n - 1`, the first of them one whole interval after the
-    /// deployment started, and the last — the one that reaches every target — exactly at the
-    /// end of the window the deployment reports. A client that uses the growth interval as
-    /// its observation window gets that window: the share a rollout has reached stands for
-    /// one interval before the next share is added.
+    /// A step occupies one INTERVAL of the rollout window ([`Self::growth_interval`]), and
+    /// the share it reaches has received the configuration INSIDE that interval rather than
+    /// at the end of it ([`growth_delivery`]). Step `n` therefore begins `n` intervals after
+    /// the deployment started and falls due one delivery into its own interval: the first
+    /// share within moments of the start, each later share one interval after the one before
+    /// it, and the share that reaches every target inside the last interval of the window the
+    /// deployment reports. A client that uses the growth interval as its observation window
+    /// gets that window: the share a rollout has reached stands for one interval before the
+    /// next share is added.
     ///
-    /// The interval is never zero for a rollout that is paced at all, so the call that asked
+    /// The delivery is never zero for a rollout that is paced at all, so the call that asked
     /// for the deployment answers it before its first share was reached — reaching a share of
     /// the targets is a transition AppConfig performs AFTER that call — and a rollout that
     /// paces no interval at all has every step due at the instant it started, which is the
@@ -3126,17 +3128,19 @@ impl Deployment {
     /// ([`Self::materialize`]).
     fn rollout_schedule(&self) -> Vec<(SystemTime, f32)> {
         let interval = self.growth_interval();
+        let delivery = growth_delivery::delivery_span(interval);
         self.growth_grid()
             .into_iter()
             .enumerate()
             .map(|(index, reached)| {
-                // The END of this step's interval: `index + 1` intervals in. Added with the
-                // checked arithmetic every instant in this tree uses, so a stored span
-                // nothing can represent the end of reads as "already there" rather than
-                // panicking.
-                let elapsed = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
+                // One delivery into this step's own interval: `index` intervals in, plus the
+                // span the delivery takes. Added with the checked arithmetic every instant in
+                // this tree uses, so a stored span nothing can represent the end of reads as
+                // "already there" rather than panicking.
+                let elapsed = u32::try_from(index).unwrap_or(u32::MAX);
                 let due = interval
                     .checked_mul(elapsed)
+                    .and_then(|span| span.checked_add(delivery))
                     .and_then(|span| self.started_at.checked_add(span))
                     .unwrap_or(self.started_at);
                 (due, reached)

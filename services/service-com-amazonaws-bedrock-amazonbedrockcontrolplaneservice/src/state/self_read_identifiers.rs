@@ -39,6 +39,16 @@
 //! `model-invocation-job` ARN whose resource id is outside the member's form, and this
 //! service's own sentence for a value submitted to that same member that is no ARN at all.
 //!
+//! WHICH of a family's sentences a covered value draws follows from the ARN's own FIELDS and
+//! not from the clause the member's expression broke ([`SelfReadIdentifier::sentence_for`]): a
+//! value the member's LENGTH admits that is the family's ARN naming a region this endpoint does
+//! not serve was read and will not be served, which a family whose region this service reads
+//! words its own way ([`SelfReadIdentifier::not_served`]), while every other covered value —
+//! one past that length among them, which no identifier of that length could be — is an
+//! identifier this service could not read. Recorded too: the export of a policy version answers
+//! the region sentence for a policy ARN of another region its expression refuses, and the
+//! sentence for an unreadable ARN for a value past the member's length.
+//!
 //! WHICH OPERATIONS answer an entry's sentence is recorded too
 //! ([`SelfReadIdentifier::operations`]): Amazon Bedrock's control plane answers one endpoint
 //! out of several layers that read a submitted identifier, so an entry whose sentence only
@@ -125,16 +135,37 @@ pub struct SelfReadIdentifier {
     /// The ARN resource type that shape names: what a value has to be the ARN of for this
     /// service to have read it ([`SelfReadIdentifier::reads_as_the_arn`]).
     pub resource_type: &'static str,
-    /// The fixed sentence the refusal states.
+    /// The fixed sentence the refusal states for a value this service could not read as the
+    /// resource's ARN at all, or one naming a resource of THIS endpoint whose form the member
+    /// refused.
     pub sentence: &'static str,
+    /// The fixed sentence a refused value this service READ as an ARN of this family placing a
+    /// resource at an endpoint it does not serve states instead
+    /// ([`SelfReadIdentifier::sentence_for`]), for a family whose endpoint this service reads;
+    /// `None` for one whose refusals are recorded stating [`Self::sentence`] whichever endpoint
+    /// the value names.
+    ///
+    /// The two say different things to a caller: one reports an identifier this endpoint could
+    /// not read, the other an ARN it read and will not serve because the resource it names
+    /// lives at another endpoint. RECORDED per family, like the sentence beside it.
+    pub not_served: Option<&'static str>,
+    /// How this family reads a value as its own ARN naming an endpoint this service does not
+    /// serve — taking the value and the region the request addresses — beside the sentence
+    /// such a value states ([`Self::not_served`]).
+    ///
+    /// The FAMILY's own reading, because which fields place one of its resources, and what its
+    /// own resource ids look like, is the family's rule and not this catalog's. `None` where
+    /// [`Self::not_served`] is.
+    pub reads_another_endpoint: Option<fn(&str, &str) -> bool>,
     /// The operations whose refusals this service is recorded wording with [`Self::sentence`]
     /// rather than with the modelled constraint envelope, or EMPTY for a form every operation
     /// reaching the shape words that way.
     ///
     /// Amazon Bedrock's control plane answers one endpoint out of several layers that read a
     /// submitted identifier, and which one is in front of an operation is a property of THAT
-    /// OPERATION: the corpus records the export of a policy version answering this sentence
-    /// for a `policyArn` the member's form refuses that IS an ARN, and the read of a policy,
+    /// OPERATION: the corpus records the export of a policy version answering one of this
+    /// family's own sentences for a `policyArn` the member's form refuses, and the read of a
+    /// policy,
     /// the listing of its build workflows, the listing of its test cases and the delete of one
     /// answering the modelled constraint envelope for the same class of value — over one
     /// shape, one member name and one binding. So an entry whose sentence only some
@@ -180,6 +211,25 @@ impl SelfReadIdentifier {
         }
     }
 
+    /// The sentence this entry states for `value`, refused on a request addressing `region`
+    /// (`None` where the layer wording the refusal is not handed the request).
+    ///
+    /// [`Self::not_served`] where this family READ the value as its own ARN naming an endpoint
+    /// this service does not serve ([`Self::reads_another_endpoint`]) — whatever the member's
+    /// expression then made of what the ARN spells — and [`Self::sentence`] for every other
+    /// value the member's form refused: a value this service did not read as one of the
+    /// family's ARNs at all has no endpoint in it to place.
+    #[must_use]
+    pub fn sentence_for(&self, value: &str, region: Option<&str>) -> &'static str {
+        let elsewhere = region
+            .zip(self.reads_another_endpoint)
+            .is_some_and(|(region, reads)| reads(value, region));
+        match self.not_served {
+            Some(not_served) if elsewhere => not_served,
+            _ => self.sentence,
+        }
+    }
+
     /// Whether `value` is an ARN of this entry's resource type that NAMES a resource: one
     /// carrying a resource id behind the type.
     ///
@@ -219,18 +269,31 @@ impl SelfReadIdentifier {
 /// exactly as it declares the identifier shapes whose refusals keep the modelled constraint
 /// envelope, so only what the service's refusals are recorded stating tells them apart.
 pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
-    // `AutomatedReasoningPolicyArn`, on the EXPORT of a policy version: the corpus records
-    // that operation answering the region sentence for a `policyArn` outside this form that
-    // IS an ARN — the same sentence an ARN of one of `super::SELF_VALIDATED_RESOURCE_TYPES`
-    // naming another region draws, because reading an ARN this service cannot place and
-    // reading one placed elsewhere are one answer to a caller: the ARN is not one this
-    // endpoint serves. ONLY that operation: the corpus records the read of a policy, the
-    // listing of its build workflows, the listing of its test cases and the delete of one
-    // answering the modelled constraint envelope for the same class of value.
+    // `AutomatedReasoningPolicyArn`, on the EXPORT of a policy version: the corpus records that
+    // operation answering one of TWO sentences for a `policyArn` its member's form refuses, and
+    // which one follows from the ARN's own fields rather than from the clause the form broke.
+    //
+    // A value this service could not read as the ARN of a policy revision — one that is no ARN,
+    // one past the member's own length, one whose addressing fields are not a policy's, and one
+    // whose resource field carries something other than a version where the version of a cut
+    // version belongs — is an identifier it could not use ([`super::PROVIDED_ARN_INVALID`]). A
+    // value it READ as a policy revision of another REGION is one it will not serve, which is
+    // the region sentence ([`ARN_INVALID_FOR_SERVICE_REGION`]) — the same answer the export
+    // gives a well-formed ARN of another region ahead of its lookup
+    // (`crate::ops::export_automated_reasoning_policy_version`) and an ARN of a partition this
+    // endpoint does not serve draws one layer earlier (`crate::service`), because being placed
+    // at another endpoint is one answer however the member's expression rules on the policy id
+    // that ARN carries.
+    //
+    // ONLY that operation: the corpus records the read of a policy, the listing of its build
+    // workflows, the listing of its test cases and the delete of one answering the modelled
+    // constraint envelope for an ARN that NAMES a policy.
     SelfReadIdentifier {
         pattern: AUTOMATED_REASONING_POLICY_ARN_PATTERN,
         resource_type: AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
-        sentence: ARN_INVALID_FOR_SERVICE_REGION,
+        sentence: PROVIDED_ARN_INVALID,
+        not_served: Some(ARN_INVALID_FOR_SERVICE_REGION),
+        reads_another_endpoint: Some(policy_arn_names_another_endpoint),
         operations: &["ExportAutomatedReasoningPolicyVersion"],
         refused: RefusedValues::OutsideTheMembersForm,
     },
@@ -246,6 +309,8 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         pattern: AUTOMATED_REASONING_POLICY_ARN_PATTERN,
         resource_type: AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
         sentence: PROVIDED_ARN_INVALID,
+        not_served: None,
+        reads_another_endpoint: None,
         operations: &[],
         refused: RefusedValues::NoArnOfItsResourceType,
     },
@@ -258,6 +323,8 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         pattern: MODEL_INVOCATION_JOB_IDENTIFIER_PATTERN,
         resource_type: MODEL_INVOCATION_JOB_RESOURCE_TYPE,
         sentence: JOB_ARN_INVALID,
+        not_served: None,
+        reads_another_endpoint: None,
         operations: &[],
         refused: RefusedValues::OutsideTheMembersForm,
     },
@@ -266,6 +333,8 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         pattern: TRUSTED_ACCESS_PROGRAM_IDENTIFIER_PATTERN,
         resource_type: TRUSTED_ACCESS_PROGRAM_RESOURCE_TYPE,
         sentence: TRUSTED_ACCESS_PROGRAM_IDENTIFIER_INVALID,
+        not_served: None,
+        reads_another_endpoint: None,
         operations: &[],
         refused: RefusedValues::OutsideTheMembersForm,
     },
@@ -340,17 +409,23 @@ mod tests {
         );
     }
 
-    /// RULE, the OPERATION and VALUE halves together: the sentence a value submitted to one
-    /// member form draws is the first entry for that shape the OPERATION is one of, and it is
-    /// answered only for the VALUES that entry records covering — so one shape states its own
-    /// sentence on the operation recorded for it and the modelled constraint envelope
-    /// elsewhere, and states it for a value that is no ARN while leaving an ARN the member's
-    /// form refuses to the model's own rule.
+    /// RULE, the OPERATION, VALUE and REGION halves together: the sentence a value submitted
+    /// to one member form draws is the first entry for that shape the OPERATION is one of,
+    /// answered only for the VALUES that entry records covering, and stated as the refusal the
+    /// ARN's own fields name — so one shape states its own sentence on the operation recorded
+    /// for it and the modelled constraint envelope elsewhere, states it for a value that is no
+    /// ARN while leaving an ARN the member's form refuses to the model's own rule, and reports
+    /// an ARN naming another region as one this endpoint will not serve rather than as one it
+    /// could not read.
     #[test]
     fn an_entry_words_the_operations_and_the_values_it_names() {
-        let policy_arn = |id: &str| {
-            format!("arn:aws:bedrock:us-west-2:000000000000:automated-reasoning-policy/{id}")
+        /// The region the requests below address, so a row naming another one is an ARN of a
+        /// region this endpoint does not serve.
+        const HOME: &str = "us-west-2";
+        let policy_arn_of = |region: &str, id: &str| {
+            format!("arn:aws:bedrock:{region}:000000000000:automated-reasoning-policy/{id}")
         };
+        let policy_arn = |id: &str| policy_arn_of(HOME, id);
         // (case, the operation, the value, whether it is outside the member's length, the
         // sentence the form answers)
         /// One case: the operation a refusal was reached for, the value it refused, whether
@@ -358,18 +433,148 @@ mod tests {
         type Case = (&'static str, Option<&'static str>, String, bool, Option<&'static str>);
         let rows: Vec<Case> = vec![
             (
-                "the export, for an ARN this endpoint will not serve",
+                "the export, for an ARN whose policy id is not one",
                 Some("ExportAutomatedReasoningPolicyVersion"),
                 policy_arn("NOT-A-POLICY-ID"),
                 false,
-                Some(ARN_INVALID_FOR_SERVICE_REGION),
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN carrying a version that is not one",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                format!("{}:0", policy_arn("abcdef123456")),
+                false,
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 "the export, for a value that is no ARN",
                 Some("ExportAutomatedReasoningPolicyVersion"),
                 "a".repeat(2048),
                 false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN past the member's length",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn(&"a".repeat(4096)),
+                true,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN of another region whose policy id is not one",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("eu-west-1", "NOT-AN-ID"),
+                false,
                 Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for an ARN of another region carrying an id past that ARN's length",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("eu-west-1", &"a".repeat(2048)),
+                true,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN of another region naming a policy",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("eu-west-1", "abcdef123456"),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for an ARN of another region past the member's length",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("ap-southeast-2", &"a".repeat(4096)),
+                true,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN of another region carrying a version that is not one",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                format!("{}:0", policy_arn_of("eu-central-1", "abcdef123456")),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for an ARN of another region carrying the version it cut",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                format!("{}:3", policy_arn_of("eu-central-1", "abcdef123456")),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for an ARN of a partition this endpoint does not serve, id too wide",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                format!(
+                    "arn:aws-cn:bedrock:{HOME}:000000000000:automated-reasoning-policy/abcdef1234567"
+                ),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for an ARN of another region whose resource field fills its extent",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("eu-west-1", &"a".repeat(25)),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for an ARN whose resource field is far past that extent",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("eu-west-1", &"a".repeat(2000)),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN of another region one character past that extent",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("eu-west-1", &"a".repeat(26)),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN of another region whose account field is no account",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                "arn:aws:bedrock:eu-west-1:0:automated-reasoning-policy/abcdef123456".to_string(),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN of another region naming the type with no policy id",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("eu-west-1", ""),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                // The region field is read as a REGION: a field no region could be names
+                // none to disagree with, so the ARN is one this service could not read.
+                "the export, for an ARN whose region field is past a region's length",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of(&"a".repeat(21), "abcdef123456"),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN whose region field is region-shaped at its bound",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of(&"a".repeat(20), "abcdef123456"),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for an ARN whose region field is spelled in another case",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn_of("EU-WEST-1", "abcdef123456"),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "the export, for an ARN of another service naming another region",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                "arn:aws:iam::000000000000:role/not-a-policy".to_string(),
+                false,
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 "a read, for a value that is no ARN",
@@ -436,6 +641,13 @@ mod tests {
                 Some(PROVIDED_ARN_INVALID),
             ),
             (
+                "a read, for an ARN of another region whose policy id is not one",
+                Some("GetAutomatedReasoningPolicy"),
+                policy_arn_of("eu-west-1", "NOT-A-POLICY-ID"),
+                false,
+                None,
+            ),
+            (
                 "no operation in hand, for a value that is no ARN",
                 None,
                 "a".repeat(2048),
@@ -446,10 +658,28 @@ mod tests {
         for (case, operation, value, outside_the_length, sentence) in rows {
             let found = self_read_identifier_for(AUTOMATED_REASONING_POLICY_ARN_PATTERN, operation)
                 .filter(|identifier| identifier.answers(&value, true, outside_the_length))
-                .map(|identifier| identifier.sentence);
+                .map(|identifier| identifier.sentence_for(&value, Some(HOME)));
             assert_eq!(
                 found, sentence,
                 "case {case:?}: expected {sentence:?}, got {found:?}"
+            );
+        }
+        // With NO region in hand — the layer handed the violations alone — the refusal states
+        // the identifier this service could not read, which is every value's answer there.
+        let export = self_read_identifier_for(
+            AUTOMATED_REASONING_POLICY_ARN_PATTERN,
+            Some("ExportAutomatedReasoningPolicyVersion"),
+        )
+        .expect("the export words the policy ARN's refusals");
+        for value in [
+            policy_arn_of("eu-west-1", "NOT-A-POLICY-ID"),
+            policy_arn("NOT-A-POLICY-ID"),
+        ] {
+            assert_eq!(
+                export.sentence_for(&value, None),
+                PROVIDED_ARN_INVALID,
+                "case {value:?}: with no region in hand the refusal states the identifier it \
+                 could not read"
             );
         }
         // An entry naming no operation words every operation reaching its shape, whatever the

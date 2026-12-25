@@ -4,7 +4,9 @@
 //! published under, end to end over the restJson1 wire.
 //!
 //! The rule under test: a published template's `Name` is the name the catalog
-//! publishes that alarm under — the `AWS-` prefix every published monitor
+//! publishes that alarm under. Where a recording of the catalog reports that
+//! name, it is the catalog's own wording ([`PUBLISHED_NAMES`] below); where none
+//! does, it is derived from the row — the `AWS-` prefix every published monitor
 //! resource's name carries, the metric the alarm watches followed by the
 //! direction a breach of it lies in, then the workflow family of the group that
 //! publishes it (`AWS-<Metric><High|Low>-<Workflow>Workflows`) — so a client
@@ -40,6 +42,24 @@ const PUBLISHED_NAME_PREFIX: &str = "AWS-";
 /// shape="CloudWatchAlarmTemplateComparisonOperator")`), which is what makes a
 /// published name read as a LOW alarm rather than a high one.
 const UNDER_THRESHOLD: [&str; 2] = ["LessThanThreshold", "LessThanOrEqualToThreshold"];
+
+/// The names the catalog publishes a template under where a recording of the
+/// catalog reports them, by the published id they belong to. Catalog data, the
+/// same in every account and region: a client that read this name off AWS
+/// resolves the same template here, so these rows are named by the catalog's own
+/// wording rather than by the derivation the rest follow.
+const PUBLISHED_NAMES: [(&str, &str); 1] = [(
+    "aws-0165772",
+    "AWS-GetMetadataErrors-ElementalInferenceFeedWorkflows",
+)];
+
+/// The name the catalog publishes `id` under, where it reports one.
+fn published_name(id: &str) -> Option<&'static str> {
+    PUBLISHED_NAMES
+        .iter()
+        .find(|(published_for, _)| *published_for == id)
+        .map(|(_, name)| *name)
+}
 
 /// The published groups of `region`, as `Id` -> `Name`.
 async fn published_groups(router: &MultiServiceRouter, region: &str) -> BTreeMap<String, String> {
@@ -88,10 +108,14 @@ async fn get_template(
     .await
 }
 
-/// The name the rule says this published template is published under, derived
-/// from what the template itself reports and from the `Name` of the group that
+/// The name the rule says this published template is published under: the
+/// catalog's own wording where a recording reports it, otherwise derived from
+/// what the template itself reports and from the `Name` of the group that
 /// publishes it.
 fn expected_name(template: &Value, group_name: &str) -> String {
+    if let Some(published) = published_name(&reported(template, "id")) {
+        return published.to_string();
+    }
     let direction = if UNDER_THRESHOLD.contains(&reported(template, "comparisonOperator").as_str())
     {
         "Low"
@@ -192,7 +216,16 @@ async fn a_published_name_resolves_the_alarm_published_under_it() {
 
     // (the published name a client holds, the metric it names, the group it
     // belongs to, whether its alarm breaches UNDER the threshold)
-    let table: [(&str, &str, &str, bool); 5] = [
+    let table: [(&str, &str, &str, bool); 6] = [
+        (
+            // The catalog's own wording for the row it reports it for: the name
+            // reads the alarm's subject out rather than its metric and
+            // direction.
+            "AWS-GetMetadataErrors-ElementalInferenceFeedWorkflows",
+            "GetMetadataRequestCount",
+            "AWS-ElementalInferenceFeedWorkflows",
+            false,
+        ),
         (
             "AWS-ChannelInputErrorSecondsHigh-MediaLiveUdpAndRtmpWorkflows",
             "ChannelInputErrorSeconds",

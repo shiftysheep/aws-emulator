@@ -1181,6 +1181,51 @@ pub fn image_version_not_found_message(image: &str, image_version: &str) -> Stri
     format!("MicroVM image version not found: {image}, version: {image_version}")
 }
 
+/// Whether `image_version` names a GENERATION this service can hold, and so an address a
+/// call addressed at a version may look up.
+///
+/// A MicroVM image version NAMES a generation as a decimal count — the `major.minor` pair
+/// this service mints and reads back as a pair of counts ([`version_order`], through the
+/// same `u64` parse) — so a component written as a decimal run carries a NUMBER, and a
+/// number past the count this service holds names a generation this API can never
+/// address. Leading zeros are no part of a value, so a run of them is the generation `0`
+/// and stays an address, however wide it is written.
+///
+/// A component that is no decimal run at all (a word, an empty component, a signed or
+/// dotted spelling) carries no generation number to be out of range: it is a label nothing
+/// is held under rather than a bad request, which is the reading the version-addressed
+/// calls take for every label they can hold, and the modelled 404 answers it.
+///
+/// The WIDTH a label is written at decides nothing here: a generation written out to the
+/// `@length` maximum of the label's own member is answered about the records, while a
+/// decimal run of that same width is refused, so the two differ only in the number they
+/// carry (recorded AWS behaviour). That `@length` itself, and the member's `@pattern`, stay
+/// the request boundary's to enforce.
+pub fn is_holdable_image_version(image_version: &str) -> bool {
+    image_version
+        .split('.')
+        .all(|component| !is_decimal_count(component) || component.parse::<u64>().is_ok())
+}
+
+/// Whether `component` of a version label is written as a decimal COUNT — one or more
+/// decimal digits and nothing else — and therefore names a generation number at all.
+fn is_decimal_count(component: &str) -> bool {
+    !component.is_empty() && component.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The `message` of the 400 a call addressed at a version answers for an `imageVersion`
+/// that names no generation this service can hold ([`is_holdable_image_version`]).
+///
+/// The sentence is AWS's own for this refusal: the fixed text `Invalid
+/// microVMImageVersion '` and the closing `'`, with ONE variable part, the `imageVersion`
+/// the request's path label carried, quoted as it was sent (recorded AWS behaviour). It is
+/// a refusal of the REQUEST and so is never interchangeable with the not-found sentences a
+/// resolvable address that holds no record answers with
+/// ([`version_address_image_not_found_message`], [`image_version_not_found_message`]).
+pub fn invalid_image_version_message(image_version: &str) -> String {
+    format!("Invalid microVMImageVersion '{image_version}'")
+}
+
 /// The `message` of the 404 a build-addressed call answers when the image version it
 /// resolved holds no build with the `buildId` the request named.
 ///

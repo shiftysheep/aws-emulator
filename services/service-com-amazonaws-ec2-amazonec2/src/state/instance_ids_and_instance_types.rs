@@ -220,9 +220,66 @@ pub fn tag_key_problem(key: &str) -> Option<crate::scaffolded::ServiceError> {
         crate::scaffolded::ServiceError::new(
             crate::state::INVALID_PARAMETER_VALUE,
             400,
-            format!("A tag key accepts at most {MAX_TAG_KEY_CHARS} characters"),
+            tag_text_too_long_message(TAG_KEY_PARAMETER, key, MAX_TAG_KEY_CHARS),
         )
     })
+}
+
+/// How a refusal about the KEY of a tag names the parameter that carried it: the wire name of
+/// `Tag$Key`, which is how EC2's own sentence for an over-long key names it.
+pub const TAG_KEY_PARAMETER: &str = "key";
+
+/// How a refusal about the VALUE of a tag names the parameter that carried it: the wire name of
+/// `Tag$Value`, the counterpart of [`TAG_KEY_PARAMETER`].
+pub const TAG_VALUE_PARAMETER: &str = "value";
+
+/// How EC2 refuses a tag key or value longer than it stores: `Value ( <text> ) for parameter
+/// <parameter> is invalid. Tag <parameter> exceeds the maximum length of <bound> characters`.
+///
+/// Fixed text around three variable parts, none of them written down here: the text the REQUEST
+/// sent, the parameter that carried it ([`TAG_KEY_PARAMETER`] / [`TAG_VALUE_PARAMETER`] — the
+/// word the sentence names twice, as the parameter and as the half of the tag the bound is on)
+/// and that half's own published bound. The spacing inside the parentheses is EC2's own.
+///
+/// The ONE place both halves of that sentence are built, so the key's and the value's refusals
+/// cannot drift apart.
+fn tag_text_too_long_message(parameter: &str, text: &str, bound: usize) -> String {
+    format!(
+        "Value ( {echoed} ) for parameter {parameter} is invalid. Tag {parameter} exceeds the \
+         maximum length of {bound} characters",
+        echoed = echoed_tag_text(text, bound),
+    )
+}
+
+/// How EC2 refuses a tag key in the namespace it reserves for its own tags: `Value ( <key> )
+/// for parameter key is invalid. Tag keys starting with '<prefix>' are reserved for internal
+/// use`.
+///
+/// The same opening clause as [`tag_text_too_long_message`] — the parameter layer's own, naming
+/// the key the REQUEST sent — closed with the rule the key broke instead of a length. The
+/// prefix comes from the one place this crate names it ([`crate::state::RESERVED_TAG_PREFIX`]),
+/// and the echo is bounded the way the length refusal bounds its own.
+///
+/// The ONE place that sentence is written, so every call that refuses a caller's tag key for
+/// sitting in that namespace words it the same way.
+pub fn reserved_tag_prefix_message(key: &str) -> String {
+    format!(
+        "Value ( {echoed} ) for parameter {TAG_KEY_PARAMETER} is invalid. Tag keys starting \
+         with '{prefix}' are reserved for internal use",
+        echoed = echoed_tag_text(key, MAX_TAG_KEY_CHARS),
+        prefix = crate::state::RESERVED_TAG_PREFIX,
+    )
+}
+
+/// How much of a refused tag key or value the sentence above names: its leading `bound + 1`
+/// characters.
+///
+/// The sentence states the text the request sent, and the text it is about is LONGER than the
+/// bound, so one character past the bound is the whole of what such a refusal can be about —
+/// and holding the echo there keeps a caller from amplifying a refusal into an arbitrarily long
+/// response by sending a megabyte of tag.
+fn echoed_tag_text(text: &str, bound: usize) -> String {
+    text.chars().take(bound.saturating_add(1)).collect()
 }
 
 /// Refuse a tag whose key or value is longer than EC2 documents.
@@ -245,7 +302,7 @@ pub fn tag_size_problem(key: &str, value: &str) -> Option<crate::scaffolded::Ser
         crate::scaffolded::ServiceError::new(
             crate::state::INVALID_PARAMETER_VALUE,
             400,
-            format!("The value of tag key '{key}' accepts at most {MAX_TAG_VALUE_CHARS} characters"),
+            tag_text_too_long_message(TAG_VALUE_PARAMETER, value, MAX_TAG_VALUE_CHARS),
         )
     })
 }

@@ -90,6 +90,16 @@ fn carries(engine: &str, namespace: &'static [&'static str], name: &str) -> bool
 /// because the namespace is the ENGINE's: which release of it a family runs decides what the
 /// catalogs publish for the family, not whether the engine has a setting by that name.
 const POSTGRES_SETTINGS: &[&str] = &[
+    // The SQL-dialect compatibility switches the Amazon Aurora PostgreSQL build adds to the
+    // server; which FAMILIES publish a record for them is the catalogs' answer
+    // (`crate::ops::describe_engine_default_parameters::parameter_published_only_by`).
+    "ansi_constraint_trigger_ordering",
+    "ansi_force_foreign_key_checks",
+    "ansi_qualified_update_set_target",
+    // Cluster cache management, the setting of the Amazon Aurora PostgreSQL facility that warms
+    // the buffer cache of the reader that would be promoted. The forwarding layer's own
+    // settings are dotted names, which the rule in [`carries`] admits.
+    "apg_ccm_enabled",
     "application_name",
     "archive_command",
     "archive_library",

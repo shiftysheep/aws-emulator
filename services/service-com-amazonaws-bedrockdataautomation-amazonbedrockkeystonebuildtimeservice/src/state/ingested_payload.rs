@@ -14,6 +14,14 @@
 //! NOTHING and reaches its failed status saying so, rather than reporting a success that left
 //! the library unchanged.
 //!
+//! The payload has to be the arm of that union the job's `operationType` PERFORMS whichever
+//! spelling carried it ([`performed_member`]) — an upsert job carrying a delete payload
+//! describes no upsert — and WHERE the mismatch is answered follows from which spelling it is
+//! in: the request's own `inlinePayload` is the request stating a payload and an operation that
+//! do not go together, so the submission is refused on input before a job exists
+//! ([`inline_payload_is_unperformed`]), while an object's content is known only once the job
+//! that reads it has been minted, so that job ingests nothing and settles failed.
+//!
 //! The model states no schema for the object's content, so the reading above is this
 //! emulator's: the two members are two arms of one input, and the service has exactly one
 //! reading of a payload, so the document is that payload as a client would have spelled it in
@@ -187,9 +195,71 @@ const PHRASE_TEXT_LENGTH: RangeInclusive<usize> = 1..=256;
 /// ceiling, so the only ceiling is what [`MAX_SOURCE_BYTES`] leaves room for.
 const PHRASES_MIN: usize = 1;
 
+/// The `InlinePayload` union member an `operationType` of `operation_type` PERFORMS, or `None`
+/// for a value that performs neither (no value the modelled
+/// `LibraryIngestionJobOperationType` states, since the constraint walk ahead of the handler
+/// admits only its two).
+///
+/// SINGLE HOME of the pairing between the two modelled sets: `UpsertEntitiesInfo` describes
+/// what an upsert PUTS IN and `DeleteEntitiesInfo` what a delete TAKES OUT
+/// (`smithy_query(query="shape",shape="InlinePayload")`), so each operation performs exactly
+/// one of the union's arms and the other describes no work it does. Both spellings of the
+/// payload are held to this one reading — the `inlinePayload` the request itself carries
+/// ([`performs`], asked of the submission before a job is minted) and a document read out of
+/// an object ([`payload_of_document`]) — so the two cannot drift apart.
+#[must_use]
+pub fn performed_member(operation_type: &str) -> Option<&'static str> {
+    match operation_type {
+        UPSERT_OPERATION => Some(UPSERT_MEMBER),
+        DELETE_OPERATION => Some(DELETE_MEMBER),
+        _ => None,
+    }
+}
+
+/// The `InlinePayload` union member `payload` carries, named as the model spells it.
+#[must_use]
+pub fn carried_member(payload: &InlinePayload) -> &'static str {
+    match payload {
+        InlinePayload::upsertEntitiesInfo(_) => UPSERT_MEMBER,
+        InlinePayload::deleteEntitiesInfo(_) => DELETE_MEMBER,
+    }
+}
+
+/// Whether `payload` is the arm an `operationType` of `operation_type` performs — the one
+/// question that decides whether a submission describes any ingestion at all.
+#[must_use]
+pub fn performs(operation_type: &str, payload: &InlinePayload) -> bool {
+    performed_member(operation_type) == Some(carried_member(payload))
+}
+
+/// Whether this submission carries an `inlinePayload` that is NOT the arm its `operationType`
+/// performs.
+///
+/// Nothing in the model ties the two members together
+/// (`smithy_query(query="shape",shape="InputConfiguration")` makes both optional and
+/// `operationType` is a member of the request beside them), so the constraint walk ahead of the
+/// handler cannot refuse the pair: only the service can say that the payload the REQUEST ITSELF
+/// states is not the one the operation it names performs, and such a submission describes no
+/// ingestion, so it is refused on input rather than accepted as a job that would apply nothing
+/// ([`super::library_ingestion::INVALID_INGESTION_INPUT_MESSAGE`]). The out-of-line spelling
+/// cannot be asked this here — the object has to be READ first — so a mismatch there settles
+/// the job it was already minted for into its failed status instead ([`payload_of_document`]).
+#[must_use]
+pub fn inline_payload_is_unperformed(
+    input_configuration: &InputConfiguration,
+    operation_type: &str,
+) -> bool {
+    input_configuration
+        .inline_payload
+        .as_ref()
+        .is_some_and(|payload| !performs(operation_type, payload))
+}
+
 /// What this job ingests, resolved from the `inputConfiguration` the submission carried.
 ///
-/// The inline arm is the payload itself. The `s3Object` arm is read out of the object the
+/// The inline arm is the payload itself, already held to the arm its `operationType` performs:
+/// a submission carrying the other arm is refused on input before anything is resolved
+/// ([`inline_payload_is_unperformed`]). The `s3Object` arm is read out of the object the
 /// submission named, over this emulator's own Amazon S3, and the bytes are held to the
 /// modelled payload ([`payload_of_document`]). A submission carrying BOTH arms ingests the
 /// inline one: it is the payload the request itself states, and the object beside it describes
@@ -206,6 +276,9 @@ pub async fn resolve(
     operation_type: &str,
 ) -> IngestedPayload {
     if let Some(payload) = input_configuration.inline_payload.as_ref() {
+        // The arm the job performs: a submission whose inline arm is not the one its
+        // `operationType` performs is refused before this is reached, exactly as one naming no
+        // source at all is, so every inline payload resolved here is one the job applies.
         return IngestedPayload::Applied(payload.clone());
     }
     let Some(object) = input_configuration.s3_object.as_ref() else {
@@ -273,17 +346,16 @@ pub fn payload_of_document(document: &[u8], operation_type: &str) -> Result<Inli
             "it must carry exactly one of \"{UPSERT_MEMBER}\" and \"{DELETE_MEMBER}\""
         ));
     };
-    match (*arm, operation_type) {
-        (UPSERT_MEMBER, UPSERT_OPERATION) => {
-            Ok(InlinePayload::upsertEntitiesInfo(upsert_entries(carried)?))
-        }
-        (DELETE_MEMBER, DELETE_OPERATION) => {
-            Ok(InlinePayload::deleteEntitiesInfo(delete_info(carried)?))
-        }
-        (arm, operation_type) => Err(format!(
+    if performed_member(operation_type) != Some(*arm) {
+        return Err(format!(
             "it carries \"{arm}\", which is not the payload an operationType of \
              \"{operation_type}\" performs"
-        )),
+        ));
+    }
+    match *arm {
+        UPSERT_MEMBER => Ok(InlinePayload::upsertEntitiesInfo(upsert_entries(carried)?)),
+        // The only other member `named` admits, the arm a delete performs.
+        _ => Ok(InlinePayload::deleteEntitiesInfo(delete_info(carried)?)),
     }
 }
 
@@ -503,6 +575,169 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    /// The object spelling of `payload`: the document a job reads the same arm out of.
+    fn document_of(payload: &InlinePayload) -> Vec<u8> {
+        let carried = match payload {
+            InlinePayload::upsertEntitiesInfo(_) => ::serde_json::json!([{ "vocabulary": {
+                "entityId": "vocab-1",
+                "language": "EN",
+                "phrases": [{ "text": "mockingbird" }],
+            } }]),
+            InlinePayload::deleteEntitiesInfo(_) => {
+                ::serde_json::json!({ "entityIds": ["vocab-1"] })
+            }
+        };
+        let mut members = Map::new();
+        members.insert(carried_member(payload).to_string(), carried);
+        Value::Object(members).to_string().into_bytes()
+    }
+
+    /// The inline payload carrying the union's upsert arm.
+    fn upsert_payload() -> InlinePayload {
+        InlinePayload::upsertEntitiesInfo(vec![UpsertEntityInfo::Vocabulary(
+            VocabularyEntityInfo {
+                entity_id: Some("vocab-1".to_string()),
+                description: None,
+                language: "EN".to_string(),
+                phrases: vec![Phrase {
+                    text: "mockingbird".to_string(),
+                    display_as_text: None,
+                }],
+            },
+        )])
+    }
+
+    /// The inline payload carrying the union's delete arm.
+    fn delete_payload() -> InlinePayload {
+        InlinePayload::deleteEntitiesInfo(DeleteEntitiesInfo {
+            entity_ids: vec!["vocab-1".to_string()],
+        })
+    }
+
+    /// RULE: the payload a job ingests is the arm of the modelled union its `operationType`
+    /// performs — an upsert performs the entries an upsert puts in, a delete the ids it takes
+    /// out — and no other arm, whichever member of the input carried it.
+    ///
+    /// The rows are the whole cross product of the modelled
+    /// `LibraryIngestionJobOperationType` value set
+    /// (`smithy_query(query="shape",shape="LibraryIngestionJobOperationType")` -> `["UPSERT",
+    /// "DELETE"]`) with the `InlinePayload` union's two arms, plus a value outside that set.
+    #[test]
+    fn each_operation_performs_exactly_one_arm_of_the_payload() {
+        // (case, operationType, the payload, whether that operation performs it)
+        let rows: Vec<(&str, &str, InlinePayload, bool)> = vec![
+            (
+                "an upsert job carrying the upsert arm",
+                UPSERT_OPERATION,
+                upsert_payload(),
+                true,
+            ),
+            (
+                "an upsert job carrying the delete arm",
+                UPSERT_OPERATION,
+                delete_payload(),
+                false,
+            ),
+            (
+                "a delete job carrying the delete arm",
+                DELETE_OPERATION,
+                delete_payload(),
+                true,
+            ),
+            (
+                "a delete job carrying the upsert arm",
+                DELETE_OPERATION,
+                upsert_payload(),
+                false,
+            ),
+            (
+                "an operation outside the modelled value set",
+                "REPLACE",
+                upsert_payload(),
+                false,
+            ),
+        ];
+        for (case, operation_type, payload, performed) in rows {
+            assert_eq!(
+                performs(operation_type, &payload),
+                performed,
+                "case {case:?}: expected performs to answer {performed}, got {:?} for the \
+                 operation's member {:?}",
+                carried_member(&payload),
+                performed_member(operation_type)
+            );
+            // The submission carrying that payload INLINE is refused exactly when the arm is
+            // not the one performed, and the object spelling asks the same question of a
+            // document carrying that arm.
+            let configuration = InputConfiguration {
+                s3_object: None,
+                inline_payload: Some(payload.clone()),
+            };
+            assert_eq!(
+                inline_payload_is_unperformed(&configuration, operation_type),
+                !performed,
+                "case {case:?}: expected the submission to be {} its inline arm, got the \
+                 opposite for {configuration:?}",
+                if performed { "admitted over" } else { "refused over" }
+            );
+            let document = document_of(&payload);
+            assert_eq!(
+                payload_of_document(&document, operation_type).is_ok(),
+                performed,
+                "case {case:?}: the object spelling of that payload must answer alike, got \
+                 {:?}",
+                payload_of_document(&document, operation_type)
+            );
+        }
+    }
+
+    /// RULE: a submission names an input object only where that object is the payload's source,
+    /// so a request carrying an inline payload carries no unperformed arm to refuse whatever
+    /// else it names.
+    #[test]
+    fn a_submission_with_no_inline_payload_has_no_arm_to_refuse() {
+        let object = crate::ops::types::S3Object {
+            s3_uri: "s3://input-bucket/entities.json".to_string(),
+            version: None,
+        };
+        // (case, the configuration)
+        let rows: Vec<(&str, InputConfiguration)> = vec![
+            (
+                "a submission reading an object",
+                InputConfiguration {
+                    s3_object: Some(object.clone()),
+                    inline_payload: None,
+                },
+            ),
+            ("a submission naming no source at all", InputConfiguration::default()),
+        ];
+        for (case, configuration) in rows {
+            for operation_type in [UPSERT_OPERATION, DELETE_OPERATION] {
+                assert!(
+                    !inline_payload_is_unperformed(&configuration, operation_type),
+                    "case {case:?} as {operation_type}: expected no inline arm to refuse, got a \
+                     refusal for {configuration:?}"
+                );
+            }
+        }
+        // The arm beside an inline payload is still read as the inline one, so the pair is
+        // refused on the INLINE arm alone.
+        let both = InputConfiguration {
+            s3_object: Some(object),
+            inline_payload: Some(delete_payload()),
+        };
+        assert!(
+            inline_payload_is_unperformed(&both, UPSERT_OPERATION),
+            "case \"both arms, the inline one unperformed\": expected the submission refused \
+             over its inline arm, got none for {both:?}"
+        );
+        assert!(
+            !inline_payload_is_unperformed(&both, DELETE_OPERATION),
+            "case \"both arms, the inline one performed\": expected the submission admitted, \
+             got a refusal for {both:?}"
+        );
     }
 
     /// RULE: a source document is the modelled payload a request's `inlinePayload` carries, so

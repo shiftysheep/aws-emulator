@@ -171,9 +171,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            deduplicate_ids, require_service_state, tagging_resource_id_reads_as_an_id,
-            validate_tag_size, MAX_RESOURCE_IDS, MAX_TAGS_PER_DELETE_REQUEST,
-            RESERVED_TAG_PREFIX,
+            deduplicate_ids, require_service_state, reserved_tag_prefix_message,
+            tagging_resource_id_reads_as_an_id, validate_tag_size, MAX_RESOURCE_IDS,
+            MAX_TAGS_PER_DELETE_REQUEST, RESERVED_TAG_PREFIX,
         };
 
         let _ = ctx;
@@ -232,9 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // that have the aws: prefix)". A request naming one is refused rather than
             // answered as though the tag had been removed.
             if key.starts_with(RESERVED_TAG_PREFIX) {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Tag key '{key}' is invalid: the '{RESERVED_TAG_PREFIX}' prefix is reserved"
-                )));
+                return Err(Scaffolded::invalid_parameter_value(
+                    reserved_tag_prefix_message(&key),
+                ));
             }
             // A key or value longer than EC2 accepts names no tag any resource could
             // carry, and refusing it bounds the comparisons below.

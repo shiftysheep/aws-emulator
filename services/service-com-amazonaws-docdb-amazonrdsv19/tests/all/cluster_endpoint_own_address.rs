@@ -97,9 +97,9 @@ async fn create(docdb: &Docdb, row: &Row) {
 }
 
 /// Assert of one response that both endpoint members name a host this emulator answers on, that
-/// the two are told apart, that the `Port` beside them is the one the cluster was created with,
-/// and that the address a client reaches each path at is one this front door serves the cluster
-/// at.
+/// the two are told apart, that neither carries a port of its own, that the `Port` beside them is
+/// the one the cluster was created with, and that the address a client composes for each path —
+/// that path's host with that one port — is one this front door serves the cluster at.
 fn assert_published(
     docdb: &Docdb,
     case: &str,
@@ -135,53 +135,30 @@ fn assert_published(
             "case {case:?} ({operation}): {member} must be an address this emulator answers on, \
              not a name in Amazon DocumentDB's own DNS zone, got {value:?}"
         );
-        // WHICH pair a client dials: the writer's host with the cluster's one `Port`, and the
-        // read path's own authority, whose port is its socket's and not the cluster's.
-        let dialed_port = match member {
-            "Endpoint" => port.clone(),
-            _ => reader_port(case, operation, value, &port),
-        };
-        let host = ::service_common::data_plane_addressing::host_only(value);
-        let address: std::net::IpAddr = host.parse().unwrap_or_else(|_| {
-            panic!(
-                "case {case:?} ({operation}): {member} must name the address the cluster's \
-                 listener is bound on, got {value:?}"
-            )
-        });
-        assert!(
-            address.is_loopback(),
-            "case {case:?} ({operation}): {member} must be this machine's loopback address, \
-             which is where the core binds its listeners, got {value:?}"
+        // A HOST and nothing else: the cluster carries ONE `Port` for both members, so a port
+        // inside either of them is a port a client would compose into the address twice.
+        assert_eq!(
+            ::service_common::data_plane_addressing::addressed_port(Some(value)),
+            None,
+            "case {case:?} ({operation}): {member} is an address a client completes with the \
+             cluster's Port, so it carries no port of its own, got {value:?}"
         );
-        let served = served_at(docdb, host, &dialed_port);
+        assert!(
+            ::service_common::data_plane_addressing::names_the_loopback_interface(value),
+            "case {case:?} ({operation}): {member} must name the interface the core binds its \
+             listeners on — the address it reports, or the name reserved for it — got {value:?}"
+        );
+        // WHICH pair a client dials for this path: the path's own published host with the
+        // cluster's one `Port`, which is the pair the two members hand it.
+        let served = served_at(docdb, value, &port);
         assert_eq!(
             served.as_deref(),
             Some(SERVED_BY),
-            "case {case:?} ({operation}): the pair {host}:{dialed_port} the control plane \
-             published for {member} must be an address this front door serves the cluster at, \
-             got {served:?}"
+            "case {case:?} ({operation}): the pair {value}:{port} the control plane published \
+             for {member} must be an address this front door serves the cluster at, got \
+             {served:?}"
         );
     }
-}
-
-/// The PORT the read path's own member carries, which is the socket it is answered on: the
-/// cluster's one `Port` names the write path's socket, so a reader address carrying it would
-/// send a client's session to the primary.
-fn reader_port(case: &str, operation: &str, reader: &str, published_port: &str) -> String {
-    let port = ::service_common::data_plane_addressing::addressed_port(Some(reader))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?} ({operation}): ReaderEndpoint carries the port its own socket is \
-                 answered on, got {reader:?}"
-            )
-        });
-    assert_ne!(
-        port.to_string(),
-        published_port,
-        "case {case:?} ({operation}): the published Port names the write path's socket, so the \
-         read path's address never carries it, got {reader:?}"
-    );
-    port.to_string()
 }
 
 /// What this emulator serves at the `host:port` a client composes from the published members,
@@ -393,13 +370,9 @@ async fn the_published_cluster_endpoint_serves_the_cluster_s_documents() {
     );
 
     // The READER endpoint fronts the same cluster volume, so a session on it finds what the
-    // writer endpoint wrote — and it is reached at its OWN authority, the one the control plane
-    // published for the read path.
-    let reader_host = ::service_common::data_plane_addressing::host_only(&reader).to_string();
-    let reader_port = ::service_common::data_plane_addressing::addressed_port(Some(&reader))
-        .unwrap_or_else(|| panic!("case {case:?}: the reader endpoint carries its own port"))
-        .to_string();
-    let mut through_reader = session_on(&docdb, case, &reader_host, &reader_port).await;
+    // writer endpoint wrote — and it is reached at the pair the control plane published for the
+    // read path: that path's own host with the cluster's one `Port`.
+    let mut through_reader = session_on(&docdb, case, &reader, &port).await;
     through_reader
         .authenticate(case, MASTER_USERNAME, MASTER_PASSWORD)
         .await;
@@ -562,13 +535,12 @@ async fn the_reader_endpoint_is_a_second_path_that_serves_no_write() {
             "case {case:?}: the writer and the reader endpoint front two different paths, so \
              they are two different values"
         );
-        // Each member is reached at the address its own path is answered on.
-        let reader_host = ::service_common::data_plane_addressing::host_only(&reader).to_string();
-        let reader_port = reader_port(case, "DescribeDBClusters", &reader, &port);
+        // Each member is reached at the pair its own path is published at: that path's host
+        // with the cluster's one `Port`.
 
         // A write sent to the READ path is refused as a write sent to something that is not the
         // primary, whatever the cluster's membership is.
-        let mut through_reader = session_on(&docdb, case, &reader_host, &reader_port).await;
+        let mut through_reader = session_on(&docdb, case, &reader, &port).await;
         through_reader
             .authenticate(case, MASTER_USERNAME, MASTER_PASSWORD)
             .await;
@@ -652,12 +624,10 @@ async fn the_cluster_s_socket_closes_with_the_cluster() {
     };
     create(&docdb, &row).await;
     let (writer, reader, port) = published(&docdb, case, row.identifier).await;
-    let reader_host = ::service_common::data_plane_addressing::host_only(&reader).to_string();
-    let reader_port = reader_port(case, "DescribeDBClusters", &reader, &port);
     assert_eq!(
         (
             served_at(&docdb, &writer, &port).as_deref(),
-            served_at(&docdb, &reader_host, &reader_port).as_deref(),
+            served_at(&docdb, &reader, &port).as_deref(),
         ),
         (Some(SERVED_BY), Some(SERVED_BY)),
         "case {case:?}: both published addresses are served while the cluster exists"
@@ -675,7 +645,7 @@ async fn the_cluster_s_socket_closes_with_the_cluster() {
     assert_eq!(
         (
             served_at(&docdb, &writer, &port),
-            served_at(&docdb, &reader_host, &reader_port),
+            served_at(&docdb, &reader, &port),
         ),
         (None, None),
         "case {case:?}: both addresses must be withdrawn with the cluster they led to"

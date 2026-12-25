@@ -171,18 +171,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        let mut store = state.lock();
+        // The key this store mints and verifies its tokens under, taken off the store
+        // before the shifts it is about to report are borrowed: `PageTokenKey` is `Copy`,
+        // so nothing of the store is held by it.
+        let page_token_key = store.page_token_key();
         // The paging rule is this service's, not this operation's, so both list
         // operations read their token and page size through the same helper.
-        let page = page_request(input.next_token.as_deref(), input.max_results).map_err(|refused| {
-            ListZonalShiftsError::from(ListZonalShiftsErrorModeled::ValidationException(
-                ValidationException {
-                    message: refused.message,
-                    reason: refused.reason.to_string(),
-                },
-            ))
-        })?;
+        let page = page_request(&page_token_key, input.next_token.as_deref(), input.max_results)
+            .map_err(|refused| {
+                ListZonalShiftsError::from(ListZonalShiftsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: refused.message,
+                        reason: refused.reason.to_string(),
+                    },
+                ))
+            })?;
 
-        let mut store = state.lock();
         // Reporting only: materialises the expiry the clock already made due, so the
         // status this call filters and reports on is the status the clock implies.
         store.expire_due_shifts(SystemTime::now());
@@ -232,7 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = remaining
             .next()
             .and(items.last())
-            .map(|last| encode_page_token(&last.zonal_shift_id));
+            .map(|last| encode_page_token(&page_token_key, &last.zonal_shift_id));
 
         Ok(ListZonalShiftsOutput {
             items: Some(items),

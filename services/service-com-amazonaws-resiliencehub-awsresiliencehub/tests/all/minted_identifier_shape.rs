@@ -6,16 +6,16 @@
 //! the request is an opaque, randomly generated 128-bit token, carrying the version
 //! and variant bits RFC 4122 gives a random UUID and no part that encodes the minting
 //! instant, a sequence number or anything else a client could read an ordering or
-//! another resource's id out of — and it is SPELLED in the form the wire of the member
-//! that carries it uses:
+//! another resource's id out of — and it is SPELLED in the canonical lowercase
+//! `8-4-4-4-12` text (`state::MINTED_IDENTIFIER_CHARACTERS` characters), whichever
+//! member carries it:
 //!
-//! * the id segment of a minted `appArn` or `policyArn` is the canonical lowercase
-//!   `8-4-4-4-12` text, the form an Amazon Resource Name's resource segment carries;
-//! * the `resolutionId` a resource resolution is addressed by is the COMPACT
-//!   unhyphenated spelling of such a token
-//!   (`state::RESOLUTION_ID_CHARACTERS` lowercase hexadecimal characters), which is a
-//!   different class of identifier from an ARN's id — a client that sniffs an id's
-//!   shape tells a resolution handle from a resource id by exactly this.
+//! * the id segment of a minted `appArn`, `policyArn` or `assessmentArn`, the form an
+//!   Amazon Resource Name's resource segment carries;
+//! * the `resolutionId` a resource resolution is addressed by and the `groupingId` a
+//!   resource-grouping recommendation task is addressed by — handles the model
+//!   constrains by length alone, and still the same class of identifier as every
+//!   other this service hands out.
 //!
 //! The harness (`emulator`, `post`, `Reply`) is the one `application_lifecycle`
 //! drives every request of this crate's suites through: the real wire path,
@@ -25,54 +25,38 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 use service_com_amazonaws_resiliencehub_awsresiliencehub::state::{
-    DRAFT_APP_VERSION, RESOLUTION_ID_CHARACTERS,
+    DRAFT_APP_VERSION, MINTED_IDENTIFIER_CHARACTERS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 use uuid::{Uuid, Variant, Version};
 
 use super::application_lifecycle::{create_a_policy, emulator, post, ACCOUNT, REGION};
 
-/// The modelled `@length` of `String255`, the shape `resolutionId` targets
-/// (`smithy_query query="operation" operation="ResolveAppVersionResources"`:
-/// `resolutionId` targets `String255`, length 1..255).
-const RESOLUTION_ID_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
-
-/// How many characters the canonical hyphenated spelling of a 128-bit token carries: the
-/// `8-4-4-4-12` groups and the three separators between them, which is the form the id
-/// segment of an Amazon Resource Name this service mints carries.
-const HYPHENATED_CHARACTERS: usize = 36;
+/// The modelled `@length` of `String255`, the shape `resolutionId` and `groupingId`
+/// target (`smithy_query query="operation"
+/// operation="ResolveAppVersionResources,StartResourceGroupingRecommendationTask"`:
+/// both target `String255`, length 1..255).
+const HANDLE_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
 
 /// Which minting path an identifier came out of. The rows of the table below differ
 /// along this: every operation of this service that generates an identifier instead
-/// of echoing one, and both kinds of app version a resolution can be started for.
+/// of echoing one, both kinds of app version a resolution can be started for, and
+/// both kinds of member an identifier reaches the wire through (an ARN's id segment
+/// and a bare handle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Minted {
     /// The id segment of the `appArn` `CreateApp` mints.
     AppArnId,
     /// The id segment of the `policyArn` `CreateResiliencyPolicy` mints.
     PolicyArnId,
+    /// The id segment of the `assessmentArn` `StartAppAssessment` mints.
+    AssessmentArnId,
+    /// The `groupingId` a resource-grouping recommendation task is addressed by.
+    GroupingTaskHandle,
     /// The `resolutionId` of a resolution of the DRAFT app version.
     DraftResolution,
     /// The `resolutionId` of a resolution of a PUBLISHED app version.
     PublishedResolution,
-}
-
-impl Minted {
-    /// Whether this kind of identifier is spelled as an ARN's id segment is — the
-    /// canonical hyphenated text — rather than as the compact unhyphenated handle a
-    /// resolution is addressed by.
-    fn is_hyphenated(self) -> bool {
-        matches!(self, Minted::AppArnId | Minted::PolicyArnId)
-    }
-
-    /// How many characters this kind of identifier carries on the wire.
-    fn characters(self) -> usize {
-        if self.is_hyphenated() {
-            HYPHENATED_CHARACTERS
-        } else {
-            RESOLUTION_ID_CHARACTERS
-        }
-    }
 }
 
 /// One minted identifier, with the case name every assertion about it reports.
@@ -117,6 +101,47 @@ async fn publish(router: &MultiServiceRouter, app_arn: &str) -> String {
     reply.ok("publish")["appVersion"]
         .as_str()
         .unwrap_or_else(|| panic!("a published appVersion, got {:?}", reply.body))
+        .to_string()
+}
+
+/// Start an assessment of `app_version` of `app_arn` and answer its `assessmentArn`.
+async fn assess(
+    router: &MultiServiceRouter,
+    app_arn: &str,
+    app_version: &str,
+    name: &str,
+) -> String {
+    let reply = post(
+        router,
+        "/start-app-assessment",
+        &json!({
+            "appArn": app_arn,
+            "appVersion": app_version,
+            "assessmentName": name,
+        }),
+    )
+    .await;
+    reply.ok(name)["assessment"]["assessmentArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {name:?}: a minted assessmentArn, got {:?}", reply.body))
+        .to_string()
+}
+
+/// Start a resource-grouping recommendation task for `app_arn` and answer its
+/// `groupingId` — a handle the model constrains by length alone, exactly as it does
+/// a `resolutionId` (`smithy_query query="operation"
+/// operation="StartResourceGroupingRecommendationTask"`: `groupingId` targets
+/// `String255`).
+async fn start_grouping_task(router: &MultiServiceRouter, app_arn: &str) -> String {
+    let reply = post(
+        router,
+        "/start-resource-grouping-recommendation-task",
+        &json!({"appArn": app_arn}),
+    )
+    .await;
+    reply.ok(app_arn)["groupingId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a minted groupingId, got {:?}", reply.body))
         .to_string()
 }
 
@@ -176,6 +201,25 @@ async fn minted_identifiers(router: &MultiServiceRouter, rounds: usize) -> Vec<I
             kind: Minted::PublishedResolution,
             text: resolve(router, &app_arn, &published).await,
         });
+
+        let assessment_arn = assess(
+            router,
+            &app_arn,
+            &published,
+            &format!("minted-ids-assessment-{round}"),
+        )
+        .await;
+        minted.push(Identifier {
+            case: format!("the assessmentArn id of the assessment of app {round}"),
+            kind: Minted::AssessmentArnId,
+            text: arn_id_segment("a minted assessmentArn", &assessment_arn, "app-assessment"),
+        });
+
+        minted.push(Identifier {
+            case: format!("the groupingId of the grouping task of app {round}"),
+            kind: Minted::GroupingTaskHandle,
+            text: start_grouping_task(router, &app_arn).await,
+        });
     }
     minted
 }
@@ -203,8 +247,8 @@ fn leading_group(id: &str) -> String {
 }
 
 /// Every identifier the service mints is an opaque, randomly generated 128-bit token,
-/// spelled the way the member that carries it spells one — whichever operation minted
-/// it.
+/// spelled in the canonical hyphenated form — whichever operation minted it and
+/// whichever member carries it.
 #[tokio::test]
 async fn every_minted_identifier_is_a_random_token_spelled_as_its_member_spells_one() {
     let router = emulator();
@@ -213,6 +257,8 @@ async fn every_minted_identifier_is_a_random_token_spelled_as_its_member_spells_
     for kind in [
         Minted::AppArnId,
         Minted::PolicyArnId,
+        Minted::AssessmentArnId,
+        Minted::GroupingTaskHandle,
         Minted::DraftResolution,
         Minted::PublishedResolution,
     ] {
@@ -240,40 +286,30 @@ async fn every_minted_identifier_is_a_random_token_spelled_as_its_member_spells_
              bits, got {text:?} with variant {:?}",
             parsed.get_variant()
         );
-        // The WIRE text is already the canonical spelling for this member, so a client
-        // that parses and re-renders the value gets back exactly what it was handed.
-        let canonical = if kind.is_hyphenated() {
-            parsed.hyphenated().to_string()
-        } else {
-            parsed.simple().to_string()
-        };
+        // The WIRE text is already the canonical spelling, so a client that parses and
+        // re-renders the value gets back exactly what it was handed.
         assert_eq!(
-            &canonical, text,
-            "case {case:?}: the minted {kind:?} must be lowercase {} text, got {text:?}",
-            if kind.is_hyphenated() {
-                "hyphenated"
-            } else {
-                "unhyphenated"
-            }
+            &parsed.hyphenated().to_string(),
+            text,
+            "case {case:?}: the minted {kind:?} must be lowercase hyphenated text, got {text:?}"
         );
         assert_eq!(
             text.chars().count(),
-            kind.characters(),
-            "case {case:?}: a minted {kind:?} must carry {} characters, got {} ({text:?})",
-            kind.characters(),
+            MINTED_IDENTIFIER_CHARACTERS,
+            "case {case:?}: a minted {kind:?} must carry {MINTED_IDENTIFIER_CHARACTERS} \
+             characters, got {} ({text:?})",
             text.chars().count()
         );
         assert_eq!(
-            text.contains('-'),
-            kind.is_hyphenated(),
-            "case {case:?}: a minted {kind:?} must{} carry the separators of the hyphenated \
-             spelling, got {text:?}",
-            if kind.is_hyphenated() { "" } else { " not" }
+            text.split('-').map(str::len).collect::<Vec<usize>>(),
+            vec![8, 4, 4, 4, 12],
+            "case {case:?}: a minted {kind:?} must carry the 8-4-4-4-12 groups of the \
+             canonical spelling, got {text:?}"
         );
         assert!(
-            RESOLUTION_ID_LENGTH.contains(&text.chars().count()),
+            HANDLE_LENGTH.contains(&text.chars().count()),
             "case {case:?}: a minted {kind:?} must satisfy String255's modelled length \
-             {RESOLUTION_ID_LENGTH:?}, got {} characters ({text:?})",
+             {HANDLE_LENGTH:?}, got {} characters ({text:?})",
             text.chars().count()
         );
     }
@@ -329,7 +365,7 @@ async fn minted_identifiers_share_no_derivable_structure() {
     );
 }
 
-/// A compactly spelled handle is still the id that ADDRESSES the resolution: the value
+/// The minted handle is the id that ADDRESSES the resolution: the value
 /// `ResolveAppVersionResources` hands back is what
 /// `DescribeAppVersionResourcesResolutionStatus` reads the resolution by.
 #[tokio::test]

@@ -157,6 +157,34 @@ pub enum PaintValue {
     ZoomRamp(Vec<(f64, Hsla)>),
 }
 
+impl PaintValue {
+    /// The paint value published `stops` state: a single stop is a colour that
+    /// does not change with zoom, and several are the interpolation between
+    /// them.
+    pub fn from_stops(stops: &[(f64, Hsla)]) -> Option<Self> {
+        match stops {
+            [] => None,
+            [(_, color)] => Some(Self::Flat(*color)),
+            _ => Some(Self::ZoomRamp(stops.to_vec())),
+        }
+    }
+
+    /// The same value `points` percentage points darker at every stop it is
+    /// stated at: how the EDGE of a published surface is derived from the
+    /// surface, whether the surface is one colour or an interpolation.
+    pub fn darker(&self, points: u8) -> Self {
+        match self {
+            Self::Flat(color) => Self::Flat(color.darker(points)),
+            Self::ZoomRamp(stops) => Self::ZoomRamp(
+                stops
+                    .iter()
+                    .map(|(zoom, color)| (*zoom, color.darker(points)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
 /// The model's `MapStyle` enum (`Standard | Monochrome | Hybrid | Satellite`),
 /// as a catalog key. The wire values are the ones `ops::types::MAP_STYLE_VALUES`
 /// lists.
@@ -256,6 +284,11 @@ impl VariantKind {
     }
 }
 
+/// The `(zoom, colour)` stops a published paint value is stated at: ONE stop
+/// for a value that does not change with zoom, whose zoom a published document
+/// then does not state at all, and several for an interpolation over zoom.
+pub type ColorStops = &'static [(f64, Hsla)];
+
 /// The colours one (style, colour scheme) pair paints with. Every raster asset
 /// and every style-document paint property reads them from here, so a style's
 /// look is catalog data rather than a constant in a handler.
@@ -272,6 +305,32 @@ pub struct Palette {
     pub graticule: Hsla,
     pub label: Hsla,
     pub marker: Hsla,
+    /// How each published LAND-COVER surface is painted, keyed by the id of the
+    /// style layer that draws it.
+    ///
+    /// A published document paints each land-cover class its own way — one
+    /// colour at every zoom for permanent ice, an interpolation that deepens as
+    /// the map closes in for the arid and built-up covers — so the fill is
+    /// published content of the style keyed by the LAYER, not one detail colour
+    /// for the whole family: a reader that painted every land-use surface from
+    /// one entry would collapse the classes the published map distinguishes.
+    ///
+    /// Source: the style documents the Maps style-descriptor endpoint
+    /// publishes, the same catalog the layer ids in
+    /// [`style_layers::BASEMAP_LAYERS`] are read from. A layer absent here is
+    /// painted from the entry its tile layer gives it.
+    pub land_cover: &'static [(&'static str, ColorStops)],
+}
+
+impl Palette {
+    /// The stops the published style states this layer's surface colour at, or
+    /// `None` for a layer whose fill is not published per layer.
+    pub fn land_cover_fill(&self, id: &str) -> Option<ColorStops> {
+        self.land_cover
+            .iter()
+            .find(|(layer, _)| *layer == id)
+            .map(|(_, stops)| *stops)
+    }
 }
 
 /// One source a style document declares: the tileset it reads and the URL
@@ -499,14 +558,23 @@ pub struct FontRecord {
 /// headers — `x-amz-version-id` for the object version it came from and
 /// `x-amz-server-side-encryption: AES256` for how that object is stored — while
 /// the responses this service computes from the request — a style descriptor, a
-/// tile, a static map — carry none of that. The MEDIA TYPE is not part of this
-/// record: each asset reports the type of the document it is (the glyph
-/// protobuf, the PNG sheet, the JSON index), which is what the recorded
-/// responses for those assets show.
+/// tile, a static map — carry none of that.
+///
+/// The MEDIA TYPE belongs to this record too: a stored asset is handed back as
+/// an opaque object of that bucket, so every one of them is delivered with the
+/// bucket's stored media type rather than with the media type of the document
+/// inside it — the glyph protobuf, the PNG sheet and the JSON index all come
+/// back under one type, and the format is carried by the body. The bodies this
+/// service builds from the request keep their own record's media type, which is
+/// the same rule read from the other side.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
     /// The server-side-encryption algorithm the asset bucket reports.
     pub server_side_encryption: String,
+    /// The media type a stored object of the asset bucket is delivered with:
+    /// the object store's own type for content stored without one, which is
+    /// what a glyph range and a sprite file are served as.
+    pub content_type: String,
 }
 
 /// What `GetStaticMap` reports around the image it renders.
@@ -621,6 +689,7 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
         fallback_font: font_record("Standard Regular", 24, 18, 20),
         asset_delivery: AssetDeliveryRecord {
             server_side_encryption: "AES256".to_string(),
+            content_type: "binary/octet-stream".to_string(),
         },
         static_maps: StaticMapRecord {
             // `GetStaticMapResponse$Blob` documents the body as a jpeg.
@@ -652,6 +721,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             graticule: Hsla::new(37, 19, 82),
             label: Hsla::new(0, 0, 20),
             marker: Hsla::new(16, 90, 45),
+            land_cover: STANDARD_LIGHT_LAND_COVER,
         },
         (MapStyleKind::Standard, ColorSchemeKind::Dark) => Palette {
             land: Hsla::new(180, 5, 16),
@@ -662,6 +732,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             graticule: Hsla::new(214, 6, 24),
             label: Hsla::new(0, 0, 90),
             marker: Hsla::new(14, 100, 63),
+            land_cover: STANDARD_DARK_LAND_COVER,
         },
         // The Monochrome styles are a single desaturated ramp, so every entry
         // keeps the ramp's hue and differs only in lightness.
@@ -674,6 +745,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             graticule: Hsla::new(MONOCHROME_HUE, 0, 80),
             label: Hsla::new(MONOCHROME_HUE, 0, 15),
             marker: Hsla::new(MONOCHROME_HUE, 0, 35),
+            land_cover: MONOCHROME_LIGHT_LAND_COVER,
         },
         (MapStyleKind::Monochrome, ColorSchemeKind::Dark) => Palette {
             land: Hsla::new(MONOCHROME_HUE, 0, 12),
@@ -684,6 +756,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             graticule: Hsla::new(MONOCHROME_HUE, 0, 24),
             label: Hsla::new(MONOCHROME_HUE, 0, 95),
             marker: Hsla::new(MONOCHROME_HUE, 0, 65),
+            land_cover: MONOCHROME_DARK_LAND_COVER,
         },
         (MapStyleKind::Hybrid | MapStyleKind::Satellite, ColorSchemeKind::Light) => Palette {
             land: Hsla::new(93, 23, 30),
@@ -694,6 +767,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             graticule: Hsla::new(89, 11, 49),
             label: Hsla::new(0, 0, 100),
             marker: Hsla::new(46, 100, 65),
+            land_cover: IMAGERY_LIGHT_LAND_COVER,
         },
         (MapStyleKind::Hybrid | MapStyleKind::Satellite, ColorSchemeKind::Dark) => Palette {
             land: Hsla::new(93, 23, 17),
@@ -704,9 +778,115 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             graticule: Hsla::new(92, 11, 29),
             label: Hsla::new(0, 0, 94),
             marker: Hsla::new(45, 100, 51),
+            land_cover: IMAGERY_DARK_LAND_COVER,
         },
     }
 }
+
+/// The published land-cover surfaces of one (style, colour scheme) pair, keyed
+/// by the id of the style layer each one paints (see
+/// [`Palette::land_cover`]). The arid and built-up covers are published as
+/// interpolations: each deepens as the map closes in on it, and the built-up
+/// cover is published only up to the zoom the detailed land use of a town takes
+/// over at, which is why its second stop is the last one stated.
+const STANDARD_LIGHT_LAND_COVER: &[(&str, ColorStops)] = &[
+    (GLACIER_LAYER, &[(0.0, Hsla::new(205, 50, 92))]),
+    (
+        DESERT_LAYER,
+        &[(8.0, Hsla::new(20, 24, 92)), (12.0, Hsla::new(20, 24, 90))],
+    ),
+    (
+        URBAN_LAYER,
+        &[(3.0, Hsla::new(191, 9, 93)), (7.5, Hsla::new(191, 12, 89))],
+    ),
+];
+
+const STANDARD_DARK_LAND_COVER: &[(&str, ColorStops)] = &[
+    (GLACIER_LAYER, &[(0.0, Hsla::new(205, 50, 20))]),
+    (
+        DESERT_LAYER,
+        &[(8.0, Hsla::new(20, 4, 18)), (12.0, Hsla::new(20, 4, 17))],
+    ),
+    (
+        URBAN_LAYER,
+        &[(3.0, Hsla::new(191, 9, 21)), (7.5, Hsla::new(191, 12, 17))],
+    ),
+];
+
+/// The Monochrome styles state their land cover at the hue their own cover ramp
+/// is written at, which is not the hue the rest of the scheme is written at: a
+/// published notation states the hue of the ramp a colour belongs to even where
+/// the saturation shows none of it.
+const MONOCHROME_LIGHT_LAND_COVER: &[(&str, ColorStops)] = &[
+    (GLACIER_LAYER, &[(0.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 92))]),
+    (
+        DESERT_LAYER,
+        &[
+            (8.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 84)),
+            (12.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 84)),
+        ],
+    ),
+    (
+        URBAN_LAYER,
+        &[
+            (3.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 88)),
+            (7.5, Hsla::new(MONOCHROME_COVER_HUE, 1, 86)),
+        ],
+    ),
+];
+
+const MONOCHROME_DARK_LAND_COVER: &[(&str, ColorStops)] = &[
+    (GLACIER_LAYER, &[(0.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 24))]),
+    (
+        DESERT_LAYER,
+        &[
+            (8.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 14)),
+            (12.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 14)),
+        ],
+    ),
+    (
+        URBAN_LAYER,
+        &[
+            (3.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 18)),
+            (7.5, Hsla::new(MONOCHROME_COVER_HUE, 1, 16)),
+        ],
+    ),
+];
+
+/// The imagery styles draw their land cover OVER photography, so their covers
+/// are the deep, desaturated surfaces that read against it.
+const IMAGERY_LIGHT_LAND_COVER: &[(&str, ColorStops)] = &[
+    (GLACIER_LAYER, &[(0.0, Hsla::new(205, 40, 85))]),
+    (
+        DESERT_LAYER,
+        &[(8.0, Hsla::new(36, 30, 70)), (12.0, Hsla::new(36, 30, 68))],
+    ),
+    (
+        URBAN_LAYER,
+        &[(3.0, Hsla::new(93, 12, 45)), (7.5, Hsla::new(93, 12, 42))],
+    ),
+];
+
+const IMAGERY_DARK_LAND_COVER: &[(&str, ColorStops)] = &[
+    (GLACIER_LAYER, &[(0.0, Hsla::new(205, 40, 30))]),
+    (
+        DESERT_LAYER,
+        &[(8.0, Hsla::new(36, 30, 26)), (12.0, Hsla::new(36, 30, 24))],
+    ),
+    (
+        URBAN_LAYER,
+        &[(3.0, Hsla::new(93, 12, 22)), (7.5, Hsla::new(93, 12, 20))],
+    ),
+];
+
+/// The published layers whose surface colour each (style, colour scheme) pair
+/// states for itself: permanent ice, the arid cover and the built-up cover.
+const GLACIER_LAYER: &str = "landuse_glacier";
+const DESERT_LAYER: &str = "landuse_desert";
+const URBAN_LAYER: &str = "landuse_urban";
+
+/// The hue the Monochrome styles' LAND COVER ramp is written at.
+const MONOCHROME_COVER_HUE: u16 = 120;
 
 /// The hue the Monochrome styles' desaturated ramp is written at. A zero
 /// saturation shows no hue, but the published notation still states one, and

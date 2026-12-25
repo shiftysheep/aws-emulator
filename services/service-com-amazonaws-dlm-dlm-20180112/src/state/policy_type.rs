@@ -48,6 +48,15 @@
 //!   snapshot and AMI policies only]", so the two snapshot and AMI management
 //!   types admit them and an event-based policy, which "performs specific
 //!   actions when a defined event occurs", admits none of them;
+//! * `PolicyDetails$ResourceLocations` a SECOND time, for the one value of it
+//!   whose own bullet narrows the type further: the member's bracket admits it
+//!   for both scheduling types, and the bullet that tells a caller to state
+//!   `LOCAL_ZONE` opens "[Custom snapshot policies only]", so that VALUE belongs
+//!   to the snapshot management type alone while the member's other values keep
+//!   the wider set. A sentence attached to one value narrows exactly what a
+//!   sentence attached to a member does
+//!   ([`super::configuration_members`]), and the parameter a request stating it
+//!   has to correct is the member, so the entry names the member;
 //! * `PolicyDetails$ResourceTypes` — "[Custom snapshot policies only] The target
 //!   resource type for snapshot and AMI lifecycle policies", whose own sentence
 //!   names both of those types, so both admit it, by the same reading as the
@@ -81,7 +90,13 @@
 //!   targeted instances are rebooted when the lifecycle policy runs".
 //!
 //! Those are every member a policy's configuration carries whose own
-//! documentation names a policy type. The members a sentence admits for BOTH
+//! documentation names a policy type, and `PolicyDetails$ResourceLocations`'s
+//! `LOCAL_ZONE` is the only VALUE of one whose own bullet names a type the
+//! member's bracket does not: the `CLOUD` and `OUTPOST` bullets beside it carry
+//! no bracket, `CreateRule$Location` spells its three destinations out with
+//! none, and no other value list in the shapes a configuration is built from
+//! carries one, so one value-level entry is the whole of that reading. The
+//! members a sentence admits for BOTH
 //! snapshot and AMI management are not judged against each other, so an entry
 //! joins the list only where the documentation really narrows the type:
 //! `Schedule$VariableTags` ("[AMI policies and snapshot policies that target
@@ -149,7 +164,7 @@ const DECIDING_MEMBER: &str = "Policy Type";
 /// it in the order their own shapes declare them — which is the order the
 /// refusal names them in. Each entry's `name` is the member's own model name,
 /// which is what the refusal reports.
-const TYPE_RESTRICTED_MEMBERS: [RestrictedMember; 17] = [
+const TYPE_RESTRICTED_MEMBERS: [RestrictedMember; 18] = [
     RestrictedMember {
         name: RESOURCE_TYPES_MEMBER,
         admitted: SNAPSHOT_AND_IMAGE_TYPES,
@@ -161,6 +176,16 @@ const TYPE_RESTRICTED_MEMBERS: [RestrictedMember; 17] = [
         admitted: SNAPSHOT_AND_IMAGE_TYPES,
         container: None,
         stated: resource_locations_stated,
+    },
+    // The same member judged for the value its own bullet admits more narrowly,
+    // right after the entry for the member itself, so a policy that may state
+    // the member nowhere is refused for it once and a policy that may state it
+    // is still held to what each of its values is documented for.
+    RestrictedMember {
+        name: RESOURCE_LOCATIONS_MEMBER,
+        admitted: SNAPSHOT_TYPE_ONLY,
+        container: None,
+        stated: local_zone_resource_location_stated,
     },
     RestrictedMember {
         name: "TargetTags",
@@ -265,9 +290,12 @@ impl WrittenConfiguration<'_> {
     /// refused naming that type and every member refused for it, and nothing
     /// else of the request.
     ///
-    /// Both write paths run it before the first write, so neither an accepted
-    /// create nor an accepted update can leave a policy carrying such a member.
-    pub fn policy_type_violation(&self) -> Option<InvalidRequestException> {
+    /// It is the SECOND dimension of the family
+    /// ([`WrittenConfiguration::violation`], which composes it with the other
+    /// one), which both write paths run before the first write, so neither an
+    /// accepted create nor an accepted update can leave a policy carrying such a
+    /// member.
+    pub(super) fn policy_type_violation(&self) -> Option<InvalidRequestException> {
         let managed = [self.managed_policy_type()];
         let refused = self.refused(&TYPE_RESTRICTED_MEMBERS, &managed);
         (!refused.is_empty()).then(|| parameters_invalid_for(DECIDING_MEMBER, &managed, &refused))

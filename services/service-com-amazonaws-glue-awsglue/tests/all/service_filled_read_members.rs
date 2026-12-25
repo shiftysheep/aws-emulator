@@ -459,7 +459,9 @@ async fn a_run_reports_the_log_group_its_job_logs_under() {
 /// predicate of a conditional trigger that triggered this job run", which is the empty list
 /// for a run nothing preceded.
 ///
-/// The rows differ along whether the definition named a version.
+/// The rows differ along whether the definition named a version. A definition on the automatic
+/// release channel names no runtime of its own, so its run reports the RELEASE it really ran
+/// on rather than the literal the definition carries.
 #[tokio::test]
 async fn a_run_reports_its_jobs_glue_version_and_an_empty_predecessor_list() {
     let router = emulator();
@@ -475,9 +477,11 @@ async fn a_run_reports_its_jobs_glue_version_and_an_empty_predecessor_list() {
             "4.0",
         ),
         (
+            // The automatic release channel serves only a Spark ETL job that can be retried
+            // (`Job$GlueVersion`, "before you start"), so this row states a retry budget.
             "a definition naming the automatic version",
-            json!({ "GlueVersion": "auto" }),
-            "auto",
+            json!({ "GlueVersion": "auto", "MaxRetries": 1 }),
+            DEFAULT_GLUE_VERSION,
         ),
     ];
     assert_eq!(

@@ -156,38 +156,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The NAME this request addresses a domain by is RESOLVED, not judged: the delete
         // names a domain the pool already has and says nothing about which kind it is, so
-        // every name is looked up and one that resolves to no domain of the pool — a name
-        // of neither form included — is answered with the one not-found sentence
-        // ([`no_such_domain`]). A delete is idempotent-shaped that way: a teardown that
-        // reads that sentence as "already gone" gets it for every unresolvable name rather
-        // than a validation refusal for some of them. The model's pattern states the prefix
-        // form alone and so does not decide this request either (`crate::service`'s
+        // every name is looked up rather than held to a form. The model's pattern states the
+        // prefix form alone and so does not decide this request either (`crate::service`'s
         // `served_despite`).
+        //
+        // What the lookup CAN say about a name is whether any stored domain could be named
+        // by it at all ([`crate::state::names_a_domain`]): a value outside both forms a
+        // domain name takes names no domain and no pool's configuration, and is answered with
+        // the sentence that reports exactly that ([`no_such_domain`]). A value that IS a
+        // domain name and is not one the pool the request names is configured with — a name
+        // nothing created, a name a delete took away, a name ANOTHER pool holds, and a pool
+        // that is not stored at all, which is configured with nothing — is answered with the
+        // sentence about this pool's configuration
+        // ([`domain_not_configured_for_pool`]). A delete stays idempotent-shaped either way:
+        // a teardown reads both sentences as "already gone" rather than a validation refusal.
+        if !crate::state::names_a_domain(&input.domain) {
+            return Err(no_such_domain());
+        }
 
         // This operation addresses the domain by the PAIR `UserPoolId` +
         // `Domain` (`UserPoolId` is **required** here, unlike on
-        // `DescribeUserPoolDomain`), and the pair is resolved as a unit: a pool
-        // that is not stored holds no domain, exactly as a stored pool holds
-        // none under a name it never took, so both are the same refusal.
-        // A domain name is unique across pools, so the `Domain` half resolving
-        // to a domain of another pool is a pool that is not configured with it
-        // rather than a pair that names nothing. Read before this pool is
-        // borrowed mutably, since it spans the whole store.
-        if guard.domain_of_other_pool(&input.user_pool_id, &input.domain) {
-            return Err(domain_of_other_pool());
-        }
-
+        // `DescribeUserPoolDomain`), and the domain is resolved THROUGH the pool
+        // the request names: what is deleted is the record THAT pool holds under
+        // that name, whichever of its two domain slots holds it and whatever
+        // status the clock has it in ("Given a user pool ID and domain
+        // identifier, deletes a user pool domain").
         let Some(pool) = guard.pool_mut(&input.user_pool_id) else {
-            return Err(no_such_domain());
+            return Err(domain_not_configured_for_pool());
         };
-
-        // "Given a user pool ID and domain identifier, deletes a user pool
-        // domain": what is deleted is the record THAT pool holds under that
-        // name, whichever of its two domain slots holds it and whatever status
-        // the clock has it in. A name the pool does not hold — including one
-        // another pool holds — names no resource of this pool's.
         if pool.remove_domain_named(&input.domain).is_none() {
-            return Err(no_such_domain());
+            return Err(domain_not_configured_for_pool());
         }
         // The pool itself changed: the domain it used to report is gone.
         pool.last_modified_date = now;
@@ -199,9 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's refusal of a request whose `UserPoolId` + `Domain` pair
-/// holds no stored domain — a pool that is not stored, or one that holds no
-/// domain of that name (including a name another pool holds).
+/// This operation's refusal of a `Domain` no stored domain could ever be named
+/// by ([`crate::state::names_a_domain`]), which therefore names neither a domain
+/// nor a pool configured with one.
 ///
 /// The pair names the domain to delete, so failing to resolve it is a bad
 /// parameter rather than a resource this operation looked up by its own id:
@@ -219,14 +217,18 @@ fn no_such_domain() -> DeleteUserPoolDomainError {
     .into()
 }
 
-/// This operation's refusal of a request whose `Domain` is a stored domain of a
-/// DIFFERENT pool, worded as [`crate::state::DOMAIN_OF_OTHER_POOL_MESSAGE`].
+/// This operation's refusal of a `Domain` that IS a name a domain can have and
+/// is not one the pool the request names is configured with — a name nothing
+/// ever created, one a delete took away, one another pool holds, and a pool that
+/// is not stored and so is configured with nothing — worded as
+/// [`crate::state::DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE`].
 ///
-/// The name resolves, so nothing is missing: the pool the request named is not
-/// the one configured with it, which is a bad pairing of the two parameters.
-fn domain_of_other_pool() -> DeleteUserPoolDomainError {
+/// The name could have named a domain, so what the refusal reports is this
+/// pool's configuration rather than a value that names nothing: a bad pairing of
+/// the two parameters.
+fn domain_not_configured_for_pool() -> DeleteUserPoolDomainError {
     DeleteUserPoolDomainErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(crate::state::DOMAIN_OF_OTHER_POOL_MESSAGE.to_string()),
+        message: Some(crate::state::DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE.to_string()),
         reason_code: None,
     })
     .into()

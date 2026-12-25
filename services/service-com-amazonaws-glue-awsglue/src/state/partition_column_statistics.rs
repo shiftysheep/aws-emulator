@@ -65,6 +65,19 @@ pub fn store_partition_column_statistics(
     hold_column_statistics(&mut partition.column_statistics, statistics);
 }
 
+/// Take the statistics the catalog holds for one column of a stored partition out of it,
+/// answering `None` when it held none — in which case nothing is removed.
+///
+/// The partition-level counterpart of [`remove_column_statistics`], and the same resolution:
+/// the column name is folded, so a delete addresses the entry a write stored however either
+/// spelled the column's case.
+pub fn remove_partition_column_statistics(
+    partition: &mut PartitionEntry,
+    column_name: &str,
+) -> Option<ColumnStatistics> {
+    release_column_statistics(&mut partition.column_statistics, column_name)
+}
+
 /// Whether storing statistics for this column would take the partition past
 /// [`MAX_COLUMN_STATISTICS_PER_PARTITION`].
 #[must_use]

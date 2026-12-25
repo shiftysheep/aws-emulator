@@ -12,6 +12,8 @@
 //!   asked for in;
 //! * an identifier that names no pool is refused with a sentence naming that
 //!   identifier as the request spelled it;
+//! * a resource that cannot be found is reported by its message alone, with the
+//!   optional resource descriptor members of the refusal left out of the body;
 //! * a `clientToken` already spent on another request names the OPERATION it was spent
 //!   on, and never the token's own value;
 //! * a value outside a declared bound is stated in the envelope AWS answers a boundary
@@ -1565,5 +1567,178 @@ async fn a_not_found_refusal_names_the_resource_its_identifier_resolves_to() {
                 }
             }
         }
+    }
+}
+
+/// RULE: a resource this service cannot find is reported by its message alone — the
+/// optional `resourceId` and `resourceType` members of `ResourceNotFoundException`,
+/// which the model reports only "when present", are left out of the body, so a client
+/// that branches on their presence never concludes the failure was attributed to one
+/// resource.
+///
+/// The rows differ along what the rule generalises over: which resource is missing (a
+/// pool, a provider, a tagged resource), why it is missing (never minted, deleted),
+/// which operation addressed it, and which spelling of the identifier the request
+/// carried.
+#[tokio::test]
+async fn a_not_found_refusal_attributes_the_failure_to_no_resource_descriptor() {
+    let broker = Broker::new();
+    let live_pool = broker.ready_pool("descriptor-live-pool").await;
+    let gone_provider = broker
+        .ready_provider(&live_pool, "descriptor-gone-provider", "sk-live-3")
+        .await;
+    let provider_deleted = broker
+        .post(
+            "/DeleteCredentialProvider",
+            &json!({
+                "credentialProviderPoolIdentifier": live_pool,
+                "credentialProviderIdentifier": gone_provider,
+            }),
+        )
+        .await;
+    assert_eq!(
+        provider_deleted.status, 202,
+        "the fixture provider delete must be accepted, got {provider_deleted:?}"
+    );
+    let gone_pool = broker.ready_pool("descriptor-gone-pool").await;
+    let pool_deleted = broker
+        .post(
+            "/DeleteCredentialProviderPool",
+            &json!({"credentialProviderPoolIdentifier": gone_pool}),
+        )
+        .await;
+    assert_eq!(
+        pool_deleted.status, 202,
+        "the fixture pool delete must be accepted, got {pool_deleted:?}"
+    );
+    broker.settle_now();
+
+    // Ids of the form this service mints that it never minted.
+    let unminted_pool = "cpp0000000000098".to_string();
+    let unminted_provider = "cpr0000000000098".to_string();
+
+    // One row per request that reports a resource it cannot find: the pool-addressing
+    // operations, the provider-addressing ones, and the tagging operations, which
+    // address whatever resource an ARN names.
+    let mut rows: Vec<(String, &str, Value)> = Vec::new();
+    for (why, pool_id) in [
+        ("a pool nothing minted", unminted_pool.clone()),
+        ("a pool whose delete finished", gone_pool.clone()),
+    ] {
+        for (spelling, identifier) in [("its id", pool_id.clone()), ("its ARN", pool_arn(&pool_id))]
+        {
+            rows.push((
+                format!("GetCredentialProviderPool for {why} by {spelling}"),
+                "/GetCredentialProviderPool",
+                json!({"credentialProviderPoolIdentifier": identifier}),
+            ));
+            rows.push((
+                format!("UpdateCredentialProviderPool for {why} by {spelling}"),
+                "/UpdateCredentialProviderPool",
+                json!({"credentialProviderPoolIdentifier": identifier, "name": "renamed"}),
+            ));
+            rows.push((
+                format!("DeleteCredentialProviderPool for {why} by {spelling}"),
+                "/DeleteCredentialProviderPool",
+                json!({"credentialProviderPoolIdentifier": identifier}),
+            ));
+            rows.push((
+                format!("ListCredentialProviders for {why} by {spelling}"),
+                "/ListCredentialProviders",
+                json!({"credentialProviderPoolIdentifier": identifier}),
+            ));
+            rows.push((
+                format!("CreateCredentialProvider for {why} by {spelling}"),
+                "/CreateCredentialProvider",
+                json!({
+                    "credentialProviderPoolIdentifier": identifier,
+                    "name": "orphan-descriptor",
+                    "providerConfigurationInput": api_key_configuration("sk-live-4"),
+                }),
+            ));
+        }
+    }
+    for (why, provider_id) in [
+        ("a provider nothing minted", unminted_provider.clone()),
+        ("a provider whose delete finished", gone_provider.clone()),
+    ] {
+        for (spelling, identifier) in [
+            ("its id", provider_id.clone()),
+            ("its ARN", provider_arn(&live_pool, &provider_id)),
+        ] {
+            rows.push((
+                format!("GetCredentialProvider for {why} by {spelling}"),
+                "/GetCredentialProvider",
+                json!({
+                    "credentialProviderPoolIdentifier": live_pool,
+                    "credentialProviderIdentifier": identifier,
+                }),
+            ));
+            rows.push((
+                format!("UpdateCredentialProvider for {why} by {spelling}"),
+                "/UpdateCredentialProvider",
+                json!({
+                    "credentialProviderPoolIdentifier": live_pool,
+                    "credentialProviderIdentifier": identifier,
+                    "name": "renamed-descriptor",
+                }),
+            ));
+            rows.push((
+                format!("DeleteCredentialProvider for {why} by {spelling}"),
+                "/DeleteCredentialProvider",
+                json!({
+                    "credentialProviderPoolIdentifier": live_pool,
+                    "credentialProviderIdentifier": identifier,
+                }),
+            ));
+        }
+    }
+    for (why, resource_arn) in [
+        ("a pool nothing minted", pool_arn(&unminted_pool)),
+        ("a pool whose delete finished", pool_arn(&gone_pool)),
+        (
+            "a provider whose delete finished",
+            provider_arn(&live_pool, &gone_provider),
+        ),
+    ] {
+        rows.push((
+            format!("ListTagsForResource for {why}"),
+            "/ListTagsForResource",
+            json!({"resourceArn": resource_arn}),
+        ));
+        rows.push((
+            format!("TagResource for {why}"),
+            "/TagResource",
+            json!({"resourceArn": resource_arn, "tags": {"owner": "descriptor"}}),
+        ));
+    }
+
+    for (case, route, body) in &rows {
+        let answered = broker.post(route, body).await;
+        assert_eq!(
+            answered.status, 404,
+            "case {case:?}: expected 404, got {answered:?}"
+        );
+        assert_eq!(
+            answered.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: expected a ResourceNotFoundException, got {answered:?}"
+        );
+        assert!(
+            !answered.text("message").is_empty(),
+            "case {case:?}: the refusal must state a message, got {answered:?}"
+        );
+        assert_eq!(
+            answered.at("resourceId"),
+            None,
+            "case {case:?}: expected no resourceId member, got {:?} in {answered:?}",
+            answered.at("resourceId")
+        );
+        assert_eq!(
+            answered.at("resourceType"),
+            None,
+            "case {case:?}: expected no resourceType member, got {:?} in {answered:?}",
+            answered.at("resourceType")
+        );
     }
 }

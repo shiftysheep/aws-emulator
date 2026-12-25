@@ -177,13 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        // The listing is of ONE directory's extensions, so the id is resolved against the
-        // directories the account holds NOW: an id whose directory is gone — the teardown
-        // took the directory's own records with it — names no directory to list the
-        // extensions of, and is refused with the modelled "specified entity could not be
-        // found" exactly as an id this account was never issued is. This service remembers
-        // nothing of a deleted id that would make the two answer differently.
-        if !store.directories.contains_key(&input.directory_id) {
+        // The listing is of ONE directory's extensions, and the `DirectoryId` is the value it
+        // is FILTERED by: an id this account was ISSUED whose directory is gone — the teardown
+        // took the directory's own records with it — resolves to no extension to report, so
+        // the listing answers empty, exactly as a directory that has been through none does.
+        // An id this account was NEVER issued names no directory to list the extensions of at
+        // all and is refused with the modelled "specified entity could not be found"
+        // (`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::issued_directory_id`
+        // is what tells the two apart).
+        if !store.issued_directory_id(&input.directory_id) {
             return Err(
                 ListSchemaExtensionsErrorModeled::EntityDoesNotExistException(
                     crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),

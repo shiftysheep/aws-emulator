@@ -298,9 +298,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // on the object before you issue your UpdateObjectEncryption request" (this
             // operation's own list of `AccessDenied` messages).
             let locked = object.legal_hold == Some(true)
-                || object.retention.as_ref().is_some_and(|retention| {
-                    retention.in_force_at(::std::time::SystemTime::now())
-                });
+                || object
+                    .retention_in_force_at(::std::time::SystemTime::now())
+                    .is_some();
             if locked {
                 return Err(access_denied(OBJECT_LOCK_DENIAL_MESSAGE));
             }
@@ -315,6 +315,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+
+        // The S3 BUCKET KEY the payload asks the new encryption to be applied with: its
+        // published values are two words and nothing else
+        // (`SSEKMSEncryption$BucketKeyEnabled`), so a document stating anything else asks for
+        // neither setting and is refused as the value it carried — before the key it names is
+        // resolved, because a request this service cannot carry out as given re-encrypts
+        // nothing. Read through the ONE place that judges that element
+        // ([`crate::service::ahead_of_the_document::unusable_bucket_key_flag`]), so a payload
+        // the codec could read and one it could not are refused alike.
+        if let Some(message) = crate::service::ahead_of_the_document::unusable_bucket_key_flag() {
+            return Err(invalid_request(message));
+        }
 
         // WHOSE key the object may be re-encrypted onto: "by default, all
         // UpdateObjectEncryption requests that specify a customer-managed KMS key are

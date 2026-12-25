@@ -107,8 +107,9 @@
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found. The hypervisor the `HypervisorArn` names IS that resource, so EVERY ARN
 //!   this store holds no hypervisor under takes this refusal — never imported, imported and
-//!   deleted, or deleted while a gateway was associated with it. Answered at HTTP 400 with
-//!   `ErrorCode` `HypervisorNotFound` (`crate::state::MissingResource`), the status and code
+//!   deleted, or deleted while a gateway was associated with it. Answered at HTTP 400 — not
+//!   the 404 the shape declares — with `ErrorCode` `HypervisorNotFound`
+//!   (`crate::state::MissingResource`), the status and code
 //!   this service answers a missing hypervisor with on every operation that resolves one.
 //! * `ValidationException` (HTTP 400) — the refusal for a hypervisor this store HOLDS that
 //!   no gateway is associated with, `ErrorCode` [`crate::state::GATEWAY_OUT_OF_DATE`]. One of the errors

@@ -46,6 +46,10 @@ use ::service_common::jwt;
 
 use identity_center::ops::types::{AuthenticationMethod, Grant, TrustedTokenIssuerConfiguration};
 
+/// The one lifetime computation every record of this store is read through, which is how
+/// the `exp` of a minted identity token is taken off the access token beside it.
+use super::TimeLimited;
+
 /// The claim an identity-bound token carries its trusted context assertion in: the
 /// `awsAdditionalDetails.identityContext` of a response "provides access to
 /// `sts:identity_context` claim in the `idToken`"

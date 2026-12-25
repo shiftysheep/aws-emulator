@@ -6,14 +6,14 @@
 //! `MultiServiceRouter` the production router uses).
 //!
 //! RULE: **an invoicing read is authorized for
-//! the accounts this service's state records as
+//! the account the request is SIGNED FOR and for the accounts this service's state records as
 //! LINKED accounts of the requester's organization, and for no other — the operation is
 //! documented "This gets the invoice profile associated with a set of accounts. The accounts
 //! must be linked accounts under the requester management account organization"
 //! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes the read to the
-//! requester's own organization AND to the accounts LINKED into it, where the MANAGEMENT
-//! account the request is signed for is no linked account,
-//! so for every account id the linkage a stored
+//! requester's own organization, which the account the request is signed for is inside whatever
+//! this service holds,
+//! so for every OTHER account id the linkage a stored
 //! configuration records is the WHOLE of the decision. A request naming an
 //! account outside that set is refused WHOLE with the modelled `AccessDeniedException`
 //! (HTTP 403), naming the requester and the FIRST id in request order it may not read, and
@@ -390,19 +390,20 @@ fn subject_ids() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: an account id is readable exactly where a
-/// stored configuration links it into the organization, the id the request is signed for
-/// included — the identity grants no account of its own accord.
+/// RULE: an account id other than the caller's own is readable exactly where a
+/// stored configuration links it into the organization, while the id the request is signed for
+/// is readable in every arrangement — the identity grants that one account and no other.
 #[tokio::test]
 async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
+    let own = own_account();
     for (subject_label, subject) in subject_ids() {
         // The first row is the id the request is signed for and every other row is an id that
-        // is not, so the rows together state that the links decide either of them alike.
+        // is not, so the rows together state what the identity decides and what the links do.
         for arrangement in ARRANGEMENTS {
             let router = emulator();
             let others = arrange(&router, arrangement, &subject).await;
             let label = format!("{arrangement:?}, {subject_label} ({subject})");
-            let readable = arrangement.links_the_subject();
+            let readable = arrangement.links_the_subject() || subject == own;
             for other in &others {
                 assert_ne!(
                     *other, subject,
@@ -571,14 +572,13 @@ async fn a_refused_read_admits_nothing_and_writes_nothing() {
     let own = own_account();
     let subject = "111111111111".to_string();
 
-    // A freshly booted emulator holds no configuration at all, so no id is readable, the
-    // account the request is signed for included.
+    // A freshly booted emulator holds no configuration at all, so no id but the one the
+    // request is signed for is readable.
     let before = ok(&router, "ListInvoiceUnits", &json!({})).await;
-    assert_refused(
+    assert_reported(
         &router,
         "no configuration at all, the signed-for account",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&subject)).await;
@@ -601,7 +601,8 @@ async fn a_refused_read_admits_nothing_and_writes_nothing() {
          {after}"
     );
 
-    // A create is what admits an account, and it admits exactly the ones it names.
+    // A create is what admits an account other than the caller's own, and it admits exactly the
+    // ones it names.
     create_unit(
         &router,
         "admits-both",

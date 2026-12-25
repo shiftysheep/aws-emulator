@@ -560,6 +560,19 @@ pub(super) async fn readiness(
     physical_resource_id: &str,
     declared: Option<&Value>,
 ) -> Readiness {
+    // A table whose CREATION that service has not finished is one this probe WAITS for, as
+    // every further call this provider makes on a new table does ([`await_settled`]): "You can
+    // perform read and write operations only on an ACTIVE table", so what the deployment does
+    // once CloudFormation reports the resource created — a function or a custom resource's
+    // provider writing to the table — needs a table that serves, and the span DynamoDB holds a
+    // new table for is shorter than the probe a client would otherwise have to send again. The
+    // wait is bounded and polls that service for the CONDITION; a table being CHANGED is
+    // reported as it stands below, because it goes on serving while the change settles.
+    if creation_window(ctx, region, physical_resource_id).await.as_deref()
+        == Some(TABLE_STATUS_CREATING)
+    {
+        await_settled(ctx, region, physical_resource_id).await;
+    }
     if let Some(status) = creation_window(ctx, region, physical_resource_id).await {
         return Readiness::Pending(status);
     }

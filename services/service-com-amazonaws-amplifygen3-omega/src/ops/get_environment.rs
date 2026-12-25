@@ -183,27 +183,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        Ok(GetEnvironmentOutput {
-            app_name: environment.app_name.clone(),
-            environment_name: environment.environment_name.clone(),
-            environment_arn: environment.environment_arn.clone(),
-            r#type: environment.environment_type.clone(),
-            environment_role_arn: environment.environment_role_arn.clone(),
-            environment_role_permission_mode: environment
-                .environment_role_permission_mode
-                .clone(),
-            source_config: environment.source_config.clone(),
-            // "Omitted when the environment has no WAF log configuration", which is every
-            // environment until `UpdateEnvironment` states one — and what keeps the
-            // reported list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
-            waf_log_configs: environment.reported_waf_log_configs(),
-            gradual_rollout_config: Some(environment.gradual_rollout_config.clone()),
-            web: Some(environment.web.clone()),
-            backend: environment.backend.clone(),
-            network_config: Some(environment.network_config.clone()),
-            created_at: crate::state::wire_timestamp(environment.created_at),
-            updated_at: Some(crate::state::wire_timestamp(environment.updated_at)),
-        })
+        // The representation is derived in `crate::state`, so this read and the update
+        // that answers with the environment it has just changed report it identically.
+        Ok(environment.reported())
     }
 }
 

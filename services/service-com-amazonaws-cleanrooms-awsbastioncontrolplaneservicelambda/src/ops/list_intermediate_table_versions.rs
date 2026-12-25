@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListIntermediateTableVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListIntermediateTableVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListIntermediateTableVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the populated versions of one intermediate table: the versions
+//! `PopulateIntermediateTable` recorded for it, in creation order, as the analyses behind them
+//! have left them — see [`crate::state::intermediate_table_versions`].
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +153,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListIntermediateTableVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListIntermediateTableVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListIntermediateTableVersions"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                ListIntermediateTableVersionsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The populations the clock already owes are materialized BEFORE the store's guard is
+        // taken, because an analysis's run is work no guard is held for: a listing reports every
+        // version as the clock has already left it.
+        st::settle_intermediate_table_populations(&self.engine, ctx, ::std::time::SystemTime::now())
+            .await;
+
+        let store = state.lock();
+
+        // A version is addressed under the table that holds it, and that table under the
+        // membership that holds IT, so an unknown membership reaches no version at all. A
+        // membership another account holds names nothing here either: it belongs to the ONE
+        // account that joined the collaboration with it, and the tables under it — with the
+        // versions under those — are that account's own, so the refusal is the one an id nothing
+        // was minted for gets, as every other operation that addresses one of this membership's
+        // intermediate tables answers it.
+        if store
+            .memberships
+            .get(&input.membership_identifier)
+            .is_none_or(|membership| store.membership_owner(&membership.id) != Some(st::caller_account_id()))
+        {
+            return Err(
+                ListIntermediateTableVersionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            st::caller_account_id(),
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Scoped to the membership in the path, exactly as a read of the table itself is: a table
+        // of another membership holds no version that is listable here, and one a delete removed
+        // is not found either.
+        if store
+            .intermediate_table_in(
+                &input.membership_identifier,
+                &input.intermediate_table_identifier,
+            )
+            .is_none()
+        {
+            return Err(
+                ListIntermediateTableVersionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::intermediate_table_not_found_message(
+                            &input.intermediate_table_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.intermediate_table_identifier,
+                        resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Creation order, as every listing of this service pages in, so a token handed out by
+        // one call resumes at the same row on the next one.
+        let summaries: Vec<IntermediateTableVersionSummary> = store
+            .intermediate_table_versions_of(&input.intermediate_table_identifier)
+            .into_iter()
+            .map(|record| record.summary.clone())
+            .collect();
+
+        let (intermediate_table_version_summaries, next_token) = st::page(
+            summaries,
+            |summary| summary.version_id.as_str(),
+            input.next_token.as_deref(),
+            input.max_results,
+        )
+        .map_err(|error| {
+            let (member, message) = match error {
+                st::PageError::UnknownToken => (
+                    "nextToken",
+                    "must be a token returned by a previous ListIntermediateTableVersions call",
+                ),
+                st::PageError::InvalidMaxResults => {
+                    ("maxResults", "must be a page size of at least 1")
+                }
+            };
+            ListIntermediateTableVersionsErrorModeled::ValidationException(ValidationException {
+                message: Some(format!("{member} {message}")),
+                reason: Some(st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
+                field_list: Some(vec![ValidationExceptionField {
+                    name: member.to_string(),
+                    message: message.to_string(),
+                }]),
+            })
+        })?;
+
+        Ok(ListIntermediateTableVersionsOutput {
+            intermediate_table_version_summaries,
+            next_token,
+        })
     }
 }

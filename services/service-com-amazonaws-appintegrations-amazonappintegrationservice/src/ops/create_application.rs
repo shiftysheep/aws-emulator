@@ -127,17 +127,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// How AppIntegrations refuses a `CreateApplication` whose `Name` is already in use
-/// in the `Namespace` the request names.
-///
-/// The sentence is entirely FIXED: it names neither the application nor the
-/// namespace, so nothing from the request is interpolated into it. The model declares
-/// both `InvalidRequestException` (HTTP 400, "the request is not valid") and
-/// `DuplicateResourceException` (HTTP 409) on this operation and so does not choose
-/// between them; the service answers the invalid-request one, which is permanent
-/// rather than a conflict a caller should retry.
-const NAME_ALREADY_IN_USE: &str = "Application name is invalid. Name already in use.";
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -287,7 +276,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An application's identity is its (`Namespace`, `Name`) pair, so a create whose
-        // pair is taken is refused and persists nothing.
+        // pair is taken is refused and persists nothing. The sentence is the ONE this
+        // service answers a breach of that pair's uniqueness with, wherever the breach
+        // comes from ([`crate::state::APPLICATION_NAME_ALREADY_IN_USE`], which documents
+        // why it carries nothing from the request and why it is reported as the
+        // invalid-request error the model declares here alongside
+        // `DuplicateResourceException`); `UpdateApplication` refuses a rename onto a
+        // taken pair with exactly this answer.
         if state
             .applications
             .values()
@@ -295,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(CreateApplicationErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(NAME_ALREADY_IN_USE.to_string()),
+                    message: Some(crate::state::APPLICATION_NAME_ALREADY_IN_USE.to_string()),
                 },
             )
             .into());

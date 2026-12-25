@@ -190,7 +190,7 @@ pub(super) fn function_call_failure(
         // counted ([`ArgumentCountClause`]) — and WHICH SENTENCE it states follows from how the
         // compiler reads the call ([`argument_count_failure`]).
         if let Some(arity) = function_arity(&call.name) {
-            let given = readable_argument_count(&characters, &call);
+            let given = readable_argument_count(&characters, &written, &call);
             if let Some(detail) = arity.unmet_by(&call.name, given) {
                 return Some(argument_count_failure(
                     &call.name,
@@ -295,15 +295,27 @@ const INVALID_EXPRESSION_PREFIX: &str = "Expression is invalid: ";
 /// A number carries the suffix of its type where the compiler names it: a whole number is read
 /// as a long (recorded: a rank written `101` is named `101L`), and one with a fractional part as
 /// a double.
+///
+/// A SIGN is no part of the number: it is an operator of the language's arithmetic
+/// ([`EXPRESSION_OPERATORS`]) written over the number's magnitude, so the compiler names the
+/// expression it BUILT — that operator applied to that magnitude, bracketed the way an
+/// application is written — rather than the text it read the two from (recorded: a rank written
+/// `-1` is named `(- 1L)`).
 fn numeric_literal(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    if let Ok(whole) = trimmed.parse::<i64>() {
-        return Some(format!("{whole}{LONG_SUFFIX}"));
-    }
-    trimmed
-        .parse::<f64>()
-        .ok()
-        .map(|fractional| format!("{fractional}{DOUBLE_SUFFIX}"))
+    let (sign, magnitude) = match trimmed.chars().next()? {
+        operator @ ('-' | '+') => (Some(operator), &trimmed[operator.len_utf8()..]),
+        _ => (None, trimmed),
+    };
+    let literal = if let Ok(whole) = magnitude.parse::<i64>() {
+        format!("{whole}{LONG_SUFFIX}")
+    } else {
+        format!("{}{DOUBLE_SUFFIX}", magnitude.parse::<f64>().ok()?)
+    };
+    Some(match sign {
+        Some(operator) => format!("({operator} {literal})"),
+        None => literal,
+    })
 }
 
 /// The suffix the compiler writes a whole number with, and the one it writes a fractional number
@@ -375,10 +387,14 @@ fn argument_spans(characters: &[char], call: &Call) -> Vec<Argument> {
 /// argument's span is the same either way, and reading the text from the query's own characters
 /// is what lets an argument that IS a literal read as that literal rather than as the blanks
 /// standing for it ([`masked_literals`]).
+///
+/// Whether the call was given an argument AT ALL is read from `source` too: a call whose
+/// brackets hold a LITERAL was handed that literal as an operand, however the structural text
+/// stands for it.
 fn split_arguments(characters: &[char], source: &[char], call: &Call) -> Vec<Argument> {
     let from = call.arguments_at.min(characters.len());
     let inside = arguments_text(characters, call);
-    if inside.trim().is_empty() {
+    if arguments_text(source, call).trim().is_empty() {
         return Vec::new();
     }
     let mut arguments: Vec<Argument> = Vec::new();
@@ -413,7 +429,7 @@ fn trimmed_argument(text: &str, at: usize) -> Argument {
 }
 
 /// How many operands the compiler READS inside `call`'s brackets: the arguments the call was
-/// given ([`argument_count`]), with every PERIOD among them that the call takes no span of time
+/// given ([`split_arguments`]), with every PERIOD among them that the call takes no span of time
 /// for counted as the TWO operands it is written from.
 ///
 /// A period is a number and the unit it counts (`5m`), and the grammar reads the two as one
@@ -422,15 +438,19 @@ fn trimmed_argument(text: &str, at: usize) -> Argument {
 /// and the unit written against it are two operands of its own list: a call written over one
 /// period was handed two, which is the same fault — and is stated at the same clause — as handing
 /// it any other count its signature does not admit ([`argument_count_failure`]).
-fn readable_argument_count(characters: &[char], call: &Call) -> usize {
+///
+/// The operands are counted in the text the QUERY wrote (`written`): an operand written as a
+/// literal is one operand, so a call handed one is not a call short of an operand.
+fn readable_argument_count(characters: &[char], written: &[char], call: &Call) -> usize {
+    let operands = split_arguments(characters, written, call);
     if GROUPING_FUNCTIONS
         .iter()
         .chain(TRUNCATION_FUNCTIONS.iter())
         .any(|function| call.name.eq_ignore_ascii_case(function))
     {
-        return argument_count(characters, call);
+        return operands.len();
     }
-    argument_spans(characters, call)
+    operands
         .iter()
         .map(|argument| {
             if is_written_as_a_period(&argument.text) {
@@ -446,20 +466,25 @@ fn readable_argument_count(characters: &[char], call: &Call) -> usize {
 /// the failure the query is refused with — `None` for a stage whose calls are all written over
 /// operands of the form their function takes.
 ///
-/// What is judged is the operand of a function written over a FIELD
-/// ([`FIELD_OPERAND_FUNCTIONS`]): such a function answers a property of the field itself —
-/// whether the record carries it, what it holds unmasked — so its operand is a REFERENCE to a
-/// field and not a value computed per record from one. An arithmetic or comparison expression and
-/// a call to another function both compute such a value, so neither is an operand the compiler
-/// can build this call over.
+/// Two forms are judged:
 ///
-/// The two ways that goes wrong are reported the way the compiler reads each. A call written over
-/// a computed value parses as the call it is written as, and the rule it broke is one CloudWatch
-/// Logs states no sentence of its own for: the refusal is the fixed text a compile failure the
-/// service does not diagnose carries ([`super::QUERY_NOT_COMPILED_MESSAGE`]) and the located
-/// clause is the whole call. Written over NO operand at all — a separator with nothing between it
-/// and the bracket that closes the call — there is no expression for the compiler to read, so the
-/// parse STOPS where the field was owed: the symbol standing there and the place it sits
+/// * the all-records WILDCARD, which stands for the records of the group rather than for a value
+///   read off one, so it is the operand of the one function the language writes over it
+///   ([`WILDCARD_FUNCTION`]) and of no other;
+/// * the operand of a function written over a FIELD ([`FIELD_OPERAND_FUNCTIONS`]): such a
+///   function answers a property of the field itself — whether the record carries it, what it
+///   holds unmasked — so its operand is a REFERENCE to a field and not a value. An arithmetic or
+///   comparison expression and a call to another function each compute such a value, and a
+///   LITERAL is one written out in the query, so none of the three is an operand the compiler can
+///   build this call over.
+///
+/// The ways that goes wrong are reported the way the compiler reads each. A call written over a
+/// value parses as the call it is written as, and the rule it broke is one CloudWatch Logs states
+/// no sentence of its own for: the refusal is the fixed text a compile failure the service does
+/// not diagnose carries ([`super::QUERY_NOT_COMPILED_MESSAGE`]) and the located clause is the
+/// whole call. Written over NO operand at all — a separator with nothing between it and the
+/// bracket that closes the call — there is no expression for the compiler to read, so the parse
+/// STOPS where the field was owed: the symbol standing there and the place it sits
 /// ([`super::stopped_at`]). `query` is the whole query the compiler read, which is the text that
 /// place is a place in.
 ///
@@ -472,34 +497,93 @@ pub(super) fn operand_form_failure(
     arguments_offset: usize,
 ) -> Option<QueryCompileFailure> {
     let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    // The operands as the QUERY wrote them: a literal operand is read as the literal it is here,
+    // where the scan that finds the calls sees only the blanks standing for it
+    // ([`masked_literals`]). Both carry the same characters at the same offsets, so a call found
+    // in the one is a call of the other.
+    let written: Vec<char> = arguments.chars().collect();
     for call in calls(&characters) {
-        if !is_named_function(&call.name)
-            || !FIELD_OPERAND_FUNCTIONS
-                .iter()
-                .any(|function| call.name.eq_ignore_ascii_case(function))
+        if !is_named_function(&call.name) {
+            continue;
+        }
+        let operands = split_arguments(&written, &written, &call);
+        if operands
+            .iter()
+            .any(|operand| operand.text.trim() == WILDCARD_OPERAND)
+            && !call.name.eq_ignore_ascii_case(WILDCARD_FUNCTION)
+        {
+            return Some(unreadable_operand(
+                &call,
+                arguments_offset,
+                WILDCARD_OPERAND_MESSAGE,
+            ));
+        }
+        if !FIELD_OPERAND_FUNCTIONS
+            .iter()
+            .any(|function| call.name.eq_ignore_ascii_case(function))
         {
             continue;
         }
-        for argument in argument_spans(&characters, &call) {
-            if argument.text.is_empty() {
+        for operand in operands {
+            if operand.text.is_empty() {
                 return Some(super::stopped_at(
                     query,
                     MISSING_FIELD_OPERAND_MESSAGE.to_string(),
-                    arguments_offset + argument.at,
+                    arguments_offset + operand.at,
                 ));
             }
-            if is_a_computed_value(&argument.text) {
-                return Some(QueryCompileFailure {
-                    message: FIELD_OPERAND_MESSAGE.to_string(),
-                    refusal: Some(super::QUERY_NOT_COMPILED_MESSAGE.to_string()),
-                    start_char_offset: arguments_offset + call.at,
-                    end_char_offset: arguments_offset + call.end,
-                });
+            if is_a_computed_value(&operand.text) {
+                return Some(unreadable_operand(
+                    &call,
+                    arguments_offset,
+                    FIELD_OPERAND_MESSAGE,
+                ));
+            }
+            if literal_type(&operand.text).is_some() {
+                return Some(unreadable_operand(
+                    &call,
+                    arguments_offset,
+                    LITERAL_FIELD_OPERAND_MESSAGE,
+                ));
             }
         }
     }
     None
 }
+
+/// A call the compiler cannot read the operands of as the operands its function is written
+/// over, as the failure the query is refused with: the rule is one CloudWatch Logs states no
+/// sentence of its own for, so the refusal is the fixed text such a compile failure carries and
+/// the clause located beside it is the whole call. `message` is the compiler's own account,
+/// which the modelled `QueryCompileError` detail carries.
+fn unreadable_operand(
+    call: &Call,
+    arguments_offset: usize,
+    message: &str,
+) -> QueryCompileFailure {
+    QueryCompileFailure {
+        message: message.to_string(),
+        refusal: Some(super::QUERY_NOT_COMPILED_MESSAGE.to_string()),
+        start_char_offset: arguments_offset + call.at,
+        end_char_offset: arguments_offset + call.end,
+    }
+}
+
+/// The operand standing for the RECORDS of a group rather than for a value read off one.
+///
+/// Source: the aggregation-functions list of the CloudWatch Logs Insights query syntax
+/// `StartQuery` refers to, which writes it in the one signature that counts the records
+/// themselves (`count(*)`); every other function of that list is written over a field or over a
+/// value, so this operand is no operand of theirs.
+const WILDCARD_OPERAND: &str = "*";
+
+/// The one function the language writes over it, lowercased the way a call's name is matched.
+const WILDCARD_FUNCTION: &str = "count";
+
+/// What the compile error states for a call to any other function written over it. Fixed text —
+/// it names nothing of the query, the clause at fault being located beside it.
+const WILDCARD_OPERAND_MESSAGE: &str =
+    "The query writes the all-records operand where a field is required.";
 
 /// Whether `argument` COMPUTES a value rather than naming a field: a call to another function, or
 /// an arithmetic or comparison expression — text carrying one of the operators the query language
@@ -550,6 +634,10 @@ const FIELD_OPERAND_MESSAGE: &str = "The query writes an expression where a fiel
 
 /// What the compile error states for such a call written over NO operand where a field was owed.
 const MISSING_FIELD_OPERAND_MESSAGE: &str = "The query names no field where one is required.";
+
+/// What the compile error states for such a call written over a LITERAL — a value the query
+/// wrote out rather than a field of the records. Fixed text, like the two above.
+const LITERAL_FIELD_OPERAND_MESSAGE: &str = "The query writes a literal where a field is required.";
 
 /// The failure a call written over a LITERAL of another type than the one its function computes
 /// over at that position is refused with — `None` for a call whose literals are all of the type
@@ -927,12 +1015,6 @@ fn calls(characters: &[char]) -> Vec<Call> {
         index = end.max(index + 1);
     }
     found
-}
-
-/// How many arguments `call` was given: its argument text split on the commas that separate
-/// one argument from the next ([`argument_spans`]).
-fn argument_count(characters: &[char], call: &Call) -> usize {
-    argument_spans(characters, call).len()
 }
 
 /// The text standing INSIDE `call`'s brackets, as the query wrote it (with its literals blanked
@@ -1639,7 +1721,7 @@ fn is_name_character(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        aggregate_call_failure, argument_count, calls, function_call_failure, is_named_function,
+        aggregate_call_failure, argument_spans, calls, function_call_failure, is_named_function,
         masked_literals, ArgumentCountClause, NAMED_FUNCTIONS, TOO_FEW_ARGUMENTS_LABEL,
         TOO_MANY_ARGUMENTS_LABEL,
     };
@@ -1772,7 +1854,7 @@ mod tests {
             let call = found
                 .first()
                 .unwrap_or_else(|| panic!("case {case:?}: the text carries a call"));
-            let counted = argument_count(&characters, call);
+            let counted = argument_spans(&characters, call).len();
             assert_eq!(
                 counted, expected,
                 "case {case:?}: expected {expected} argument(s), got {counted}"

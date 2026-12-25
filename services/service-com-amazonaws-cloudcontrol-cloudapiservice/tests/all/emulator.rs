@@ -637,6 +637,33 @@ impl Emulator {
         (status, decoded)
     }
 
+    /// One emulator with the service that OWNS the `AWS::IoT::*` types mounted beside this
+    /// one.
+    pub(crate) fn with_iot() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_iot_awsiotservice::EmulatedService::new(engine),
+            );
+        })
+    }
+
+    /// One request to the AWS IoT service's own API — the OWNING service's own API, the one a
+    /// client uses when it is not going through Cloud Control API; see [`Emulator::appconfig`]
+    /// for the surface.
+    pub(crate) async fn iot(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+        self.rest("iot", method, path, body).await
+    }
+
+    /// One request to the AWS IoT service's own API, required to succeed.
+    pub(crate) async fn iot_ok(&self, method: &str, path: &str, body: Option<&Value>) -> Value {
+        let (status, decoded) = self.iot(method, path, body).await;
+        assert!(
+            (200..300).contains(&status),
+            "{method} {path}: expected a 2xx from AWS IoT, got {status} with body {decoded:?}"
+        );
+        decoded
+    }
+
     /// One emulator with the service that OWNS `AWS::StepFunctions::StateMachine` mounted
     /// beside this one.
     pub(crate) fn with_step_functions() -> Self {

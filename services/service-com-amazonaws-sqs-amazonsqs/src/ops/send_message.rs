@@ -377,8 +377,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(Scaffolded::invalid_parameter_value(reason));
         }
-        message_system_attributes
-            .retain(|name, value| sqs::propagates_message_system_attribute(name, value));
+        // `MD5OfMessageSystemAttributes` is "an MD5 digest of the non-URL-encoded message
+        // system attribute string", which a sender compares against its OWN digest of what it
+        // sent: it covers every system attribute the REQUEST carried, so it is taken here —
+        // before the tracing context the request's header carries is adopted, and before the
+        // queue drops the attributes it reads no content from — exactly as the digest of the
+        // sender's own attributes is taken before the queue puts any value of them into the
+        // form it keeps.
+        let md5_of_message_system_attributes =
+            sqs::md5_of_message_system_attributes(&message_system_attributes);
 
         // "In FIFO queues, MessageGroupId organizes messages into distinct groups ...
         // If you do not provide a MessageGroupId when sending a message to a FIFO
@@ -523,12 +530,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &sqs::message_too_long_reason(maximum),
             )));
         }
+        let md5_of_body = sqs::md5_hex(input.message_body.as_bytes());
+        // The digests answer for what the REQUEST carried — `MD5OfMessageSystemAttributes` was
+        // taken above, over every system attribute the request supplied — so the tracing
+        // context the request's own header carries is put on the message only now: a caller
+        // verifies its message against what it sent, and it sent no attribute for the trace.
+        // The adoption is judged against the map as SUPPLIED, so a send that named the
+        // attribute itself keeps its own value whether or not the queue reads content from it.
+        sqs::adopt_request_trace_header(&mut message_system_attributes, ctx.parts());
+        // What the message CARRIES is what the queue reads content from: an attribute declared
+        // with a type the trace header is not read from, or holding text that is no trace
+        // header, is dropped here rather than refused above.
+        message_system_attributes
+            .retain(|name, value| sqs::propagates_message_system_attribute(name, value));
+        // What the store RETAINS is counted after both, so every byte the message is enqueued
+        // with is inside the store's own budget.
         let retained = size
             .saturating_add(sqs::message_system_attribute_bytes(&message_system_attributes));
-
-        let md5_of_body = sqs::md5_hex(input.message_body.as_bytes());
-        let md5_of_message_system_attributes =
-            sqs::md5_of_message_system_attributes(&message_system_attributes);
 
         // "If a message with a particular MessageDeduplicationId is sent successfully,
         // any messages sent with the same MessageDeduplicationId are accepted

@@ -15,15 +15,17 @@
 //! `DeleteNetworkConnector` models the same error and is documented for connectors in `ACTIVE`
 //! or `FAILED` states. Each of those is answered to a REQUEST, from the record.
 //!
-//! ONE of those windows has a length in the wall clock, and it is the one the model itself states
-//! a behaviour over: a deletion in flight. `DeleteNetworkConnector` is `idempotent: true` and
-//! documented "calling delete on a connector that is already deleting or has been deleted
-//! succeeds without error", which is a repeat that arrives while the record is still there, so
-//! that window outlives the calls a client sends next
-//! (`state::DELETION_COMPLETES_AFTER`) — asserted here off the instant the service
-//! armed rather than by racing it. The outcome of the work the other calls start is owed from the
-//! starting call onwards, because the loop the documentation prescribes has to converge on the
-//! first probe a client's budget pays for ([`crate::settled_state_is_owed_from_the_starting_call`]).
+//! EVERY one of those windows has a length in the wall clock, because a window of no length is
+//! one no request can arrive inside: the work a create or an update starts falls due a span past
+//! the call that started it (`state::PROVISIONING_COMPLETES_AFTER`), and a deletion in flight
+//! keeps a window of its own because the model states a behaviour over that one too —
+//! `DeleteNetworkConnector` is `idempotent: true` and documented "calling delete on a connector
+//! that is already deleting or has been deleted succeeds without error", which is a repeat that
+//! arrives while the record is still there (`state::DELETION_COMPLETES_AFTER`). Each is asserted
+//! here off the instant the service armed rather than by racing it, and the convergence each
+//! window reaches is looked for as a CONDITION
+//! ([`crate::settled_state_is_owed_from_the_starting_call`] states the same with nothing
+//! arranged at all).
 //!
 //! The rows span what the rule generalises over: WHICH requests a client sends next, in WHICH
 //! order and HOW MANY of them (every read of the connector, both mutations, and a mutation taken
@@ -476,6 +478,9 @@ async fn the_deletion_window_outlives_the_calls_a_client_sends_next() {
         created.status, created.body
     );
     let id = text(&created.body, "/Id");
+    // "You can delete connectors in ACTIVE or FAILED states": the delete below is stated over an
+    // ACTIVE connector, which the clock owes this new one — the harness polls for that condition.
+    provisioned(&router, name).await;
 
     let started = SystemTime::now();
     let accepted = delete(&router, name).await;

@@ -26,7 +26,7 @@
 
 use serde_json::{json, Value};
 
-use crate::routing::{int, post, routes_service, MATRIX, OPTIMIZE};
+use crate::routing::{int, matrix_costs, post, routes_service, OPTIMIZE};
 
 /// One journey to sequence: where it starts, the waypoints it must visit (in the order the
 /// request submits them), where it ends if it is pinned, and what it is costed for.
@@ -358,50 +358,18 @@ async fn hop_costs(
     router: &smithy_server_runtime::MultiServiceRouter,
     journey: &Journey,
 ) -> Vec<Vec<(i64, i64)>> {
-    let case = journey.case;
     let positions: Vec<[f64; 2]> = std::iter::once(journey.origin)
         .chain(journey.waypoints.iter().map(|(_, position)| *position))
         .chain(journey.destination)
         .collect();
-    let stops: Vec<Value> = positions
-        .iter()
-        .map(|position| json!({ "Position": position }))
-        .collect();
-    let (status, answer, _) = post(
+    matrix_costs(
         router,
-        MATRIX,
-        &json!({
-            "Origins": stops,
-            "Destinations": stops,
-            "TravelMode": journey.travel_mode,
-            "OptimizeRoutingFor": journey.objective,
-        }),
+        &positions,
+        journey.travel_mode,
+        journey.objective,
+        journey.case,
     )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: the matrix over this journey's stops is a valid request, got {status} \
-         with {answer:?}"
-    );
-    answer["RouteMatrix"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: RouteMatrix is required, got {answer:?}"))
-        .iter()
-        .map(|row| {
-            row.as_array()
-                .unwrap_or_else(|| panic!("case {case:?}: a matrix row is a list, got {row:?}"))
-                .iter()
-                .map(|cell| {
-                    assert!(
-                        cell["Error"].is_null(),
-                        "case {case:?}: these stops are on one landmass, so the network routes \
-                         them, got {cell:?}"
-                    );
-                    (int(cell, "Distance", case), int(cell, "Duration", case))
-                })
-                .collect()
-        })
-        .collect()
+    .await
 }
 
 /// The ids of the stops the answer says the journey visits, in visiting order.

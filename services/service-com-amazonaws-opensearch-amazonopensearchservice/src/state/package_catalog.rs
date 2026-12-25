@@ -284,13 +284,13 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
             package_id: "pkg-68d12e77b00ef8112efef0da958e9ae1893578b8",
             versions: &[
                 PublishedVersion {
-                    published_at: 1_709_146_382_104,
+                    published_at: 1_730_976_856_148,
                     plugin_version: "1.4.4_6",
                     uncompressed_size_in_bytes: 268_173_312,
                     commit_message: None,
                 },
                 PublishedVersion {
-                    published_at: 1_716_938_455_271,
+                    published_at: 1_733_926_466_924,
                     plugin_version: "1.4.5_7",
                     uncompressed_size_in_bytes: 269_844_480,
                     commit_message: Some(
@@ -298,13 +298,13 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
                     ),
                 },
                 PublishedVersion {
-                    published_at: 1_737_544_118_903,
+                    published_at: 1_744_287_437_187,
                     plugin_version: "1.5.7_26",
                     uncompressed_size_in_bytes: 281_604_096,
                     commit_message: None,
                 },
                 PublishedVersion {
-                    published_at: 1_744_812_906_457,
+                    published_at: 1_746_783_209_179,
                     plugin_version: "1.5.8_28",
                     uncompressed_size_in_bytes: 282_122_240,
                     commit_message: None,

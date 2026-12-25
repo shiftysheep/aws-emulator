@@ -381,7 +381,9 @@ fn rows() -> Vec<Row> {
         Row {
             service_code: "codedeploy",
             quota_code: "L-A58C473C",
-            quota_name: "Hours original instances are kept after a blue/green deployment",
+            quota_name: "Hours between the completion of a deployment and the termination of \
+                         the original instances during an EC2/On-Premises blue/green \
+                         deployment",
             value: Some(48.0),
             unit: Some("None"),
             adjustable: false,

@@ -29,7 +29,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The element reader and the form encoder this target already has, rather than a second copy
 // carried in this suite.
-use crate::harness::xml_text;
+use crate::harness::{xml_text, xml_texts};
 use crate::stack_lifecycle::form_encode;
 
 /// The region every request here is signed for, and so the region the stack's queues, their
@@ -529,4 +529,129 @@ async fn a_deployed_queue_inline_policy_lands_on_its_own_queue() {
         "case {case:?}: a queue encrypted with a named key is not using SSE-SQS, got \
          {attributes:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// A policy naming a queue that is not there
+// ---------------------------------------------------------------------------
+
+/// One row of the missing-queue table: the policy type under test, the stack it is deployed
+/// in, and the `Properties` that name a queue Amazon SQS does not hold.
+struct MissingQueueRow {
+    case: &'static str,
+    stack: &'static str,
+    resource_type: &'static str,
+    /// The name the url in the declaration is built from — a queue nothing created.
+    missing_queue: &'static str,
+    /// Whether the declaration names the queue in the plural `Queues` property (the type that
+    /// applies one document to a LIST of queues) or in the single `Queue` one.
+    names_a_list: bool,
+}
+
+/// The rows differ along what the rule generalises over: which of the two policy types carries
+/// the document, and therefore which property names the queue and whether it names one or
+/// several (the plural row names a queue that is there BESIDE the one that is not, so the row
+/// also pins that a document is not reported as deployed because SOME queue took it).
+const MISSING_QUEUE_ROWS: &[MissingQueueRow] = &[
+    MissingQueueRow {
+        case: "a policy over a list of queues, one of which is not there",
+        stack: "queue-policy-missing-stack",
+        resource_type: "AWS::SQS::QueuePolicy",
+        missing_queue: "queue-policy-missing-queue",
+        names_a_list: true,
+    },
+    MissingQueueRow {
+        case: "an inline policy whose own queue is not there",
+        stack: "queue-inline-missing-stack",
+        resource_type: "AWS::SQS::QueueInlinePolicy",
+        missing_queue: "queue-inline-missing-queue",
+        names_a_list: false,
+    },
+];
+
+/// A policy resource whose declaration names a queue Amazon SQS does not hold FAILS: writing
+/// the document is one `SetQueueAttributes` on that queue, so the refusal that call answers
+/// ("The specified queue does not exist.") is the resource's own failure, the stack rolls back,
+/// and nothing reports a grant that protects nothing.
+#[tokio::test]
+async fn a_policy_naming_a_queue_that_is_not_there_fails_and_rolls_the_stack_back() {
+    let router = build_router();
+
+    for row in MISSING_QUEUE_ROWS {
+        let case = row.case;
+        // A queue that IS there, so the only thing wrong with the declaration is the queue
+        // that is not: the plural row names both.
+        let present = format!("{}-present", row.missing_queue);
+        let absent_url = queue_url(row.missing_queue);
+        let mut properties = json!({
+            "PolicyDocument": grant(json!(format!("arn:aws:iam::{ACCOUNT_ID}:root")), &["Live"]),
+        });
+        if row.names_a_list {
+            properties["Queues"] = json!([{"Ref": "Live"}, absent_url.clone()]);
+        } else {
+            properties["Queue"] = json!(absent_url.clone());
+        }
+        let template = json!({
+            "Resources": {
+                "Live": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": present}},
+                "Policy": {"Type": row.resource_type, "Properties": properties},
+            },
+        });
+
+        let (status, body) = cloudformation(
+            &router,
+            "CreateStack",
+            &[
+                ("StackName", row.stack.to_string()),
+                ("TemplateBody", template.to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with {body}"
+        );
+        assert_eq!(
+            settled_status(&router, case, row.stack).await,
+            "ROLLBACK_COMPLETE",
+            "case {case:?}: a policy on a queue that is not there must fail and roll back"
+        );
+
+        // The failure is the owning service's own refusal, on the policy resource's event.
+        let (status, events) = cloudformation(
+            &router,
+            "DescribeStackEvents",
+            &[("StackName", row.stack.to_string())],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackEvents, got {status} with \
+             {events}"
+        );
+        let failed: Vec<String> = xml_texts(&events, "ResourceStatusReason")
+            .into_iter()
+            .filter(|reason| reason.contains("The specified queue does not exist"))
+            .collect();
+        assert!(
+            !failed.is_empty(),
+            "case {case:?}: expected the failing resource's event to carry Amazon SQS's own \
+             refusal, got {events}"
+        );
+
+        // ...and the rollback took the queue the create had made back down: nothing of the
+        // stack is left behind, so no queue anywhere carries a document from this deployment.
+        let (status, answer) = sqs(
+            &router,
+            OWNER_KEY,
+            "GetQueueAttributes",
+            &json!({"QueueUrl": queue_url(&present), "AttributeNames": ["Policy"]}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the rolled-back stack to leave no queue behind, got \
+             {status} with {answer}"
+        );
+    }
 }

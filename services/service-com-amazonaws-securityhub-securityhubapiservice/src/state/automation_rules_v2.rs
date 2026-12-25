@@ -172,6 +172,44 @@ pub fn automation_rule_v2_key_for(
         .map(|(key, _)| key.clone())
 }
 
+/// The input member the V2 automation-rule operations carry the rule's handle in, as their
+/// own model names it: `Identifier`, the `@httpLabel` of `GetAutomationRuleV2`,
+/// `UpdateAutomationRuleV2` and `DeleteAutomationRuleV2` (`smithy_query(query="operation",
+/// operation="GetAutomationRuleV2")`).
+pub const AUTOMATION_RULE_V2_IDENTIFIER_MEMBER: &str = "Identifier";
+
+/// The message an operation refuses a handle that is not of the form the service hands a
+/// client back with, beside the modelled `ValidationException`.
+///
+/// FIXED TEXT plus the name of the input member the value arrived in, which is the model's
+/// own: nothing of the request's value and nothing of this service's state appears in it, so
+/// one malformed handle reads exactly as the next.
+pub fn invalid_format_message(member: &str) -> String {
+    format!("Invalid format in {member}")
+}
+
+/// Whether `identifier` has the FORM of a handle this service hands a client back for a V2
+/// automation rule.
+///
+/// `Identifier` is documented as "The ARN of the V2 automation rule", and the id inside that
+/// ARN is the other handle a client is handed (`RuleId`), so a well-formed value is one of
+/// those two: an ARN of this service's own namespace naming its
+/// [`AUTOMATION_RULE_V2_RESOURCE_TYPE`] with a non-blank id, or that id on its own
+/// ([`is_minted_resource_id`]). A value of any other form is a malformed handle — it names
+/// no rule of any account — so it is refused on the INPUT, before the account's
+/// subscription or the hub's rules are read at all.
+#[must_use]
+pub fn well_formed_automation_rule_v2_identifier(identifier: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse_of(identifier, ARN_NAMESPACE) else {
+        return is_minted_resource_id(identifier);
+    };
+    arn.resource_type() == AUTOMATION_RULE_V2_RESOURCE_TYPE
+        && ::service_common::arn::resource_id_of_type(identifier, AUTOMATION_RULE_V2_RESOURCE_TYPE)
+            .is_some_and(|rule_id| {
+                !rule_id.is_empty() && !rule_id.contains(char::is_whitespace)
+            })
+}
+
 /// The rules one account holds in one Region, oldest first.
 ///
 /// The order is the store's own write sequence, so one listing never reports the rules in

@@ -25,19 +25,23 @@
 //! ([`MlJobCancellation`]), so a job a cancel has just stopped is reported as stopping and
 //! becomes stopped when that span has passed, with nothing sleeping for it.
 //!
-//! A job LIST reports its own registry the same way: `ListMLDataProcessingJobs` answers
+//! A LIST reports its own registry the same way: `ListMLDataProcessingJobs` answers
 //! from [`MlRegistry::data_processing_jobs`], `ListMLModelTrainingJobs` from
-//! [`MlRegistry::model_training_jobs`] and `ListMLModelTransformJobs` from
-//! [`MlRegistry::model_transform_jobs`], all three through [`ml_job_ids`], so the page a
-//! client reads holds exactly the job ids this engine has for that kind of job, and an
-//! engine that holds none lists none.
+//! [`MlRegistry::model_training_jobs`], `ListMLModelTransformJobs` from
+//! [`MlRegistry::model_transform_jobs`] and `ListMLEndpoints` from
+//! [`MlRegistry::endpoints`], all four through [`newest_first_ids`], so the page a client
+//! reads holds exactly the ids this engine has for that kind of resource, and an engine
+//! that holds none lists none. All four take the same `maxItems` page and the same
+//! `neptuneIamRoleArn`, so what a page one of them can serve is decided ONCE, in
+//! [`ml_list_page_limit`].
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     ConstraintViolationException, InvalidParameterException, MLResourceNotFoundException,
-    MlConfigDefinition, MlResourceDefinition, PreconditionsFailedException,
+    MissingParameterException, MlConfigDefinition, MlResourceDefinition,
+    PreconditionsFailedException,
 };
 
 /// What Neptune answers a request naming a machine-learning resource it does not hold.
@@ -190,6 +194,65 @@ pub fn invalid_ml_iam_role_arn() -> InvalidParameterException {
         detailed_message: INVALID_IAM_ROLE_ARN_MESSAGE.to_string(),
         request_id: super::new_request_id(),
     }
+}
+
+/// The `neptuneIamRoleArn` member's wire name, which the refusal for a request that names
+/// no role has to name for the caller to fix the request from it.
+pub const ML_NEPTUNE_IAM_ROLE_MEMBER: &str = "neptuneIamRoleArn";
+
+/// The IAM role an ML read that enumerates SageMaker's own resources runs under, from the
+/// request's `neptuneIamRoleArn`, or the modelled refusal a request that names none earns.
+///
+/// Listing the inference endpoints ENUMERATES them from SageMaker rather than resolving one
+/// id, and the member documents the role as the one "that provides Neptune access to
+/// SageMaker and Amazon S3 resources", which "must be listed in your DB cluster parameter
+/// group or an error will occur": with no role named there is nothing for Neptune to reach
+/// SageMaker through, so the request is missing the parameter that names one. A blank value
+/// names no role, the same as naming none.
+///
+/// RECORDED BEHAVIOUR: this is the one Neptune ML read refused that way — a request naming a
+/// single resource by id (`GetMLEndpoint`, the per-job reads) and the job lists, which are
+/// answered from Neptune's own records, are served without a role.
+pub fn required_ml_iam_role(
+    neptune_iam_role_arn: Option<&str>,
+) -> Result<&str, MissingParameterException> {
+    neptune_iam_role_arn
+        .map(str::trim)
+        .filter(|role_arn| !role_arn.is_empty())
+        .ok_or_else(|| super::missing_parameter(ML_NEPTUNE_IAM_ROLE_MEMBER))
+}
+
+/// The page of ids one ML list serves for a request, or the modelled refusal the request
+/// earns — the parameter rule every ML list endpoint shares, because they all declare
+/// `maxItems` and `neptuneIamRoleArn` the same way.
+///
+/// `maxItems` is "the maximum number of items to return (from 1 to 1024; the default is
+/// 10)": an absent member is the documented default, and a page larger than the published
+/// maximum is one the endpoint cannot serve, so it is refused with the ceiling it publishes
+/// rather than quietly adjusted. A value below the published minimum never reaches here —
+/// the modelled range on the member refuses it first — and the clamp makes that exactness
+/// visible at the conversion, so no page size a caller can send turns into "report
+/// nothing".
+///
+/// `neptuneIamRoleArn` names the role Neptune reaches SageMaker and Amazon S3 through. A
+/// list of ids this engine already holds reads nothing of those services, so a role it can
+/// use decides nothing here — but a value that is no IAM role ARN names no role at all,
+/// which is a parameter Neptune cannot act on.
+pub fn ml_list_page_limit(
+    max_items: Option<i32>,
+    neptune_iam_role_arn: Option<&str>,
+) -> Result<usize, InvalidParameterException> {
+    let requested = max_items.unwrap_or(DEFAULT_ML_LIST_MAX_ITEMS);
+    if requested > ML_LIST_MAX_MAX_ITEMS {
+        return Err(ml_list_max_items_exceeded());
+    }
+    if neptune_iam_role_arn.is_some_and(|role_arn| !names_an_iam_role(role_arn)) {
+        return Err(invalid_ml_iam_role_arn());
+    }
+    Ok(
+        usize::try_from(requested.clamp(ML_LIST_MIN_MAX_ITEMS, ML_LIST_MAX_MAX_ITEMS))
+            .unwrap_or(0),
+    )
 }
 
 /// The `InvalidParameterException` payload for an ML list asked for a page larger than the
@@ -424,6 +487,20 @@ impl MlRegistry {
     pub fn model_transform_job_ids(&self, limit: usize) -> Vec<String> {
         ml_job_ids(&self.model_transform_jobs, limit)
     }
+
+    /// The ids `ListMLEndpoints` reports: "a page from the list of inference endpoint IDs",
+    /// which is the inference endpoints this registry HOLDS — the ones `CreateMLEndpoint`
+    /// minted and no delete has removed — ordered and bounded exactly as the job lists are.
+    /// A job id is not an endpoint id, so a job this engine holds is not listed here.
+    pub fn endpoint_ids(&self, limit: usize) -> Vec<String> {
+        newest_first_ids(
+            self.endpoints
+                .values()
+                .map(|endpoint| (endpoint.created_at, endpoint.id.as_str()))
+                .collect(),
+            limit,
+        )
+    }
 }
 
 /// The ids one ML job registry lists: the jobs it HOLDS, newest first and at most `limit`
@@ -433,17 +510,28 @@ impl MlRegistry {
 /// Jobs created in the same instant are ordered by job id, so the order is total and
 /// `limit` takes the same prefix on every read.
 pub fn ml_job_ids(jobs: &BTreeMap<String, MlJobRecord>, limit: usize) -> Vec<String> {
-    let mut listed: Vec<&MlJobRecord> = jobs.values().collect();
-    listed.sort_by(|left, right| {
-        right
-            .created_at
-            .cmp(&left.created_at)
-            .then_with(|| left.id.cmp(&right.id))
+    newest_first_ids(
+        jobs.values()
+            .map(|job| (job.created_at, job.id.as_str()))
+            .collect(),
+        limit,
+    )
+}
+
+/// The page one ML list reports from the `(created_at, id)` pairs of the resources its
+/// registry HOLDS: newest first and at most `limit` of them.
+///
+/// Resources created in the same instant are ordered by id, so the order is total and
+/// `limit` takes the same prefix on every read.
+pub fn newest_first_ids(mut held: Vec<(SystemTime, &str)>, limit: usize) -> Vec<String> {
+    held.sort_by(|(left_created, left_id), (right_created, right_id)| {
+        right_created
+            .cmp(left_created)
+            .then_with(|| left_id.cmp(right_id))
     });
-    listed
-        .into_iter()
+    held.into_iter()
         .take(limit)
-        .map(|job| job.id.clone())
+        .map(|(_, id)| id.to_string())
         .collect()
 }
 

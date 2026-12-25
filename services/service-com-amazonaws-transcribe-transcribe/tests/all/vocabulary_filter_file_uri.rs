@@ -667,10 +667,11 @@ fn filter_consumers() -> Vec<FilterConsumer> {
                     // LanguageIdSettings to ensure that the correct language dialect
                     // is identified", and "the language codes that you specify must
                     // match the languages of the associated ... custom vocabulary
-                    // filters" — the filters these rows hold are all en-US
+                    // filters" — the filters these rows hold are all en-US, and the
+                    // member takes "two or more language codes"
                     // (`smithy_query(query="doc", shape="StartTranscriptionJobRequest",
-                    // member="LanguageIdSettings")`).
-                    "LanguageOptions": ["en-US"],
+                    // member="LanguageOptions")`).
+                    "LanguageOptions": ["en-US", "es-US"],
                     "Media": {"MediaFileUri": "https://example.invalid/media/clip.mp4"},
                     "LanguageIdSettings": {"en-US": {"VocabularyFilterName": filter}},
                     "Settings": {"VocabularyFilterMethod": method}

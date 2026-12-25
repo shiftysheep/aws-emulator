@@ -13,9 +13,10 @@
 //! * an update writes the members it states onto the stored table and restamps `updateTime`,
 //!   leaving every member it states nothing for as it was, so a following read reports what
 //!   the update wrote;
-//! * a delete removes the table: it answers 204 with no body, every later read of the
-//!   identifier is a 404 `ResourceNotFoundException` — in the header as well as the body —
-//!   and, the delete being idempotent, deleting what is already deleted answers 204 again.
+//! * a delete removes the table: it answers 204 with no body, and every later call that
+//!   addresses the identifier — the read, and a repeat of the delete itself — is a 404
+//!   `ResourceNotFoundException`, in the header as well as the body, since `@idempotent`
+//!   makes repeating the SAME delete safe rather than making a miss successful.
 //!
 //! The state rules behind these (which members a create persists, how a restated column is
 //! retyped, who owns a table) are asserted against the store in the crate's own unit tests;
@@ -31,6 +32,15 @@ use super::cleanrooms_collaboration_lifecycle::{
 /// The retention the service applies to a table whose create names none
 /// (`crate::state::DEFAULT_RETENTION_IN_DAYS`, inside the modelled `@range` of 1..365).
 const DEFAULT_RETENTION_IN_DAYS: i64 = 30;
+
+/// The sentence every operation that addresses an intermediate table reports when the
+/// identifier names none under the membership in the path.
+pub(crate) fn not_found_sentence(table: &str, membership: &str) -> String {
+    format!(
+        "The intermediate table: {table} does not exist for membership: {membership}. \
+         Confirm the intermediate table exists and try again."
+    )
+}
 
 /// A `CreateIntermediateTable` body naming `name` and the inline SQL that populates it, plus
 /// whatever `extra` members the row under test carries.
@@ -87,7 +97,7 @@ impl Emulator {
     }
 
     /// A delete, with the `x-amzn-errortype` header the response carries.
-    async fn delete_intermediate_table(
+    pub(crate) async fn delete_intermediate_table(
         &self,
         membership: &str,
         id: &str,
@@ -284,7 +294,11 @@ async fn a_delete_removes_the_table_and_a_later_read_is_not_found() {
     }
     let (deleted, kept) = (ids[0].clone(), ids[1].clone());
 
-    for (label, expected_status) in [("the delete", 204), ("a repeat of it", 204)] {
+    // The first delete removes the table; a repeat names an identifier this membership holds
+    // no table under, so it is refused with the same not-found refusal every read of that
+    // identifier answers — `@idempotent` makes repeating a delete safe, it does not make a
+    // miss successful.
+    for (label, expected_status) in [("the delete", 204), ("a repeat of it", 404)] {
         let (status, error_type, body) = emulator
             .delete_intermediate_table(&membership, &deleted)
             .await;
@@ -292,14 +306,42 @@ async fn a_delete_removes_the_table_and_a_later_read_is_not_found() {
             status, expected_status,
             "case {label:?}: expected HTTP {expected_status}, got {status}: {body}"
         );
-        assert!(
-            body.as_object().is_none_or(|members| members.is_empty()),
-            "case {label:?}: a delete answers no member, got {body}"
-        );
-        assert_eq!(
-            error_type, "",
-            "case {label:?}: a success names no error shape, got {error_type:?}"
-        );
+        if expected_status == 204 {
+            assert!(
+                body.as_object().is_none_or(|members| members.is_empty()),
+                "case {label:?}: a delete answers no member, got {body}"
+            );
+            assert_eq!(
+                error_type, "",
+                "case {label:?}: a success names no error shape, got {error_type:?}"
+            );
+        } else {
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {label:?}: expected a not-found error, got {body}"
+            );
+            assert!(
+                error_type.ends_with("ResourceNotFoundException"),
+                "case {label:?}: expected the x-amzn-errortype header to name \
+                 ResourceNotFoundException, got {error_type:?}"
+            );
+            assert_eq!(
+                error_message(&body),
+                not_found_sentence(&deleted, &membership),
+                "case {label:?}: the refusal must name both identifiers, got {body}"
+            );
+            assert_eq!(
+                body["resourceId"].as_str(),
+                Some(deleted.as_str()),
+                "case {label:?}: the refusal must name the resource it looked for, got {body}"
+            );
+            assert_eq!(
+                body["resourceType"].as_str(),
+                Some("INTERMEDIATE_TABLE"),
+                "case {label:?}: the refusal must name the resource type, got {body}"
+            );
+        }
 
         // The read of the deleted identifier misses, in the body AND in the header restJson1
         // names the error shape in, with the sentence this service states a missing membership
@@ -327,10 +369,7 @@ async fn a_delete_removes_the_table_and_a_later_read_is_not_found() {
         );
         assert_eq!(
             error_message(&missed),
-            format!(
-                "The intermediate table: {deleted} does not exist for membership: {membership}. \
-                 Confirm the intermediate table exists and try again."
-            ),
+            not_found_sentence(&deleted, &membership),
             "case {label:?}: the refusal must name both identifiers, got {missed}"
         );
         assert_eq!(

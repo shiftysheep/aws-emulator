@@ -250,13 +250,15 @@ const IMAGES: &[Image] = &[
         publishes_page: true,
         publishes_license: true,
     },
-    // The application stacks: AWS publishes each on a Marketplace listing named by
-    // a product code this catalog does not hold, so neither link is reported.
+    // The application stacks: AWS publishes each on a Marketplace listing, which
+    // a recorded answer names for some rows and not for others — a row whose
+    // listing this catalog holds reports both links, and one it does not reports
+    // neither.
     Image {
         blueprint_id: "wordpress",
         names: "WordPress",
-        publishes_page: false,
-        publishes_license: false,
+        publishes_page: true,
+        publishes_license: true,
     },
     Image {
         blueprint_id: "plesk_ubuntu_18_0_35",
@@ -1159,11 +1161,10 @@ async fn the_price_a_plan_is_published_at_is_the_price_an_instance_on_it_is_bill
 
 /// `Blueprint$version` of the images this catalog publishes by BUILD DATE.
 ///
-/// SOURCE: the recorded answer, which reports this one version on a Windows
-/// Server operating-system image and on a Windows SQL Server application image —
-/// the Windows family and the preinstalled stacks are rebuilt as a set and
-/// published by that build's date.
-const IMAGE_BUILD_VERSION: &str = "2026.09.17";
+/// SOURCE: the LATEST recorded answer, which reports this version on the newest
+/// Windows Server operating-system image — the Windows family and the
+/// preinstalled stacks are rebuilt as a set and published by that build's date.
+const IMAGE_BUILD_VERSION: &str = "2026.12.10";
 
 /// One published image and the release of the software it installs, as
 /// `Blueprint$version` reports it ("The version number of the operating system,
@@ -1187,6 +1188,9 @@ const IMAGE_RELEASES: &[(&str, &str)] = &[
     ("debian_12", "12"),
     ("freebsd_14", "14"),
     ("centos_stream_9", "CS9-20230110"),
+    // An application stack carries the release of the APPLICATION it installs,
+    // which a recorded answer reports for this row.
+    ("wordpress", "6.9.4"),
 ];
 
 /// Two releases of one image family, each a published entry of its own: their
@@ -1338,16 +1342,22 @@ const IMAGE_PAGES: &[(&str, Option<&str>)] = &[
         "amazon_linux_2",
         Some("https://aws.amazon.com/marketplace/pp/prodview-s4zvkzmlirbga"),
     ),
+    // An application stack offered through a Marketplace listing published at the
+    // listing's product CODE, which a recorded answer names for this row.
+    (
+        "wordpress",
+        Some("https://aws.amazon.com/marketplace/pp/B00NN8Y43U"),
+    ),
     ("windows_server_2025", None),
     ("centos_stream_9", None),
     ("debian_10", None),
 ];
 
 /// The images whose published page this catalog does not hold, which therefore
-/// report NO page: AWS publishes the application stacks on Marketplace listings
-/// named by a product code, and a page written here to fill the column would name
-/// another product.
-const IMAGES_WITH_NO_PAGE: &[&str] = &["wordpress", "gitlab", "cpanel_whm_almalinux"];
+/// report NO page: AWS publishes these application stacks on Marketplace listings
+/// no recording this crate can read names, and a page written here to fill the
+/// column would name another product.
+const IMAGES_WITH_NO_PAGE: &[&str] = &["lamp_8_bitnami", "gitlab", "cpanel_whm_almalinux"];
 
 #[tokio::test]
 async fn every_published_image_links_to_the_aws_page_published_for_it() {

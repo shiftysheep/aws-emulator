@@ -21,11 +21,12 @@
 //!    dialog step from which the dialog code hook is happening" — so the pass taken at a slot's
 //!    `slotCaptureSetting.codeHook` ("called after Amazon Lex successfully captures a slot
 //!    value") carries that hook's label and the pass taken at its `elicitationCodeHook`
-//!    ("called when Amazon Lex doesn't capture a slot value") carries that one's. The
-//!    elicitation step is the one an ANSWER to that prompt replies to, so a turn whose answer
-//!    was captured is taken at it and then at the capture step, each pass carrying its own
-//!    label; where the bot configured no step for one of those two points, the pass taken there
-//!    is the intent's own `dialogCodeHook` and carries no label.
+//!    carries that one's. That second hook is "the dialog code hook that is called by Amazon
+//!    Lex between eliciting slot values", so while the bot is RE-asking the question — its
+//!    prompt sent afresh because an earlier answer captured nothing — it is called on every
+//!    answer the question is given: the answer that finally captures is taken at it and then at
+//!    the capture step, each pass carrying its own label, while the FIRST answer to a prompt is
+//!    taken at one of the two alone.
 //! 3. The branch is a STEP of the dialog and not only a response: the `<outcome>NextStep` the
 //!    bot wired that outcome into is a `DialogState`, whose `sessionAttributes` are the "map of
 //!    key/value pairs representing session-specific context information" it puts on the
@@ -523,8 +524,11 @@ async fn the_step_plays_the_branch_its_hook_run_reached() {
 }
 
 /// RULE 2: each branch of a slot's `slotCaptureSetting` carries its OWN label, so one function
-/// can tell the pass that captured the answer from the pass that did not — and a turn is taken
-/// at exactly one of them, the two being alternatives.
+/// can tell the pass that captured the answer from the pass that did not — and while the bot is
+/// RE-asking the question, its elicitation hook, "called by Amazon Lex between eliciting slot
+/// values", is called on every answer: the answer that finally captures is taken at that step
+/// and then at the capture step, each pass under its own label, while a prompt whose FIRST
+/// answer captures is taken at the capture step alone.
 #[tokio::test]
 async fn each_configured_step_carries_its_own_invocation_label() {
     let router = build_router();
@@ -581,22 +585,50 @@ async fn each_configured_step_carries_its_own_invocation_label() {
          that captured nothing, got {again}"
     );
 
-    // And an answer it CAN read is CAPTURED, so that turn is taken at the slot's OTHER step and
-    // at that one alone: the two branches are alternatives — one is "called after Amazon Lex
-    // successfully captures a slot value" and the other "called when Amazon Lex doesn't capture
-    // a slot value" — so the turn that captures the answer adds ONE pass to the trail, at the
-    // capture branch.
-    let captured = fixture.say(&router, case, session, "4", plain).await;
+    // And an answer it CAN read is CAPTURED. The question was being RE-asked, so this answer
+    // is taken at the slot's elicitation step as well — that hook is "called by Amazon Lex
+    // between eliciting slot values", so it is called for every answer the question is given
+    // while it is being elicited again — and then at the slot's capture step, "called after
+    // Amazon Lex successfully captures a slot value": TWO further passes, each under the label
+    // the bot wrote on its own branch.
+    let captured = fixture.say(&router, case, session, "4", plain.clone()).await;
     assert_eq!(
         passes(case, &captured),
         vec![
             format!("DialogCodeHook:{OPENING_LABEL}"),
             format!("DialogCodeHook:{RETRY_LABEL}"),
             format!("DialogCodeHook:{RETRY_LABEL}"),
+            format!("DialogCodeHook:{RETRY_LABEL}"),
             format!("DialogCodeHook:{CAPTURED_LABEL}"),
         ],
-        "case {case:?}: expected one further pass, at the capture branch's own label, with no \
-         unlabelled pass anywhere ({NO_LABEL} stands for one), got {captured}"
+        "case {case:?}: expected the re-asked question's own elicitation pass and then the \
+         capture branch's, with no unlabelled pass anywhere ({NO_LABEL} stands for one), got \
+         {captured}"
+    );
+
+    // The OTHER half of the rule, on a conversation of its own: a prompt whose FIRST answer
+    // captures was never re-asked, so nothing was elicited again and the turn is taken at the
+    // capture branch alone.
+    let case = "a conversation whose first answer captures";
+    let opened = fixture
+        .say(&router, case, "first-answer", UTTERANCE, plain.clone())
+        .await;
+    assert_eq!(
+        passes(case, &opened),
+        vec![format!("DialogCodeHook:{OPENING_LABEL}")],
+        "case {case:?}: expected the opening step's label, got {opened}"
+    );
+    let straight = fixture
+        .say(&router, case, "first-answer", "4", plain)
+        .await;
+    assert_eq!(
+        passes(case, &straight),
+        vec![
+            format!("DialogCodeHook:{OPENING_LABEL}"),
+            format!("DialogCodeHook:{CAPTURED_LABEL}"),
+        ],
+        "case {case:?}: expected the capture branch alone for an answer to a prompt that was \
+         never re-asked, got {straight}"
     );
 }
 

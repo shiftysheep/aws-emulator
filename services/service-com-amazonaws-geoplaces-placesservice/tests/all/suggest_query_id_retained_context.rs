@@ -825,8 +825,9 @@ const INVALID_ID: &str = "'QueryId' must be a valid ID.";
 /// request declares, an entry that stops before its value, a coordinate list of the
 /// wrong length, a coordinate outside the coordinate contract, a language tag under
 /// the published floor, a country code the modeled pattern spells no code for, more
-/// codes than a filter may name — with well-formed contexts, the widest filter the
-/// model allows among them, as the rows that are answered.
+/// codes than a filter may name, more than one member of a mutually exclusive group
+/// — with well-formed contexts, the widest filter the model allows and each single
+/// search area among them, as the rows that are answered.
 #[tokio::test]
 async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
     let emulator = Emulator::new();
@@ -991,6 +992,64 @@ async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
                 TAG_CIRCLE,
                 &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MAX + 1),
             ),
+            refused: true,
+            admits_places: false,
+        },
+        // "The fields BiasPosition, FilterBoundingBox, and FilterCircle are
+        // mutually exclusive" (`SuggestRequest$BiasPosition`), so a query is
+        // shaped by at most ONE of them: each alone is a context a request could
+        // have asked for, and every combination of two, and the three together,
+        // is one no request could.
+        ContextRow {
+            case: "a-bias-alone",
+            retained: entry(TAG_BIAS_POSITION, &coordinate_bytes(&ANCHOR)),
+            refused: false,
+            admits_places: true,
+        },
+        ContextRow {
+            case: "a-box-alone",
+            retained: entry(TAG_BOUNDING_BOX, &coordinate_bytes(&DOWNTOWN_BOX)),
+            refused: false,
+            admits_places: true,
+        },
+        ContextRow {
+            case: "a-bias-and-a-box",
+            retained: [
+                entry(TAG_BIAS_POSITION, &coordinate_bytes(&ANCHOR)),
+                entry(TAG_BOUNDING_BOX, &coordinate_bytes(&DOWNTOWN_BOX)),
+            ]
+            .concat(),
+            refused: true,
+            admits_places: false,
+        },
+        ContextRow {
+            case: "a-bias-and-a-circle",
+            retained: [
+                entry(TAG_BIAS_POSITION, &coordinate_bytes(&ANCHOR)),
+                entry(TAG_CIRCLE, &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MAX)),
+            ]
+            .concat(),
+            refused: true,
+            admits_places: false,
+        },
+        ContextRow {
+            case: "a-box-and-a-circle",
+            retained: [
+                entry(TAG_BOUNDING_BOX, &coordinate_bytes(&DOWNTOWN_BOX)),
+                entry(TAG_CIRCLE, &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MAX)),
+            ]
+            .concat(),
+            refused: true,
+            admits_places: false,
+        },
+        ContextRow {
+            case: "the-three-areas-at-once",
+            retained: [
+                entry(TAG_BIAS_POSITION, &coordinate_bytes(&ANCHOR)),
+                entry(TAG_BOUNDING_BOX, &coordinate_bytes(&DOWNTOWN_BOX)),
+                entry(TAG_CIRCLE, &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MAX)),
+            ]
+            .concat(),
             refused: true,
             admits_places: false,
         },

@@ -342,9 +342,9 @@ async fn a_group_that_holds_a_configuration_is_refused() {
             json!([{ "Type": "AWS::EC2::HostManagement" }]),
         ),
         (
-            "a generic group",
-            "generic",
-            json!([{ "Type": "AWS::ResourceGroups::Generic" }]),
+            "a group configured as a CloudFormation stack",
+            "stack-configured",
+            json!([{ "Type": "AWS::CloudFormation::Stack" }]),
         ),
         (
             "a group configured with two items",
@@ -396,60 +396,6 @@ async fn a_group_that_holds_a_configuration_is_refused() {
             (400, "BadRequestException"),
             "case {label:?}: expected the group to still hold no query, \
              got {status} {queried}",
-        );
-    }
-}
-
-/// A group that carries neither a query nor a configuration is not caught by the
-/// mutual-exclusion rule, so the update stores its query and a reader reports it.
-#[tokio::test]
-async fn a_group_that_holds_neither_gains_the_query() {
-    let emulator = Emulator::new();
-    let groups_without_either = [
-        (
-            "a group created with no query and no configuration",
-            "plain",
-            json!({ "Name": "plain" }),
-            ("TAG_FILTERS_1_0", r#"{"ResourceTypeFilters":["AWS::AllSupported"]}"#),
-        ),
-        (
-            "a group created with an empty configuration list",
-            "empty-configuration",
-            json!({ "Name": "empty-configuration", "Configuration": [] }),
-            (
-                "CLOUDFORMATION_STACK_1_0",
-                r#"{"StackIdentifier":"late-stack"}"#,
-            ),
-        ),
-    ];
-    for (label, name, create, pair) in groups_without_either {
-        emulator.ok("/groups", &create).await;
-        // Nothing queries the group yet.
-        let (status, before) = emulator
-            .call("/get-group-query", &json!({ "Group": name }))
-            .await;
-        assert_eq!(
-            (status, error_code(&before)),
-            (400, "BadRequestException"),
-            "case {label:?}: expected no query before the update, got {status} {before}",
-        );
-        let expected = group_query(name, pair);
-        let answered = emulator
-            .ok(
-                "/update-group-query",
-                &json!({ "Group": name, "ResourceQuery": query(pair) }),
-            )
-            .await;
-        assert_eq!(
-            answered["GroupQuery"], expected,
-            "case {label:?}: expected GroupQuery {expected}, got {answered}",
-        );
-        let read_back = emulator
-            .ok("/get-group-query", &json!({ "Group": name }))
-            .await;
-        assert_eq!(
-            read_back["GroupQuery"], expected,
-            "case {label:?}: expected GetGroupQuery to report {expected}, got {read_back}",
         );
     }
 }

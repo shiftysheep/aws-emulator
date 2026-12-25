@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The HOST a custom domain name's endpoint is KNOWN BY, composed from the record's own parts
-//! — whatever address the creating request reached this emulator at — which is also what such a
-//! record publishes when this emulator could open it no socket of its own.
+//! — whatever address the creating request reached this emulator at — which is what EVERY such
+//! record publishes, a socket of its own or none.
 //!
 //! The rule these cases assert, one level above the recorded case (one record whose published
 //! value a client could not use as a `CloudFront` origin or a DNS target at all):
@@ -15,9 +15,9 @@
 //! > emulator may announce a name of its own in. An `<address>:<port>` authority is no value of
 //! > that NAME — it carries a port, its leading labels are numeric and it lies in no zone at all
 //! > — and neither is a host AWS publishes its OWN endpoints at, which resolves nowhere near this
-//! > process. The composition does not depend on a socket: it is what a record this emulator could
-//! > open none for publishes as its `ApiGatewayDomainName`, there being no address to hand out, and
-//! > such a record is answered at this emulator's own front door for a client that states the
+//! > process. The composition does not depend on a socket: it is what every record publishes as
+//! > its `ApiGatewayDomainName`, and a record this emulator could open no socket for publishes the
+//! > same name and is answered at this emulator's own front door for a client that states the
 //! > record's name there.
 //!
 //! The rows span what the composition generalises over: the address the creating request stated it
@@ -27,8 +27,8 @@
 //! process is served at an address of its own at all, the Region the record lives in (one carrying
 //! a digit, one spelled in capitals) and the endpoint id the store minted for it.
 //!
-//! The SERVED path — the record of an assembled emulator, which publishes the address of the socket
-//! it is served on — is pinned by `custom_domain_published_host_is_served.rs`
+//! The SERVED path — the record of an assembled emulator, whose published name stands for the
+//! address of the socket it is served on — is pinned by `custom_domain_published_host_is_served.rs`
 //! and `custom_domain_published_address_is_dialled_as_published.rs` beside this file; what this
 //! suite holds is the SHAPE of the name every record's endpoint is known by, whichever address the
 //! creating request arrived at.
@@ -136,8 +136,9 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: every host a custom domain name's endpoint is known by — and so every value a record with
-/// no socket of its own publishes — is the record's own `d-<id>.execute-api.<region>`
+/// RULE: every host a custom domain name's endpoint is known by — and so every value a record
+/// publishes, with a socket of its own or without one — is the record's own
+/// `d-<id>.execute-api.<region>`
 /// name written over the zone this emulator may announce a name of its own in: a portless,
 /// multi-label DNS name, whatever the creating request reached this emulator at.
 #[test]

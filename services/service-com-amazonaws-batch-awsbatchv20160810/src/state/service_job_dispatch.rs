@@ -39,6 +39,15 @@
 //! own refusal rather than that service's ([`::service_common::in_process_refusal`]), which
 //! resolves nothing: the call reached nothing, so the job stays `RUNNABLE` — where a service
 //! job waits — instead of being reported as having run.
+//!
+//! A dispatch the downstream service ANSWERS by creating nothing resolves nothing either: a
+//! service job's status past `RUNNABLE` is the status of the work it was dispatched as, so a
+//! request that service would not take leaves no work to report a status for and the job keeps
+//! WAITING in its queue, with its payload handed on again once the retry span has passed. That
+//! is what a client that submits into an enabled queue and polls observes: the job is queued
+//! and schedulable until the work it was dispatched as says otherwise, and a later call that
+//! supplies what the payload named (a role, a location, a resource that service holds) is
+//! enough for the same job to be dispatched, with nothing re-submitted.
 
 use super::*;
 
@@ -100,15 +109,13 @@ pub const MAX_DISPATCH_STEPS_PER_CALL: usize = 8;
 ///
 /// A dispatch is marked in flight so two concurrent callers cannot hand one payload on twice;
 /// this is what keeps a job whose dispatching task never came back from staying that way for
-/// ever.
+/// ever, and what spaces out the next attempt for a job whose payload that service would not
+/// take, so a client polling such a job does not make it hand the same payload on per read.
 pub const DISPATCH_RETRY_AFTER_MILLIS: i64 = 5_000;
 
 /// How much of the downstream answer is read. Each one is a handful of members, so the bytes
 /// a read costs are fixed here rather than by whatever that service answers.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
-
-/// The header an AWS protocol names a refusal's own shape in.
-const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 
 /// How far a service job's work has got with the service it is dispatched to.
 ///
@@ -122,7 +129,8 @@ pub enum ServiceJobDispatchState {
     Waiting,
     /// The scheduler placed the job, so its payload is owed to the downstream service.
     Due,
-    /// A dispatch call is out ([`DISPATCH_RETRY_AFTER_MILLIS`]).
+    /// A dispatch call is out, or the last one created nothing and the payload is owed again
+    /// ([`DISPATCH_RETRY_AFTER_MILLIS`]).
     InFlight,
     /// The downstream service accepted the work and holds the resource it created, whose ARN
     /// is on the record ([`ServiceJob::service_resource_arn`]).
@@ -162,8 +170,9 @@ impl Step {
 enum Outcome {
     /// The downstream service accepted the work, under this resource ARN.
     Accepted { resource_arn: String },
-    /// The downstream service REFUSED the work, saying this.
-    Refused { reason: String },
+    /// The downstream service ANSWERED the call and created no work for it, so there is no
+    /// run — and no status of one — to report.
+    Refused,
     /// The call reached nothing at all, so it says nothing about the job.
     Unreached,
     /// The dispatched work's own progress, as the downstream service reports it.
@@ -265,9 +274,10 @@ async fn perform(ctx: &OperationContext<'_>, region: &str, step: &Step) -> Outco
                         .unwrap_or_default()
                         .to_string(),
                 },
-                Some(answered) => Outcome::Refused {
-                    reason: answered.message(),
-                },
+                // That service answered and created nothing. What it SAID is its own
+                // refusal of its own request and says nothing about this job's status, so
+                // nothing of it is carried over.
+                Some(_) => Outcome::Refused,
             }
         }
         Step::Poll { name, .. } => {
@@ -320,7 +330,6 @@ fn epoch_millis(document: &Value, member: &str) -> Option<i64> {
 /// What one in-process call answered.
 struct Answered {
     status: u16,
-    code: String,
     payload: Vec<u8>,
 }
 
@@ -339,27 +348,6 @@ impl Answered {
     /// The document the answer carries, when the body is one.
     fn document(&self) -> Option<Value> {
         ::serde_json::from_slice(&self.payload).ok()
-    }
-
-    /// What a refusal SAID, as the refusing service worded it — its own message, else the
-    /// shape it named itself by.
-    fn message(&self) -> String {
-        let said = self
-            .document()
-            .as_ref()
-            .and_then(|document| {
-                document
-                    .get("message")
-                    .or_else(|| document.get("Message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        if said.is_empty() {
-            self.code.clone()
-        } else {
-            said
-        }
     }
 }
 
@@ -409,11 +397,6 @@ async fn call(
         HttpConnector::call(&connector, request).await.ok()?
     };
     let status = answer.status().as_u16();
-    let error_type = answer
-        .headers()
-        .get(ERROR_TYPE_HEADER)
-        .unwrap_or_default()
-        .to_string();
     let payload: Vec<u8> = answer
         .body()
         .bytes()
@@ -422,35 +405,7 @@ async fn call(
         .take(MAX_ANSWER_BYTES)
         .copied()
         .collect();
-    Some(Answered {
-        status,
-        code: refusal_code(&error_type, &payload),
-        payload,
-    })
-}
-
-/// The code a refusal names itself by: the shape in the error-type header, else the one the
-/// body's `__type` member names — the shape's own NAME either way.
-fn refusal_code(error_type: &str, payload: &[u8]) -> String {
-    let named = if error_type.is_empty() {
-        ::serde_json::from_slice::<Value>(payload)
-            .ok()
-            .as_ref()
-            .and_then(|document| document.get("__type"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    } else {
-        error_type.to_string()
-    };
-    named
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .rsplit(['#', '/'])
-        .next()
-        .unwrap_or_default()
-        .to_string()
+    Some(Answered { status, payload })
 }
 
 impl ComAmazonawsBatchAwsbatchv20160810State {
@@ -556,19 +511,25 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 }
                 false
             }
-            Outcome::Refused { reason } => {
-                // The downstream service would not take the work, so the service job ends in
-                // the modelled failure state carrying what that service said.
-                job.dispatch_state = ServiceJobDispatchState::Waiting;
+            // The downstream service would not take the work, so no work exists: nothing ran,
+            // nothing was scheduled and no resource of that service holds this job's request.
+            // A service job's status past `RUNNABLE` is the status of the work it was
+            // dispatched as, so there is none to report and the job KEEPS WAITING in its
+            // queue, with its payload handed on again once the retry span has passed
+            // ([`DISPATCH_RETRY_AFTER_MILLIS`], measured from the attempt recorded here).
+            Outcome::Refused => {
+                // No resource was created, so the record names none and reports no attempt
+                // (`ServiceJob::attempt_details` names an attempt by the resource the work is
+                // held as).
                 job.service_resource_name = None;
-                if is_terminal_service_job_status(&job.status) {
-                    return false;
-                }
-                job.status = SERVICE_JOB_FAILED.to_string();
-                job.status_reason = Some(reason.clone());
-                job.stopped_at = Some(now);
-                job.next_phase_due_at = None;
-                true
+                // The PLACEMENT stands: the scheduler gave this job its turn on the capacity
+                // its queue publishes and nothing has given that turn back, so the job is
+                // still allocated ([`ServiceJob::is_allocated_capacity`]) while it holds
+                // nothing at the downstream service ([`ServiceJob::holds_capacity`], which is
+                // what the capacity reports count). What this records is the attempt, which
+                // is what spaces the next one out.
+                job.dispatch_attempted_at = Some(now);
+                false
             }
             // Nothing served the call, so nothing is known: the job stays where a service job
             // waits, and the step is owed again.
@@ -856,6 +817,169 @@ mod tests {
                     served.contains(id),
                     "case {:?}: {id} owes a read of the work it was dispatched as, so it must be \
                      served within {calls} call(s), got {served:?}",
+                    row.case
+                );
+            }
+        }
+    }
+
+    /// RULE: a service job's `ServiceJobStatus` past `RUNNABLE` is the status of the work it
+    /// was dispatched as — so a step that reports no run of it (one the downstream service
+    /// answered by creating nothing, and one nothing served at all) leaves the job WAITING in
+    /// its queue, carrying no reason and no stopping instant, and only a step that says what
+    /// the work did moves it.
+    #[test]
+    fn only_a_step_that_reports_the_work_moves_the_job_out_of_the_queue() {
+        /// The attempt the record carries before the step below is recorded, far enough back
+        /// that the retry span has long passed.
+        const EARLIER_ATTEMPT: i64 = 1_000;
+
+        /// The instant the step is recorded at.
+        const RECORDED_AT: i64 = EARLIER_ATTEMPT + DISPATCH_RETRY_AFTER_MILLIS * 4;
+
+        /// One row: an outcome a step answered, and what the job reads as afterwards.
+        struct Row {
+            case: &'static str,
+            outcome: Outcome,
+            /// The `ServiceJobStatus` the job is left in.
+            status: &'static str,
+            /// Whether the record carries a `statusReason` and a `stoppedAt`, which only a job
+            /// whose work ended has.
+            ended: bool,
+            /// Whether the outcome gave back the capacity the job was allocated.
+            freed: bool,
+            /// What the record owes the downstream service next.
+            dispatch_state: ServiceJobDispatchState,
+            /// The attempt the retry span is measured from, or `None` for a step that is owed
+            /// again at once.
+            attempted_at: Option<i64>,
+        }
+        // The rows span what a step can answer: the work created and running, the request that
+        // service would not take, a call nothing served, and the work's own end.
+        let rows: Vec<Row> = vec![
+            Row {
+                case: "the work was created",
+                outcome: Outcome::Accepted {
+                    resource_arn: "arn:aws:sagemaker:us-east-1:000000000000:training-job/t"
+                        .to_string(),
+                },
+                status: SERVICE_JOB_RUNNING,
+                ended: false,
+                freed: false,
+                dispatch_state: ServiceJobDispatchState::Dispatched,
+                attempted_at: Some(EARLIER_ATTEMPT),
+            },
+            Row {
+                case: "that service would not take the request",
+                outcome: Outcome::Refused,
+                status: SERVICE_JOB_RUNNABLE,
+                ended: false,
+                freed: false,
+                dispatch_state: ServiceJobDispatchState::InFlight,
+                attempted_at: Some(RECORDED_AT),
+            },
+            Row {
+                case: "nothing served the call",
+                outcome: Outcome::Unreached,
+                status: SERVICE_JOB_RUNNABLE,
+                ended: false,
+                freed: false,
+                dispatch_state: ServiceJobDispatchState::Due,
+                attempted_at: None,
+            },
+            Row {
+                case: "the work itself failed",
+                outcome: Outcome::Reported {
+                    status: TRAINING_FAILED.to_string(),
+                    failure_reason: Some("the training job said so".to_string()),
+                    started_at: Some(500),
+                    ended_at: Some(900),
+                },
+                status: SERVICE_JOB_FAILED,
+                ended: true,
+                freed: true,
+                dispatch_state: ServiceJobDispatchState::InFlight,
+                attempted_at: Some(EARLIER_ATTEMPT),
+            },
+        ];
+        for row in &rows {
+            let mut store = ComAmazonawsBatchAwsbatchv20160810State::default();
+            store.service_jobs.insert(
+                "the-job".to_string(),
+                ServiceJob {
+                    job_id: "the-job".to_string(),
+                    job_name: "the-job".to_string(),
+                    status: SERVICE_JOB_RUNNABLE.to_string(),
+                    dispatch_state: ServiceJobDispatchState::InFlight,
+                    dispatch_attempted_at: Some(EARLIER_ATTEMPT),
+                    service_resource_name: Some("the-job".to_string()),
+                    ..ServiceJob::default()
+                },
+            );
+            let freed = store.record_dispatch_outcome("the-job", &row.outcome, RECORDED_AT);
+            let job = store
+                .service_jobs
+                .get("the-job")
+                .expect("the job the outcome was recorded for");
+            assert_eq!(
+                job.status, row.status,
+                "case {:?}: expected the status {:?}, got {:?}",
+                row.case, row.status, job.status
+            );
+            assert_eq!(
+                freed, row.freed,
+                "case {:?}: expected the capacity to be given back: {}, got {freed}",
+                row.case, row.freed
+            );
+            assert_eq!(
+                job.status_reason.is_some(),
+                row.ended,
+                "case {:?}: expected a statusReason: {}, got {:?}",
+                row.case,
+                row.ended,
+                job.status_reason
+            );
+            assert_eq!(
+                job.stopped_at.is_some(),
+                row.ended,
+                "case {:?}: expected a stoppedAt: {}, got {:?}",
+                row.case,
+                row.ended,
+                job.stopped_at
+            );
+            // What the job owes next, and the attempt the retry span is measured from: the
+            // request that service would not take is owed again, and its span runs from THIS
+            // attempt rather than the earlier one, so a client polling the job does not make it
+            // hand the same payload on per read.
+            assert_eq!(
+                job.dispatch_state, row.dispatch_state,
+                "case {:?}: expected the dispatch state {:?}, got {:?}",
+                row.case, row.dispatch_state, job.dispatch_state
+            );
+            assert_eq!(
+                job.dispatch_attempted_at, row.attempted_at,
+                "case {:?}: expected the attempt instant {:?}, got {:?}",
+                row.case, row.attempted_at, job.dispatch_attempted_at
+            );
+            // And the step itself, for the row the retry span is about: the refused payload is
+            // handed on again once that span has passed, and not before. The look that is too
+            // early takes no step, so it leaves the record exactly as the one after it finds
+            // it.
+            if matches!(row.outcome, Outcome::Refused) {
+                let early =
+                    store.take_dispatch_steps(RECORDED_AT + DISPATCH_RETRY_AFTER_MILLIS - 1);
+                assert!(
+                    early.is_empty(),
+                    "case {:?}: the payload is not handed on again before the retry span has \
+                     passed, got {early:?}",
+                    row.case
+                );
+                let due = store.take_dispatch_steps(RECORDED_AT + DISPATCH_RETRY_AFTER_MILLIS);
+                assert_eq!(
+                    due.len(),
+                    1,
+                    "case {:?}: the payload is handed on again once the retry span has passed, \
+                     got {due:?}",
                     row.case
                 );
             }

@@ -42,15 +42,18 @@
 
 //! ## This service's edited seam: how a broken constraint is stated
 //!
-//! Four parts of a constraint refusal are this service's rather than the framework's: a
+//! Five parts of a constraint refusal are this service's rather than the framework's: a
 //! `@pattern` is quoted as the expression the value has to satisfy, without the `^` / `$`
 //! the model writes around it to make the match total; a constraint a LIST's ELEMENTS break
 //! is stated at the list member, quoting the list the request sent; the requirement an
 //! expression this model writes a `.` in states is applied as the class it is, because the
 //! engines behind the boundary read that `.` as reaching a line terminator
-//! ([`applied_patterns`]); and a member's clauses state the expression ahead of the bounds on
-//! its length, each quoting the value the request carried however long it is. The wording of
-//! all four is [`element_refusals`], over the tree's shared renderer, so it lives in one
+//! ([`applied_patterns`]); a member's clauses state the expression ahead of the bounds on
+//! its length, each quoting the value the request carried however long it is; and the member
+//! carrying the ROLE a resource operation is carried out under is stated NO clause at all,
+//! because that value is resolved by the role-authorization step the handler takes it to
+//! rather than judged at the door ([`crate::state::failed_authorization`]). The wording of
+//! all five is [`element_refusals`], over the tree's shared renderer, so it lives in one
 //! place; all but the first need the REQUEST, which `override_refusal` is never handed, so the
 //! operations whose input declares such a list, such a member or a member whose value can
 //! outrun the framework's own echo ceiling are served through [`StatedPerOperation`].
@@ -76,8 +79,10 @@ use std::sync::Arc;
 /// generated [`ErasedOperation::run`], which owns deserialize -> validate -> handle ->
 /// serialize, telemetry and every modelled error. The violations come from the framework's
 /// own machinery ([`element_refusals::stated_from_request`]), so this cannot refuse a
-/// request the framework's own walk would accept, nor accept one it would refuse. The cost
-/// is that a request for a wrapped operation is read twice, once here and once in the
+/// request the framework's own walk would accept. The one request it ACCEPTS that the walk
+/// would refuse is one whose every violation is about the role the request hands over, which
+/// is served past that walk for the reason [`element_refusals::only_the_role_member`] states.
+/// The cost is that a request for a wrapped operation is read twice, once here and once in the
 /// operation's own sequence, because the framework hands no already-built input to an
 /// operation.
 struct StatedPerOperation<O> {
@@ -115,6 +120,25 @@ where
                     Some(stated),
                     req,
                 );
+            }
+            // A request the walk refuses for the ROLE it hands this service and nothing else is
+            // served PAST that walk, so the value reaches the role-authorization step the
+            // handler takes it to rather than being answered by a constraint report this
+            // service states no clause of ([`element_refusals`]). Every other request runs the
+            // operation's own sequence, that walk included.
+            let past_the_walk =
+                element_refusals::only_the_role_member::<O>(svc.definition().protocol(), req);
+            if past_the_walk {
+                if let Some(answered) = ::service_common::past_the_walk::served_past_the_walk::<O>(
+                    &self.operation,
+                    svc,
+                    req,
+                    ctx,
+                )
+                .await
+                {
+                    return answered;
+                }
             }
             self.operation.run(svc, req, ctx).await
         })

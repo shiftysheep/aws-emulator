@@ -274,14 +274,12 @@ async fn a_request_the_group_cannot_answer_is_bad_request() {
             }),
         ),
         (
-            "a group created with neither a query nor a configuration",
-            "plain",
-            json!({ "Name": "plain" }),
-        ),
-        (
-            "a group created with an empty configuration list",
-            "empty-configuration",
-            json!({ "Name": "empty-configuration", "Configuration": [] }),
+            "a group created with a configuration of another service",
+            "stack-configured",
+            json!({
+                "Name": "stack-configured",
+                "Configuration": [{ "Type": "AWS::CloudFormation::Stack" }]
+            }),
         ),
     ];
     for (label, name, request) in groups_without_a_query {

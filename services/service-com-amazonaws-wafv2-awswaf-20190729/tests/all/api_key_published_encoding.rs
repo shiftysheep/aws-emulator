@@ -8,7 +8,8 @@
 //! itself fixes only `length 1..2048` and `pattern \S`
 //! (`smithy_query(query="shape",shape="APIKey")`). So the encoding is recorded behaviour,
 //! and the RULE asserted here is the one the recording shows: the key is published as ONE
-//! opaque token over base64's STANDARD alphabet (`A-Za-z0-9+/`), carrying no prefix of this
+//! opaque token over base64's STANDARD alphabet (`A-Za-z0-9+/`), padded out to whole
+//! four-character groups the way a ciphertext blob is published, carrying no prefix of this
 //! service's own and no character of the URL-safe alphabet (`-`, `_`) that WAF does not
 //! publish a key in.
 //!
@@ -55,12 +56,16 @@ fn widest_single_domain() -> usize {
 /// (RFC 4648 section 4).
 const STANDARD_ONLY_CHARACTERS: [char; 2] = ['+', '/'];
 
-/// The two characters the URL-safe alphabet writes in their place, and the padding
-/// character neither a published key nor its reader carries (RFC 4648 section 5).
+/// The two characters the URL-safe alphabet writes in their place (RFC 4648 section 5).
 const URL_SAFE_SUBSTITUTES: [char; 2] = ['-', '_'];
 
-/// See [`URL_SAFE_SUBSTITUTES`].
+/// The character base64 pads its last group out with (RFC 4648 section 4), which a
+/// published key carries and nothing but its last group does.
 const BASE64_PAD: char = '=';
+
+/// How many characters one whole base64 group is, so a padded rendering is a whole number
+/// of them.
+const BASE64_GROUP_CHARACTERS: usize = 4;
 
 /// The `ErrorReason` WAF carries for a parameter whose text is not in the form that
 /// parameter has to take, as recorded. Spelled out here rather than imported, so the suite
@@ -183,21 +188,33 @@ async fn a_published_key_carries_only_the_standard_base64_alphabet() {
             api_key
                 .chars()
                 .all(|character| character.is_ascii_alphanumeric()
-                    || STANDARD_ONLY_CHARACTERS.contains(&character)),
-            "case {case:?}: a key is published over A-Za-z0-9{}{}, got {api_key:?}",
+                    || STANDARD_ONLY_CHARACTERS.contains(&character)
+                    || character == BASE64_PAD),
+            "case {case:?}: a key is published over A-Za-z0-9{}{} with {BASE64_PAD:?} \
+             padding, got {api_key:?}",
             STANDARD_ONLY_CHARACTERS[0],
             STANDARD_ONLY_CHARACTERS[1]
         );
-        for outside in [
-            URL_SAFE_SUBSTITUTES[0],
-            URL_SAFE_SUBSTITUTES[1],
-            BASE64_PAD,
-        ] {
+        for outside in [URL_SAFE_SUBSTITUTES[0], URL_SAFE_SUBSTITUTES[1]] {
             assert!(
                 !api_key.contains(outside),
                 "case {case:?}: WAF publishes no {outside:?} in a key, got {api_key:?}"
             );
         }
+        // Padded out to whole groups, and the padding is the last group's alone.
+        assert_eq!(
+            api_key.len() % BASE64_GROUP_CHARACTERS,
+            0,
+            "case {case:?}: a key is padded out to whole {BASE64_GROUP_CHARACTERS}-character \
+             groups, got {} characters in {api_key:?}",
+            api_key.len()
+        );
+        assert!(
+            !api_key
+                .trim_end_matches(BASE64_PAD)
+                .contains(BASE64_PAD),
+            "case {case:?}: only a key's last group carries padding, got {api_key:?}"
+        );
         // One opaque token: no separator and no prefix of this service's own ahead of the
         // encoding, which a client that splits or trims the value would read as structure.
         assert!(

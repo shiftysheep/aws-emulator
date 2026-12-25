@@ -513,6 +513,55 @@ pub const RECIPE_JOB_TYPE: &str = "RECIPE";
 /// `Type`.
 pub const PROFILE_JOB_TYPE: &str = "PROFILE";
 
+/// How DataBrew names a job of each modelled `JobType` in running prose: the kind of job
+/// the type stands for, lower case, as the service's own sentences word it (model:
+/// `Job$Type` — "PROFILE - A job to analyze a dataset …", "RECIPE - A job to apply one or
+/// more transformations …"). A type the model does not declare is named by the value
+/// itself, so an added type still reads as something rather than as nothing.
+fn job_type_in_prose(job_type: &str) -> &str {
+    match job_type {
+        PROFILE_JOB_TYPE => "profile job",
+        RECIPE_JOB_TYPE => "recipe job",
+        other => other,
+    }
+}
+
+/// The message DataBrew answers its `ValidationException` with when a TYPE-SPECIFIC job
+/// update addresses a job of the OTHER type: the kind of job the operation applies updates
+/// to, then the kind of job the account actually holds under that name.
+///
+/// Each job type has an update of its own (`PUT /profileJobs/{Name}` and
+/// `PUT /recipeJobs/{Name}`), and each carries the definition members of its own kind only,
+/// so a definition of one kind is not something that can be written onto a job of the
+/// other — a mismatch is a bad request about the input, not a missing resource. The
+/// sentence has no part taken from the request: both halves are the prose names of the
+/// modelled job types ([`job_type_in_prose`]), so a client is told which API to call
+/// instead without being handed back its own values.
+pub fn job_type_mismatch_message(applies_to: &str, held: &str) -> String {
+    format!(
+        "Updates to a {} can't be applied to a {}.",
+        job_type_in_prose(applies_to),
+        job_type_in_prose(held)
+    )
+}
+
+/// Why a type-specific job update cannot be applied to the name it addresses, each variant
+/// carrying the message its refusal is stated with.
+///
+/// The two are DIFFERENT refusals: a name the account holds no job under is a missing
+/// resource (`ResourceNotFoundException`, HTTP 404 — "one or more resources can't be
+/// found"), while a name that does resolve, to a job of the other type, is an input the
+/// operation cannot act on (`ValidationException`, HTTP 400). A caller therefore tells
+/// "create it" from "call the other update", which collapsing both into the 404 would hide.
+#[derive(Debug)]
+pub enum JobUpdateRefusal {
+    /// No job of any type is stored under the name ([`not_found_message`]).
+    NotFound(String),
+    /// A job is stored under the name, but of the other `JobType`
+    /// ([`job_type_mismatch_message`]).
+    WrongType(String),
+}
+
 /// The sampling mode a profile job runs with when the create asked for no `JobSample`:
 /// "If a `JobSample` value isn't provided, the default is used. The default value is
 /// CUSTOM_ROWS for the mode parameter and 20,000 for the size parameter" (model:
@@ -1339,6 +1388,33 @@ const RUN_ID_PREFIX: &str = "db_";
 const RUN_ID_MINT_ATTEMPTS: usize = 8;
 
 impl ComAmazonawsDatabrewAwsgluedatabrewState {
+    /// The job a TYPE-SPECIFIC job update is to be applied to, or why it cannot be.
+    ///
+    /// A job is stored under its `Name` alone — one namespace for both types, which is why
+    /// a create of either type conflicts with a name the other already holds — so the name
+    /// a request carries is resolved WITHOUT regard to type: a name the account holds a job
+    /// under never reads as absent. `applies_to` is the modelled `JobType` the calling
+    /// operation's definition belongs to (`PROFILE` for `UpdateProfileJob`, `RECIPE` for
+    /// `UpdateRecipeJob`); a job of the other type is refused as the mismatch it is
+    /// ([`JobUpdateRefusal`]) and, since the refusal happens before anything is written, it
+    /// is left exactly as its own operations last wrote it.
+    pub fn job_to_update(
+        &mut self,
+        name: &str,
+        applies_to: &str,
+    ) -> Result<&mut JobRecord, JobUpdateRefusal> {
+        let Some(record) = self.jobs.get_mut(name) else {
+            return Err(JobUpdateRefusal::NotFound(not_found_message("Job", name)));
+        };
+        if record.job_type != applies_to {
+            return Err(JobUpdateRefusal::WrongType(job_type_mismatch_message(
+                applies_to,
+                &record.job_type,
+            )));
+        }
+        Ok(record)
+    }
+
     /// Mint a run id: the `db_` prefix and 64 lowercase hexadecimal characters, which is
     /// the form of every DataBrew `RunId` (model: `JobRunId`, len 1..255, states no
     /// pattern). It is the id the run is stored under, so a `DescribeJobRun` with it
@@ -2006,6 +2082,25 @@ impl RecipeRecord {
             tags: wire_tags(&self.tags),
             recipe_version: Some(held.version.clone()),
         }
+    }
+
+    /// This recipe AT the version `requested` names, as the modelled `Recipe` a listing
+    /// carries, or `None` when the recipe holds no such version.
+    ///
+    /// A listing that reports ONE version per recipe addresses that version exactly as a
+    /// read of the recipe does ([`RecipeRecord::resolve_version_view`]): the definition
+    /// and the audit are the resolved version's
+    /// ([`RecipeRecord::version_to_wire`]), and the description is the one that VIEW of
+    /// the version reports — what the publish said about the recipe when the
+    /// latest-published view is the one addressed, the definition's own otherwise. A
+    /// recipe no publish has frozen a version of therefore resolves no latest-published
+    /// version, and a listing of that view leaves it out rather than reporting its draft.
+    pub fn version_view_to_wire(&self, requested: Option<&str>) -> Option<Recipe> {
+        let view = self.resolve_version_view(requested)?;
+        Some(Recipe {
+            description: view.description.map(ToString::to_string),
+            ..self.version_to_wire(view.held)
+        })
     }
 
     /// One page of the versions this recipe holds PUBLISHED, oldest first, from
@@ -2791,6 +2886,24 @@ pub fn page_map_where<V, T>(
     keep: impl Fn(&V) -> bool,
     to_item: impl Fn(&V) -> T,
 ) -> Page<T> {
+    page_map_filter_map(map, resume_after, page_size, |value| {
+        keep(value).then(|| to_item(value))
+    })
+}
+
+/// [`page_map_where`] where deciding whether an entry is reported and converting it are
+/// ONE step: `to_item` answers `None` for an entry this listing does not report (a
+/// resource that holds nothing at the version the request addressed, say) and the item
+/// otherwise.
+///
+/// The token still names the last entry this page REPORTED, and the walk stays a
+/// `BTreeMap` range, so resuming after it skips exactly what was already served.
+pub fn page_map_filter_map<V, T>(
+    map: &BTreeMap<String, V>,
+    resume_after: Option<&str>,
+    page_size: usize,
+    to_item: impl Fn(&V) -> Option<T>,
+) -> Page<T> {
     let lower = match resume_after {
         Some(key) => Bound::Excluded(key.to_string()),
         None => Bound::Unbounded,
@@ -2798,11 +2911,11 @@ pub fn page_map_where<V, T>(
 
     let mut entries = map
         .range((lower, Bound::Unbounded))
-        .filter(|(_, value)| keep(value));
+        .filter_map(|(key, value)| to_item(value).map(|item| (key, item)));
     let mut items = Vec::new();
     let mut last_key: Option<String> = None;
-    for (key, value) in entries.by_ref().take(page_size) {
-        items.push(to_item(value));
+    for (key, item) in entries.by_ref().take(page_size) {
+        items.push(item);
         last_key = Some(key.clone());
     }
 

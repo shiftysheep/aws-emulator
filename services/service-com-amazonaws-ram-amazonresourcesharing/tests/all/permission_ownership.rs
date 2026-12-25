@@ -29,6 +29,10 @@
 //! every value the `permissionType` filter admits
 //! ([`PERMISSION_TYPE_FILTER_NAMES`], the one catalogue this service filters against):
 //! each value reports the owner of every permission it keeps.
+//!
+//! The last rows span the ONE input the rule reads — the account field of the
+//! permission's ARN — including accounts that differ from the calling one in a single
+//! digit at either end, so an ownership decided by a loose comparison fails there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -247,9 +251,22 @@ async fn walk_pages(
 /// permission in the calling account, and the second value the owner enum admits is
 /// exactly the permission a read of this store must report under it.
 fn store_foreign_permission(engine: &engine::InMemoryEngine, name: &str) -> String {
-    // The ARN form a customer managed permission carries, with another account in its
+    store_permission_owned_by(engine, FOREIGN_ACCOUNT, name)
+}
+
+/// A customer managed permission the account `account` owns, written straight into the
+/// store, and its ARN.
+///
+/// The account field of the ARN is the one input the rule reads, so a case varies it
+/// here rather than varying anything else about the permission.
+fn store_permission_owned_by(
+    engine: &engine::InMemoryEngine,
+    account: &str,
+    name: &str,
+) -> String {
+    // The ARN form a customer managed permission carries, with `account` in its
     // account field (`arn:<partition>:ram:<region>:<account>:permission/<name>`).
-    let arn = format!("arn:aws:ram:{REGION}:{FOREIGN_ACCOUNT}:permission/{name}");
+    let arn = format!("arn:aws:ram:{REGION}:{account}:permission/{name}");
     let state = store(engine);
     let mut locked = state.lock();
     locked.permissions.insert(
@@ -714,6 +731,125 @@ async fn every_permission_type_filter_value_reports_the_owner_of_each_permission
                 reported, expected,
                 "case {case:?}: expected {probe} to be reported with {OWNER_MEMBER} {expected:?}, \
                  got {reported:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_owner_reported_follows_the_account_field_of_the_permission_arn() {
+    // The values `ResourceOwner` admits, which is the whole catalogue a read may report
+    // this member from (the enum `com.amazonaws.ram#ResourceOwner`, from
+    // `smithy_query(query="shape",shape="ResourceSharePermissionSummary")`).
+    const OWNER_VALUES: [&str; 2] = [RESOURCE_OWNER_SELF, RESOURCE_OWNER_OTHER_ACCOUNTS];
+
+    let (router, engine) = emulator_with_engine();
+
+    // The rows vary along the ONE input the rule reads: the account field of the
+    // permission's ARN, against the calling account. Two of them differ from the calling
+    // account in a single digit, at either end, so an ownership decided by a loose
+    // comparison — a prefix, a suffix, a substring — fails here rather than on the wire.
+    let rows: Vec<(&str, &str, &str)> = vec![
+        ("the calling account itself", ACCOUNT, RESOURCE_OWNER_SELF),
+        (
+            "another account entirely",
+            FOREIGN_ACCOUNT,
+            RESOURCE_OWNER_OTHER_ACCOUNTS,
+        ),
+        (
+            "a second account, different from the first",
+            "444455556666",
+            RESOURCE_OWNER_OTHER_ACCOUNTS,
+        ),
+        (
+            "an account differing from the calling one in its last digit only",
+            "000000000001",
+            RESOURCE_OWNER_OTHER_ACCOUNTS,
+        ),
+        (
+            "an account differing from the calling one in its first digit only",
+            "100000000000",
+            RESOURCE_OWNER_OTHER_ACCOUNTS,
+        ),
+    ];
+
+    let mut probes: Vec<(String, String, &str)> = Vec::new();
+    for (index, (case, account, expected)) in rows.into_iter().enumerate() {
+        let arn = store_permission_owned_by(&engine, account, &format!("AccountFieldProbe{index}"));
+        probes.push((case.to_string(), arn, expected));
+    }
+    // "None" is an account field too: the library Amazon Web Services publishes names no
+    // account of a caller's in its ARNs, so it is shared with this account rather than
+    // owned by it.
+    probes.push((
+        "the published library, whose ARN names no account".to_string(),
+        aws_managed_permission_arn(AWS_MANAGED_PERMISSIONS[0].name),
+        RESOURCE_OWNER_OTHER_ACCOUNTS,
+    ));
+
+    // One unfiltered read of the whole store, which every probe has to appear in under
+    // the owner its ARN's account field puts it on.
+    const WHOLE: &str = "the whole store, unfiltered";
+    let listed: BTreeMap<String, String> = assert_owners(
+        WHOLE,
+        &ok(
+            WHOLE,
+            list_permissions(&router, &json!({"maxResults": 500})).await,
+        ),
+    )
+    .into_iter()
+    .collect();
+
+    for (case, arn, expected) in &probes {
+        let reported = listed.get(arn).map(String::as_str);
+        assert_eq!(
+            reported,
+            Some(*expected),
+            "case {case:?}: expected the listing to report {OWNER_MEMBER} {expected:?} for {arn}, \
+             got {reported:?}"
+        );
+        assert!(
+            reported.is_some_and(|owner| OWNER_VALUES.contains(&owner)),
+            "case {case:?}: expected {arn} to report one of {OWNER_VALUES:?}, got {reported:?}"
+        );
+
+        // The detail projection of the same permission never disagrees with the summary
+        // about who owns it.
+        let detail = assert_owners(
+            case,
+            &ok(
+                case,
+                get_permission(&router, &json!({"permissionArn": arn})).await,
+            ),
+        );
+        let detail_owner = detail.first().map(|(_, owner)| owner.as_str());
+        assert_eq!(
+            detail_owner,
+            Some(*expected),
+            "case {case:?}: expected the detail read of {arn} to report {OWNER_MEMBER} \
+             {expected:?}, got {detail_owner:?}"
+        );
+
+        // And the filter selects on the same ownership the summary reports: each probe
+        // is kept by the owner it reports and left out by the other value.
+        for filter in OWNER_VALUES {
+            let case = format!("{case}, filtered to {filter}");
+            let filtered = assert_owners(
+                &case,
+                &ok(
+                    &case,
+                    list_permissions(
+                        &router,
+                        &json!({"resourceOwner": filter, "maxResults": 500}),
+                    )
+                    .await,
+                ),
+            );
+            let kept = filter == *expected;
+            let reported = filtered.iter().any(|(listed_arn, _)| listed_arn == arn);
+            assert_eq!(
+                reported, kept,
+                "case {case:?}: expected {arn} to be reported: {kept}, got {reported}"
             );
         }
     }

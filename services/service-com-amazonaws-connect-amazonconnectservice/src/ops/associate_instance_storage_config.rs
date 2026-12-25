@@ -160,7 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             AssociateInstanceStorageConfigErrorModeled::InternalServiceException(
@@ -180,86 +180,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        let mut store = state.lock();
-
-        // Minted before the instance is borrowed, so the borrow below is the only one.
-        // Identifiers need not be contiguous: a refused association simply leaves its
-        // id unused. An ASSOCIATION's handle is minted in the token family Connect mints
-        // those in rather than in the UUID family its resources carry
-        // (`crate::state::ComAmazonawsConnectAmazonconnectserviceState::mint_association_id`).
-        let association_id = store.mint_association_id();
-        let instance = store
-            .instances
-            .get_mut(&input.instance_id)
-            .ok_or_else(|| {
-                AssociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(),
-                )
-            })?;
-
-        // The association does not create the storage resource, so nothing about the
-        // bucket or stream it names is checked — but the configuration still has to
-        // describe the storage type it declares.
-        if let Some(problem) = crate::state::storage_config_problem(&input.storage_config) {
-            return Err(
-                AssociateInstanceStorageConfigErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(problem),
-                    },
-                )
-                .into(),
-            );
-        }
-
-        // A resource type's data is stored in the storage resources Connect keeps that
-        // kind of data in, so a storage type that stores something else is an invalid
-        // request whatever the instance already holds. It is therefore refused BEFORE
-        // the token and conflict gates below, which read existing state: a caller gets
-        // the same answer whether or not this resource type is already associated, and
-        // never a state conflict for a request no state could make valid.
-        if let Some(refusal) = crate::state::unsupported_storage_type_refusal(
-            &input.resource_type,
-            &input.storage_config,
-        ) {
-            return Err(
-                AssociateInstanceStorageConfigErrorModeled::InvalidRequestException(refusal).into(),
-            );
-        }
-
+        let region = crate::state::request_region(ctx.parts());
         // `ClientToken` is `@idempotencyToken`: the call that carried it already
         // associated this resource type, so the retry — the same configuration under
         // the same token — reports that association rather than minting a second id
         // for it. A token reused for a DIFFERENT configuration is not that retry, and
         // falls through to the conflict below: the resource type is taken, and the
         // emulator stores neither configuration twice nor the second one silently.
-        let client_token = input.client_token.filter(|token| !token.is_empty());
-        if let Some(existing) = client_token.as_deref().and_then(|token| {
-            instance.storage_config_associated_with_token(token, &input.resource_type)
-        }) {
-            if existing.describes(&input.storage_config) {
-                return Ok(AssociateInstanceStorageConfigOutput {
-                    association_id: Some(existing.association_id.clone()),
-                });
-            }
-        }
+        let client_token = input.client_token.clone().filter(|token| !token.is_empty());
 
-        // An instance stores one resource type's data in one place: a resource type
-        // that is already associated is not being associated for the first time, and
-        // associating it again would give it a second storage configuration.
-        if let Some(existing) = instance.storage_config_for_resource_type(&input.resource_type) {
-            return Err(
-                AssociateInstanceStorageConfigErrorModeled::ResourceConflictException(
-                    ResourceConflictException {
-                        message: Some(format!(
-                            "A storage config for resource type {} already exists for instance \
-                             {} under association {}",
-                            input.resource_type, input.instance_id, existing.association_id
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+        // The instance is resolved, the configuration judged, a retry reported, a conflict
+        // refused and the association's handle minted under the lock; the guard is then
+        // RELEASED, because what follows asks AWS KMS for the authorization an encrypted
+        // configuration needs and no lock of this store is held across that call. Every check
+        // made here is made AGAIN when the record is written, so what is decided here is never
+        // the only decision.
+        let (association_id, service_role) = {
+            let mut store = state.lock();
+
+            // Minted before the instance is borrowed, so the borrow below is the only one.
+            // Identifiers need not be contiguous: a refused association simply leaves its
+            // id unused. An ASSOCIATION's handle is minted in the token family Connect mints
+            // those in rather than in the UUID family its resources carry
+            // (`crate::state::ComAmazonawsConnectAmazonconnectserviceState::mint_association_id`).
+            let association_id = store.mint_association_id();
+            let instance = store
+                .instances
+                .get(&input.instance_id)
+                .ok_or_else(instance_not_found)?;
+
+            // The association does not create the storage resource, so nothing about the
+            // bucket or stream it names is checked — but the configuration still has to
+            // describe the storage type it declares.
+            if let Some(problem) = crate::state::storage_config_problem(&input.storage_config) {
+                return Err(
+                    AssociateInstanceStorageConfigErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(problem),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            // A resource type's data is stored in the storage resources Connect keeps that
+            // kind of data in, so a storage type that stores something else is an invalid
+            // request whatever the instance already holds. It is therefore refused BEFORE
+            // the token and conflict gates below, which read existing state: a caller gets
+            // the same answer whether or not this resource type is already associated, and
+            // never a state conflict for a request no state could make valid.
+            if let Some(refusal) = crate::state::unsupported_storage_type_refusal(
+                &input.resource_type,
+                &input.storage_config,
+            ) {
+                return Err(
+                    AssociateInstanceStorageConfigErrorModeled::InvalidRequestException(refusal)
+                        .into(),
+                );
+            }
+
+            if let Some(existing) = client_token.as_deref().and_then(|token| {
+                instance.storage_config_associated_with_token(token, &input.resource_type)
+            }) {
+                if existing.describes(&input.storage_config) {
+                    return Ok(AssociateInstanceStorageConfigOutput {
+                        association_id: Some(existing.association_id.clone()),
+                    });
+                }
+            }
+
+            // An instance stores one resource type's data in one place: a resource type
+            // that is already associated is not being associated for the first time, and
+            // associating it again would give it a second storage configuration.
+            if let Some(existing) = instance.storage_config_for_resource_type(&input.resource_type)
+            {
+                return Err(already_associated(
+                    &input.resource_type,
+                    &input.instance_id,
+                    &existing.association_id,
+                ));
+            }
+
+            // The principal this instance presents, which is the identity the grant below is
+            // taken for: the service-linked role every reader of the instance reports as its
+            // `ServiceRole`, read off the stored instance rather than rebuilt here.
+            (association_id, instance.service_role.clone())
+        };
+
+        // A configuration whose data is written under a customer managed key needs the
+        // instance's own principal authorized on that key, and that authorization is KMS's to
+        // hold: a key KMS will not let this service take the grant on is a key the data cannot
+        // be written under, so nothing is stored for it.
+        let key_grant = match crate::state::encryption_key_id(&input.storage_config) {
+            None => None,
+            Some(key_id) => crate::state::take_storage_key_grant(
+                &*self.engine,
+                ctx,
+                &region,
+                key_id,
+                &service_role,
+            )
+            .await
+            .map_err(|refusal| key_refusal(&refusal))?,
+        };
 
         let mut config = input.storage_config;
         // The association id the response reports is the one the stored configuration
@@ -267,27 +290,122 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         config.association_id = Some(association_id.clone());
         let associates_attachments =
             input.resource_type == crate::state::ATTACHMENTS_STORAGE_RESOURCE_TYPE;
-        instance.storage_configs.insert(
-            association_id.clone(),
-            crate::state::StorageConfigRecord {
-                association_id: association_id.clone(),
-                resource_type: input.resource_type,
-                config,
-                client_token,
-            },
-        );
+        let record = crate::state::StorageConfigRecord {
+            association_id: association_id.clone(),
+            resource_type: input.resource_type.clone(),
+            config,
+            client_token,
+            key_grant: key_grant.clone(),
+        };
 
-        // Associating the storage an attached file is kept in is what lets this
-        // instance's chats share attachments, and those operations are the Connect
-        // Participant Service's: a chat file is uploaded to and downloaded from this
-        // storage, so what this instance is now configured with is written onto the chats
-        // of it that service is serving — the ones already running included.
-        if associates_attachments {
-            crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
+        // The write, under the lock the hop above was not allowed to hold: the instance and
+        // what it already holds are read as they are NOW, so the checks the first pass made
+        // are made AGAIN here. Deciding them only once would let two associations racing on
+        // the same resource type both be stored, which is the one configuration per resource
+        // type this service keeps.
+        let refusal = {
+            let mut store = state.lock();
+            match store.instances.get_mut(&input.instance_id) {
+                None => Some(instance_not_found()),
+                Some(instance) => match instance
+                    .storage_config_for_resource_type(&input.resource_type)
+                    .map(|existing| existing.association_id.clone())
+                {
+                    Some(existing) => Some(already_associated(
+                        &input.resource_type,
+                        &input.instance_id,
+                        &existing,
+                    )),
+                    None => {
+                        instance
+                            .storage_configs
+                            .insert(association_id.clone(), record);
+                        // Associating the storage an attached file is kept in is what lets
+                        // this instance's chats share attachments, and those operations are
+                        // the Connect Participant Service's: a chat file is uploaded to and
+                        // downloaded from this storage, so what this instance is now
+                        // configured with is written onto the chats of it that service is
+                        // serving — the ones already running included.
+                        if associates_attachments {
+                            crate::state::publish_chat_file_configuration(
+                                instance,
+                                &mut chats.lock(),
+                            );
+                        }
+                        None
+                    }
+                },
+            }
+        };
+        if let Some(refusal) = refusal {
+            // The configuration was not stored, so the authorization taken for it covers
+            // nothing: a refused association leaves no grant behind on the caller's key.
+            if let Some(grant) = key_grant {
+                crate::state::retire_storage_key_grant(ctx, &region, &grant).await;
+            }
+            return Err(refusal);
         }
 
         Ok(AssociateInstanceStorageConfigOutput {
             association_id: Some(association_id),
         })
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an `InstanceId` that resolved to no
+/// instance is refused with: this service's fixed not-found sentence, as every operation
+/// whose addressed resource lives INSIDE an instance words it
+/// ([`crate::state::resource_not_found`]).
+///
+/// One function, so both passes over the store — the one before KMS is asked and the one that
+/// writes the record — refuse the same cause in the same words.
+fn instance_not_found() -> AssociateInstanceStorageConfigError {
+    AssociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+        crate::state::resource_not_found(),
+    )
+    .into()
+}
+
+/// The modelled `ResourceConflictException` (HTTP 409) a resource type this instance already
+/// stores somewhere is refused with, naming the resource type, the instance and the
+/// association that already stores it.
+///
+/// One function, for the reason [`instance_not_found`] gives.
+fn already_associated(
+    resource_type: &str,
+    instance_id: &str,
+    association_id: &str,
+) -> AssociateInstanceStorageConfigError {
+    AssociateInstanceStorageConfigErrorModeled::ResourceConflictException(
+        ResourceConflictException {
+            message: Some(format!(
+                "A storage config for resource type {resource_type} already exists for instance \
+                 {instance_id} under association {association_id}"
+            )),
+        },
+    )
+    .into()
+}
+
+/// How a key AWS KMS would not let this service take the instance's grant on refuses the
+/// association.
+///
+/// The key a storage configuration names is the resource the association could not be written
+/// against — whether KMS resolved it to no key at all, the authorities in force do not reach it
+/// for this caller, or its key state admits no use — so the association is refused as the key
+/// it could not find, in the one sentence this service states for exactly that
+/// ([`crate::state::kms_key_not_found`]), naming the key and nothing of the authorities around
+/// it.
+///
+/// What KMS answered is recorded for an operator instead, because the cause is one only KMS
+/// holds and the caller's own sentence does not carry it.
+fn key_refusal(refusal: &crate::state::GrantRefusal) -> AssociateInstanceStorageConfigError {
+    ::tracing::warn!(
+        cause = %refusal.cause(),
+        "the instance could not be granted the use of this storage configuration's KMS key"
+    );
+    AssociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+        crate::state::kms_key_not_found(&refusal.key),
+    )
+    .into()
 }

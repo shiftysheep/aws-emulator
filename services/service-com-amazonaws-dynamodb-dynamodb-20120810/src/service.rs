@@ -474,11 +474,18 @@ impl StatedEnumSets {
 /// `tests/all/enum_refusal_envelope.rs` read the forms back side by side.
 const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
     ("DeleteItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
+    ("PutItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
     ("Query", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
 ];
 
 /// The overrides the clauses of `operation` take ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), as the
 /// members-and-forms the refusal of that operation reads them off.
+///
+/// The single-item PUT is recorded in the value-echoing form beside the single-item DELETE and
+/// the keyed read: a request whose combining member carries a value outside its set is answered
+/// `Value '<v>' at 'conditionalOperator' …` over the set that form publishes, so a caller reads
+/// out of the message which value of which member was refused. The single-item UPDATE and the
+/// table WALK are the two surfaces recorded stating the requirement alone.
 fn checked_enum_overrides(operation: &str) -> Vec<(&'static str, CheckedEnumClause)> {
     CHECKED_ENUM_CLAUSE_OVERRIDES
         .iter()
@@ -507,6 +514,9 @@ struct EnumClauses {
     /// The parameters this operation's own request code refuses in its own words, each with
     /// the message that check states.
     worded: Vec<CheckedParameter>,
+    /// Where this operation reads the members whose value SET this service checks, among the
+    /// other members of the request ([`VALUE_SET_READING_ORDER`]).
+    order: &'static [(&'static str, ValueSetRank)],
 }
 
 impl EnumClauses {
@@ -535,6 +545,7 @@ fn enum_clauses(operation: &str) -> EnumClauses {
         bare: bare_enum_members(operation),
         checked: checked_enum_overrides(operation),
         worded: operation_checked_parameters(operation),
+        order: value_set_reading_order(operation),
     }
 }
 
@@ -2989,21 +3000,23 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     if let Some(refusal) = conditional_operator_arity_refusal(violations) {
         return Some(refusal);
     }
-    // A member whose own value-set check the service makes BEFORE the rest of the request's
-    // values are held to theirs outranks them: where a request carries a value outside such a
-    // member's set the refusal states THAT and nothing of the other sets the same request fell
-    // outside ([`outranking_service_checked_enums`]).
-    let service_checked_first = outranking_service_checked_enums(violations);
-    let violations = service_checked_first.as_slice();
     // How the served operation words a clause about an ENUMERATED member, read once for this
     // refusal: which members it states bare, the forms it states the ones the service checks
-    // itself in, and the parameters it words in its own sentence ([`EnumClauses`]).
+    // itself in, the order it reads them in, and the parameters it words in its own sentence
+    // ([`EnumClauses`]).
     let enums = served_enum_clauses();
+    // Where this operation reads each of the members whose value SET this service checks decides
+    // which of several such findings a refusal states: the earliest-read member a request fell
+    // outside the set of is the one it is told about ([`in_stated_value_set_order`]).
+    let in_reading_order = in_stated_value_set_order(violations, enums.order);
+    let violations = in_reading_order.as_slice();
     // A PARAMETER the served operation's own request code checks is refused in that check's
-    // own words, where the refusal is about that parameter ALONE: such a check is reached by a
-    // request whose other members the validator already admitted, so a request breaking
-    // several of its input's declared bounds is refused by the validator and every clause of
-    // that refusal is the validator's ([`OPERATION_CHECKED_PARAMETERS`]).
+    // own words, where the refusal is about that parameter ALONE: such a check is reached past
+    // the validating walk and past this service's own reading of the request, so a request
+    // either of them found anything else wrong in is refused by that finding and states no
+    // clause about the parameter ([`without_the_parameters_the_operation_words`]).
+    let worded_last = without_the_parameters_the_operation_words(violations, &enums);
+    let violations = worded_last.as_slice();
     if let [only] = violations {
         if matches!(only.kind, ViolationKind::EnumValue(_)) {
             if let Some(stated) = enums.worded_refusal(&only.path) {
@@ -3393,7 +3406,20 @@ const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
 /// later observed to state an order of its own is a row here.
 /// `tests/all/required_member_refusals.rs` reads the orders back side by side.
 const OPERATION_STATED_ORDERS: &[(&str, &[&str])] = &[
-    ("PutItem", &["item", "tableName"]),
+    // The single-item PUT states the clause about the ITEM it writes first — ahead of the
+    // capacity member, where the keyed UPDATE and DELETE state that member first
+    // ([`STATED_MEMBER_ORDERS`]'s item-request entry) — and then the table name it addresses and
+    // the two remaining report members, in the order every other surface states those three in.
+    (
+        "PutItem",
+        &[
+            "item",
+            "returnConsumedCapacity",
+            "tableName",
+            "returnValues",
+            "returnItemCollectionMetrics",
+        ],
+    ),
     (
         "DeleteItem",
         &[
@@ -3732,28 +3758,88 @@ fn leaf_member(path: &str) -> &str {
     path.rsplit('.').next().unwrap_or(path)
 }
 
-/// `violations` with the other value-set findings dropped where the same request also carries
-/// one about a member whose own check OUTRANKS them ([`OUTRANKING_ENUM_MEMBERS`]).
-/// It is a precedence among the value-SET findings alone. A request that also breaks a
-/// declared BOUND, or states no value for a member its input requires, is refused by the
-/// validator, and every clause of such a refusal is the validator's over every member it
-/// found — the same split that decides whether a member the service checks itself keeps its
-/// own words at all ([`validation_envelope`]'s `own_words`).
-fn outranking_service_checked_enums(violations: &[Violation]) -> Vec<Violation> {
+/// `violations` as the ORDER the served operation reads its members states them: the findings
+/// about the earliest-read member this request fell outside the set of, and nothing of the
+/// members it reads behind that one ([`VALUE_SET_READING_ORDER`]).
+///
+/// It is an order among the value-SET findings alone. A request that also breaks a declared
+/// BOUND, or states no value for a member its input requires, is refused by the validator, and
+/// every clause of such a refusal is the validator's over every member it found — the same split
+/// that decides whether a member the service checks itself keeps its own words at all
+/// ([`validation_envelope`]'s `own_words`).
+///
+/// Every finding read at that one position is kept, not the first of them: the members an
+/// operation reads together are reported together, each in its own clause and all counted in one
+/// envelope.
+fn in_stated_value_set_order(
+    violations: &[Violation],
+    order: &[(&'static str, ValueSetRank)],
+) -> Vec<Violation> {
     let every_one_a_value_set = !violations.is_empty()
         && violations
             .iter()
             .all(|violation| matches!(violation.kind, ViolationKind::EnumValue(_)));
-    let outranking =
-        |violation: &Violation| OUTRANKING_ENUM_MEMBERS.contains(&leaf_member(&violation.path));
-    if !every_one_a_value_set || !violations.iter().any(outranking) {
+    if !every_one_a_value_set {
         return violations.to_vec();
     }
+    let read_at = |violation: &Violation| {
+        order
+            .iter()
+            .find(|(member, _)| enum_path_matches(member, &violation.path))
+            .map_or(READ_WITH_THE_INPUT, |(_, rank)| *rank)
+    };
+    // Non-empty from here: the guard above is the one owner of the emptiness check, and it has
+    // already answered for a refusal that reports nothing.
+    let earliest = violations
+        .iter()
+        .map(read_at)
+        .min()
+        .unwrap_or(READ_WITH_THE_INPUT);
     violations
         .iter()
-        .filter(|violation| outranking(violation))
+        .filter(|violation| read_at(violation) == earliest)
         .cloned()
         .collect()
+}
+
+/// `violations` with the findings about the parameters the served operation's own request code
+/// WORDS ITSELF dropped, where anything else of the same request was found wrong.
+///
+/// Such a parameter is read PAST the validating walk and past this service's own reading of the
+/// request, so a request either of them turned down never reaches that reading: the refusal
+/// states what they found and no clause about the parameter at all. A request they both admit
+/// IS read there, and the check's own sentence is then the whole refusal
+/// ([`OPERATION_CHECKED_PARAMETERS`], stated by [`validation_envelope`] for a refusal about one
+/// such parameter alone).
+///
+/// A refusal is never left with NOTHING to state: the findings are dropped only where something
+/// else of the request answers for it — a violation that stays, or a clause this service's own
+/// reading of the request found, each of which [`validation_envelope`] states in a branch of its
+/// own (the table-name form's clauses, and the clauses counted into the envelope beside the
+/// walk's). Where the parameter is the only thing wrong with the request, its own sentence is
+/// what the refusal states, so the findings stay.
+fn without_the_parameters_the_operation_words(
+    violations: &[Violation],
+    enums: &EnumClauses,
+) -> Vec<Violation> {
+    let worded = |violation: &Violation| {
+        matches!(violation.kind, ViolationKind::EnumValue(_))
+            && enums.worded_refusal(&violation.path).is_some()
+    };
+    let kept: Vec<Violation> = violations
+        .iter()
+        .filter(|violation| !worded(violation))
+        .cloned()
+        .collect();
+    // What this service's OWN reading of the request found is a finding like the walk's: the
+    // form a table NAME takes, and every other clause that reading words, are stated beside
+    // the walk's own and are as much a reason the parameter is never read.
+    let own_reading_found_something =
+        !served_table_name_clauses().is_empty() || !served_service_checked_clauses().is_empty();
+    if kept.is_empty() && !own_reading_found_something {
+        return violations.to_vec();
+    }
+    kept
 }
 
 /// The members the arity rule above is ABOUT, each named the way the validating walk reports
@@ -3812,24 +3898,79 @@ fn conditional_operator_arity_refusal(violations: &[Violation]) -> Option<String
     }
 }
 
-/// The members whose own value-set check is made BEFORE the rest of the request's values are
-/// held to their sets, named by the leaf the validating walk reports them under.
+/// Where the served operation reads one member whose value SET this service checks, in the order
+/// it reads the request's members: the findings about the EARLIEST-read member a request fell
+/// outside are the ones its refusal states, and the ones read later are dropped behind them.
 ///
-/// The legacy COMBINING member is such a member: it says how the condition map beside it is
-/// read ("ConditionalOperator — A logical operator to apply to the conditions" —
-/// `Query$ConditionalOperator`), so the service reads it first, and a request whose value for
-/// it is outside its set is refused by that check rather than by whatever else the request
-/// got wrong. It is the same precedence the member already holds over the rules about what
-/// those conditions MEAN (`tests/all/legacy_conditional_operator_refusals.rs` reads the
-/// operand-count rule back behind it); what this records is that it holds over the other
-/// members' value sets too.
+/// [`READ_WITH_THE_INPUT`] is where an operation's own members stand — every member
+/// [`VALUE_SET_READING_ORDER`] does not name — so a member read AHEAD of them carries a smaller
+/// figure and one read BEHIND them a larger one. The figures order the readings and nothing
+/// else; only their order is recorded, never their distance.
+type ValueSetRank = i8;
+
+/// Where an operation's own members are read, which is what a member no row names stands at.
+const READ_WITH_THE_INPUT: ValueSetRank = 0;
+
+/// The ORDER an operation reads the members whose value SET it checks itself, for the operations
+/// observed to read one of them away from the rest of their input: the operation, and each such
+/// member beside where it is read ([`ValueSetRank`]).
 ///
-/// The service's other self-checked enumerated member is NOT one of them: a single-item
-/// write's report members are recorded reported TOGETHER, each in its own words and all
-/// counted in one envelope (`tests/all/request_shape_choice_refusal_wording.rs` pins the
-/// three), so the group is named here rather than taken from
-/// [`SERVICE_CHECKED_ENUMS`].
-const OUTRANKING_ENUM_MEMBERS: &[&str] = &["conditionalOperator"];
+/// A request can carry a value outside the set of several of its members, and the refusal states
+/// the findings about the earliest-read of them alone — so which member a caller is told about
+/// is a fact of the order the operation reads them in, recorded here per operation and member:
+///
+/// * the table CREATE reads its table-CLASS parameter ahead of its own members, so a request
+///   whose class is outside the set is answered that parameter's own sentence and nothing of the
+///   other sets the same request fell outside (`tests/all/self_worded_parameter_refusals.rs`
+///   states that sentence, [`OPERATION_CHECKED_PARAMETERS`] words it);
+/// * the paged READS that narrow their result with a legacy condition map read the COMBINING
+///   member ahead of their own input: it says how that map is read ("ConditionalOperator — A
+///   logical operator to apply to the conditions" — `Query$ConditionalOperator`), so a request
+///   whose value for it is outside its set is refused by that check rather than by whatever
+///   else the request got wrong;
+/// * the single-item WRITES that state their intent through such a map read the same member
+///   BEHIND their own members and AHEAD of the map's entries: a request whose report member is
+///   outside its set is refused by that member with nothing of the combining one, and a request
+///   whose combining member and whose one entry's comparator are both outside theirs is refused
+///   by the combining member — the member that says how those entries are read at all.
+///
+/// Nothing about the model distinguishes the readings — one member, one trait, two orders on the
+/// reads and the writes — so this is the only place they are recorded, and an operation later
+/// observed to read one of them elsewhere in its order is a row here.
+/// `tests/all/value_set_reading_order.rs` reads them back side by side.
+///
+/// It is an order among the value-SET findings alone. A request that also breaks a declared
+/// BOUND, or states no value for a member its input requires, is refused by the validator, and
+/// every clause of such a refusal is the validator's over every member it found — the same split
+/// that decides whether a member the service checks itself keeps its own words at all
+/// ([`validation_envelope`]'s `own_words`).
+const VALUE_SET_READING_ORDER: &[(&str, &[(&str, ValueSetRank)])] = &[
+    ("CreateTable", &[(TABLE_CLASS_MEMBER, -1)]),
+    ("DeleteItem", WRITE_CONDITION_ORDER),
+    ("PutItem", WRITE_CONDITION_ORDER),
+    ("Query", &[(COMBINING_MEMBER, -1)]),
+    ("Scan", &[(COMBINING_MEMBER, -1)]),
+    ("UpdateItem", WRITE_CONDITION_ORDER),
+];
+
+/// The member a table declaration states the class of the table it creates in, as the validating
+/// walk names it.
+const TABLE_CLASS_MEMBER: &str = "tableClass";
+
+/// Where a single-item write reads the two generations of its legacy condition: the member that
+/// COMBINES the map's entries, and the COMPARATOR of one of those entries.
+const WRITE_CONDITION_ORDER: &[(&str, ValueSetRank)] = &[
+    (COMBINING_MEMBER, 1),
+    ("expected.*.member.comparisonOperator", 2),
+];
+
+/// Where `operation` reads each of those members ([`VALUE_SET_READING_ORDER`]).
+fn value_set_reading_order(operation: &str) -> &'static [(&'static str, ValueSetRank)] {
+    VALUE_SET_READING_ORDER
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map_or(&[], |(_, order)| *order)
+}
 
 /// `violations` with ONE kept per member path: the first the walk reported there.
 ///

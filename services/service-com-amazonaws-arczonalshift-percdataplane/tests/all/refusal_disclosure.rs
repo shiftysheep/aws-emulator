@@ -9,12 +9,13 @@
 //! the table over refused TARGETS in `access_denied_precedence.rs`; here the member is
 //! held fixed and the value varies:
 //!
-//! 1. a `ValidationException` clause states the value the request carried ONLY for a
-//!    member reached through another shape — an element of a collection, whose value is
-//!    what names the one element among several that was refused. A member of the
-//!    operation's own input shape, whether ARC read it from a URI label, a query
-//!    parameter or the top level of the body, is stated by its POSITION ALONE and the
-//!    refusal carries nothing of what the caller sent;
+//! 1. a `ValidationException` clause states the value the request carried ONLY where that
+//!    value is a token of an enumerated set inside another shape — an element of a
+//!    collection, whose token is what names the one element among several that was
+//!    refused. A member of the operation's own input shape, whether ARC read it from a URI
+//!    label, a query parameter or the top level of the body, is stated by its POSITION
+//!    ALONE, and so is a value the caller COMPOSED wherever it sits
+//!    (`over_long_refused_value.rs`), so the refusal carries nothing of what was sent;
 //! 2. an `AccessDeniedException` states a reason only where the refused call named a
 //!    RESOURCE. A call whose target is a `zonalShiftId` ARC holds no shift for is denied
 //!    with no reason at all — `AccessDeniedException$message` is optional
@@ -190,9 +191,9 @@ async fn a_member_of_the_input_shape_is_refused_by_position_alone() {
 }
 
 #[tokio::test]
-async fn a_member_reached_through_a_collection_states_the_element_value() {
-    // The other side of the rule: the element's value is what names WHICH element of the
-    // list was refused, so it is stated — at whatever index the element sits.
+async fn an_enumerated_member_reached_through_a_collection_states_the_element_value() {
+    // The other side of the rule: an enumerated element's token is what names WHICH element
+    // of the list was refused, so it is stated — at whatever index the element sits.
     let (router, _engine) = emulator();
     let rows: [(&str, Vec<&str>, usize, &str); 4] = [
         ("one element", vec!["BOGUS_TYPE"], 1, "BOGUS_TYPE"),

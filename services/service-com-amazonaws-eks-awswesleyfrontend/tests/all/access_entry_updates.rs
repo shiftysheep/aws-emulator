@@ -24,8 +24,8 @@ use std::collections::BTreeSet;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     cluster_not_found_message, default_username, server_managed_kubernetes_groups,
-    ACCESS_ENTRY_TYPES, ACCESS_ENTRY_TYPE_EC2_LINUX, ACCESS_ENTRY_TYPE_EC2_WINDOWS,
-    ACCESS_ENTRY_TYPE_STANDARD, RESOURCE_NOT_FOUND_MESSAGE,
+    ACCESS_ENTRY_NOT_STANDARD, ACCESS_ENTRY_TYPES, ACCESS_ENTRY_TYPE_STANDARD,
+    RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -377,23 +377,25 @@ async fn successive_updates_compose_on_the_stored_entry() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a self-managed Amazon EC2 node access entry (`EC2_LINUX`, `EC2_WINDOWS`)
-// carries no Kubernetes groups, so SETTING them is refused with
-// `InvalidParameterException` (400) whichever call tries — the rule is about the
-// entry's stored type, which an update cannot change.
+// RULE: what this operation changes is the Kubernetes identity an access entry
+// confers, and only a `STANDARD` entry carries one the caller composes — so it
+// applies to that type alone, and an entry of any other type is refused
+// `InvalidParameterException` (400) in the one sentence this API states for that
+// rule ([`ACCESS_ENTRY_NOT_STANDARD`]). The rule is about the entry's stored type,
+// which an update cannot change.
 // ---------------------------------------------------------------------------
 
 /// The rows walk EVERY access-entry type the service accepts, so the refusal is
-/// asserted against the whole catalogue rather than only the two types that carry
-/// it.
+/// asserted against the whole catalogue rather than only the two types the issue
+/// named, and each is driven with a change of the groups and with a change of
+/// nothing — the gate is the operation's, not one member's.
 #[tokio::test]
 async fn a_self_managed_node_entry_takes_no_kubernetes_groups_on_update() {
     let router = emulator();
 
     for (index, entry_type) in ACCESS_ENTRY_TYPES.iter().enumerate() {
         let cluster = format!("node-upd-{index}");
-        let refused = *entry_type == ACCESS_ENTRY_TYPE_EC2_LINUX
-            || *entry_type == ACCESS_ENTRY_TYPE_EC2_WINDOWS;
+        let refused = *entry_type != ACCESS_ENTRY_TYPE_STANDARD;
         let principal = cluster_with_entry(
             &router,
             &cluster,
@@ -421,6 +423,12 @@ async fn a_self_managed_node_entry_takes_no_kubernetes_groups_on_update() {
                 "InvalidParameterException",
                 "case {entry_type:?}: expected InvalidParameterException, got {answer:?}"
             );
+            assert_eq!(
+                answer.message(),
+                ACCESS_ENTRY_NOT_STANDARD,
+                "case {entry_type:?}: expected {ACCESS_ENTRY_NOT_STANDARD:?}, got {:?}",
+                answer.message()
+            );
             // Nothing is stored by a refused update: the entry keeps the groups it
             // had, which for this type are the ones Amazon EKS derived for it.
             let read_back = describe_entry(&router, &cluster, &principal).await;
@@ -444,7 +452,8 @@ async fn a_self_managed_node_entry_takes_no_kubernetes_groups_on_update() {
             );
         }
 
-        // An EMPTY list sets no group, so it is accepted for every type.
+        // An EMPTY list asks for no group, which is still a change of the identity the
+        // entry confers: the same gate decides it, so only a `STANDARD` entry takes it.
         let cleared = update_entry(
             &router,
             &cluster,
@@ -452,9 +461,11 @@ async fn a_self_managed_node_entry_takes_no_kubernetes_groups_on_update() {
             &serde_json::json!({ "kubernetesGroups": [] }),
         )
         .await;
+        let expected_status = if refused { 400 } else { 200 };
         assert_eq!(
-            cleared.status, 200,
-            "case {entry_type:?}: setting no group must be accepted, got {cleared:?}"
+            cleared.status, expected_status,
+            "case {entry_type:?}: expected HTTP {expected_status} for setting no group, got \
+             {cleared:?}"
         );
     }
 }

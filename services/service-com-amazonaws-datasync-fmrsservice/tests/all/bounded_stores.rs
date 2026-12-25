@@ -359,6 +359,10 @@ fn filler_task(arn: &str, seq: u64) -> state::Task {
         tags: Vec::new(),
         creation_time: now,
         current_task_execution_arn: None,
+        // A filler task names no location DataSync reaches through the account's own
+        // network, so it has no network interface of its own either.
+        source_network_interface_arns: Vec::new(),
+        destination_network_interface_arns: Vec::new(),
         execution_arns: Vec::new(),
     }
 }

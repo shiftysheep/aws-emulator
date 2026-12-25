@@ -576,16 +576,31 @@ struct Addressed {
     /// own hostnames and states no address of this emulator at all, which is announced the
     /// address this process is SERVED at instead.
     reached: Option<&'static str>,
+    /// The PORT this row dialled one of AWS's OWN hostnames at, for a row standing for a
+    /// client whose own resolution maps such a name onto this deployment: AWS answers its own
+    /// endpoints at their scheme's default port, so any other port is the front door of this
+    /// emulator the client reached, and the announcement carries it under the host this
+    /// process is served at.
+    dialled_port: Option<u16>,
 }
 
 impl Addressed {
     /// The base a location announced to this caller is rooted at, for a process serving at
-    /// `published`: the endpoint this request arrived on, else the published base. Every
-    /// address of this emulator is dialled over the scheme its listeners present.
+    /// `published`: the endpoint this request arrived on, else this process's own host
+    /// carrying the port the row dialled one of AWS's own hostnames at, else the published
+    /// base. Every address of this emulator is dialled over the scheme its listeners present.
     fn announced_base(&self, published: &str) -> String {
-        match self.reached {
-            Some(authority) => format!("https://{authority}"),
-            None => published.to_string(),
+        if let Some(authority) = self.reached {
+            return format!("https://{authority}");
+        }
+        // The host of the published base, which an emulator served on no port at all does not
+        // have: such a process has no front door to spell the dialled port with.
+        let served_host = (published != UNSERVED_URL_BASE).then(|| {
+            ::service_common::data_plane_addressing::host_only(announced_authority(published))
+        });
+        match (self.dialled_port, served_host) {
+            (Some(port), Some(host)) => format!("https://{host}:{port}"),
+            _ => published.to_string(),
         }
     }
 }
@@ -594,45 +609,60 @@ impl Addressed {
 /// literal, as a loopback name on another port and as a bracketed IPv6 literal — each the
 /// only address such a client resolves, so each is handed back the very one it is talking to
 /// — the two callers that resolve AWS's own hostnames, which are answered the address this
-/// process is served at, and a request a front end re-addressed to this process, which
+/// process is served at, the caller that DIALLED one of those hostnames at this emulator's
+/// own front door, which is answered that port under the host this process is served at, and
+/// a request a front end re-addressed to this process, which
 /// carries the address the client dialled in what that front end states about it.
-fn addressed() -> [Addressed; 6] {
+fn addressed() -> [Addressed; 7] {
     [
         Addressed {
             case: "the emulator's own loopback endpoint",
             host: Some("127.0.0.1:39461"),
             forwarded: &[],
             reached: Some("127.0.0.1:39461"),
+            dialled_port: None,
         },
         Addressed {
             case: "a loopback name on another port",
             host: Some("localhost:9297"),
             forwarded: &[],
             reached: Some("localhost:9297"),
+            dialled_port: None,
         },
         Addressed {
             case: "a bracketed IPv6 literal",
             host: Some("[::1]:9297"),
             forwarded: &[],
             reached: Some("[::1]:9297"),
+            dialled_port: None,
         },
         Addressed {
             case: "a caller that resolves this service's own published host",
             host: None,
             forwarded: &[],
             reached: None,
+            dialled_port: None,
         },
         Addressed {
             case: "a caller that addressed the object store's own published host",
             host: Some("s3.us-east-1.amazonaws.com"),
             forwarded: &[],
             reached: None,
+            dialled_port: None,
+        },
+        Addressed {
+            case: "a caller that dialled one of AWS's own hosts at this emulator's front door",
+            host: Some("s3.us-east-1.amazonaws.com:37623"),
+            forwarded: &[],
+            reached: None,
+            dialled_port: Some(37623),
         },
         Addressed {
             case: "a request a front end re-addressed to this process",
             host: Some("127.0.0.1:39461"),
             forwarded: &[("x-forwarded-host", "127.0.0.1:37623")],
             reached: Some("127.0.0.1:37623"),
+            dialled_port: None,
         },
     ]
 }
@@ -750,9 +780,11 @@ async fn create_bucket(polly: &Polly, region: &str, bucket: &str) {
 /// RULE: the output location a task reports is rooted at an address this emulator is
 /// REACHED at — the emulator's own endpoint the answering request arrived on (for a request a
 /// front end re-addressed to this process, the address that front end states the client
-/// dialled it at), else the address this process is SERVED at, which is what a caller that
-/// resolves AWS's own hostnames is answered — never at a host AWS publishes, with the object
-/// addressed path-style beneath it; every serialization of the task envelope (the start, the
+/// dialled it at), else this process's own host carrying the PORT the request dialled one of
+/// AWS's own hostnames at (the front door of this emulator that client's own resolution maps
+/// such a name onto), else the address this process is SERVED at, which is what a caller that
+/// resolves AWS's own hostnames and states no port of this emulator's is answered — never at a
+/// host AWS publishes, with the object addressed path-style beneath it; every serialization of the task envelope (the start, the
 /// polled read and the listing) reports that one location, and following it reaches the
 /// object the completed task wrote.
 ///

@@ -200,6 +200,22 @@ impl ExtensionVersion {
         None
     }
 
+    /// The dotted paths of every capability this release declares as MANDATORY — "Whether
+    /// this capability is mandatory for the extension to function. Defaults to false." —
+    /// that `approved` does not name, in declaration order.
+    ///
+    /// A capability "must be explicitly approved by the deployer before the extension can
+    /// use them", so a mandatory one the approvals leave out is a capability the extension
+    /// cannot function without and was never granted. The path of each is the one
+    /// [`Self::capability_at`] resolves: the capability's own id, prefixed by the ids of the
+    /// group settings it is declared inside.
+    pub fn unapproved_required_capabilities(&self, approved: &[String]) -> Vec<String> {
+        let mut missing = Vec::new();
+        collect_required_capabilities(self.capabilities(), self.settings(), "", &mut missing);
+        missing.retain(|path| !approved.iter().any(|granted| granted == path));
+        missing
+    }
+
     /// This release as the `ExtensionSummary` the list operations report, for a request
     /// this emulator answered at `announced_base` — the base every address it announces for
     /// a caller to fetch is rooted at (`state::announced_documentation_base`).
@@ -223,6 +239,36 @@ impl ExtensionVersion {
         self.documentation_path
             .as_deref()
             .map(|path| format!("{announced_base}/{path}"))
+    }
+}
+
+/// Appends the dotted path of every MANDATORY capability declared among `capabilities`, and
+/// among the capabilities of every group setting beneath `settings`, under `prefix`.
+///
+/// The walk mirrors [`ExtensionVersion::capability_at`]: a capability's path is its id, and
+/// a capability declared inside a group setting carries that group's id ahead of it, joined
+/// by dots.
+fn collect_required_capabilities(
+    capabilities: &[Capability],
+    settings: &[Setting],
+    prefix: &str,
+    paths: &mut Vec<String>,
+) {
+    for capability in capabilities
+        .iter()
+        .filter(|capability| capability.required.unwrap_or(false))
+    {
+        paths.push(format!("{prefix}{}", capability.id));
+    }
+    for setting in settings {
+        if let SettingDefinition::Group(group) = &setting.definition {
+            collect_required_capabilities(
+                group.capabilities.as_deref().unwrap_or_default(),
+                &group.settings,
+                &format!("{prefix}{}.", setting.id),
+                paths,
+            );
+        }
     }
 }
 

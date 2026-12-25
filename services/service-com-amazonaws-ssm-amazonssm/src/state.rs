@@ -1691,11 +1691,12 @@ pub fn value_limit_message(tier: &str) -> String {
 ///
 /// The floor is the one end of the value's length band the model does not declare, so the
 /// walk cannot refuse it and this states it instead — in the walk's own words, so a value
-/// short of its floor reads exactly like one that broke a MODELLED floor. The clause QUOTES
-/// the value, which is what every `PutParameter` clause does (`crate::service::refusal` lists
-/// the operations that withhold it, and this is not one of them) — and under a floor of ONE
-/// character the only value that reaches this refusal is the empty string, so the quoted half
-/// is that and never any part of a parameter's contents.
+/// short of its floor reads exactly like one that broke a MODELLED floor. The clause states
+/// the member and the requirement and NO VALUE, because the member is `@sensitive`
+/// (`smithy_query(query="shape",shape="PSParameterValue")`): a clause never carries the value
+/// of a member whose shape the model marks that way, which is the framework's own reading of
+/// the trait (`aws_smithy_schema_server::constraints::Violation::message` over a violation
+/// marked sensitive), restated here because this clause is built rather than walked.
 ///
 /// The ceiling of the same band is [`value_limit_message`], which Parameter Store words
 /// itself because what it states is a TIER's published content size rather than a
@@ -1706,9 +1707,9 @@ pub fn value_floor_message() -> String {
         kind: ::aws_smithy_schema_server::constraints::ViolationKind::MinLength(
             MIN_VALUE_LENGTH as i64,
         ),
-        // The empty string, for the reason above: nothing a caller sent is echoed.
-        value: Some(String::new()),
-        sensitive: false,
+        // Nothing of a parameter's contents reaches a response: the member is `@sensitive`.
+        value: None,
+        sensitive: true,
     }
     .message();
     ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))

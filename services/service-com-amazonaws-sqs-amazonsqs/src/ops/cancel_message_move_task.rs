@@ -100,6 +100,17 @@ use std::time::SystemTime;
 /// member reports.
 const TASK_HANDLE_PARAMETER: &str = "TaskHandle";
 
+/// The member the queue ARN inside a handle is the value of
+/// (`StartMessageMoveTaskRequest$SourceArn`): a handle carries the source queue the task it
+/// names moves messages out of, so a refusal about that embedded value names the parameter
+/// a caller supplies it in, which is the one it has to repair.
+const SOURCE_ARN_PARAMETER: &str = "SourceArn";
+
+/// What the audit record below calls the destination of a task that returns each message to
+/// the queue it was dead-lettered from: such a task names no single destination queue, so
+/// there is no queue name to log for it.
+const ORIGINAL_SOURCE_QUEUES: &str = "<the original source queue of each message>";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -203,21 +214,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A handle this service cannot read as naming a task at all is a value the parameter
         // does not accept: the handle is a value this service minted, so one of another form
         // was never issued and the refusal is the parameter one, naming the modelled member.
-        // A handle that DOES name a task ([`sqs::is_message_move_task_handle`]) but that no
-        // record answers to names a task this service does not hold, which is a resource that
-        // does not exist — the modelled missing-resource refusal, so a client reading the
-        // code is told the task is gone rather than that its handle is malformed. Neither
-        // refusal echoes the submitted handle: it tells the caller nothing it did not send.
+        // A handle that DOES name a task but whose embedded source queue is not written as a
+        // queue ARN carries a fault in THAT value, so the refusal is the one the parameter
+        // taking a SourceArn publishes — the format an ARN has — which is the only thing
+        // telling a caller which part of the opaque handle it has to repair. A handle naming
+        // a task that no record answers to names a task this service does not hold, which is
+        // a resource that does not exist — the modelled missing-resource refusal, so a client
+        // reading the code is told the task is gone rather than that its handle is malformed.
+        // No refusal echoes the submitted handle: it tells the caller nothing it did not send.
         let Some(task) = state.message_move_task(&region, &input.task_handle) else {
-            if sqs::is_message_move_task_handle(&input.task_handle) {
-                return Err(CancelMessageMoveTaskErrorModeled::ResourceNotFoundException(
-                    sqs::message_move_task_not_found(),
-                )
-                .into());
-            }
-            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                sqs::invalid_parameter_value_message(TASK_HANDLE_PARAMETER),
-            ));
+            return Err(
+                match sqs::message_move_task_handle_source_arn(&input.task_handle) {
+                    Some(source_arn) if !sqs::is_queue_arn(&source_arn) => {
+                        crate::scaffolded::Scaffolded::invalid_parameter_value(
+                            sqs::arn_format_message(SOURCE_ARN_PARAMETER),
+                        )
+                    }
+                    Some(_) => CancelMessageMoveTaskErrorModeled::ResourceNotFoundException(
+                        sqs::message_move_task_not_found(),
+                    )
+                    .into(),
+                    None => crate::scaffolded::Scaffolded::invalid_parameter_value(
+                        sqs::invalid_parameter_value_message(TASK_HANDLE_PARAMETER),
+                    ),
+                },
+            );
         };
 
         // "A message movement can only be cancelled when the current status is RUNNING":
@@ -231,7 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let source_queue = task.source_queue_name.clone();
-        let destination_queue = task.destination_queue_name.clone();
+        let destination_queue = task
+            .destination_queue_name()
+            .unwrap_or(ORIGINAL_SOURCE_QUEUES)
+            .to_string();
 
         // "Cancelling a message movement task does not revert the messages that have
         // already been moved. It can only stop the messages that have not been moved

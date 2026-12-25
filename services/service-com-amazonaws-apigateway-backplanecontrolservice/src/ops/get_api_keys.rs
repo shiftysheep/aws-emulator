@@ -76,6 +76,52 @@ use super::types::*;
 
 use crate::state::ApiKeyEntry;
 
+/// The coder the `position` cursor of this collection is encoded and read with: the
+/// URL-and-filename-safe alphabet of RFC 4648 with its padding, so the token a page hands back
+/// is carried back in the `position` QUERY PARAMETER of the next request verbatim — the
+/// alphabet names no character a query string reads as something else.
+const POSITION_CODER: ::base64::engine::GeneralPurpose =
+    ::base64::engine::general_purpose::URL_SAFE;
+
+/// The member a cursor states the position it names under; see [`minted_position`].
+const POSITION_MEMBER: &str = "position";
+
+/// The `position` this listing hands back for the key the page REACHED: an OPAQUE token
+/// encoding that position, which this listing reads back ([`resolved_position`]).
+///
+/// "The current pagination position in the paged result set" is all the model says of the
+/// member, so the token's form is recorded behavior: the cursor API Gateway hands out for the
+/// account's API KEYS is an encoded continuation token rather than the identifier of the key
+/// the page ended at — unlike the collections this service walks by an element's own address
+/// (`crate::state::pages`, and the documentation parts, whose cursor is the LOCATION a part
+/// documents). So the cursor is encoded here and nothing of a key's identity is readable in it:
+/// a client holds the token, carries it back and reads nothing out of it, which is what an
+/// opaque cursor is for.
+///
+/// What it ENCODES is the position itself — the id of the key the page reached — so the cursor
+/// is a function of that position and of nothing else: two reads of one collection hand back
+/// the same token, a token outlives the read that minted it, and resolving one costs no state
+/// of this service's at all.
+fn minted_position(reached: &str) -> String {
+    let stated = ::serde_json::json!({ POSITION_MEMBER: reached });
+    ::base64::Engine::encode(&POSITION_CODER, stated.to_string())
+}
+
+/// The position the cursor `token` names, or `None` for a value this listing did not mint.
+///
+/// The inverse of [`minted_position`]: text that is not a cursor of this listing at all — a
+/// value a caller assembled, one taken from another collection, a key's own id — names no
+/// position in the sequence being walked and is refused (`crate::state::INVALID_POSITION`),
+/// exactly as a cursor naming an element the collection no longer holds is.
+fn resolved_position(token: &str) -> Option<String> {
+    let decoded = ::base64::Engine::decode(&POSITION_CODER, token).ok()?;
+    let stated: ::serde_json::Value = ::serde_json::from_slice(&decoded).ok()?;
+    stated
+        .get(POSITION_MEMBER)?
+        .as_str()
+        .map(::std::string::ToString::to_string)
+}
+
 /// Whether `entry` satisfies every filter the request set.
 ///
 /// Each filter NARROWS the account's key sequence before a page is cut out of it, so
@@ -187,11 +233,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         // Creation order is the stable sequence a `position` cursor walks, and the
         // request's filters narrow that sequence BEFORE the page is cut; see
-        // `matches_filters` and `api_key_ids_in_creation_order`. The keys are addressed by
-        // the ids this service minted for them, so those ids are what the cursor names: a
-        // page reports the id of its LAST key as its `position` and the next page carries on
-        // after that key (`crate::state::page_of`), which is how a caller resumes a walk from
-        // a key it already holds.
+        // `matches_filters` and `api_key_ids_in_creation_order`. The cursor itself is an
+        // OPAQUE token encoding the position the page reached ([`minted_position`]), so a
+        // caller pages with it and reads no api key's identity out of it.
         let ordered: Vec<String> = store
             .api_key_ids_in_creation_order()
             .into_iter()
@@ -202,7 +246,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_some_and(|entry| matches_filters(entry, &input))
             })
             .collect();
-        let page = crate::state::page_of(&ordered, input.position.as_deref(), input.limit)
+        // The position the request RESUMES AFTER, read out of the cursor it carries: a value
+        // this listing did not mint names no position in the sequence being walked, and is
+        // refused rather than read as some insertion point in it — the same refusal the walk
+        // answers a cursor whose key the collection no longer holds with.
+        let resume_after = match input.position.as_deref() {
+            None => None,
+            Some(token) => Some(resolved_position(token).ok_or_else(|| {
+                GetApiKeysErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(crate::state::INVALID_POSITION.to_string()),
+                })
+            })?),
+        };
+        let page = crate::state::page_of(&ordered, resume_after.as_deref(), input.limit)
             .map_err(|message| {
                 GetApiKeysErrorModeled::BadRequestException(BadRequestException {
                     message: Some(message),
@@ -237,7 +293,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // would have to fill.
                 warnings: None,
                 items: page.reported_items(items),
-                position: page.next_position.clone(),
+                // The cursor the walk carries on from: the OPAQUE token encoding the position
+                // the page reached, minted only where the collection holds more after it —
+                // that absence is what ends a walk.
+                position: page.next_position.as_deref().map(minted_position),
             },
             page.echoed_limit(),
         ))

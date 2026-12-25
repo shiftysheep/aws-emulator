@@ -36,7 +36,8 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use service_common::iot_job_executions::{
-    JobExecutionRecord, JobExecutionStore, STATUS_CANCELED, STATUS_IN_PROGRESS, STATUS_QUEUED,
+    now_epoch_seconds, JobExecutionRecord, JobExecutionStore, STATUS_CANCELED, STATUS_IN_PROGRESS,
+    STATUS_QUEUED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -187,6 +188,21 @@ impl Emulator {
                 .expect("the index came from this store"),
         );
     }
+
+    /// Account the current status of every execution of `job_id` for at this instant — the
+    /// state a caller that waited the job's own fan-out out would find, without the test
+    /// sleeping for it. WHEN the fan-out reaches a counter is the rule its own suite
+    /// covers (`crate::job_rollout_counters_follow_the_fanout`).
+    fn settle_rollout(&self, job_id: &str) {
+        let store = self.engine.state::<JobExecutionStore>();
+        let mut store = store.lock();
+        let now = now_epoch_seconds();
+        for record in store.things.values_mut().flatten() {
+            if record.job_id == job_id {
+                record.count_progress_at(now);
+            }
+        }
+    }
 }
 
 /// The ARN a `targets` entry names a device by.
@@ -259,6 +275,9 @@ async fn seed(emulator: &Emulator, case: &CancelCase) {
         let status = device.before.to_string();
         emulator.with_stored_execution(device.thing_name, case.job_id, |record| {
             record.status = status;
+            // The status is one a DEVICE reported, which the service accounts for when the
+            // report arrives rather than after a fan-out of its own.
+            record.count_progress_at(now_epoch_seconds());
         });
     }
 }
@@ -421,10 +440,9 @@ async fn a_cancel_moves_the_job_and_the_executions_its_force_flag_reaches() {
         );
 
         // The JOB is cancelled, and says so with what the cancel stated about it. The
-        // per-status counters report the ACCOUNTED rollout (`crate::job_rollout_accounting`,
-        // the suite for that rule), so the accounting is brought forward rather than waited
-        // for.
-        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, case.job_id);
+        // cancel reaches each device by a fan-out of the service's own, so its accounting
+        // is settled before the per-status counts below are read.
+        emulator.settle_rollout(case.job_id);
         let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             (read.status, read.text("/job/status")),

@@ -268,7 +268,14 @@ fn compressed_conversion(config: &ExtendedS3DestinationConfiguration) -> Option<
 /// Whether `config` partitions its objects dynamically: the member says so only when it is
 /// carried AND enabled ("Specifies that the dynamic partitioning is enabled for this Firehose
 /// stream").
-fn partitions_dynamically(config: &ExtendedS3DestinationConfiguration) -> bool {
+///
+/// The one reading of that member: every rule about what dynamic partitioning places — the
+/// prefix it needs, the buffer it assembles, the namespaces only it expands
+/// ([`super::prefix_expression`]) — and the buffer such a destination is in force with
+/// ([`super::destination_defaults`]) asks the question here, so none of them can read it
+/// differently.
+#[must_use]
+pub fn partitions_dynamically(config: &ExtendedS3DestinationConfiguration) -> bool {
     config
         .dynamic_partitioning_configuration
         .as_ref()

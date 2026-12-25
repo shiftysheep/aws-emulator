@@ -1486,6 +1486,19 @@ const T3_CORE_PAIR_STEP: i32 = 2;
 /// is this rate times the cards it carries.
 const BLACKWELL_CARD_GBPS: f64 = 400.0;
 
+/// The Gigabit ONE card of the FIRST Blackwell type carries instead: a card's rate is published
+/// per instance type, so the type whose eight cards carry this reports it rather than the rate of
+/// the generation's wider sibling.
+const B200_CARD_GBPS: f64 = 200.0;
+
+/// And the column ONE of those eight cards publishes for itself, which names what that CARD
+/// carries rather than restating the instance's own.
+const B200_CARD_PERFORMANCE: &str = "200 Gigabit";
+
+/// The most network interfaces that type can have attached: four on each of its eight cards,
+/// which is the figure the instance publishes and the cards spread between them.
+const B200_MAXIMUM_NETWORK_INTERFACES: i32 = 32;
+
 /// "The network performance of the network card" (`NetworkCardInfo$NetworkPerformance`) of one of
 /// those cards: the rate above as the published column writes it, which names what the CARD
 /// reaches rather than restating the instance's total.
@@ -3924,8 +3937,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // idle timeout the newest hardware publishes, Nitro Enclaves is not offered on it, and its
     // cores are configured two at a time.
     //
-    // Its network is EIGHT cards of [`BLACKWELL_CARD_GBPS`] Gigabit, which is what each card
-    // publishes and carries; the instance's own column is the figure they reach together. An
+    // Its network is EIGHT cards of [`B200_CARD_GBPS`] Gigabit, which is what each card publishes
+    // and carries — a card's column names the rate of that card rather than the instance's own —
+    // and the interfaces it can attach ([`B200_MAXIMUM_NETWORK_INTERFACES`]) are spread over the
+    // eight. An
     // accelerated family is offered on no Dedicated Host and takes no interface attachment from a
     // secondary network, so no private address at all is available on one. A reboot migration
     // cannot carry the data of its local devices over to another host, so it is not offered one,
@@ -3937,9 +3952,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(64)
         .instance_store(8, 3_800)
         .network("3200 Gigabit")
-        .network_bandwidth(BLACKWELL_CARD_GBPS, BLACKWELL_CARD_GBPS)
-        .network_card(BLACKWELL_CARD_PERFORMANCE)
+        .network_bandwidth(B200_CARD_GBPS, B200_CARD_GBPS)
+        .network_card(B200_CARD_PERFORMANCE)
         .ena_queues(BLACKWELL_ENA_QUEUES_PER_INTERFACE)
+        .interfaces(B200_MAXIMUM_NETWORK_INTERFACES)
         .efa(8)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .nitro_enclaves(false)

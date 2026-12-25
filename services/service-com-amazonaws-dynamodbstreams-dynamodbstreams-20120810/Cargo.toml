@@ -28,11 +28,27 @@ service-common = { path = "../common" }
 # resource coordinates they name, so they are opaque yet reproducible.
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `state::authorization` resolves WHO a read speaks for from the same place
+# `sts:GetCallerIdentity` answers from, and reads the identity-based policies the IAM store
+# holds for that principal — and the scope its credential was minted with — through STS's
+# own view of it.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# `tests/all/main.rs` roots this crate's one integration-test target and declares a
+# module per `tests/all/<name>.rs`, so a suite needs no declaration of its own.
+automod = { workspace = true }
+# The roles a stream's resource policy and a caller's identity policy name are IAM's own
+# records: the suite that pins which principals a stream read is served to makes them
+# through that service's own API, mounted beside this one on the shared engine
+# (`tests/all/stream_read_authorization`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# ... and IAM and STS speak awsQuery, so that suite's request bodies are percent-encoded
+# by the maintained encoder rather than by hand.
+percent-encoding = "2"
 sha2 = { workspace = true }
 hex = { workspace = true }
 # The model-derived schemas the request walk is driven by, so a test reads a member

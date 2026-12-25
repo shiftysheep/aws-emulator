@@ -6,14 +6,16 @@
 //!
 //! RULE under test: a client polling the summaries of a certificate that stands at
 //! `PENDING_VALIDATION` reaches, for every covered name, a summary standing under the DNS
-//! arm of the challenge union, and that arm carries the CNAME the name is proved by
-//! publishing — `DnsValidationChallenge` "contains the CNAME record that you must add to
-//! your DNS configuration to validate domain ownership" and this operation's own doc says
-//! "you can use the results … to retrieve the CNAME records required for DNS validation"
+//! arm of the challenge union, and the configuration IN EFFECT carries the CNAME the name is
+//! proved by publishing — `DnsValidationChallenge` "contains the CNAME record that you must
+//! add to your DNS configuration to validate domain ownership" and this operation's own doc
+//! says "you can use the results … to retrieve the CNAME records required for DNS validation"
 //! (`smithy_query(query="shape",shape="com.amazonaws.acm#ValidationConfiguration,com.amazonaws.acm#DnsValidationChallenge")`)
 //! — and it is the SAME record the certificate's own detail reports for that name at
 //! `DomainValidationOptions[*].ResourceRecord`, so the two surfaces cannot hand a client two
-//! different records. The sibling suites
+//! different records. The configuration the request merely ASKED for publishes no record at
+//! any point, so a client that keeps polling reaches the challenge through the configuration
+//! actually in force. The sibling suites
 //! [`crate::dns_validation_challenge_publication`] and
 //! [`crate::dns_validation_challenge_record`] hold the rule against a store whose owed
 //! transitions are held out, while this one drives the CLIENT's own shape — a bounded poll
@@ -28,7 +30,8 @@
 //! Nothing here reads the wall clock or sleeps for a span: the poll waits for the
 //! CONDITION under a deadline far above any span the emulator owes, and every record it
 //! obtains is read a second time, so no value here can pass on something a reporting call
-//! minted.
+//! minted. The first row waits the span out on the real clock, as a client would; the rows
+//! after it put the one instant the emulator stores into effect instead of waiting again.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -37,8 +40,13 @@ use serde_json::{json, Value};
 use service_com_amazonaws_acm_certificatemanager::state::VALIDATION_SETTLE_DELAY;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::certificate_domain_validations::{assert_resource_record, described_validations, summaries};
-use crate::certificate_lifecycle::{describe, request_certificate, router_with_engine};
+use crate::certificate_domain_validations::{
+    assert_resource_record, described_validations, summaries, ACTIVE_CONFIGURATION_MEMBER,
+    CONFIGURATION_MEMBER,
+};
+use crate::certificate_lifecycle::{
+    describe, put_validation_configurations_in_effect_now, request_certificate, router_with_engine,
+};
 
 /// The status a validation that has not resolved stands at
 /// (`com.amazonaws.acm#DomainStatus`).
@@ -128,9 +136,7 @@ fn every_name_reaches_its_record(
                     .as_str()
                     .is_some_and(|reported| reported.eq_ignore_ascii_case(name))
             })
-            .any(|summary| {
-                find_resource_record(&summary["RequestedValidationConfiguration"]).is_some()
-            });
+            .any(|summary| find_resource_record(summary).is_some());
         let has_record = described
             .get(*name)
             .is_some_and(|entry| find_resource_record(&entry["ResourceRecord"]).is_some());
@@ -216,12 +222,18 @@ fn poll_cases() -> Vec<PollCase<'static>> {
 /// `PENDING_VALIDATION`.
 #[tokio::test]
 async fn polling_the_summaries_reaches_the_cname_to_publish() {
-    for (case, body, names, max_items) in poll_cases() {
-        // A fresh store per row, so one row's certificate cannot explain another's. The
-        // store is left as the request made it: no owed instant is pushed or held, which
-        // is what makes this the client's own path.
-        let (router, _engine) = router_with_engine();
+    for (index, (case, body, names, max_items)) in poll_cases().into_iter().enumerate() {
+        // A fresh store per row, so one row's certificate cannot explain another's.
+        let (router, engine) = router_with_engine();
         let arn = request_certificate(&router, &body).await;
+        // The FIRST row is left exactly as the request made it — no owed instant is pushed or
+        // held — which is what makes it the client's own path: the poll below waits for the
+        // configuration to come into effect on the real clock. Every later row puts that one
+        // instant into effect, so the rows after the first exercise the same client predicate
+        // without each waiting the span out again.
+        if index > 0 {
+            put_validation_configurations_in_effect_now(&engine);
+        }
 
         let (polled, described) = poll_for_records(case, &router, &arn, names, max_items).await;
         let detail = describe(&router, &arn).await;
@@ -244,31 +256,32 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
                 .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"));
             let published = &entry["ResourceRecord"];
             assert_eq!(
-                summary["RequestedValidationConfiguration"]["ValidationChallenge"],
+                summary[ACTIVE_CONFIGURATION_MEMBER]["ValidationChallenge"],
                 json!({ "DnsValidationChallenge": { "ResourceRecord": published } }),
-                "case {row}: the DNS arm carries the record the detail publishes, got {summary}"
+                "case {row}: the configuration in effect carries the record the detail \
+                 publishes, got {summary}"
             );
             // The same record, reached the way a client that does not enumerate the union's
             // arms itself has to reach it.
-            let listed = find_resource_record(&summary["RequestedValidationConfiguration"])
+            let listed = find_resource_record(&summary[ACTIVE_CONFIGURATION_MEMBER])
                 .unwrap_or_else(|| {
                     panic!("case {row}: the polled challenge carries no record: {summary}")
                 });
-            // A name still waiting on its evidence stands under no ACTIVE configuration, so
-            // nothing is published under one.
+            // The configuration that was merely REQUESTED names the arm and publishes
+            // nothing through it, however long a client polls.
             assert!(
-                find_resource_record(&summary["ActiveValidationConfiguration"]).is_none(),
-                "case {row}: no record is published under the active configuration, got \
+                find_resource_record(&summary[CONFIGURATION_MEMBER]).is_none(),
+                "case {row}: no record is published under the requested configuration, got \
                  {summary}"
             );
             assert_resource_record(&row, listed, &json!(name));
             assert_eq!(
-                summary["RequestedValidationConfiguration"]["ValidationMethod"].as_str(),
+                summary[CONFIGURATION_MEMBER]["ValidationMethod"].as_str(),
                 Some("DNS"),
                 "case {row}: the summary names the method the name stands under, got {summary}"
             );
             assert_eq!(
-                summary["RequestedValidationConfiguration"]["ValidationStatus"].as_str(),
+                summary[CONFIGURATION_MEMBER]["ValidationStatus"].as_str(),
                 Some(PENDING_VALIDATION),
                 "case {row}: the name is still waiting on the published record, got {summary}"
             );

@@ -134,23 +134,6 @@ const MAX_PAGE_SIZE: usize = 1000;
 /// `default` (`smithy_query(query="operation",operation="ListAutomatedReasoningPolicyTestCases")`).
 const DEFAULT_PAGE_SIZE: usize = 25;
 
-/// Whether `token` has the FORM of a cursor this listing issues: a `testCaseId`
-/// (`AutomatedReasoningPolicyTestCaseId` is `^[0-9A-Z]{12}$`), which is what its pages are
-/// cut on.
-///
-/// The form is all the cursor's own grammar can decide, and all it needs to: a well-formed
-/// token names a POSITION in the id order — the page resumes at the first test at or after
-/// it — so one carried over from another policy's listing resumes at that position rather
-/// than being refused, exactly as a token whose own test has since been deleted does. What
-/// the check rules out is a token this listing could never have issued, which would
-/// otherwise be read as an empty or arbitrary page.
-fn cursor_shaped(token: &str) -> bool {
-    token.len() == 12
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-}
-
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListAutomatedReasoningPolicyTestCases<Eng>
 {
@@ -221,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         if let Some(token) = input.next_token.as_deref() {
-            if !cursor_shaped(token) {
+            if !crate::state::test_case_cursor_belongs(token) {
                 return Err(
                     ListAutomatedReasoningPolicyTestCasesErrorModeled::ValidationException(
                         ValidationException {

@@ -270,7 +270,9 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 case: "a Catalog off the enumerated value set",
                 operation: "GetCampaignTemplate",
                 member: "Catalog",
-                requirement: "Member must satisfy enum value set: [AWS, Sandbox]".to_string(),
+                // The value set as this service LISTS it, which is not the order the model
+                // declares the type's members in (`Catalog` declares AWS then Sandbox).
+                requirement: "Member must satisfy enum value set: [Sandbox, AWS]".to_string(),
                 code: Some("INVALID_VALUE"),
             },
             emulator
@@ -462,11 +464,11 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
             Row {
                 // An OPTIONAL member off its enumerated set, on a third operation: the
                 // set is the model's own (`smithy_query(query="shape",shape="Platform")`:
-                // FACEBOOK, LINKEDIN, X).
+                // FACEBOOK, LINKEDIN, X), listed as this service lists one.
                 case: "a Platform off the enumerated value set",
                 operation: "ListSocialConnections",
                 member: "Platform",
-                requirement: "Member must satisfy enum value set: [FACEBOOK, LINKEDIN, X]"
+                requirement: "Member must satisfy enum value set: [FACEBOOK, X, LINKEDIN]"
                     .to_string(),
                 code: Some("INVALID_VALUE"),
             },

@@ -92,7 +92,10 @@ async fn get_zone(router: &MultiServiceRouter, zone_id: &str) -> Reply {
 }
 
 /// Submit one record-set change and answer the BARE change id the batch was given.
-async fn submit_change(
+///
+/// `pub(crate)` so a sibling suite whose rule is about the history these batches make up
+/// seeds it through the SAME request rather than growing a second copy of it.
+pub(crate) async fn submit_change(
     router: &MultiServiceRouter,
     zone_id: &str,
     action: &str,
@@ -127,7 +130,10 @@ async fn submit_change(
 }
 
 /// `ListHostedZoneChangeBatches` with an arbitrary query.
-async fn list_batches(router: &MultiServiceRouter, zone_id: &str, query: &str) -> Reply {
+///
+/// `pub(crate)` for the same reason [`submit_change`] is: one spelling of each
+/// change-history read, driven by every suite whose rule depends on it.
+pub(crate) async fn list_batches(router: &MultiServiceRouter, zone_id: &str, query: &str) -> Reply {
     let uri = if query.is_empty() {
         format!("/2013-04-01/hostedzone/{zone_id}/changebatches")
     } else {
@@ -137,7 +143,9 @@ async fn list_batches(router: &MultiServiceRouter, zone_id: &str, query: &str) -
 }
 
 /// `ListResourceRecordSetChanges` with an arbitrary query.
-async fn list_changes(router: &MultiServiceRouter, zone_id: &str, query: &str) -> Reply {
+///
+/// `pub(crate)` for the same reason [`list_batches`] is.
+pub(crate) async fn list_changes(router: &MultiServiceRouter, zone_id: &str, query: &str) -> Reply {
     let uri = if query.is_empty() {
         format!("/2013-04-01/hostedzone/{zone_id}/rrsetchanges")
     } else {
@@ -147,7 +155,9 @@ async fn list_changes(router: &MultiServiceRouter, zone_id: &str, query: &str) -
 }
 
 /// `GetHostedZoneChangeBatch` for one batch.
-async fn get_batch(router: &MultiServiceRouter, zone_id: &str, change_id: &str) -> Reply {
+///
+/// `pub(crate)` for the same reason [`list_batches`] is.
+pub(crate) async fn get_batch(router: &MultiServiceRouter, zone_id: &str, change_id: &str) -> Reply {
     call(
         router,
         "GET",

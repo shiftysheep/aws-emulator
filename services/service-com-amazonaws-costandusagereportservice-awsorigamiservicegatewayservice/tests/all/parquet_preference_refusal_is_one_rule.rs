@@ -33,6 +33,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_costandusagereportservice_awsorigamiservicegatewayservice as cur;
 
+use super::report_definition_lifecycle::error_message_text;
+
 /// The fixed text both paths state: it names the whole rule, and carries nothing from the
 /// request.
 const PARQUET_REFUSAL: &str =
@@ -124,13 +126,8 @@ impl Cur {
             .next()
             .unwrap_or_default()
             .to_string();
-        // The model names the member `Message`; the JSON protocols also render it lowercase.
-        let message = ["Message", "message"]
-            .into_iter()
-            .find_map(|key| parsed.get(key))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        // The member is read under either spelling by the one rule this target shares.
+        let message = error_message_text(&parsed);
         (
             Answer {
                 status,

@@ -684,6 +684,173 @@ async fn a_dataset_import_job_lookup_that_resolves_to_nothing_names_the_import_j
     );
 }
 
+/// What a lookup that resolves to no EVENT TRACKER answers when the call was READING or
+/// merely referencing the tracker: Amazon Personalize words those Arn-generically, naming no
+/// kind at all.
+///
+/// Written out here rather than read from `crate::state` for the reason above.
+fn event_tracker_read_not_found_message(arn: &str) -> String {
+    format!("Resource Arn {arn} does not exist.")
+}
+
+/// The same, for the call that DELETES one: Amazon Personalize words a delete of an event
+/// tracker that addresses nothing with the kind named first and the ARN last, where every
+/// read of the very same ARN reads the Arn-generic sentence above.
+///
+/// Written out here rather than read from `crate::state` for the reason above.
+fn event_tracker_delete_not_found_message(arn: &str) -> String {
+    format!("The given event tracker does not exist: {arn}")
+}
+
+/// Every operation that resolves an event tracker by ARN, with the sentence it words a
+/// lookup that resolves to nothing with. Source: this crate's `OPERATIONS.md` —
+/// `DescribeEventTracker` and `DeleteEventTracker` name one in `eventTrackerArn`, and
+/// `ListTagsForResource` resolves any ARN this service mints, a tracker's included.
+#[allow(clippy::type_complexity)]
+const EVENT_TRACKER_LOOKUPS: &[(&str, &str, fn(&str) -> String)] = &[
+    (
+        "DescribeEventTracker",
+        "eventTrackerArn",
+        event_tracker_read_not_found_message,
+    ),
+    (
+        "ListTagsForResource",
+        "resourceArn",
+        event_tracker_read_not_found_message,
+    ),
+    (
+        "DeleteEventTracker",
+        "eventTrackerArn",
+        event_tracker_delete_not_found_message,
+    ),
+];
+
+/// RULE: the not-found sentence is selected by the LOOKUP that failed — the kind of resource
+/// the ARN addresses together with what the call was doing with it — so an event tracker's
+/// delete names the kind while every read or reference of the very same ARN reads the
+/// Arn-generic sentence, each with the ARN the request carried as its one variable part.
+#[tokio::test]
+async fn an_event_tracker_lookup_is_worded_by_the_call_that_resolved_it() {
+    let emulator = Emulator::new();
+
+    // The rows vary what the rule generalises over: the shape of an ARN that addresses no
+    // tracker — the hexadecimal id a create mints, every permitted character class, a long
+    // id, another region and account — and an ARN whose resource field names another kind of
+    // this service's resources entirely. None of that reaches either sentence: the ARN is
+    // its only variable part, and which sentence is read depends on the call alone.
+    let absent_trackers: &[(&str, String)] = &[
+        (
+            "a tracker id of the form a create mints",
+            format!(
+                "arn:aws:personalize:{REGION}:{ACCOUNT}:event-tracker/\
+                 3aff40c68f8e4ab08aee61b2c951e271"
+            ),
+        ),
+        (
+            "a tracker with dashes, digits and underscores",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:event-tracker/Absent-9_trk"),
+        ),
+        (
+            "a tracker under a long id",
+            format!(
+                "arn:aws:personalize:{REGION}:{ACCOUNT}:event-tracker/{}",
+                "t".repeat(63)
+            ),
+        ),
+        (
+            "a tracker in another region and account",
+            "arn:aws:personalize:eu-west-1:210987654321:event-tracker/elsewhere".to_string(),
+        ),
+        (
+            "a dataset group ARN, which addresses no tracker",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-group/absent-tracker-group"),
+        ),
+    ];
+
+    for (case, arn) in absent_trackers {
+        for (operation, member, expected) in EVENT_TRACKER_LOOKUPS {
+            // The dataset-group ARN addresses a kind of its own, so its READS are refused as
+            // the group they name; only the tracker delete is asked of it here.
+            let group_arn = arn.contains(":dataset-group/");
+            if group_arn && *operation != "DeleteEventTracker" {
+                continue;
+            }
+            let expected = expected(arn);
+            assert_refused(
+                &emulator,
+                operation,
+                member,
+                arn,
+                (400, "ResourceNotFoundException", &expected),
+                case,
+            )
+            .await;
+        }
+    }
+
+    // A tracker that EXISTS, then does not: the two sentences belong to a lookup that found
+    // nothing rather than to every call, and the delete that MAKES it resolve to nothing is
+    // served first.
+    let case = "a tracker that exists, then does not";
+    let group = create_active_group(&emulator, "tracker-wording", case).await;
+    let schema = create_schema(
+        &emulator,
+        "tracker-wording-interactions",
+        &avro_schema("Interactions"),
+        case,
+    )
+    .await;
+    create_dataset(&emulator, &group, &schema, "Interactions", case).await;
+    let (status, body) = emulator
+        .call(
+            "CreateEventTracker",
+            serde_json::json!({"name": "tracker-wording", "datasetGroupArn": group}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateEventTracker to answer 200, got {status} {body:?}"
+    );
+    let tracker = body["eventTrackerArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected an eventTrackerArn, got {body:?}"))
+        .to_string();
+
+    // While it exists every lookup resolves it, so neither sentence is answered.
+    for (operation, member, _) in EVENT_TRACKER_LOOKUPS
+        .iter()
+        .filter(|(operation, ..)| *operation != "DeleteEventTracker")
+    {
+        let (status, body) = emulator.call_with_arn(operation, member, &tracker).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {operation} to answer 200 for a tracker that exists, got \
+             {status} {body:?}"
+        );
+    }
+
+    assert_deleted(
+        &emulator,
+        "DeleteEventTracker",
+        "eventTrackerArn",
+        &tracker,
+        case,
+    )
+    .await;
+    for (operation, member, expected) in EVENT_TRACKER_LOOKUPS {
+        let expected = expected(&tracker);
+        assert_refused(
+            &emulator,
+            operation,
+            member,
+            &tracker,
+            (400, "ResourceNotFoundException", &expected),
+            case,
+        )
+        .await;
+    }
+}
+
 /// One row of the range table: the call that carries a number outside its member's
 /// modelled `@range`, and the requirement the refusal states for it.
 struct RangeRow {

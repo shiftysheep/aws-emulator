@@ -135,6 +135,67 @@ pub fn max_results_number_range_message() -> String {
     )
 }
 
+/// The sentence a `maxResults` outside the range the published cluster-version calendar
+/// accepts is refused with: fixed text whose two numbers are the ends of that range,
+/// stating the member with a capital `M`, the ends joined by `to`, and no closing full
+/// stop — the form this API was recorded stating the page-size bound in on that read.
+///
+/// RECORDED: `DescribeClusterVersions` accepts a page size of
+/// [`MIN_CLUSTER_VERSIONS_MAX_RESULTS`] — which asks for no page limit and is answered
+/// the whole calendar — and refuses one above [`MAX_LIST_MAX_RESULTS`] with this
+/// sentence, where the listings of a cluster and of the resources inside one state
+/// [`max_results_range_message`] and the access-management reads
+/// [`max_results_number_range_message`] for the same defect. Which sentence, and which
+/// range, is a fact about the operation (see
+/// `crate::service::parameter_contract::page_size_contract`).
+pub fn cluster_versions_max_results_message() -> String {
+    format!(
+        "MaxResults must be between {MIN_CLUSTER_VERSIONS_MAX_RESULTS} to {MAX_LIST_MAX_RESULTS}"
+    )
+}
+
+/// The smallest page size the published cluster-version calendar accepts, which is
+/// WIDER at the low end than the `@range {min: 1}` its member declares
+/// (`smithy_query(query="operation",operation="DescribeClusterVersions")` reports
+/// `DescribeClusterVersionMaxResults` with `min: 1`): the recorded service answers a
+/// `maxResults` of zero with the whole calendar and no `nextToken`, reading it as "no
+/// page limit" rather than as a page of no rows.
+pub const MIN_CLUSTER_VERSIONS_MAX_RESULTS: i64 = 0;
+
+/// The member a page size travels in, as the EKS Anywhere subscription listing NAMES it in
+/// its refusal: the modelled `maxResults`, capitalised.
+const MAX_RESULTS_MEMBER_AS_PRINTED: &str = "MaxResults";
+
+/// The sentence the EKS Anywhere subscription listing refuses a page size ABOVE the maximum
+/// it accepts with: fixed text around two values — the page size the REQUEST asked for, so
+/// the caller is told which value was rejected, and the maximum the model declares for the
+/// member.
+///
+/// RECORDED: that read answers a page size past its maximum "value <asked> for MaxResults is
+/// greater than required maximum <max>", rather than with any of the sentences that state the
+/// whole range at once ([`max_results_range_message`], [`max_results_number_range_message`],
+/// [`cluster_versions_max_results_message`]) — so it reports the bound the value actually
+/// broke, one end at a time ([`max_results_below_minimum_message`] for the other end), and
+/// the value that broke it. Which sentence a request earns is a fact about the operation it
+/// was sent to (see `crate::service::parameter_contract::page_size_contract`).
+pub fn max_results_above_maximum_message(asked: i64) -> String {
+    format!(
+        "value {asked} for {MAX_RESULTS_MEMBER_AS_PRINTED} is greater than required maximum \
+         {MAX_LIST_MAX_RESULTS}"
+    )
+}
+
+/// The sentence the same listing refuses a page size BELOW the minimum it accepts with: the
+/// companion of [`max_results_above_maximum_message`] against the other bound — the same
+/// fixed text with the comparison and the bound it states turned around, the asked-for page
+/// size from the request and the minimum the model declares for the member.
+pub fn max_results_below_minimum_message(asked: i64) -> String {
+    format!(
+        "value {asked} for {MAX_RESULTS_MEMBER_AS_PRINTED} is less than required minimum \
+         {MIN_LIST_MAX_RESULTS}"
+    )
+}
+
 /// The sentence a value outside the control-plane log types is refused with: the
 /// rejected value from the request plus fixed text. It names the VALUE rather than the
 /// member, which is why it holds wherever that member sits — a log type arrives inside
@@ -174,9 +235,16 @@ pub fn provider_must_be_one_of_message(member_path: &str, accepted: &[String]) -
     )
 }
 
-/// The sentence the deprecated cluster-version `status` filter is refused with when
-/// it carries a value outside `ClusterVersionStatus`: fixed text plus the rejected
-/// value from the request.
+/// The sentence the cluster-version support-status filter is refused with when it
+/// carries a value this API does not publish: fixed text plus the rejected value from
+/// the request.
+///
+/// It names the rejected STATUS rather than the member, which is why it holds for both
+/// modelled spellings of that filter — the deprecated `status`, judged against
+/// `ClusterVersionStatus`, and its replacement `versionStatus`, judged against
+/// `VersionStatus` (`smithy_query(query="operation",
+/// operation="DescribeClusterVersions")`) — which name the same lifecycle state of a
+/// published Kubernetes version.
 pub fn cluster_version_status_message(value: &str) -> String {
     format!("Provided Cluster Status is invalid: {value}")
 }

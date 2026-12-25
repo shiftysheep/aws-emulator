@@ -174,6 +174,10 @@ pub(crate) enum Peer {
     /// reached through: `CreateServer` / `UpdateServer` / `DeleteServer` create and delete
     /// it there over the in-process callback.
     Ec2,
+    /// Amazon VPC Lattice, which owns the RESOURCE CONFIGURATION a connector whose egress
+    /// is `VPC_LATTICE` names its target SFTP server location by: `TestConnection` and the
+    /// connector data plane read it there over the in-process callback.
+    VpcLattice,
     /// AWS IAM, which MINTS the role a user's `Role` names: a suite that drives the chain a
     /// client really walks — create the role, then create the user on the ARN that create
     /// answered — needs the role to be the one that service minted rather than a string the
@@ -288,6 +292,15 @@ impl Emulator {
         Self::mounting(&[Peer::Ec2])
     }
 
+    /// One emulator mounting everything a connector whose egress is `VPC_LATTICE` is tested
+    /// against: Secrets Manager for the credentials its session authenticates with, Amazon
+    /// VPC Lattice for the resource configuration that names its target, and Amazon EC2 for
+    /// the VPC, the subnet and the endpoint network interface that configuration's address
+    /// belongs to.
+    pub(crate) fn with_vpc_lattice_egress() -> Self {
+        Self::mounting(&[Peer::SecretsManager, Peer::VpcLattice, Peer::Ec2])
+    }
+
     /// One emulator mounting the connector data plane's peers AND Lambda: the connector
     /// delivery reads its secret and moves its bytes through the first two, and the
     /// workflow a delivered file starts invokes its `CUSTOM` step's function through the
@@ -370,6 +383,13 @@ impl Emulator {
                         service_com_amazonaws_ec2_amazonec2::EmulatedService::new(Arc::clone(
                             &engine,
                         )),
+                    );
+                }
+                Peer::VpcLattice => {
+                    router.register_service(
+                        service_com_amazonaws_vpclattice_mercurycontrolplane::EmulatedService::new(
+                            Arc::clone(&engine),
+                        ),
                     );
                 }
                 Peer::Iam => {

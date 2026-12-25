@@ -209,10 +209,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .any(|block| state::ipv6_cidr_block_contains(block, &cidr)),
         };
         if !within_subnet {
+            // EC2's own sentence for a reservation outside the subnet's range, which states
+            // the subnet's CIDR BLOCK — the range the reservation has to be inside — rather
+            // than the subnet's id: the caller already named the subnet, and what it has to
+            // correct is the range. The block named is the subnet's own range in the family
+            // the request asked to reserve, and the subnet's IPv4 range where it holds none of
+            // that family, since every subnet has one.
+            let subnet_block = match family {
+                AddressFamily::Ipv6 => subnet
+                    .ipv6_cidr_block_association_set
+                    .iter()
+                    .flatten()
+                    .find_map(|association| association.ipv6_cidr_block.as_deref())
+                    .or(subnet.cidr_block.as_deref()),
+                AddressFamily::Ipv4 => subnet.cidr_block.as_deref(),
+            }
+            .unwrap_or_default()
+            .to_string();
             return Err(state::invalid_parameter_value(format!(
-                "Value ({cidr}) for parameter cidr is invalid. \
-                 The CIDR must be within the CIDR range of subnet '{subnet_id}'.",
-                subnet_id = input.subnet_id,
+                "Reservation CIDR should within subnet CIDR block {subnet_block}"
             )));
         }
         // Two reservations of one subnet cannot both hold an address (Amazon VPC User Guide,

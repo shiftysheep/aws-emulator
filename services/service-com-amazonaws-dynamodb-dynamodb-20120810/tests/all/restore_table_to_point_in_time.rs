@@ -309,11 +309,9 @@ async fn a_restore_registers_the_table_it_creates_and_every_later_call_addresses
         );
 
         // The table is registered from the instant the restore answered: a call sent
-        // straight afterwards addresses it rather than answering as if it were absent.
-        // `DescribeTable` is what a client's waiter polls, so it answers once the creation
-        // the clock owed the restored table has fallen due (see `ops::describe_table`) —
-        // the transient span itself is what the restore's own response above reports, and
-        // what the refusals of a second restore onto the same name pin further down.
+        // straight afterwards addresses it rather than answering as if it were absent, and
+        // reports the transient status the clock still holds it in — the span the restore's
+        // own response above opened.
         let creating = described(&router, &target).await;
         assert_eq!(
             (
@@ -323,11 +321,10 @@ async fn a_restore_registers_the_table_it_creates_and_every_later_call_addresses
             ),
             (
                 json!(&target),
-                json!("ACTIVE"),
+                json!("CREATING"),
                 before["KeySchema"].clone(),
             ),
-            "case {case:?}: the table is registered and the first poll reports it settled, \
-             got {creating}"
+            "case {case:?}: the table is registered and reported as it stands, got {creating}"
         );
 
         // Once the clock has made the transition due, the table and every index it

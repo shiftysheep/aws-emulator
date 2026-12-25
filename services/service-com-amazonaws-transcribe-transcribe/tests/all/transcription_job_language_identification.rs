@@ -36,7 +36,9 @@ const DEFERRED_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/transcribe-acces
 
 /// What a request allowed identification to choose between: one row per count of
 /// `LanguageOptions`, since that list is what "restricts [identification] to only the
-/// language options that you specify".
+/// language options that you specify". Every row that lists options lists at least the two
+/// the member documents ("You can specify two or more language codes"), which is what a
+/// start asking for identification is accepted with.
 ///
 /// The last row's codes are read off the model's own `LanguageCode` enum
 /// (`LANGUAGE_CODE_VALUES`, from `smithy_query(query="shape", shape="LanguageCode")`)
@@ -52,10 +54,6 @@ fn option_sets() -> Vec<(&'static str, Option<Vec<String>>)> {
         .to_string();
     vec![
         ("no language options, so identification is narrowed to nothing", None),
-        (
-            "one option, which identification has no choice but to answer",
-            Some(vec!["ja-JP".to_string()]),
-        ),
         (
             "two options",
             Some(vec!["pt-BR".to_string(), "es-US".to_string()]),

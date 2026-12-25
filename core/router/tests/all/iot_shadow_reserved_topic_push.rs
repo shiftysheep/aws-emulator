@@ -352,8 +352,8 @@ where
 /// [`on_the_emulator`], handing the body the ENGINE the router is assembled on as well.
 ///
 /// It is what a case needs to reach a SHARED store directly — to bring a span the clock owes
-/// forward on a stored record (`account_the_job_rollout`) rather than waiting for the clock to
-/// pass it, which is what keeps such a case off the wall clock.
+/// forward on a stored record rather than waiting for the clock to pass it, which is what
+/// keeps such a case off the wall clock.
 pub(crate) fn on_the_emulator_with_engine<Body>(name: &'static str, body: Body)
 where
     Body: FnOnce(MultiServiceRouter, Arc<InMemoryEngine>, tokio::runtime::Runtime) + Send + 'static,
@@ -386,33 +386,6 @@ pub(crate) fn on_the_assembled_emulator(name: &'static str, body: EmulatorBody) 
         .unwrap_or_else(|error| panic!("spawn the {name} thread: {error}"))
         .join()
         .unwrap_or_else(|_| panic!("{name} must hold"));
-}
-
-/// Bring the ACCOUNTING of `job_id`'s rollout forward on the stored executions: every one of
-/// them was queued a whole accounting span ago, which is the state a live service reaches once
-/// that span passes.
-///
-/// A job's `jobProcessDetails` counts the things its rollout has been accounted for
-/// (`service_com_amazonaws_iot_awsiotservice::state::ROLLOUT_ACCOUNTING_SPAN_SECONDS`), so a
-/// case that reads those counters brings the accounting forward instead of waiting on the
-/// clock — the idiom the IoT suites use for any span a record carries.
-pub(crate) fn account_the_job_rollout(engine: &Arc<InMemoryEngine>, job_id: &str) {
-    let store = ::service_com_amazonaws_iot_awsiotservice::state::job_execution_store(&**engine)
-        .expect("the shared IoT job-execution store");
-    let mut store = store.lock();
-    let executions: Vec<(String, i64)> = store
-        .executions_of_job(job_id)
-        .map(|record| (record.thing_name.clone(), record.execution_number))
-        .collect();
-    for (thing_name, execution_number) in executions {
-        let Some(index) = store.execution_index(&thing_name, job_id, Some(execution_number)) else {
-            continue;
-        };
-        if let Some(record) = store.record_mut(&thing_name, index) {
-            record.queued_at -=
-                ::service_com_amazonaws_iot_awsiotservice::state::ROLLOUT_ACCOUNTING_SPAN_SECONDS;
-        }
-    }
 }
 
 /// The member one announcement must carry, read with the case in the failure.

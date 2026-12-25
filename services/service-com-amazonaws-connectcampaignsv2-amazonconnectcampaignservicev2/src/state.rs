@@ -2995,6 +2995,23 @@ impl StoredInstanceOnboarding {
         }
     }
 
+    /// Whether the instance this record belongs to is onboarded to Campaigns at `now` —
+    /// the job the record carries has reached [`ONBOARDING_STATUS_SUCCEEDED`], so a job
+    /// still `IN_PROGRESS` is not onboarded yet and one that settled `FAILED` never
+    /// became so.
+    ///
+    /// THE predicate behind "is this instance onboarded?": every resolver of an
+    /// onboarded instance asks this one method — the store's shared read resolver and
+    /// the mutable one a configuring caller goes through alike — so what counts as
+    /// onboarded is stated once and a reader and a writer cannot answer about the same
+    /// instance differently.
+    ///
+    /// A pure read of the stored due instant and outcome (see [`Self::status_at`]), so
+    /// asking it writes nothing.
+    pub fn is_onboarded_at(&self, now: std::time::SystemTime) -> bool {
+        self.status_at(now) == ONBOARDING_STATUS_SUCCEEDED
+    }
+
     /// This record as the modelled `InstanceOnboardingJobStatus` shape the
     /// onboarding operations return.
     ///
@@ -4348,8 +4365,10 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     ///
     /// The one place "is this instance onboarded?" is decided, so `CreateCampaign`'s
     /// gate ([`Self::is_onboarded`]) and `GetConnectInstanceConfig`'s projection
-    /// cannot disagree. A pure read of the stored due instant (see
-    /// [`StoredInstanceOnboarding::status_at`]), so neither writes anything.
+    /// cannot disagree: the predicate itself is the record's own
+    /// ([`StoredInstanceOnboarding::is_onboarded_at`]). A pure read of the stored due
+    /// instant (see [`StoredInstanceOnboarding::status_at`]), so neither writes
+    /// anything.
     pub fn onboarded_instance(
         &self,
         region: &str,
@@ -4357,7 +4376,7 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         now: SystemTime,
     ) -> Option<&StoredInstanceOnboarding> {
         self.instance_onboarding(region, connect_instance_id)
-            .filter(|record| record.status_at(now) == ONBOARDING_STATUS_SUCCEEDED)
+            .filter(|record| record.is_onboarded_at(now))
     }
 
     /// Whether `region` has `connect_instance_id` onboarded to Campaigns at `now`, as
@@ -4368,8 +4387,10 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     }
 
     /// The record [`Self::onboarded_instance`] resolves, mutably — for a caller that
-    /// configures the onboarded instance. The same predicate decides it, so an
-    /// instance that is not a campaign target yet is not configurable either.
+    /// configures the onboarded instance. It asks the record the SAME question that
+    /// resolver asks ([`StoredInstanceOnboarding::is_onboarded_at`]) rather than
+    /// spelling the predicate again, so an instance that is not a campaign target yet is
+    /// not configurable either, whatever counting as onboarded comes to mean.
     fn onboarded_instance_mut(
         &mut self,
         region: &str,
@@ -4380,7 +4401,7 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
             .get_mut(region)?
             .instance_onboarding
             .get_mut(connect_instance_id)
-            .filter(|record| record.status_at(now) == ONBOARDING_STATUS_SUCCEEDED)
+            .filter(|record| record.is_onboarded_at(now))
     }
 
     /// Replace the instance-wide communication limits `region` holds for

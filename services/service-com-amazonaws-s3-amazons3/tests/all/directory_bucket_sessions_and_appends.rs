@@ -179,7 +179,7 @@ pub(crate) async fn directory_bucket(router: &MultiServiceRouter, name: &str, zo
         &directory_configuration(
             Some("AvailabilityZone"),
             Some(zone_id),
-            None,
+            Some("SingleAvailabilityZone"),
             Some("Directory"),
         ),
     )
@@ -197,7 +197,7 @@ pub(crate) async fn directory_bucket(router: &MultiServiceRouter, name: &str, zo
 /// same zone.
 ///
 /// The rows differ along what the rule generalises over: the location type (an Availability
-/// Zone and a Local Zone), whether the redundancy is named or implied, and each way the
+/// Zone and a Local Zone), the redundancy the configuration states, and each way the
 /// request can fail to describe one bucket in one zone.
 #[tokio::test]
 async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
@@ -208,19 +208,19 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
     // succeeds, the error code when it does not).
     let rows: [(&str, &str, String, u16, &str); 8] = [
         (
-            "an Availability Zone bucket whose redundancy is implied",
+            "an Availability Zone bucket",
             "appendable--use1-az4--x-s3",
             directory_configuration(
                 Some("AvailabilityZone"),
                 Some("use1-az4"),
-                None,
+                Some("SingleAvailabilityZone"),
                 Some("Directory"),
             ),
             200,
             "",
         ),
         (
-            "an Availability Zone bucket naming its redundancy",
+            "another Availability Zone bucket naming its redundancy",
             "explicit--use1-az5--x-s3",
             directory_configuration(
                 Some("AvailabilityZone"),
@@ -257,7 +257,7 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
             directory_configuration(
                 Some("AvailabilityZone"),
                 Some("use1-az5"),
-                None,
+                Some("SingleAvailabilityZone"),
                 Some("Directory"),
             ),
             400,

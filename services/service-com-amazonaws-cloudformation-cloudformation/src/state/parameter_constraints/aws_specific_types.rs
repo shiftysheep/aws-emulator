@@ -204,10 +204,21 @@ pub const MAX_RESOLVED_VALUES: usize = 100;
 
 /// The opening of a declared `Type` whose value is an ARRAY of values of the type inside the
 /// brackets: "`List<AWS::EC2::VPC::Id>`: an array of VPC IDs".
-const LIST_TYPE_OPEN: &str = "List<";
+pub const LIST_TYPE_OPEN: &str = "List<";
 
 /// See [`LIST_TYPE_OPEN`].
-const LIST_TYPE_CLOSE: &str = ">";
+pub const LIST_TYPE_CLOSE: &str = ">";
+
+/// Whether `declared` names one of the AWS-specific parameter types ([`AWS_SPECIFIC_TYPES`]).
+///
+/// The same catalogue read as a CATALOGUE rather than for the read that resolves a value, which
+/// is what a declaration's own `Type` is held to where the question is whether the service
+/// publishes that type at all ([`super::declared_types`]).
+pub fn is_published(declared: &str) -> bool {
+    AWS_SPECIFIC_TYPES
+        .iter()
+        .any(|(named, _)| *named == declared)
+}
 
 /// How CloudFormation words the failure of an operation whose AWS-specifically typed parameter
 /// was given a value naming no resource of the account.

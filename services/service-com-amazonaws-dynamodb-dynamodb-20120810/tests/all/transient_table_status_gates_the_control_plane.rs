@@ -11,12 +11,13 @@
 //! > `ResourceInUseException` both declare ("You tried to update a resource that was already
 //! > being updated" — that shape's doc), `UpdateTable` on a table already on its way out the
 //! > `ResourceNotFoundException` it declares beside it, and `CreateBackup` the
-//! > `TableInUseException` it models for exactly this state — "A target table with the
-//! > specified name is either being created or deleted" (that shape's doc). An operation that
-//! > declares no in-use error at all answers the one it does declare:
-//! > `UpdateContinuousBackups` has only `TableNotFoundException` and
-//! > `ContinuousBackupsUnavailableException`, so it reports no settled table under that name
-//! > (`tests/all/backup_path_table_state.rs` pins that sentence).
+//! > `TableInUseException` it models for a table the backup path HELD and can no longer act
+//! > on — "A target table with the specified name is either being created or deleted" (that
+//! > shape's doc). A table whose creation has not finished was never registered with the
+//! > backup path at all, so both backup-path calls report no table under that name:
+//! > `UpdateContinuousBackups` declares only `TableNotFoundException` and
+//! > `ContinuousBackupsUnavailableException` in any case
+//! > (`tests/all/backup_path_table_state.rs` pins both sentences).
 //!
 //! So a client that serialises its control-plane work by catching the in-use class gets
 //! backpressure from the calls whose model has that class, rather than a success or a
@@ -77,9 +78,11 @@ fn gated_calls(table: &str) -> Vec<Gated> {
         Gated {
             operation: "CreateBackup",
             body: json!({"TableName": table, "BackupName": "TakenWhileTransient"}),
-            // The in-use conflict `CreateBackup` models for exactly this state: "A target
-            // table with the specified name is either being created or deleted".
-            while_creating: "TableInUseException",
+            // A table whose creation has not finished was never registered with the backup
+            // path, so there is nothing under that name to copy; one whose deletion has
+            // started is the in-use conflict this operation models for exactly that state:
+            // "A target table with the specified name is either being created or deleted".
+            while_creating: "TableNotFoundException",
             while_deleting: "TableInUseException",
         },
         Gated {

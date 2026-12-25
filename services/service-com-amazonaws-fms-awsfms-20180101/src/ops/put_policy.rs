@@ -10,7 +10,12 @@
 //! [`crate::state::require_administrator`] BEFORE the payload is examined, the
 //! `PolicyId` resolved or anything written.
 //!
-//! * CREATE (`Policy.PolicyId` absent) — the service mints the `PolicyId` and the
+//! * CREATE (`Policy.PolicyId` absent) — the policy must be one the
+//!   administrative scope in force covers, which names the policy types the
+//!   administrator "can create and manage" and the Regions it "can perform
+//!   actions in" (`InvalidOperationException` otherwise,
+//!   [`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_creation_refusal`]);
+//!   then the service mints the `PolicyId` and the
 //!   first `PolicyUpdateToken`, builds the policy ARN, and stores the whole
 //!   modelled `Policy` plus the request's `TagList`.
 //! * UPDATE (`Policy.PolicyId` present) — the policy must be one the
@@ -614,6 +619,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // CREATE: mint the identifiers and the ARN.
             None => {
+                // Minting a policy is the administrator's to do only for a
+                // policy the administrative scope in force covers: that scope
+                // names the policy types it "can create and manage" and the
+                // Regions it "can perform actions in"
+                // ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_creation_refusal`]),
+                // so a policy outside it is refused here rather than stored —
+                // storing it would mint, in one call, exactly the policy the
+                // same scope reports `OUT_OF_ADMIN_SCOPE` and so forbids its
+                // creator to edit or delete. Decided before anything is
+                // written, so a refused create leaves the store as it was.
+                if let Some(refusal) = store.policy_creation_refusal(
+                    policy.security_service_policy_data.r#type.as_str(),
+                    &region,
+                    now,
+                ) {
+                    return Err(PutPolicyErrorModeled::InvalidOperationException(refusal).into());
+                }
                 if store.policies.len() >= MAX_POLICIES {
                     return Err(PutPolicyErrorModeled::LimitExceededException(
                         LimitExceededException {

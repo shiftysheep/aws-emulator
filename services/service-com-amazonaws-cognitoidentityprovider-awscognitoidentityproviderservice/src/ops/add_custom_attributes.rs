@@ -204,6 +204,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(invalid_parameter(refusal));
         }
+        // The two bounds a requested attribute declares bound ONE quantity from
+        // below and from above, so a maximum below the minimum describes a window
+        // no value could fall in and is refused before the pool is read at all —
+        // the same rule `CreateUserPool` applies to the schema it configures
+        // ([`crate::state::schema_bound_order_refusal`]).
+        if let Some(refusal) = crate::state::schema_bound_order_refusal(
+            &input.custom_attributes,
+            crate::state::SchemaWriter::Add,
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
         let mut guard = state.lock();
         let pool = guard
             .pool_mut(&input.user_pool_id)

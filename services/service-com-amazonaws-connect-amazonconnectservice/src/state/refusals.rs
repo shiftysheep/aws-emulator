@@ -129,6 +129,25 @@ pub fn storage_config_not_found() -> ResourceNotFoundException {
     }
 }
 
+/// The `Message` a Connect `ResourceNotFoundException` carries when an operation addressed to
+/// an AGENT cannot resolve the user account whose panel it was asked to act on: the user is
+/// named as the kind of resource that is missing.
+///
+/// Entirely fixed text — it quotes neither the `UserId` nor the `InstanceId` the request
+/// carried — and it is a DIFFERENT sentence from [`RESOURCE_NOT_FOUND_MESSAGE`], which the
+/// READS of a user state: as with the storage-config sentence above, which one an operation
+/// states follows the operation, and this is the one recorded for the dismissal of a contact
+/// from an agent's panel (`crate::ops::dismiss_user_contact`).
+pub const USER_NOT_FOUND_MESSAGE: &str = "User not found";
+
+/// Connect's refusal for a user account an operation addressed to that agent cannot resolve
+/// ([`USER_NOT_FOUND_MESSAGE`]).
+pub fn user_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(USER_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
 /// Connect's refusal for a storage configuration whose `StorageType` does not store the
 /// resource type it was offered for: the modelled `InvalidRequestException` (HTTP 400)
 /// carrying `Storage type not supported for ResourceType: ` plus that resource type.
@@ -642,6 +661,26 @@ pub fn contact_flow_not_found(contact_flow_id: &str) -> ResourceNotFoundExceptio
 pub fn duplicate_contact_flow_name(name: &str) -> DuplicateResourceException {
     DuplicateResourceException {
         message: Some(format!("A flow with the name {name} already exists")),
+    }
+}
+
+/// Connect's refusal for the AWS KMS key a storage configuration's data is written under, when
+/// this service could not take the instance's grant on it: `KMS key not found : <key>`.
+///
+/// Fixed text (`KMS key not found : `) plus one variable part — the key the configuration
+/// named, as the key service reports it (its key ARN), and as the REQUEST spelled it where the
+/// key service resolved it to no key at all. It is the sentence for EVERY way the key refuses
+/// that grant: a key the account and Region do not hold, one the authorities in force do not
+/// reach for this caller, and one whose key state admits no use are all keys this instance
+/// cannot be authorized on, and the service does not report which to the caller.
+///
+/// A sentence of its own, distinct from the three above: the resource it names is neither one
+/// of this service's own nor a referenced one that is merely missing — it is the key the
+/// configuration cannot be written under. Both operations that write a storage configuration
+/// word their modelled 404 here, so the service has exactly one spelling of it.
+pub fn kms_key_not_found(key: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("KMS key not found : {key}")),
     }
 }
 

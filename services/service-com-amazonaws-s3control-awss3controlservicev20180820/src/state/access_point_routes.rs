@@ -14,15 +14,18 @@
 //! this service's record stays the resource ([`crate::state::AccessPointRecord`], which is
 //! what `GetAccessPoint` and `ListAccessPoints` report), and the part a DATA-PLANE request is
 //! served and judged by is kept once, in that store
-//! (`service_com_amazonaws_s3_amazons3::state::access_points`). The four calls that change it
-//! publish it: the create, the delete, and the two that put and remove the policy.
+//! (`service_com_amazonaws_s3_amazons3::state::access_points`). The six calls that change it
+//! publish it: the create, the delete, the two that put and remove the policy, and the two
+//! that put and clear the scope.
 //!
 //! LOCK ORDER: every function here takes the object store's lock and holds no other while it
 //! does, so it must be called with NO guard of this service's store held — the same
 //! discipline, and for the same reason, as this service's other reach into that store.
 
+use ::service_com_amazonaws_s3_amazons3::state::access_point_scope::AccessPointScope;
 use ::service_com_amazonaws_s3_amazons3::state::access_points::AccessPointRoute;
 
+use crate::ops::types::Scope;
 use crate::state::AccessPointRecord;
 
 /// Publish `record`'s data path, so a request addressed to the access point reaches the
@@ -52,7 +55,40 @@ pub fn publish<Eng: Send + Sync + 'static>(engine: &Eng, record: &AccessPointRec
         // ([`crate::state::confining_vpc`]), the same reading the reported network origin is.
         vpc_id: crate::state::confining_vpc(record.vpc_configuration.as_ref()),
         policy: record.policy.clone(),
+        // And the SCOPE access through the access point is confined to, when it carries one.
+        // "You can use the access point scope to restrict access to specific prefixes, API
+        // operations, or a combination of both" (`Scope`), which is a restriction on the data
+        // path exactly as the VPC above is — no request reaching this service could consult
+        // it — so it is published with the path.
+        scope: published_scope(record.scope.as_ref()),
     })
+}
+
+/// `scope` as the DATA PLANE holds one, and `None` for an access point carrying none.
+///
+/// The two lists are carried across as they were stored, in the order they were stored: an
+/// absent list and an empty one restrict the same nothing, which is why both arrive as an
+/// empty list of what the path is confined to.
+fn published_scope(scope: Option<&Scope>) -> Option<AccessPointScope> {
+    scope.map(|scope| AccessPointScope {
+        prefixes: scope.prefixes.clone().unwrap_or_default(),
+        permissions: scope.permissions.clone().unwrap_or_default(),
+    })
+}
+
+/// Put `scope` on the published path of the access point whose ARN is `arn` — what a
+/// `PutAccessPointScope` (or a create that named one) stored, or `None` for one a
+/// `DeleteAccessPointScope` cleared — answering whether the object store holds a path for it.
+pub fn publish_scope<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &str,
+    scope: Option<&Scope>,
+) -> bool {
+    let Some(state) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine) else {
+        return false;
+    };
+    let mut store = state.lock();
+    store.set_access_point_scope(arn, published_scope(scope))
 }
 
 /// Put `policy` on the published path of the access point whose ARN is `arn` — the document

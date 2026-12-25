@@ -8,8 +8,8 @@
 //! attribute already carried; revoking a label takes exactly that statement back out,
 //! and a queue left with no statement carries no policy again. Every grant and every
 //! revoke is therefore observable through `GetQueueAttributes`, the one place the policy
-//! lives, and a request outside what the parameters document — a label that is not a
-//! label, a principal that is not an account number, an action that is not an action,
+//! lives, and a request outside what the parameters document — a principal that is not an
+//! account number, an action that is not an action,
 //! more than a policy may hold — is refused rather than persisted.
 //!
 //! The tables span what the rule generalises over: how many principals and how many
@@ -218,9 +218,10 @@ async fn every_shape_of_grant_becomes_one_statement_of_the_queue_policy() {
             ),
         },
         Grant {
-            // The longest label a label may be, so the length bound is exercised by a
-            // grant that must be accepted as well as by one that must not.
-            case: "a label of the greatest length a label may have",
+            // The longest label the documented form describes, which is accepted like any
+            // other: the form is guidance, so the bound refuses nothing
+            // (`permission_parameter_forms.rs` walks past it).
+            case: "a label of the greatest length the documented form describes",
             label: "l".repeat(MAX_PERMISSION_LABEL_LENGTH),
             accounts: vec![OTHER_ACCOUNT.to_string()],
             actions: vec!["GetQueueAttributes".to_string()],
@@ -469,22 +470,6 @@ async fn a_request_outside_the_documented_rules_is_refused_and_persists_nothing(
             "InvalidParameterValue",
         ),
         (
-            "a label holding a character a label may not hold",
-            "AddPermission",
-            json!({"QueueUrl": url, "Label": "not a label!",
-                   "AWSAccountIds": [OTHER_ACCOUNT], "Actions": ["SendMessage"]}),
-            400,
-            "InvalidParameterValue",
-        ),
-        (
-            "a label one character past the length bound",
-            "AddPermission",
-            json!({"QueueUrl": url, "Label": too_long_label,
-                   "AWSAccountIds": [OTHER_ACCOUNT], "Actions": ["SendMessage"]}),
-            400,
-            "InvalidParameterValue",
-        ),
-        (
             "a principal that is not an account number",
             "AddPermission",
             json!({"QueueUrl": url, "Label": "non-account",
@@ -560,6 +545,14 @@ async fn a_request_outside_the_documented_rules_is_refused_and_persists_nothing(
             "MissingParameter",
         ),
         (
+            "no label at all",
+            "AddPermission",
+            json!({"QueueUrl": url, "Label": "",
+                   "AWSAccountIds": [OTHER_ACCOUNT], "Actions": ["SendMessage"]}),
+            400,
+            "MissingParameter",
+        ),
+        (
             "no action at all",
             "AddPermission",
             json!({"QueueUrl": url, "Label": "no-action",
@@ -575,11 +568,19 @@ async fn a_request_outside_the_documented_rules_is_refused_and_persists_nothing(
             "InvalidParameterValue",
         ),
         (
-            "a label that could never have been granted",
+            // Longer than the documented maximum, so the refusal may not echo it back.
+            "a label past the documented maximum that the policy does not grant",
             "RemovePermission",
-            json!({"QueueUrl": url, "Label": "not a label!"}),
+            json!({"QueueUrl": url, "Label": too_long_label}),
             400,
             "InvalidParameterValue",
+        ),
+        (
+            "no label at all",
+            "RemovePermission",
+            json!({"QueueUrl": url, "Label": ""}),
+            400,
+            "MissingParameter",
         ),
     ];
 

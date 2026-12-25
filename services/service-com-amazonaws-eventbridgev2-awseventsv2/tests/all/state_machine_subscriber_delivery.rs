@@ -627,9 +627,14 @@ async fn an_executions_members_are_the_subscribers_configured_values() {
                 json!(configured),
                 "case {case:?}: expected the configured trace header, got {described}"
             ),
-            None => assert!(
-                described["traceHeader"].as_str().is_some(),
-                "case {case:?}: every execution belongs to a trace, got {described}"
+            // A subscriber that configured none supplied no tracing context, and the
+            // state machine it starts is not tracing, so the run belongs to no trace at
+            // all and reports no header for one.
+            None => assert_eq!(
+                described["traceHeader"],
+                Value::Null,
+                "case {case:?}: a run that belongs to no trace reports no header, got \
+                 {described}"
             ),
         }
     }

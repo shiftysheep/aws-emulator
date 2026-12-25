@@ -619,7 +619,9 @@ fn refused_cases() -> Vec<RefusedCase> {
             case: "a desired state carrying no template at all",
             desired: Some(json!({ "StackName": "cc-refused-no-template" })),
             error_code: "InvalidRequest",
-            detail: "TemplateBody",
+            // The owning service's one sentence for a request that names no source for the
+            // template it submits, which is what CloudFormation refused this create with.
+            detail: "Either Template URL or Template Body must be specified.",
         },
         RefusedCase {
             case: "a desired state naming a read-only property",

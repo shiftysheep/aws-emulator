@@ -120,7 +120,7 @@ fn rich_create_request() -> Value {
                 "TemporaryPasswordValidityDays": 3
             }
         },
-        "AdminCreateUserConfig": { "AllowAdminCreateUserOnly": true, "UnusedAccountValidityDays": 2 },
+        "AdminCreateUserConfig": { "AllowAdminCreateUserOnly": true },
         "AutoVerifiedAttributes": ["email", "phone_number"],
         "MfaConfiguration": "OPTIONAL",
         // A pool left with its MFA mode on carries the SMS delivery path that mode

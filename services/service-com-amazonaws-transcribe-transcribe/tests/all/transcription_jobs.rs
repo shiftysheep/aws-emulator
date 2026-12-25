@@ -9,12 +9,13 @@
 //! bodies.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state::{
     jobs_being_processed, jobs_waiting_in_queue, service_state, DEFAULT_REGION,
     MAX_CONCURRENT_TRANSCRIPTION_JOBS, STATUS_IN_PROGRESS, STATUS_QUEUED,
+    VOCABULARY_STATE_PENDING,
 };
 use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
 
@@ -33,19 +34,56 @@ pub(crate) fn callers_address(bucket: &str, key: &str) -> String {
     format!("{UNSERVED_URL_BASE}/{bucket}/{key}")
 }
 
-/// How long [`Transcribe::vocabulary_ready`] and
-/// [`Transcribe::language_model_completed`] wait between two polls, and how many polls
-/// they make before giving up: together comfortably past one
-/// `crate::state::VOCABULARY_TRANSITION_DELAY` / `crate::state::MODEL_TRANSITION_DELAY`
-/// (500 ms each) even on a slow machine.
+/// How long a wait in this harness sleeps between two looks at the condition it is
+/// waiting for.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
-const POLLS_FOR_READY: usize = 40;
 
-/// How many times [`Transcribe::job_settled`] looks for a job to have finished before it
-/// gives up, [`POLL_INTERVAL`] apart. Generous on purpose: what it waits for is a
-/// transition this service owes in under a second, and the loop stops as soon as the
-/// status says so, so a long deadline costs a slow machine nothing and a fast one nothing.
-const POLLS_FOR_FINISHED: usize = 600;
+/// How long such a wait keeps looking before it gives up, read off the MONOTONIC clock
+/// ([`Instant`]) rather than counted in looks.
+///
+/// Every condition these waits are for is a transition this service owes in under a
+/// second (`crate::state::JOB_TRANSITION_DELAY`,
+/// `crate::state::VOCABULARY_TRANSITION_DELAY`, `crate::state::MODEL_TRANSITION_DELAY`),
+/// and every loop below stops at the look that first finds it — so this bound is reached
+/// only where the condition does not come at all, and it is deliberately far longer than
+/// any of those spans. A budget counted in looks is a fixed wall-clock budget in
+/// disguise: it gives a wait no more room on a host that needs more of it, and the
+/// narrowest of them here left a 500 ms transition barely four times its own span. A
+/// generous deadline costs a host that reaches the condition at once nothing, and the
+/// monotonic clock is immune to the adjustments the one the due instants are stamped from
+/// is subject to.
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// One wait for a condition: look again every [`POLL_INTERVAL`] until it holds, giving up
+/// only once [`POLL_DEADLINE`] has passed.
+///
+/// THE ONE HOME for "look again until it holds" in this harness: every loop below waits
+/// through it, so no two of them bound the same kind of wait differently and none of them
+/// bounds one by a number of looks.
+struct Waiting {
+    /// When this wait gives up, on the monotonic clock.
+    deadline: Instant,
+}
+
+impl Waiting {
+    /// Start waiting.
+    fn start() -> Self {
+        Self {
+            deadline: Instant::now() + POLL_DEADLINE,
+        }
+    }
+
+    /// Sleep one interval and answer whether there is still time to look again. `false`
+    /// once the deadline has passed, which is the caller's cue to give up and say what it
+    /// was waiting for.
+    fn look_again(&self) -> bool {
+        if Instant::now() >= self.deadline {
+            return false;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+        true
+    }
+}
 
 /// The bucket the table files [`Transcribe::medical_vocabulary_ready`] stages live in —
 /// the CALLER's own bucket, the one a caller uploads its vocabulary table to before
@@ -117,9 +155,17 @@ impl Transcribe {
     /// start names is resolved against it too, so a suite using this harness stages the
     /// media its rows name first ([`Self::given_media_objects`]).
     pub(crate) fn with_object_store() -> Self {
-        Self {
-            router: crate::media_object_resolution::emulator(),
-        }
+        Self::with_object_store_keeping_its_engine().0
+    }
+
+    /// The same emulator as [`Self::with_object_store`], with the engine both services
+    /// are mounted on handed back too — [`Self::new_keeping_its_engine`]'s counterpart
+    /// for the harness that has the object store beside the service, so a suite whose
+    /// premise is a job still being PROCESSED can hold that job's clock-owed completion
+    /// ([`hold_jobs_in_flight`]) instead of racing the span it runs for.
+    pub(crate) fn with_object_store_keeping_its_engine() -> (Self, Arc<engine::InMemoryEngine>) {
+        let (router, engine) = crate::media_object_resolution::emulator_keeping_its_engine();
+        (Self { router }, engine)
     }
 
     /// Call one operation in the service's own wire envelope (awsJson1_1: the
@@ -178,7 +224,7 @@ impl Transcribe {
     /// family's own. A job is finished once its status is neither of the two the model
     /// gives work still to do (`QUEUED`, `IN_PROGRESS`), so this waits for the CONDITION
     /// rather than for a span: the loop stops as soon as the transition the clock owed has
-    /// been materialised, and [`POLLS_FOR_FINISHED`] leaves a slow machine room.
+    /// been materialised, and [`POLL_DEADLINE`] leaves a slow machine room.
     ///
     /// `pub(crate)`: every suite that reads what a FINISHED job reports waits through
     /// this one loop rather than keeping a copy of it.
@@ -192,7 +238,8 @@ impl Transcribe {
         region: Option<&str>,
     ) -> Value {
         let case = format!("{get} {name:?}");
-        for _ in 0..POLLS_FOR_FINISHED {
+        let waiting = Waiting::start();
+        loop {
             let job = self
                 .job_read(get, name_member, job_member, name, region)
                 .await;
@@ -203,9 +250,11 @@ impl Transcribe {
             if !["QUEUED", "IN_PROGRESS"].contains(&status.as_str()) {
                 return job;
             }
-            std::thread::sleep(POLL_INTERVAL);
+            assert!(
+                waiting.look_again(),
+                "case {case:?}: the job never finished"
+            );
         }
-        panic!("case {case:?}: the job never finished");
     }
 
     /// Poll the reader `get` of a JOB family until the job `name`, started in `region`,
@@ -230,7 +279,8 @@ impl Transcribe {
         region: Option<&str>,
     ) -> Value {
         let case = format!("{get} {name:?}");
-        for _ in 0..POLLS_FOR_FINISHED {
+        let waiting = Waiting::start();
+        loop {
             let job = self
                 .job_read(get, name_member, job_member, name, region)
                 .await;
@@ -241,9 +291,11 @@ impl Transcribe {
             if status != STATUS_QUEUED {
                 return job;
             }
-            std::thread::sleep(POLL_INTERVAL);
+            assert!(
+                waiting.look_again(),
+                "case {case:?}: the job never left the queue"
+            );
         }
-        panic!("case {case:?}: the job never left the queue");
     }
 
     /// One read of the job `name` through the reader `get` of its family: the
@@ -270,6 +322,25 @@ impl Transcribe {
             "GetTranscriptionJob",
             "TranscriptionJobName",
             "TranscriptionJob",
+            "TranscriptionJobStatus",
+            name,
+            region,
+        )
+        .await
+    }
+
+    /// [`Self::job_settled`] for the medical transcription job family, whose name and
+    /// job members are its own and whose status member it shares with the
+    /// transcription-job family.
+    pub(crate) async fn medical_transcription_job_settled(
+        &self,
+        name: &str,
+        region: Option<&str>,
+    ) -> Value {
+        self.job_settled(
+            "GetMedicalTranscriptionJob",
+            "MedicalTranscriptionJobName",
+            "MedicalTranscriptionJob",
             "TranscriptionJobStatus",
             name,
             region,
@@ -328,6 +399,19 @@ impl Transcribe {
     /// this helper. One home for it beside the dispatcher, exactly as
     /// [`Self::vocabulary_ready`] is the non-medical family's.
     pub(crate) async fn medical_vocabulary_ready(&self, name: &str) {
+        self.given_medical_vocabulary(name).await;
+        self.medical_vocabulary_built(name).await;
+    }
+
+    /// The CREATE half of [`Self::medical_vocabulary_ready`]: the table file staged in the
+    /// caller's own bucket and the `CreateMedicalVocabulary` call that reads it, leaving
+    /// the build `PENDING` with its transition due at an instant stored on the record.
+    ///
+    /// Apart so a suite that holds the engine can make that transition fall due at once
+    /// ([`complete_pending_vocabulary_builds`]) and then wait for the STATE through
+    /// [`Self::medical_vocabulary_built`], instead of waiting out the span the build runs
+    /// for.
+    pub(crate) async fn given_medical_vocabulary(&self, name: &str) {
         let key = format!("{name}.txt");
         self.given_object(VOCABULARY_TABLE_BUCKET, &key, MEDICAL_VOCABULARY_TABLE)
             .await;
@@ -343,6 +427,11 @@ impl Transcribe {
         )
         .await
         .ok(&format!("CreateMedicalVocabulary {name:?}"));
+    }
+
+    /// The WAIT half of [`Self::medical_vocabulary_ready`]: poll this family's reader
+    /// until the build of `name` has settled, and assert it settled `READY`.
+    pub(crate) async fn medical_vocabulary_built(&self, name: &str) {
         let state = self.medical_vocabulary_settled(name).await;
         assert_eq!(
             state, "READY",
@@ -377,7 +466,8 @@ impl Transcribe {
         region: Option<&str>,
     ) -> String {
         let case = format!("{get} {name:?}");
-        for _ in 0..POLLS_FOR_READY {
+        let waiting = Waiting::start();
+        loop {
             let reply = self
                 .call_in_region(get, json!({"VocabularyName": name}), region)
                 .await;
@@ -388,9 +478,11 @@ impl Transcribe {
             if state != "PENDING" {
                 return state;
             }
-            std::thread::sleep(POLL_INTERVAL);
+            assert!(
+                waiting.look_again(),
+                "case {case:?}: the custom vocabulary's build never finished"
+            );
         }
-        panic!("case {case:?}: the custom vocabulary's build never finished");
     }
 
     /// Store `bytes` at `key` of `bucket` in this emulator's own Amazon S3, creating
@@ -454,7 +546,8 @@ impl Transcribe {
     /// succeeded.
     pub(crate) async fn language_model_settled(&self, name: &str, region: Option<&str>) -> String {
         let case = format!("DescribeLanguageModel {name:?}");
-        for _ in 0..POLLS_FOR_READY {
+        let waiting = Waiting::start();
+        loop {
             let reply = self
                 .call_in_region("DescribeLanguageModel", json!({"ModelName": name}), region)
                 .await;
@@ -465,9 +558,11 @@ impl Transcribe {
             if status != "IN_PROGRESS" {
                 return status;
             }
-            std::thread::sleep(POLL_INTERVAL);
+            assert!(
+                waiting.look_again(),
+                "case {case:?}: the custom language model's training never finished"
+            );
         }
-        panic!("case {case:?}: the custom language model's training never finished");
     }
 }
 
@@ -538,6 +633,33 @@ pub(crate) fn hold_jobs_in_the_queue(engine: &engine::InMemoryEngine) {
         if record.status == STATUS_QUEUED {
             record.queued_until = Some(held);
             record.completion_due = held + FIXTURE_HOLD;
+        }
+    }
+}
+
+/// Make the build of every custom vocabulary this emulator is still BUILDING fall due
+/// NOW, in both custom-vocabulary families.
+///
+/// [`release_held_job_completions`] for the one transition a custom vocabulary's record
+/// has: it is due at an instant stored on that record too
+/// (`crate::state::VOCABULARY_TRANSITION_DELAY`), so a suite that needs a vocabulary in
+/// the one state a job may APPLY it in reaches that state by making the transition due and
+/// then POLLING the family's own reader for it ([`Transcribe::medical_vocabulary_built`]),
+/// rather than by waiting out the span the build runs for. WHICH state the build settles
+/// in was decided when the create read its file, so making it due decides nothing: it only
+/// stops the wait from turning on how fast this host passes through the span.
+pub(crate) fn complete_pending_vocabulary_builds(engine: &engine::InMemoryEngine) {
+    let now = SystemTime::now();
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    for record in store.vocabularies.values_in_mut(DEFAULT_REGION) {
+        if record.state == VOCABULARY_STATE_PENDING {
+            record.transition_due = Some(now);
+        }
+    }
+    for record in store.medical_vocabularies.values_in_mut(DEFAULT_REGION) {
+        if record.state == VOCABULARY_STATE_PENDING {
+            record.transition_due = Some(now);
         }
     }
 }

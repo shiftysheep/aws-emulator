@@ -3987,6 +3987,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(warnings_refusal(&definition.warnings)));
         }
 
+        // The VPC endpoints the definition's endpoint-configuration extension names are Amazon
+        // EC2's records, so each id is resolved against that service BEFORE the store lock is
+        // taken: an id the account has no endpoint under associates nothing
+        // ([`crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints`]).
+        if let Some(ids) = definition.api_level.vpc_endpoint_ids.as_ref() {
+            crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints(
+                ctx,
+                &crate::state::request_region(ctx.parts()),
+                ids,
+            )
+            .await
+            .map_err(bad_request)?;
+        }
+
         let mut store = state.lock();
 
         // What the API already holds, so the plan below knows which paths exist. In
@@ -4017,6 +4031,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     BTreeSet::from([ROOT_RESOURCE_PATH.to_string()])
                 }
             };
+            // `vpcEndpointIds` "is only supported for PRIVATE endpoint type", so a definition
+            // whose endpoint-configuration extension names one for an API whose endpoint types
+            // are not private is refused with the sentence `CreateRestApi` answers the same
+            // combination with. A put writes no endpoint TYPE, so the types read are the ones
+            // the API already holds ([`crate::state::require_private_api_for_vpc_endpoint_ids`]),
+            // and the refusal is answered here — before any record of the API is touched.
+            if let Some(ids) = &definition.api_level.vpc_endpoint_ids {
+                let mut configuration = api.endpoint_configuration.clone().unwrap_or_default();
+                configuration.vpc_endpoint_ids = Some(ids.clone());
+                crate::state::require_private_api_for_vpc_endpoint_ids(Some(&configuration))
+                    .map_err(|message| {
+                        PutRestApiErrorModeled::BadRequestException(BadRequestException {
+                            message: Some(message),
+                        })
+                    })?;
+            }
             (api.root_resource_id.clone(), kept)
         };
 

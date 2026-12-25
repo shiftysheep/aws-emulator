@@ -391,6 +391,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &record.domain_name,
                         &method,
                         record.requested_validation_domain.as_deref(),
+                        now,
                     );
                     *record = crate::state::DomainValidationRecord {
                         validation_status: record.validation_status.clone(),

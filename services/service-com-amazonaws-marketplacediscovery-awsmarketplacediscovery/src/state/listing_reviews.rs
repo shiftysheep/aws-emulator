@@ -57,6 +57,7 @@ pub fn review_source_name(source_id: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{average_customer_rating, ReviewSourceSummary, ReviewSummary};
 
     /// Every source `ReviewSourceId` declares
     /// (`smithy_query(query="shape",shape="ReviewSourceId")`), with the name the model states
@@ -88,5 +89,137 @@ mod tests {
                  source, got {got:?}"
             );
         }
+    }
+
+    /// One source mix the listing-level rating is read off, as
+    /// `(sourceId, averageRating, totalReviews)` entries with the rating the rule says the
+    /// listing carries.
+    struct Mix {
+        case: &'static str,
+        sources: &'static [(&'static str, &'static str, i64)],
+        rating: f64,
+    }
+
+    /// The source mixes a catalog holds, each with the rating a search ranks, filters and
+    /// buckets the listing by: the highest rating any of its sources states.
+    ///
+    /// The rows differ along what the rule generalises over — how many sources report about
+    /// one listing, whether an outside source rates it above, below or level with the
+    /// marketplace's own source, how many reviews each of those sources holds (including the
+    /// shape where the HIGHEST-rating source holds the FEWEST reviews, which an aggregate over
+    /// the counts would rank below a lower-rated record), and both published bounds of the
+    /// 0.0-5.0 rating range `SearchFilter$filterValues` documents.
+    const MIXES: &[Mix] = &[
+        Mix {
+            case: "one source only",
+            sources: &[("AWS_MARKETPLACE", "4.5", 164)],
+            rating: 4.5,
+        },
+        Mix {
+            case: "an outside source rating it below the marketplace's own",
+            sources: &[("AWS_MARKETPLACE", "4.8", 310), ("G2", "4.6", 118)],
+            rating: 4.8,
+        },
+        Mix {
+            case: "an outside source rating it above on far fewer reviews",
+            sources: &[("AWS_MARKETPLACE", "4.1", 88), ("PEERSPOT", "4.7", 3)],
+            rating: 4.7,
+        },
+        Mix {
+            case: "one source above and one below",
+            sources: &[
+                ("AWS_MARKETPLACE", "3.7", 42),
+                ("G2", "4.2", 17),
+                ("PEERSPOT", "3.1", 9),
+            ],
+            rating: 4.2,
+        },
+        Mix {
+            case: "two sources agreeing",
+            sources: &[("AWS_MARKETPLACE", "4.9", 7), ("PEERSPOT", "4.9", 3)],
+            rating: 4.9,
+        },
+        Mix {
+            case: "a source holding none of its reviews",
+            sources: &[("AWS_MARKETPLACE", "3.2", 19), ("G2", "0.0", 0)],
+            rating: 3.2,
+        },
+        Mix {
+            case: "nobody has reviewed it",
+            sources: &[("AWS_MARKETPLACE", "0.0", 0)],
+            rating: 0.0,
+        },
+        Mix {
+            case: "the top of the documented rating range",
+            sources: &[("AWS_MARKETPLACE", "4.4", 51), ("G2", "5.0", 2)],
+            rating: 5.0,
+        },
+        Mix {
+            case: "the bottom of the documented rating range",
+            sources: &[("AWS_MARKETPLACE", "0.0", 4), ("G2", "0.0", 1)],
+            rating: 0.0,
+        },
+    ];
+
+    fn summary(sources: &[(&str, &str, i64)]) -> ReviewSummary {
+        ReviewSummary {
+            review_source_summaries: sources
+                .iter()
+                .map(|(source_id, average_rating, total_reviews)| ReviewSourceSummary {
+                    source_name: review_source_name(source_id).unwrap_or(source_id).to_string(),
+                    source_id: (*source_id).to_string(),
+                    source_url: None,
+                    average_rating: (*average_rating).to_string(),
+                    total_reviews: *total_reviews,
+                })
+                .collect(),
+        }
+    }
+
+    /// RULE: the listing-level rating a search ranks, filters and buckets by is one of the
+    /// ratings the response publishes for that listing — the highest its sources state — so it
+    /// never falls below a rating the same body carries.
+    #[test]
+    fn the_listing_rating_is_the_highest_its_sources_state() {
+        for mix in MIXES {
+            let summary = summary(mix.sources);
+            let got = average_customer_rating(Some(&summary));
+            assert!(
+                (got - mix.rating).abs() < 1e-9,
+                "case {}: expected the highest rating its sources state, {}, got {got}",
+                mix.case,
+                mix.rating
+            );
+            let highest_published = mix
+                .sources
+                .iter()
+                .filter_map(|(_, rating, _)| rating.parse::<f64>().ok())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                got + 1e-9 >= highest_published,
+                "case {}: the rating a page is ordered by cannot fall below a rating the same \
+                 page publishes, {highest_published}, got {got}",
+                mix.case
+            );
+        }
+    }
+
+    /// RULE: a listing no source reports about at all carries no rating to publish, and rates
+    /// 0 — the value a listing nobody has reviewed carries.
+    #[test]
+    fn a_listing_no_source_reports_about_rates_zero() {
+        let got = average_customer_rating(None);
+        assert!(
+            got.abs() < 1e-9,
+            "case no review summary: expected 0, got {got}"
+        );
+        let empty = ReviewSummary {
+            review_source_summaries: Vec::new(),
+        };
+        let got = average_customer_rating(Some(&empty));
+        assert!(
+            got.abs() < 1e-9,
+            "case no review source entries: expected 0, got {got}"
+        );
     }
 }

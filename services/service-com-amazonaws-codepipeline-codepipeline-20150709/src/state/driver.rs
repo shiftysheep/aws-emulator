@@ -335,18 +335,17 @@ struct StepContext<'a> {
 /// one waiting at that same boundary moves to the terminal `Superseded` status — whether
 /// they wait at the pipeline's first stage or at a boundary further in.
 ///
-/// An execution is WAITING at a boundary only while something keeps it OUT of the stage
-/// beyond it ([`super::execution::StageRun::held_out`]): the turn of that stage belongs to
-/// another execution, its inbound transition is disabled, or the pipeline has not admitted
-/// this execution past that boundary at all. An execution at a boundary nothing closes is
-/// CROSSING it — the span that crossing takes ([`super::execution::StageRun::entry_due`])
-/// is a step the clock owes, not a wait for another execution — so it keeps its turn and a
-/// start made during that span queues behind it instead of taking the stage from it. What
-/// supersedes an execution is a newer one having caught up with it where it was held, and
-/// not what the boundary happens to be closed by at this instant — so releasing the thing
-/// that closed it (the execution in the stage finishing, an inbound transition being
-/// enabled) lets the NEWEST execution that was waiting there continue, not the one that
-/// reached the boundary first.
+/// An execution is WAITING at a boundary for as long as it has not ENTERED the stage beyond
+/// it — a stage runs one execution at a time, so an execution that is not inside a stage
+/// holds it against nobody. What keeps it at the boundary makes no difference: the turn of
+/// that stage belonging to another execution, a disabled transition, the pipeline not
+/// having admitted it past that boundary at all, or only the span the crossing itself takes
+/// ([`super::execution::StageRun::entry_due`]) all leave it outside the stage, where a newer
+/// execution catches up with it. So a start made while the execution before it is still
+/// crossing a boundary takes that stage from it, and releasing whatever closed a boundary
+/// (the execution in the stage finishing, an inbound transition being enabled) lets the
+/// NEWEST execution that was waiting there continue rather than the one that reached the
+/// boundary first.
 ///
 /// `QUEUED` keeps every waiting execution — they enter in the order they arrived — and a
 /// `PARALLEL` execution waits for no other one at all
@@ -380,13 +379,8 @@ fn supersede_waiting(
         }
         // The stage this execution waits to enter: its own plan says which that is, and an
         // execution that has not entered the pipeline at all is waiting its turn at the
-        // first stage of that plan. Only one something HELD it out of is waited at.
-        if let Some(run) = record
-            .stages
-            .iter()
-            .find(|run| run.status.is_none())
-            .filter(|run| run.held_out)
-        {
+        // first stage of that plan.
+        if let Some(run) = record.stages.iter().find(|run| run.status.is_none()) {
             waiting.entry(run.name.clone()).or_default().push(id.clone());
         }
     }
@@ -499,23 +493,19 @@ fn admit_queued(
         };
         if parallel {
             record.queued = false;
-            record.stages[entering].held_out = false;
             continue;
         }
         let stage_name = record.stages[entering].name.clone();
         match claims.entry(stage_name) {
             std::collections::btree_map::Entry::Vacant(free) => {
                 record.queued = false;
-                record.stages[entering].held_out = false;
                 // It is now the execution waiting at that boundary, so the next one in the
                 // queue waits behind it rather than beside it.
                 free.insert(id.clone());
             }
-            // The turn of that stage belongs to another execution, so this one is held
-            // OUT of the pipeline there — which is the wait a newer start supersedes.
-            std::collections::btree_map::Entry::Occupied(_) => {
-                record.stages[entering].held_out = true;
-            }
+            // The turn of that stage belongs to another execution, so this one stays out
+            // of the pipeline there — which is the wait a newer start supersedes.
+            std::collections::btree_map::Entry::Occupied(_) => {}
         }
     }
 }
@@ -580,7 +570,6 @@ fn step_execution(
                     // keeps the execution OUT of the stage beyond it: the run waiting at
                     // that boundary is the next stage's, which is what a newer execution
                     // catching up with it supersedes ([`supersede_waiting`]).
-                    record.stages[index + 1].held_out = true;
                     return None;
                 }
                 continue;
@@ -600,12 +589,9 @@ fn step_execution(
                     .get(&record.stages[index].name)
                     .is_some_and(|holder| *holder != record.pipeline_execution_id)
                     || transition_held(disabled, &record.stages[index].name, TRANSITION_INBOUND);
-                // What the boundary is closed by is recorded for as long as it is closed:
-                // an execution something holds OUT of a stage is WAITING there, which is
-                // what a newer execution catching up with it supersedes
-                // ([`supersede_waiting`]), while one crossing a boundary nothing closes is
-                // not waiting for another execution at all.
-                record.stages[index].held_out = held;
+                // Until the execution is INSIDE the stage it is waiting at that boundary,
+                // whatever keeps it there, which is what a newer execution catching up
+                // with it supersedes ([`supersede_waiting`]).
                 if held {
                     // Being let in later is a step of its own, so the boundary records
                     // when the execution may enter once it is released.
@@ -616,8 +602,8 @@ fn step_execution(
                 // holds the execution there: the step that REACHES the boundary records
                 // when the crossing falls due, and until then the execution is AT the
                 // boundary rather than inside the stage — so the stage still reports the
-                // run that left it, and an execution started behind this one can still
-                // catch up with it there.
+                // run that left it, and an execution started behind this one catches up
+                // with it there.
                 let entry_due = *record.stages[index]
                     .entry_due
                     .get_or_insert(now + ACTION_STEP);
@@ -639,7 +625,6 @@ fn step_execution(
                             TRANSITION_OUTBOUND,
                         ) && index + 1 < record.stages.len()
                         {
-                            record.stages[index + 1].held_out = true;
                             return None;
                         }
                         continue;

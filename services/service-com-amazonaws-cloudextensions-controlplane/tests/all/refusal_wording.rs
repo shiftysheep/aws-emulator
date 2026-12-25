@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, create_entry, create_profile, duplicate_value, emulator, error_code, error_message,
-    field_constraint, id_of, tag_map, uri_label, SECRETS_EXTENSION,
+    field_constraint, id_of, tag_map, uri_label, PARAMETERS_EXTENSION, SECRETS_EXTENSION,
 };
 
 /// The summary every `ResourceNotFoundException` of this service carries.
@@ -187,11 +187,11 @@ async fn every_conflict_carries_the_same_summary_and_names_the_field() {
     )
     .await;
     assert_eq!(created, 201, "create the first entry: got {first}");
-    let (status, refused) = call(
+    let (status, refused) = create_entry(
         &router,
-        "POST",
-        &format!("/profiles/{profile_id}/entries"),
-        Some(&json!({ "extensionIdentifier": "aws:parameterstore", "name": "one-entry" })),
+        &profile_id,
+        PARAMETERS_EXTENSION,
+        json!({ "name": "one-entry" }),
     )
     .await;
     assert_eq!(status, 409, "expected 409, got {status} {refused}");

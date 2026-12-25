@@ -96,12 +96,12 @@ const PUBLISHED: &[Published] = &[
         root_device: "ebs-gp2",
     },
     Published {
-        case: "the same release on 64-bit Arm, the current SSD form",
+        case: "the same release on 64-bit Arm, the form that release is published in",
         release_token: "22.04",
         release: "22.04",
         architecture_token: "arm64",
         architecture: "arm64",
-        root_device: "ebs-gp3",
+        root_device: "ebs-gp2",
     },
     Published {
         case: "an older release, which is published for the earlier SSD form alone",
@@ -132,12 +132,13 @@ const PUBLISHED: &[Published] = &[
 /// The variants the pairing suite reads under BOTH tokens their release is published by:
 /// `(the version number, the codename, the architecture token, the root-device form)`.
 ///
-/// One variant of every published release, across both architectures and both root-device
-/// forms, so the pairing is read over the whole namespace rather than over one release.
+/// One variant of every published release, across both architectures and the root-device
+/// form its release is published in, so the pairing is read over the whole namespace rather
+/// than over one release.
 const PAIRED_VARIANTS: &[(&str, &str, &str, &str)] = &[
     ("20.04", "focal", "amd64", "ebs-gp2"),
     ("22.04", "jammy", "amd64", "ebs-gp2"),
-    ("22.04", "jammy", "arm64", "ebs-gp3"),
+    ("22.04", "jammy", "arm64", "ebs-gp2"),
     ("24.04", "noble", "arm64", "ebs-gp3"),
 ];
 

@@ -49,8 +49,14 @@ pub const POLICY_ACTION_PREFIX: &str = "SQS:";
 /// or *" (the `Actions` member's own documentation).
 pub const ANY_ACTION: &str = "*";
 
-/// The longest `Label` a permission may carry: "Maximum 80 characters"
+/// The longest `Label` the documented form describes: "Maximum 80 characters"
 /// (`AddPermissionRequest$Label`).
+///
+/// GUIDANCE, not a constraint the call enforces: the member targets a plain `String` with
+/// no `@length` and no `@pattern` in the model, and RECORDED behaviour accepts a label
+/// outside the documented form — one holding periods, one of 81 characters — and stores it
+/// unchanged as the generated statement's `Sid`. So the bound is used only to decide whether
+/// a refusal may echo the label back ([`permission_label_message`]), never to refuse one.
 pub const MAX_PERMISSION_LABEL_LENGTH: usize = 80;
 
 /// How many digits an Amazon Web Services account number has, which is the only
@@ -182,51 +188,81 @@ pub enum PermissionRefusal {
     Limit(String),
 }
 
-/// Why `label` is not a `Label` this service accepts, or `None` when it is.
+/// How a refusal about a queue permission's `Label` is worded: the template every refusal of
+/// a parameter's value is worded in ([`invalid_parameter_message`]), naming the parameter the
+/// label was supplied for.
 ///
-/// The rule is the member's own: "Maximum 80 characters. Allowed characters include
-/// alphanumeric characters, hyphens (-), and underscores (_)."
-pub fn permission_label_refusal(label: &str) -> Option<String> {
-    let length = label.chars().count();
-    let well_formed = (1..=MAX_PERMISSION_LABEL_LENGTH).contains(&length)
-        && label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if well_formed {
-        return None;
+/// The label's FORM is not judged here, because it is not judged at all: the member carries
+/// no constraint and a label outside the documented form is stored verbatim
+/// ([`MAX_PERMISSION_LABEL_LENGTH`]). What is left is a refusal about what the queue's policy
+/// holds — a label it already grants, a label it has never held — and the label is echoed
+/// only while it is no longer than the documented maximum, so a refusal never hands an
+/// unbounded string back.
+///
+/// `reason` is a whole sentence and carries its own terminal period.
+pub fn permission_label_message(label: &str, reason: &str) -> String {
+    if label.chars().count() > MAX_PERMISSION_LABEL_LENGTH {
+        return invalid_parameter_message_without_value(PERMISSION_LABEL_PARAMETER, reason);
     }
-    // The rule, not which half of it this label broke: a caller fixes the label against
-    // the whole rule either way. The value is echoed only where it is already known to
-    // be inside its length bound, so a refusal never hands an unbounded string back.
-    let reason = format!(
-        "Label can only include alphanumeric characters, hyphens, or underscores. 1 to \
-         {MAX_PERMISSION_LABEL_LENGTH} in length"
-    );
-    Some(if length > MAX_PERMISSION_LABEL_LENGTH {
-        invalid_parameter_message_without_value(PERMISSION_LABEL_PARAMETER, &reason)
-    } else {
-        invalid_parameter_message(label, PERMISSION_LABEL_PARAMETER, &reason)
-    })
+    invalid_parameter_message(label, PERMISSION_LABEL_PARAMETER, reason)
+}
+
+/// The parameter a refusal names a principal under: a grant carries each principal in
+/// `AWSAccountId` on the wire ([`PRINCIPAL_PARAMETER`]), and a value that is no principal
+/// this call can resolve is refused for the POLICY's own principal parameter, which is what
+/// a statement would have named it as.
+///
+/// RECORDED: a grant naming an account root ARN and one naming an IP address are each
+/// refused for this parameter, not for the request member the value arrived on.
+pub const PRINCIPAL_ID_PARAMETER: &str = "PrincipalId";
+
+/// The reason a principal this call cannot resolve to an account is refused with: the call
+/// takes "the Amazon Web Services account numbers of the principals" and nothing else, so a
+/// value that is no account number is one it could not verify.
+pub const UNVERIFIABLE_PRINCIPAL_REASON: &str = "Unable to verify.";
+
+/// How a refusal states that `principal` is no principal this call can grant to: the
+/// bracketed template a principal fault is worded in
+/// ([`bracketed_invalid_parameter_message`]), naming [`PRINCIPAL_ID_PARAMETER`] and
+/// [`UNVERIFIABLE_PRINCIPAL_REASON`], with the rejected principal copied from the request.
+///
+/// The value is ALWAYS interpolated: it is the only thing telling the caller which of the
+/// principals it named was refused, and a grant that names several would otherwise be refused
+/// without saying which.
+pub fn unverifiable_principal_message(principal: &str) -> String {
+    bracketed_invalid_parameter_message(
+        principal,
+        PRINCIPAL_ID_PARAMETER,
+        UNVERIFIABLE_PRINCIPAL_REASON,
+    )
+}
+
+/// Whether `value` is a bare Amazon Web Services account number: [`ACCOUNT_NUMBER_DIGITS`]
+/// digits and nothing else.
+///
+/// The ONE reading of that form in this service, so every place an account number is told
+/// from something else agrees: the principals a grant may name ("the Amazon Web Services
+/// account numbers of the principals who are to receive permission", since "Amazon SQS
+/// AddPermission does not support adding a non-account principal"), the account segment of a
+/// queue address ([`super::queue_addressing`]) and the bare `Principal` spelling of an account
+/// in a policy document ([`authorization`]).
+pub fn names_an_account(value: &str) -> bool {
+    value.len() == ACCOUNT_NUMBER_DIGITS && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Why the principals a grant names cannot receive it, or `None` when they can.
 ///
 /// Each one is "the Amazon Web Services account number of a principal", and nothing
-/// else: "Amazon SQS AddPermission does not support adding a non-account principal."
+/// else: "Amazon SQS AddPermission does not support adding a non-account principal." A value
+/// that is not one is a principal the call could not verify
+/// ([`unverifiable_principal_message`]), whatever shape it has — an account root ARN, an
+/// address, a user name, a number of the wrong length.
 pub(super) fn principals_refusal(account_numbers: &[String]) -> Option<PermissionRefusal> {
     for account_number in account_numbers {
-        let account = account_number.chars().count() == ACCOUNT_NUMBER_DIGITS
-            && account_number.chars().all(|c| c.is_ascii_digit());
-        if !account {
-            let reason = "Amazon SQS AddPermission does not support adding a non-account \
-                          principal.";
-            return Some(PermissionRefusal::Parameter(
-                if account_number.chars().count() > ACCOUNT_NUMBER_DIGITS {
-                    invalid_parameter_message_without_value(PRINCIPAL_PARAMETER, reason)
-                } else {
-                    invalid_parameter_message(account_number, PRINCIPAL_PARAMETER, reason)
-                },
-            ));
+        if !names_an_account(account_number) {
+            return Some(PermissionRefusal::Parameter(unverifiable_principal_message(
+                account_number,
+            )));
         }
     }
     (account_numbers.len() > MAX_PRINCIPALS_PER_STATEMENT).then(|| {

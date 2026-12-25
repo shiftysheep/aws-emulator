@@ -9,7 +9,10 @@
 //! and starts where the upload's received bytes end; otherwise the upload is left
 //! untouched and the call is refused with `InvalidLayerPartException` ("the layer part
 //! size is not valid, or the first byte specified is not consecutive to the last byte of
-//! a previous layer part upload").
+//! a previous layer part upload"). The declared positions themselves are ECR's own
+//! requirement: `partFirstByte` has to be SMALLER than `partLastByte`, and a request whose
+//! positions are not is refused as the invalid parameter it is, ahead of the upload being
+//! resolved (`crate::state::check_part_byte_range`).
 //!
 //! ## Shape of an operation
 //!
@@ -256,6 +259,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the repository the upload was opened against.
         let caller_akid = ::engine::extract_akid(&ctx.parts().headers);
         let region = crate::state::request_region(ctx.parts());
+
+        // The range the part declares is judged before anything of the registry is
+        // resolved: ECR requires the first byte to be smaller than the last, and the
+        // refusal of a range that is not records no byte, so the upload's offset stays
+        // where the last accepted part left it (`crate::state::check_part_byte_range`).
+        crate::state::check_part_byte_range(input.part_first_byte, input.part_last_byte).map_err(
+            |fault| {
+                refusal(
+                    "layer part first byte is not before its last byte",
+                    &caller_akid,
+                    fault_error(fault),
+                )
+            },
+        )?;
 
         let mut store = state.lock();
 

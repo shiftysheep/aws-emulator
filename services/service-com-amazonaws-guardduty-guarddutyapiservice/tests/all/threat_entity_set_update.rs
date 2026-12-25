@@ -52,7 +52,9 @@ use crate::detector_lifecycle::{
     ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
+use crate::set_delete_terminality::{
+    assert_entity_set_absent, read_entity_set_until_deleted, ENTITY_SET_DELETION_STATUSES,
+};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING,
     ENTITY_SET_INACTIVE,
@@ -831,14 +833,18 @@ async fn a_set_whose_delete_was_served_cannot_be_updated() {
                 &set_id,
             );
 
-            // The refused update revived nothing: the read is refused too, because the
-            // delete took the record away.
+            // The refused update revived nothing: the read goes on reporting the
+            // deletion the delete accepted, and nothing the update asked for.
             let (status, body) = get_set(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: read {attempt}"),
-                status,
-                &body,
-                &set_id,
+            assert_eq!(
+                status, 200,
+                "case {case:?}: read {attempt} must report the deletion, got {status} {body:?}"
+            );
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                ENTITY_SET_DELETION_STATUSES.contains(&reported),
+                "case {case:?}: read {attempt} must report one of \
+                 {ENTITY_SET_DELETION_STATUSES:?}, got {reported:?} {body:?}"
             );
             let written = serde_json::to_string(&body).unwrap_or_default();
             assert!(
@@ -850,7 +856,7 @@ async fn a_set_whose_delete_was_served_cannot_be_updated() {
 
         // And the deletion runs to its end, so no update left a live set behind on
         // that id.
-        read_entity_set_until_absent(&router, &detector_id, "threatentityset", &set_id, case).await;
+        read_entity_set_until_deleted(&router, &detector_id, "threatentityset", &set_id, case).await;
 
         // Nor did it put anything back into the collection.
         let (status, listing) = call(

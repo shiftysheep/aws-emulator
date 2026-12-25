@@ -210,6 +210,13 @@ async fn a_member_states_every_constraint_its_value_broke() {
     /// The expression the service publishes for a document version.
     const DOCUMENT_VERSION: &str = r"([$]LATEST|[$]DEFAULT|^[1-9][0-9]*$)";
 
+    /// The expression the service states for a document version at the parameters that may
+    /// select one UNDER REVIEW — the same alternation widened by the two labels a document
+    /// awaiting or past review is selected by (`src/service/refusal/stated_constraints.rs`
+    /// owns which parameters those are).
+    const REVIEWED_DOCUMENT_VERSION: &str =
+        r"([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)";
+
     // (case, operation, body, the clauses the refusal states, in order)
     let cases: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
@@ -285,6 +292,18 @@ async fn a_member_states_every_constraint_its_value_broke() {
             "DescribeDocument",
             json!({ "Name": "AWS-RunShellScript", "DocumentVersion": "123456789" }),
             vec![valueless_clause("documentVersion", &at_most(8))],
+        ),
+        (
+            // The DELETE states the same widened alternation the document READS state for this
+            // member — the two document review labels a version may be selected by — and a
+            // version inside the length band is stated against that expression alone.
+            "a document version outside the alternation the delete states",
+            "DeleteDocument",
+            json!({ "Name": "AWS-RunShellScript", "DocumentVersion": "0" }),
+            vec![valueless_clause(
+                "documentVersion",
+                &pattern(REVIEWED_DOCUMENT_VERSION),
+            )],
         ),
         (
             // The document NAME of the execution preview: the service publishes a wider

@@ -41,9 +41,9 @@
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     CUSTOMIZATION_ACTION_OVERRIDE, DOMAIN_STATUS_INACTIVE,
-    INVALID_DOMAIN_NAME_MESSAGE,
     INVALID_IF_MATCH_VERSION_MESSAGE, MAX_DOMAINS_PER_TENANT, MAX_PARAMETERS_PER_TENANT,
-    STATUS_DEPLOYED, STATUS_IN_PROGRESS, VALIDATION_TOKEN_HOST_CLOUDFRONT,
+    STATUS_DEPLOYED, STATUS_IN_PROGRESS, UNVALIDATED_DOMAIN_MESSAGE,
+    VALIDATION_TOKEN_HOST_CLOUDFRONT,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1054,8 +1054,8 @@ async fn an_inadmissible_update_is_refused_and_changes_nothing() {
             // validates nothing for, not about a certificate the account does not have.
             let message = answer.root().find_text("Message").unwrap_or_default();
             assert_eq!(
-                message, INVALID_DOMAIN_NAME_MESSAGE,
-                "case {case}: expected the invalid-domain sentence, got {message:?}"
+                message, UNVALIDATED_DOMAIN_MESSAGE,
+                "case {case}: expected the unvalidated-domain sentence, got {message:?}"
             );
         }
 

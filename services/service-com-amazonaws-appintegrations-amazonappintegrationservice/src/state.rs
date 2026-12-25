@@ -14,6 +14,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
+/// The secret one store's page cursors are authenticated under, from the shared
+/// continuation-token module every service of this workspace tells an issued token from a
+/// caller-assembled one with.
+pub use ::service_common::page_tokens::PageTokenKey;
+
 use crate::ops::types::{
     ApplicationAssociationSummary, ApplicationConfig, ApplicationSourceConfig, ApplicationSummary,
     AuthConfig, ContactHandling, DataIntegrationAssociationSummary, DataIntegrationSummary,
@@ -243,6 +248,33 @@ pub fn client_token_minted_other_resource(
         "The ClientToken of this request already created another {resource_type} than the \
          one with {addressed}."
     )
+}
+
+/// How AppIntegrations refuses a request that would leave two applications sharing one
+/// (`Namespace`, `Name`) pair — the pair an application's identity is.
+///
+/// The sentence is entirely FIXED: it names neither the application nor the namespace,
+/// so nothing from the request is interpolated into it. One breach of this one
+/// uniqueness invariant has ONE answer, whichever operation breaks it: the create that
+/// would mint a second holder of the pair and the update that would rename an
+/// application onto a pair another one holds answer the SAME status, error and
+/// sentence — the `InvalidRequestException` (HTTP 400, "the request is not valid") both
+/// of them model. A name already in use is a property of the request that no retry
+/// changes, unlike the resource-state conflict the update's `ConflictException`
+/// reports ("verify the application's current state and retry the request").
+pub const APPLICATION_NAME_ALREADY_IN_USE: &str =
+    "Application name is invalid. Name already in use.";
+
+/// The same, for the name a DataIntegration is identified by within the account: one
+/// sentence for the breach, shared by the create that would take the name twice and the
+/// update that would rename a data integration onto a name another one holds.
+///
+/// Here the name IS the identity the caller addresses the resource by, so the sentence
+/// carries it; the error each operation reports it as is the one its own model declares
+/// (`CreateDataIntegration` declares the duplicate-resource error, `UpdateDataIntegration`
+/// does not and reports the invalid-request one).
+pub fn data_integration_name_already_exists(name: &str) -> String {
+    format!("A data integration named {name} already exists.")
 }
 
 /// The persisted tags as the modelled `TagMap`.
@@ -1147,6 +1179,12 @@ pub struct ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// associates it, and `ListEventIntegrationAssociations` reports whatever is stored
     /// here.
     pub event_integration_associations: BTreeMap<String, EventIntegrationAssociationRecord>,
+    /// The secret the six listings of this service authenticate their page cursors under,
+    /// drawn from the system's randomness when the store is created ([`PageTokenKey`]):
+    /// it is what lets [`decode_cursor`] tell a `NextToken` one of those listings ISSUED
+    /// from a value a caller assembled, since the position a token names travels inside
+    /// the token and there is no page kept on the side to look up.
+    pub page_token_key: PageTokenKey,
 }
 
 impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
@@ -1410,7 +1448,7 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// resource under that ARN.
     ///
     /// The ONE resolution both tag accessors derive from, so the tag read
-    /// ([`Self::tags_of`]) and the tag writes ([`Self::tags_of_mut`]) cannot address
+    /// ([`Self::tags_of`]) and the tag writes ([`Self::write_tags_of`]) cannot address
     /// different records: a tagging request carries a bare `Arn` bound to no resource, so
     /// the taggable stores — the three resources whose create takes `Tags` — are walked in
     /// turn and the ARN is matched against the stored one in FULL, exactly as
@@ -1444,7 +1482,7 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// an event integration or a data integration — so the tagging operations and every
     /// `Get`/`List` that reports `Tags` read the one copy. Which record that is comes
     /// from [`Self::taggable_record`], the single resolution this and
-    /// [`Self::tags_of_mut`] share.
+    /// [`Self::write_tags_of`] share.
     pub fn tags_of(&self, arn: &str) -> Option<&BTreeMap<String, String>> {
         match self.taggable_record(arn)? {
             (TaggableStore::Applications, key) => {
@@ -1459,27 +1497,70 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
         }
     }
 
-    /// [`Self::tags_of`] for a caller that changes the set: the tag set `TagResource`
-    /// merges into and `UntagResource` removes keys from, on the resource's own record,
-    /// so a later read of that resource reports the change.
+    /// [`Self::tags_of`] for a caller that changes the set: `write` is handed the tag set
+    /// `TagResource` merges into and `UntagResource` removes keys from, on the resource's
+    /// own record, so a later read of that resource reports the change. `None` when this
+    /// account holds no taggable resource under `arn`, and nothing is written.
     ///
     /// It resolves the ARN through the same [`Self::taggable_record`] the read does, so
     /// an ARN the tag writes accept is exactly one the tag read reports, and an ARN
     /// either refuses is refused by both.
-    pub fn tags_of_mut(&mut self, arn: &str) -> Option<&mut BTreeMap<String, String>> {
+    ///
+    /// The tag set is a member of the resource's own record, so a write that CHANGES it
+    /// changes the resource: the record's own clock moves to this call's instant, and — on
+    /// a record that keeps one — the region it was last modified in becomes `region`, the
+    /// region this call was made in. A write that leaves the set exactly as it was (a
+    /// re-sent tag, a key the resource does not carry) changed nothing, so it leaves both
+    /// alone, the one rule every update path of this service follows (see
+    /// [`ApplicationRecord::last_modified_region`]). Whether the set moved is decided by
+    /// comparing it with what was stored, a set bounded at [`MAX_TAGS_PER_RESOURCE`]
+    /// entries.
+    ///
+    /// Answers whether the write changed the stored set, so a caller can report what it
+    /// did without deciding that question a second time.
+    pub fn write_tags_of(
+        &mut self,
+        arn: &str,
+        region: &str,
+        write: impl FnOnce(&mut BTreeMap<String, String>),
+    ) -> Option<bool> {
+        /// Apply `write` to `tags` and report whether the stored set came out different.
+        fn apply(
+            tags: &mut BTreeMap<String, String>,
+            write: impl FnOnce(&mut BTreeMap<String, String>),
+        ) -> bool {
+            let before = tags.clone();
+            write(tags);
+            *tags != before
+        }
+
+        let now = SystemTime::now();
         match self.taggable_record(arn)? {
-            (TaggableStore::Applications, key) => self
-                .applications
-                .get_mut(&key)
-                .map(|record| &mut record.tags),
-            (TaggableStore::EventIntegrations, key) => self
-                .event_integrations
-                .get_mut(&key)
-                .map(|record| &mut record.tags),
-            (TaggableStore::DataIntegrations, key) => self
-                .data_integrations
-                .get_mut(&key)
-                .map(|record| &mut record.tags),
+            (TaggableStore::Applications, key) => {
+                let record = self.applications.get_mut(&key)?;
+                let changed = apply(&mut record.tags, write);
+                if changed {
+                    record.last_modified_time = now;
+                    record.last_modified_region = region.to_string();
+                }
+                Some(changed)
+            }
+            (TaggableStore::EventIntegrations, key) => {
+                let record = self.event_integrations.get_mut(&key)?;
+                let changed = apply(&mut record.tags, write);
+                if changed {
+                    record.last_modified_time = now;
+                }
+                Some(changed)
+            }
+            (TaggableStore::DataIntegrations, key) => {
+                let record = self.data_integrations.get_mut(&key)?;
+                let changed = apply(&mut record.tags, write);
+                if changed {
+                    record.last_modified_time = now;
+                }
+                Some(changed)
+            }
         }
     }
 }
@@ -1593,20 +1674,67 @@ pub fn event_integration_association_arn(
     )
 }
 
-/// The pagination cursor for a page that starts at the store key `name` (an event
-/// integration's name, a data integration's id).
+/// What separates the fields a cursor's scope and a cursor's payload are built out of:
+/// a control byte no name, id, ARN or application type of this API carries, so two
+/// different scopes cannot be spelled the same way.
+const CURSOR_FIELD_SEPARATOR: char = '\u{1f}';
+
+/// The SEQUENCE a page cursor names a position in: the listing that walked it, and the
+/// one thing that narrows that walk — the parent resource an association listing reports
+/// under, the filter a listing was called with — or an empty field for a listing that has
+/// none.
 ///
-/// Hex of the key rather than the key itself, so a caller cannot read structure
-/// into the token and has nothing to build one from: a `NextToken` is opaque and
-/// only ever travels back unchanged.
-pub fn encode_cursor(name: &str) -> String {
-    ::hex::encode(name.as_bytes())
+/// A cursor is a position in one sequence and in no other, so the token carries the
+/// sequence's identity and [`decode_cursor`] refuses a token minted for another: a
+/// position in a sibling collection, under another parent, or under another filter means
+/// nothing in the walk replaying it, and seeking into that walk with it would report an
+/// arbitrary slice of the collection instead of the page after the one handed out.
+pub fn cursor_scope(listing: &str, narrowed_by: &str) -> String {
+    format!("{listing}{CURSOR_FIELD_SEPARATOR}{narrowed_by}")
 }
 
-/// The inclusive start key a cursor minted by [`encode_cursor`] carries, or
-/// `None` when the token was not minted by this service.
-pub fn decode_cursor(token: &str) -> Option<String> {
-    String::from_utf8(::hex::decode(token).ok()?).ok()
+/// The pagination cursor for a page of `scope` that starts at the store key `start_at`
+/// (an event integration's name, an application's or data integration's id).
+///
+/// The position travels INSIDE the token — nothing is kept on the side to look up — so
+/// what tells a token this service issued from a value a caller assembled is the
+/// authenticator over it under the secret the store drew from the system's randomness
+/// and never reveals ([`PageTokenKey::mint`]). A caller can therefore read the token but
+/// cannot author one, which is what makes a `NextToken` a position this service offered
+/// rather than any value of the right shape.
+///
+/// Rendered hexadecimal, as every token of this service always was, so a cursor travels
+/// unchanged in the query string the listings are bound to.
+pub fn encode_cursor(token_key: &PageTokenKey, scope: &str, start_at: &str) -> String {
+    ::hex::encode(token_key.mint(&cursor_payload(scope, start_at)))
+}
+
+/// What a cursor of `scope` authenticates: the scope's fixed-width digest, then the
+/// inclusive start key the page resumes at. Written by [`encode_cursor`] and read back by
+/// [`decode_cursor`] through this one spelling, so the two cannot disagree about where
+/// the key begins — the digest is the same width whatever the scope holds, so the token
+/// a listing hands out measures what this service's own key and digest take and not what
+/// the request that asked for it carried.
+fn cursor_payload(scope: &str, start_at: &str) -> String {
+    format!(
+        "{}{start_at}",
+        ::service_common::page_tokens::scope_digest(scope)
+    )
+}
+
+/// The inclusive start key a cursor minted by [`encode_cursor`] for `scope` carries, or
+/// `None` when the token was not minted by this service for that listing: a value that
+/// is not hexadecimal, one too short to carry an authenticator, one whose authenticator
+/// this store's secret does not verify (a hand-made token included, however exactly it
+/// has an issued token's shape), one minted by another listing or under another parent or
+/// filter, and one carrying no start key at all.
+///
+/// A handler refuses every one of them with its modelled validation error rather than
+/// reading it as "from the beginning" or seeking to a position nothing was reported at.
+pub fn decode_cursor(token_key: &PageTokenKey, token: &str, scope: &str) -> Option<String> {
+    let payload = token_key.cursor_of(&::hex::decode(token).ok()?)?;
+    let start_at = payload.strip_prefix(&cursor_payload(scope, ""))?;
+    (!start_at.is_empty()).then(|| start_at.to_string())
 }
 
 /// The number of records one page of a listing holds, for the `MaxResults` the request
@@ -1696,6 +1824,91 @@ mod tests {
                 Some(id),
                 "case {case:?}: expected the token to resolve to {id}, got {:?}",
                 state.data_integration_idempotency.get(&token)
+            );
+        }
+    }
+
+    /// RULE: a page cursor names a position in ONE sequence of ONE store, so the codec
+    /// answers a start key only for a token THIS store minted for THAT scope, and `None`
+    /// for every other value — which is what makes a listing refuse a position it never
+    /// offered instead of seeking to it. Rows differ along what the rule generalises over:
+    /// the scope (listing and the parent or filter narrowing it), the start key's form and
+    /// length, and the store the token came from.
+    #[test]
+    fn a_cursor_is_a_position_only_in_the_sequence_and_store_that_minted_it() {
+        let store = ComAmazonawsAppintegrationsAmazonappintegrationserviceState::default();
+        let other_store = ComAmazonawsAppintegrationsAmazonappintegrationserviceState::default();
+        let key = store.page_token_key;
+        let scopes = [
+            cursor_scope("ListApplications", ""),
+            cursor_scope("ListApplications", APPLICATION_TYPE_SERVICE),
+            cursor_scope("ListEventIntegrations", ""),
+            cursor_scope("ListApplicationAssociations", "an-application-id"),
+            cursor_scope("ListApplicationAssociations", "another-application-id"),
+        ];
+        let start_keys = [
+            "a",
+            "11111111-2222-4333-8444-555555555555",
+            "an event integration name with spaces",
+            &"n".repeat(255),
+        ];
+
+        for scope in &scopes {
+            for start_at in start_keys {
+                let token = encode_cursor(&key, scope, start_at);
+                assert_eq!(
+                    decode_cursor(&key, &token, scope).as_deref(),
+                    Some(start_at),
+                    "case {scope:?} / {start_at:?}: expected the minted cursor to carry its own \
+                     start key, got {:?}",
+                    decode_cursor(&key, &token, scope)
+                );
+                assert_eq!(
+                    decode_cursor(&other_store.page_token_key, &token, scope),
+                    None,
+                    "case {scope:?} / {start_at:?}: expected a cursor of another store to name no \
+                     position, got {:?}",
+                    decode_cursor(&other_store.page_token_key, &token, scope)
+                );
+                for other_scope in scopes.iter().filter(|other| *other != scope) {
+                    assert_eq!(
+                        decode_cursor(&key, &token, other_scope),
+                        None,
+                        "case {scope:?} / {start_at:?}: expected the cursor to name no position in \
+                         {other_scope:?}, got {:?}",
+                        decode_cursor(&key, &token, other_scope)
+                    );
+                }
+            }
+        }
+
+        // Values a caller can assemble, including the hexadecimal of a start key itself and
+        // one with the exact width of a minted token.
+        let scope = &scopes[0];
+        let minted = encode_cursor(&key, scope, "11111111-2222-4333-8444-555555555555");
+        let (head, last) = minted.split_at(minted.len() - 1);
+        let flipped = format!("{head}{}", if last == "0" { "1" } else { "0" });
+        for (case, token) in [
+            ("text that is not hexadecimal", "not-a-token".to_string()),
+            ("hexadecimal of an odd width", "abc".to_string()),
+            ("hexadecimal of bytes that are no utf-8", "ff".to_string()),
+            ("hexadecimal of a start key itself", ::hex::encode("z")),
+            (
+                "a run of hexadecimal as wide as a minted token",
+                "61".repeat(minted.len() / 2),
+            ),
+            ("a minted token with one digit changed", flipped),
+            (
+                "a minted token cut in half",
+                minted[..minted.len() / 2].to_string(),
+            ),
+            ("a cursor carrying no start key", encode_cursor(&key, scope, "")),
+        ] {
+            assert_eq!(
+                decode_cursor(&key, &token, scope),
+                None,
+                "case {case:?}: expected the assembled value to name no position, got {:?}",
+                decode_cursor(&key, &token, scope)
             );
         }
     }

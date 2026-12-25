@@ -48,8 +48,8 @@
 use std::collections::HashMap;
 
 use super::api_key_credential_providers::{
-    managed_secret_name, referenced_external_secret_arn, store_managed_secret,
-    ApiKeySecretProblem, SECRET_SOURCE_EXTERNAL, SECRET_SOURCE_MANAGED,
+    managed_secret_name, referenced_external_secret, store_managed_secret, ApiKeySecretProblem,
+    ReferencedSecret, SECRET_SOURCE_EXTERNAL, SECRET_SOURCE_MANAGED,
 };
 use super::*;
 
@@ -341,6 +341,15 @@ struct SecretMembers {
     config: &'static str,
 }
 
+/// What a vendor prefixes an authorization private key it issues with, which the
+/// member's own pattern admits ahead of the key itself
+/// (`DefaultStripePrivyAuthorizationPrivateKeyType`:
+/// `^(wallet-auth:)?[a-zA-Z0-9+/=\-_\s]*$`).
+///
+/// It names the key rather than being part of it, so the key format below is
+/// read off what FOLLOWS it.
+const AUTHORIZATION_PRIVATE_KEY_PREFIX: &str = "wallet-auth:";
+
 /// The bytes an Ed25519 private key is handed over as: the 32-byte seed the key
 /// pair is derived from, FOLLOWED by the public key that seed derives, which is
 /// the one form a vendor issues such a secret in.
@@ -363,6 +372,10 @@ enum SecretKeyFormat {
     /// An Ed25519 private key, base64-encoded: the form the Coinbase Developer
     /// Platform API key secret is issued in.
     Base64Ed25519PrivateKey,
+    /// An EC P-256 private key in its PKCS#8 encoding, base64-encoded: the form a
+    /// Privy authorization private key is issued in, optionally named by the
+    /// vendor's own [`AUTHORIZATION_PRIVATE_KEY_PREFIX`].
+    Base64EcP256PrivateKey,
 }
 
 impl SecretKeyFormat {
@@ -370,14 +383,31 @@ impl SecretKeyFormat {
     fn expectation(self) -> &'static str {
         match self {
             Self::Base64Ed25519PrivateKey => "base64-encoded Ed25519 private key",
+            Self::Base64EcP256PrivateKey => "base64-encoded EC P-256 private key",
         }
     }
 
     /// Whether `value` is a key in this format.
+    ///
+    /// The P-256 half is decided by DECODING the key: the base64 is the `base64`
+    /// crate's and the PKCS#8 document inside it the `p256` crate's, which is
+    /// what holds the key to the one curve — a key on another curve carries
+    /// another curve's identifier and is refused — rather than to a length a
+    /// value could coincide with.
     fn admits(self, value: &str) -> bool {
         match self {
-            Self::Base64Ed25519PrivateKey => decoded_base64(value)
-                .is_some_and(|key| key.len() == ED25519_PRIVATE_KEY_BYTES),
+            Self::Base64Ed25519PrivateKey => {
+                decoded_base64(value).is_some_and(|key| key.len() == ED25519_PRIVATE_KEY_BYTES)
+            }
+            Self::Base64EcP256PrivateKey => {
+                let key = value
+                    .strip_prefix(AUTHORIZATION_PRIVATE_KEY_PREFIX)
+                    .unwrap_or(value);
+                decoded_base64(key).is_some_and(|pkcs8| {
+                    <::p256::SecretKey as ::p256::pkcs8::DecodePrivateKey>::from_pkcs8_der(&pkcs8)
+                        .is_ok()
+                })
+            }
         }
     }
 }
@@ -428,18 +458,37 @@ impl From<ValidationException> for PaymentConfigurationRefusal {
     }
 }
 
-/// The refusal of a secret value that is not a key in the format its vendor
-/// issues: the member the request carried it in, and the format expected of it
-/// ("Invalid <member> format: Expected <format>").
+/// The sentence a secret value that is not a key in the format its vendor issues
+/// is refused with: the member the request carried it in, and the format expected
+/// of it ("Invalid <member> format: Expected <format>").
 ///
 /// The sentence around the two is fixed; the member is the one whose value was
 /// refused, so every secret a vendor fixes the format of is refused in the one
-/// sentence. The value itself is never echoed — it is a credential.
-fn invalid_secret_format(member: &str, format: SecretKeyFormat) -> PaymentConfigurationRefusal {
-    PaymentConfigurationRefusal::SecretFormat(format!(
+/// sentence, whether the request handed the value over or the create read it out
+/// of the secret the request referenced. The value itself is never echoed — it is
+/// a credential.
+fn invalid_secret_format_message(member: &str, format: SecretKeyFormat) -> String {
+    format!(
         "Invalid {member} format: Expected {}",
         format.expectation()
-    ))
+    )
+}
+
+/// That sentence as the refusal of a value the REQUEST handed over.
+fn invalid_secret_format(member: &str, format: SecretKeyFormat) -> PaymentConfigurationRefusal {
+    PaymentConfigurationRefusal::SecretFormat(invalid_secret_format_message(member, format))
+}
+
+/// The string the referenced secret's JSON document holds under `json_key`, or
+/// `None` when there is none to read: a secret holding no `SecretString`, a value
+/// that is not a JSON object, or a document carrying no such member.
+///
+/// The document is parsed by `serde_json` — a secret's value is a caller's own
+/// text — and only the one member the provider extracts its credential from is
+/// read out of it.
+fn secret_json_key_value(secret_string: Option<&str>, json_key: &str) -> Option<String> {
+    let document: ::serde_json::Value = ::serde_json::from_str(secret_string?).ok()?;
+    Some(document.get(json_key)?.as_str()?.to_string())
 }
 
 /// What a request asks the vault to do about ONE secret of a vendor
@@ -455,11 +504,16 @@ enum RequestedSecretTarget {
 }
 
 /// ONE secret of a vendor configuration as the REQUEST asks for it: which
-/// members described it, and what is to become of it.
+/// members described it, what is to become of it, and the key format its vendor
+/// fixes for it.
 #[derive(Debug, Clone)]
 pub struct RequestedPaymentSecret {
     members: SecretMembers,
     target: RequestedSecretTarget,
+    /// The kind of key this vendor issues this secret as, when it fixes one: the
+    /// key is held to it wherever the key lives, so it is carried past the
+    /// member rules to the resolution of a secret the CALLER manages.
+    format: Option<SecretKeyFormat>,
 }
 
 impl RequestedPaymentSecret {
@@ -475,12 +529,16 @@ impl RequestedPaymentSecret {
     /// SERVICE manages is the place the value is stored, so the request must
     /// carry that value — the value members have a modelled default of `""`, so
     /// a request that leaves one out is indistinguishable from one that sends it
-    /// empty, and either way there is nothing to store — and, where the vendor
-    /// fixes what kind of key that secret is (`format`), the value has to BE
-    /// such a key: a provider whose stored credential cannot authenticate is
-    /// refused at the create rather than created and found unusable later. A
-    /// secret the caller manages is not checked that way: its value is in their
-    /// own secret, not in this request.
+    /// empty, and either way there is nothing to store.
+    ///
+    /// Where the vendor fixes what kind of key the secret is (`format`), the key
+    /// has to BE such a key wherever it lives: a provider whose credential cannot
+    /// authenticate is refused at the create rather than created and found
+    /// unusable later. The value the request hands over for a secret the SERVICE
+    /// manages is held to it here; the value the CALLER's own secret holds under
+    /// the `jsonKey` the reference names is held to it where that secret is read
+    /// ([`RequestedPaymentSecret::resolve`]), which is the only place it is
+    /// known.
     fn from_members(
         members: SecretMembers,
         region: &str,
@@ -516,6 +574,7 @@ impl RequestedPaymentSecret {
                     secret_id,
                     json_key: reference.json_key.clone(),
                 },
+                format,
             });
         }
         let value = value.map_or("", String::as_str);
@@ -537,6 +596,7 @@ impl RequestedPaymentSecret {
         Ok(Self {
             members,
             target: RequestedSecretTarget::Managed(value.to_string()),
+            format,
         })
     }
 
@@ -576,11 +636,32 @@ impl RequestedPaymentSecret {
             RequestedSecretTarget::External {
                 secret_id,
                 json_key,
-            } => Ok(StoredPaymentSecret {
-                secret_arn: referenced_secret_arn(ctx, region, &secret_id).await?,
-                json_key: Some(json_key),
-                source: SECRET_SOURCE_EXTERNAL.to_string(),
-            }),
+            } => {
+                let ReferencedSecret {
+                    arn: secret_arn,
+                    secret_string,
+                } = referenced_secret(ctx, region, &secret_id).await?;
+                // The key the provider will authenticate with is the one that
+                // secret holds under the `jsonKey` the reference names, so a
+                // vendor that fixes what kind of key it is refuses a document
+                // holding something else — before any provider is recorded
+                // against it. A document carrying no such member hands this
+                // service no key to read, so there is nothing to hold to the
+                // format.
+                if let Some(format) = self.format {
+                    let held = secret_json_key_value(secret_string.as_deref(), &json_key);
+                    if held.is_some_and(|key| !format.admits(&key)) {
+                        return Err(PaymentSecretProblem::KeyFormat(
+                            invalid_secret_format_message(self.members.value, format),
+                        ));
+                    }
+                }
+                Ok(StoredPaymentSecret {
+                    secret_arn,
+                    json_key: Some(json_key),
+                    source: SECRET_SOURCE_EXTERNAL.to_string(),
+                })
+            }
         }
     }
 }
@@ -598,6 +679,12 @@ pub enum PaymentSecretProblem {
     /// says nothing about the secret: nothing is known about it, so there is no
     /// ARN to report. Carries the rendering of what came back, for the trace.
     Unavailable(String),
+    /// The secret holds a value that is not a key in the format its vendor
+    /// issues, so the provider could never authenticate with it. Carries the
+    /// sentence naming the member and the format
+    /// ([`invalid_secret_format_message`]), which is this plane's own refusal of
+    /// the request.
+    KeyFormat(String),
 }
 
 impl From<ApiKeySecretProblem> for PaymentSecretProblem {
@@ -612,15 +699,16 @@ impl From<ApiKeySecretProblem> for PaymentSecretProblem {
     }
 }
 
-/// The ARN of the secret a caller's own `SecretReference` names, as AWS Secrets
-/// Manager reports it for the `secretId` the request carried — which may be the
-/// secret's name or its whole ARN, both of which that service resolves.
+/// The secret a caller's own `SecretReference` names, as AWS Secrets Manager
+/// reports it for the `secretId` the request carried — which may be the secret's
+/// name or its whole ARN, both of which that service resolves: the ARN it holds
+/// the secret at, and the value it decrypted.
 ///
 /// WHAT IS ASKED, AND WHERE. The `secretId` reaching here has already been
 /// confined to a secret of THIS account in the request's own Region
 /// ([`addressable_secret_id`]), and the resolution itself is the one every
 /// credential-provider plane of this crate shares
-/// ([`referenced_external_secret_arn`]), whose client is the in-process callback
+/// ([`referenced_external_secret`]), whose client is the in-process callback
 /// into this same emulator: the request is routed in process to the emulated
 /// Secrets Manager mounted beside this service, so no socket is opened, no host
 /// is dialled and nothing outside this emulator is reachable from here.
@@ -629,15 +717,17 @@ impl From<ApiKeySecretProblem> for PaymentSecretProblem {
 /// because a credential a payment connector cannot read is of no use to it, so a
 /// key Secrets Manager will not decrypt under is
 /// [`PaymentSecretProblem::Undecryptable`] and a `secretId` it holds no secret
-/// for is [`PaymentSecretProblem::Absent`].
+/// for is [`PaymentSecretProblem::Absent`]. The value it hands back goes into no
+/// response: the one thing read out of it is the key the vendor fixes a format
+/// for ([`RequestedPaymentSecret::resolve`]).
 ///
 /// Call it with NO state guard held — it awaits.
-async fn referenced_secret_arn(
+async fn referenced_secret(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     secret_id: &str,
-) -> Result<String, PaymentSecretProblem> {
-    referenced_external_secret_arn(ctx, region, secret_id)
+) -> Result<ReferencedSecret, PaymentSecretProblem> {
+    referenced_external_secret(ctx, region, secret_id)
         .await
         .map_err(PaymentSecretProblem::from)
 }
@@ -789,9 +879,8 @@ impl RequestedPaymentProviderConfiguration {
                         configuration.app_secret.as_ref(),
                         configuration.app_secret_source.as_ref(),
                         configuration.app_secret_config.as_ref(),
-                        // The vendor states no key kind for either Privy
-                        // secret, so nothing but each member's own pattern
-                        // constrains it.
+                        // The vendor states no key kind for the app secret, so
+                        // nothing but the member's own pattern constrains it.
                         None,
                     )?,
                     authorization_private_key: RequestedPaymentSecret::from_members(
@@ -800,7 +889,13 @@ impl RequestedPaymentProviderConfiguration {
                         configuration.authorization_private_key.as_ref(),
                         configuration.authorization_private_key_source.as_ref(),
                         configuration.authorization_private_key_config.as_ref(),
-                        None,
+                        // The authorization the connector signs a Privy request
+                        // with is an EC P-256 private key, handed over in its
+                        // PKCS#8 encoding, base64, behind the vendor's own
+                        // optional name for it
+                        // ([`AUTHORIZATION_PRIVATE_KEY_PREFIX`], which is what
+                        // the member's pattern admits ahead of the key).
+                        Some(SecretKeyFormat::Base64EcP256PrivateKey),
                     )?,
                 })
             }
@@ -1194,5 +1289,192 @@ impl PaymentCredentialProviderRecord {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a vendor-fixed key format admits, read off the key material itself rather
+    //! than off a request.
+
+    use super::*;
+
+    /// A base64 PKCS#8 EC P-256 private key, built from the scalar `scalar` repeated
+    /// through the same curve implementation the service decodes one with, so a fixture
+    /// below is a real key of that curve rather than a value that happens to pass.
+    fn p256_private_key(scalar: u8) -> String {
+        use ::base64::Engine as _;
+        use ::p256::pkcs8::EncodePrivateKey as _;
+
+        let key = ::p256::SecretKey::from_slice(&[scalar; 32])
+            .expect("a scalar inside the curve's order");
+        ::base64::engine::general_purpose::STANDARD.encode(
+            key.to_pkcs8_der()
+                .expect("the key encodes as a PKCS#8 document")
+                .as_bytes(),
+        )
+    }
+
+    /// A base64 Ed25519 private key in the form a vendor issues one in: the 32-byte seed
+    /// followed by the 32 bytes of public key it derives.
+    fn ed25519_private_key() -> String {
+        use ::base64::Engine as _;
+
+        ::base64::engine::general_purpose::STANDARD.encode([7u8; ED25519_PRIVATE_KEY_BYTES])
+    }
+
+    /// Each format admits a key of its own kind and nothing else: the rows differ along
+    /// the kind of value (a key of that format, a key of the other format, a base64 value
+    /// that is no key at all, a value that is not base64, and nothing), along the base64
+    /// spelling, and along the vendor's own optional name for the key.
+    #[test]
+    fn a_vendor_fixed_key_format_admits_only_a_key_of_that_kind() {
+        let p256_key = p256_private_key(0x2a);
+        let other_p256_key = p256_private_key(0x11);
+        let ed25519_key = ed25519_private_key();
+        let prefixed = format!("{AUTHORIZATION_PRIVATE_KEY_PREFIX}{p256_key}");
+        let unpadded = p256_key.trim_end_matches('=').to_string();
+        let wrapped = format!("{}\n{}", &p256_key[..24], &p256_key[24..]);
+
+        for (case, format, value, expected) in [
+            (
+                "a P-256 key as the vendor issues it",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                p256_key.clone(),
+                true,
+            ),
+            (
+                "another P-256 key",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                other_p256_key,
+                true,
+            ),
+            (
+                "a P-256 key behind the vendor's own prefix",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                prefixed,
+                true,
+            ),
+            (
+                "a P-256 key with its base64 padding dropped",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                unpadded,
+                true,
+            ),
+            (
+                "a P-256 key wrapped across lines",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                wrapped,
+                true,
+            ),
+            (
+                "an Ed25519 key where a P-256 key is expected",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                ed25519_key.clone(),
+                false,
+            ),
+            (
+                "base64 that is no key document at all",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                "a2V5".to_string(),
+                false,
+            ),
+            (
+                "a value that is not base64",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                "not-a-signing-key".to_string(),
+                false,
+            ),
+            (
+                "no value at all",
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                String::new(),
+                false,
+            ),
+            (
+                "an Ed25519 key as the vendor issues it",
+                SecretKeyFormat::Base64Ed25519PrivateKey,
+                ed25519_key,
+                true,
+            ),
+            (
+                "a P-256 key where an Ed25519 key is expected",
+                SecretKeyFormat::Base64Ed25519PrivateKey,
+                p256_key,
+                false,
+            ),
+        ] {
+            let admitted = format.admits(&value);
+            assert_eq!(
+                admitted, expected,
+                "case {case:?}: expected {:?} to admit the value: {expected}, got {admitted}",
+                format
+            );
+        }
+    }
+
+    /// The sentence a refused value earns names the member it was carried in and the
+    /// format expected of it, and never the value: the rows differ along the member and
+    /// the format.
+    #[test]
+    fn the_refusal_names_the_member_and_the_format() {
+        for (case, member, format, expected) in [
+            (
+                "the Privy authorization private key",
+                AUTHORIZATION_PRIVATE_KEY_MEMBERS.value,
+                SecretKeyFormat::Base64EcP256PrivateKey,
+                "Invalid authorizationPrivateKey format: Expected base64-encoded EC P-256 \
+                 private key",
+            ),
+            (
+                "the Coinbase CDP API key secret",
+                API_KEY_SECRET_MEMBERS.value,
+                SecretKeyFormat::Base64Ed25519PrivateKey,
+                "Invalid apiKeySecret format: Expected base64-encoded Ed25519 private key",
+            ),
+        ] {
+            let message = invalid_secret_format_message(member, format);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// Only the string a referenced secret's document really holds under the named key is
+    /// read out of it: the rows differ along the document's shape and along whether it
+    /// carries that member at all.
+    #[test]
+    fn only_the_named_json_key_of_a_referenced_secret_is_read() {
+        for (case, secret_string, json_key, expected) in [
+            (
+                "the member the reference names",
+                Some(r#"{"theKey":"a-value","other":"no"}"#),
+                "theKey",
+                Some("a-value"),
+            ),
+            (
+                "a member the document does not carry",
+                Some(r#"{"theKey":"a-value"}"#),
+                "another",
+                None,
+            ),
+            ("a document that is not an object", Some(r#""a-value""#), "theKey", None),
+            ("a value that is not JSON at all", Some("a-value"), "theKey", None),
+            (
+                "a member holding something other than a string",
+                Some(r#"{"theKey":7}"#),
+                "theKey",
+                None,
+            ),
+            ("a secret holding no string at all", None, "theKey", None),
+        ] {
+            let held = secret_json_key_value(secret_string, json_key);
+            assert_eq!(
+                held.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {held:?}"
+            );
+        }
     }
 }

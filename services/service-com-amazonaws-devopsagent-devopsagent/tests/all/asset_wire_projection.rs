@@ -231,22 +231,21 @@ fn minted_asset(case: &str, created: &Value) -> String {
         .to_string()
 }
 
-/// The media type this service MAINTAINS for a stored file, as the rule states it: the media
-/// type the file's own NAME identifies, and the generic media type of the FORM the content is
-/// held in — text is the markdown this service's assets are authored in, opaque bytes are a
-/// binary stream — only where the name identifies none.
+/// The media type this service MAINTAINS for a stored file, as the rule states it: the generic
+/// media type of the FORM the content is held in — text is the markdown this service's assets
+/// are authored in, opaque bytes are a binary stream.
 ///
 /// Written out here from the rule rather than read off the service, so a suite asserting a
-/// file's served metadata states the expectation independently. That the name decides it, and
-/// that the syntax the content parses as says nothing about it, is pinned name by name and
-/// over contents that would say otherwise, in
-/// [`a_files_media_type_is_the_one_its_name_identifies`]. A media type the caller
+/// file's served metadata states the expectation independently. That the stored form decides
+/// it, and that neither the file's NAME nor the syntax its content parses as says anything
+/// about it, is pinned form by form and over names and contents that would say otherwise, in
+/// [`a_files_media_type_is_the_form_its_content_is_stored_in`]. A media type the caller
 /// wrote into the file's own metadata document is the file's DECLARED type and is reported
 /// instead of this one.
-pub(crate) fn served_media_type(path: &str, content: &Value) -> &'static str {
-    if let Some(published) = published_media_type_of_path(path) {
-        return published;
-    }
+///
+/// `content` is the `AssetFileBody` the file was written through; the file's NAME takes no
+/// part in typing it.
+pub(crate) fn served_media_type(content: &Value) -> &'static str {
     match (
         content.get("text").and_then(Value::as_str),
         content.get("bytes").and_then(Value::as_str),
@@ -261,7 +260,10 @@ pub(crate) fn served_media_type(path: &str, content: &Value) -> &'static str {
 /// where it publishes none.
 ///
 /// Written out here from the registry rather than read off the service. The suffix is the
-/// text after the last `.` of the path's own last segment, read case-insensitively.
+/// text after the last `.` of the path's own last segment, read case-insensitively. This is
+/// what a reader of the NAME would answer — the value a suite pins a stored file's media type
+/// AGAINST, so a row whose name publishes one type and whose content is stored in the form of
+/// another tells the two readings apart.
 pub(crate) fn published_media_type_of_path(path: &str) -> Option<&'static str> {
     let file_name = path.rsplit('/').next().unwrap_or(path);
     let (_, suffix) = file_name.rsplit_once('.')?;
@@ -285,7 +287,7 @@ pub(crate) fn published_media_type_of_path(path: &str) -> Option<&'static str> {
 
 /// A media type a caller may declare for a file of their own (IANA `application/json`), and
 /// one the IANA media-type registry publishes for the `.json` suffix — which this service
-/// reports for a file stored under that suffix.
+/// reports for no stored file it maintains the media type of.
 pub(crate) const MEDIA_TYPE_JSON: &str = "application/json";
 
 /// The whole epoch seconds one reported instant carries, asserted to be a JSON number
@@ -1059,15 +1061,14 @@ struct MediaTypeRow {
     media_type: &'static str,
 }
 
-/// RULE: the media type this service maintains for a stored file is the media type the file's
-/// own NAME identifies, and the generic media type of the FORM its content was stored in — text
-/// is the markdown this plane's assets are authored in, opaque bytes are a binary stream — only
-/// where the name identifies none. The syntax its content happens to parse as never decides it,
-/// and a media type
+/// RULE: the media type this service maintains for a stored file is the generic media type of the
+/// FORM its content was stored in — text is the markdown this plane's assets are authored in,
+/// opaque bytes are a binary stream. Neither the NAME the file is stored under nor the syntax its
+/// content happens to parse as decides it, and a media type
 /// the caller declared in the file's own metadata document is kept as they wrote it and
 /// reported instead.
 #[tokio::test]
-async fn a_files_media_type_is_the_one_its_name_identifies() {
+async fn a_files_media_type_is_the_form_its_content_is_stored_in() {
     // The rows differ along what the rule generalises over: what the content IS (a JSON
     // object, a JSON array, a JSON document arriving as bytes, markdown text, a bare JSON
     // scalar, empty content, opaque bytes), the body variant it arrived in, and what the
@@ -1080,29 +1081,28 @@ async fn a_files_media_type_is_the_one_its_name_identifies() {
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
-            // The content reads as a JSON document under a name that names markdown: the
-            // name answers, not what the content parses as.
+            // The content reads as a JSON document, held as text: the form it is held in
+            // answers, not what the content parses as.
             path: "settings.md",
             content: json!({"text": "{\"stage\": \"published\", \"replicas\": 2}"}),
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
-            // Markdown text under a name whose suffix the registry publishes a type for:
-            // the name answers, not the form the content arrived in.
+            // Markdown text under a name whose suffix the registry publishes another type
+            // for: the stored form answers, not the name.
             path: "data.json",
             content: json!({"text": "# not json at all"}),
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
-            // Text that reads as a JSON document, under a name that names JSON: the name
-            // answers here too.
+            // Text that reads as a JSON document, under a name that names JSON: still the
+            // form it is held in.
             path: "rows.json",
             content: json!({"text": "[1, 2, 3]"}),
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
-            // Content that reads as a JSON document, arrived as BYTES, under a name that
-            // names nothing: the stored form is a binary stream.
+            // Content that reads as a JSON document, arrived as BYTES: a binary stream.
             path: "packed/manifest",
             content: json!({"bytes": aws_smithy_types::base64::encode(b"{\"packed\": true}")}),
             media_type: MEDIA_TYPE_OCTET_STREAM,
@@ -1111,7 +1111,7 @@ async fn a_files_media_type_is_the_one_its_name_identifies() {
             // A bare scalar: valid JSON text, stored as text, at a JSON path.
             path: "count.json",
             content: json!({"text": "42"}),
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
             path: "empty.md",
@@ -1125,14 +1125,14 @@ async fn a_files_media_type_is_the_one_its_name_identifies() {
             media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         MediaTypeRow {
-            // Opaque bytes under a name that names markdown: the name answers however the
-            // content arrived.
+            // Opaque bytes under a name that names markdown: the form answers however the
+            // file was named.
             path: "binary.md",
             content: json!({"bytes": "AAECAw=="}),
-            media_type: MEDIA_TYPE_MARKDOWN,
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         MediaTypeRow {
-            // No suffix at all: the stored form answers.
+            // No suffix at all: the stored form answers here too.
             path: "docs/README",
             content: json!({"text": "read me"}),
             media_type: MEDIA_TYPE_MARKDOWN,
@@ -1151,15 +1151,30 @@ async fn a_files_media_type_is_the_one_its_name_identifies() {
     .await;
     let asset = minted_asset("media types", &created);
 
+    // The rows are discriminating: several of them are stored under a name the registry
+    // publishes a DIFFERENT media type for, so a service that typed a file by its name could
+    // not answer them.
+    let told_apart = rows
+        .iter()
+        .filter(|row| {
+            published_media_type_of_path(row.path).is_some_and(|named| named != row.media_type)
+        })
+        .count();
+    assert!(
+        told_apart > 1,
+        "only {told_apart} row(s) are named after another media type, so the rows cannot tell a \
+         reader of the name apart"
+    );
+
     for row in &rows {
         let case = row.path;
         // The expectation this suite's shared helper states for the same content agrees
         // with the media type pinned on the row.
         assert_eq!(
-            served_media_type(row.path, &row.content),
+            served_media_type(&row.content),
             row.media_type,
             "case {case:?}: the rule's own reading of the file names {:?}",
-            served_media_type(row.path, &row.content)
+            served_media_type(&row.content)
         );
 
         let uri = asset_file_uri(&space, &asset, row.path);

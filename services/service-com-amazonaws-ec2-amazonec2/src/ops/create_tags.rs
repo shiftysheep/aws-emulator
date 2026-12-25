@@ -168,8 +168,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             deduplicate_ids, is_cross_service_request,
-            require_service_state, stored_bytes_exhausted_message, tag_bytes,
-            untaggable_resource_id, validate_tag_size,
+            require_service_state, reserved_tag_prefix_message, stored_bytes_exhausted_message,
+            tag_bytes, tag_limit_exceeded_message, untaggable_resource_id, validate_tag_size,
             MAX_RESOURCE_IDS,
             MAX_TAGS_PER_RESOURCE, RESERVED_TAG_PREFIX,
         };
@@ -200,11 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         if input.tags.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "The request carries {} tags, above the maximum of \
-                 {MAX_TAGS_PER_RESOURCE} per resource",
-                input.tags.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
         // Documented: "Tag keys must be unique per resource." Two entries for one
         // key in a single request have no defined winner, so the request is refused
@@ -219,9 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
             if !sets_aws_managed_tags && key.starts_with(RESERVED_TAG_PREFIX) {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Tag key '{key}' is invalid: the '{RESERVED_TAG_PREFIX}' prefix is reserved"
-                )));
+                return Err(Scaffolded::invalid_parameter_value(
+                    reserved_tag_prefix_message(&key),
+                ));
             }
             if !keys_seen.insert(key.clone()) {
                 return Err(Scaffolded::invalid_parameter_value(format!(
@@ -276,11 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 merged.insert(key.clone(), value.clone());
             }
             if merged.len() > MAX_TAGS_PER_RESOURCE {
-                return Err(Scaffolded::tag_limit_exceeded(format!(
-                    "The resource '{resource_id}' would carry {} tags, \
-                     above the maximum of {MAX_TAGS_PER_RESOURCE}",
-                    merged.len()
-                )));
+                return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
             }
             added_bytes =
                 added_bytes.saturating_add(tag_bytes(&merged).saturating_sub(before_bytes));

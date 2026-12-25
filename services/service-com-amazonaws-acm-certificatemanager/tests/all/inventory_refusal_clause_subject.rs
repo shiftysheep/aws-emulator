@@ -8,10 +8,12 @@
 //! POSITION that failed and nothing of the value that arrived there, in that surface's own
 //! phrase — `Value at '<member path>' failed to satisfy constraint: <requirement>` — inside
 //! the envelope every refusal of this service carries (`N validation error(s) detected: `),
-//! with the requirement naming the constraint the model declares. The certificate and tag
-//! operations state the same violation in their own longer phrase (`Value of the input at
-//! …`), so the wording follows the OPERATION's surface and not the member, the constraint
-//! kind or the value.
+//! with the requirement naming the constraint the model declares. A member the request never
+//! sent reads the same way, there being no place in such a clause for a token standing in for
+//! a value: the certificate and tag operations state that one as `Value null at '<member
+//! path>'` and every other violation in their own longer phrase (`Value of the input at …`),
+//! so the wording follows the OPERATION's surface and not the member, the constraint kind or
+//! the value.
 //!
 //! The members and bounds come from the model
 //! (`smithy_query(query="operation", operation="ListInventoryUsages,\
@@ -119,10 +121,7 @@ async fn an_inventory_refusal_states_the_position_in_its_own_phrase() {
             format!("{operation}: the required identifier absent"),
             operation,
             json!({ "MaxResults": 10 }),
-            format!(
-                "{ONE_ERROR}Value null at 'certificateIdentifier' failed to satisfy constraint: \
-                 Member must not be null"
-            ),
+            clause("certificateIdentifier", "Member must not be null"),
         ));
     }
 
@@ -211,6 +210,84 @@ async fn several_inventory_violations_are_counted_and_joined() {
         ),
         "case {case:?}: expected the form clause before the bound it went past, got {stated:?}"
     );
+}
+
+/// RULE: a member the request NEVER SENT is stated by each layer in the phrase that layer
+/// opens a clause with — the inventory surface's clause has no place for a token standing in
+/// for a value, so an absent member reads exactly as a position whose value it does not
+/// state, while the certificate and ACME surfaces state the `null` the request's shape
+/// carries there.
+///
+/// The rows span the layers (all three), the operations inside the inventory one, and the
+/// member classes a `@required` sits on (a certificate identifier, a resource ARN, an
+/// endpoint ARN, a union-typed configuration member) — so what the clause differs in is the
+/// LAYER and not the member.
+#[tokio::test]
+async fn an_absent_member_is_stated_in_each_layers_own_phrase() {
+    let router = router();
+
+    /// How the certificate and ACME surfaces name the subject of an absent member.
+    const ABSENT_SUBJECT: &str = "Value null at";
+
+    // (case, operation, body, the whole message it must answer)
+    let mut rows: Vec<(String, &str, Value, String)> = Vec::new();
+    for operation in IDENTIFIED_OPERATIONS {
+        rows.push((
+            format!("{operation}: the inventory surface states the position alone"),
+            operation,
+            json!({}),
+            clause("certificateIdentifier", "Member must not be null"),
+        ));
+    }
+    rows.push((
+        "SearchInventory takes no required member, so its sibling stands for the surface"
+            .to_string(),
+        "GetInventoryInsights",
+        json!({}),
+        clause("requestedAggregates", "Member must not be null"),
+    ));
+    rows.push((
+        "a tag operation, whose layer states the absent member's null".to_string(),
+        "ListTagsForResource",
+        json!({}),
+        format!(
+            "{ONE_ERROR}{ABSENT_SUBJECT} 'resourceArn' failed to satisfy constraint: Member must \
+             not be null"
+        ),
+    ));
+    rows.push((
+        "a certificate read, whose layer states it the same way".to_string(),
+        "DescribeCertificate",
+        json!({}),
+        format!(
+            "{ONE_ERROR}{ABSENT_SUBJECT} 'certificateArn' failed to satisfy constraint: Member \
+             must not be null"
+        ),
+    ));
+    rows.push((
+        "an ACME read, whose quoting layer has no value to quote either".to_string(),
+        "DescribeAcmeEndpoint",
+        json!({}),
+        format!(
+            "{ONE_ERROR}{ABSENT_SUBJECT} 'acmeEndpointArn' failed to satisfy constraint: Member \
+             must not be null"
+        ),
+    ));
+
+    for (case, operation, body, expected) in rows {
+        let (status, response) = call(&router, operation, &body).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: the request must be refused 400 ValidationException, got {status} \
+             {response}"
+        );
+        let stated = error_message(&response);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected the absent-member clause of that layer, got {stated:?}"
+        );
+    }
 }
 
 /// RULE (the contrast): the phrase belongs to the SURFACE, so a certificate operation

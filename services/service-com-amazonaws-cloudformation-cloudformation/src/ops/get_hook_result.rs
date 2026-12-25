@@ -104,8 +104,8 @@ use crate::state::hook_results::StoredHookResult;
 /// unique identifier (ID) of the Hook invocation result that you want details about" and
 /// is the only member this operation takes, so a request without it names nothing — a bad
 /// request, in the same wording this service refuses an absent member with elsewhere
-/// (`CreateStack`: "Either TemplateBody or TemplateURL must be specified"), rather than a
-/// result that does not exist.
+/// (`DescribeStackResources`: "Either StackName or PhysicalResourceId must be specified."),
+/// rather than a result that does not exist.
 const NO_HOOK_RESULT_ID: &str = "HookResultId must be specified";
 
 /// One stored invocation result as the detailed read reports it: "detailed information and

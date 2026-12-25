@@ -9,12 +9,13 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete of
-//! an entity set TAKES THE RECORD AWAY when the call is served, so the read a deletion
-//! waiter makes next is refused as an id that resolves to no record — the family's one
-//! absence refusal, under the not-found class this service answers that condition with.
-//! Nothing is waited out here: a 200 on the id a delete has just named is the defect,
-//! because a client confirming a deletion by reading the id back would be told the set
-//! is still there.
+//! an entity set is ACCEPTED when the call is served and its deletion is then
+//! REPORTED, so the read a deletion waiter makes next answers 200 with a status the
+//! set's own enum carries for a deletion — `DELETE_PENDING` while the deletion runs,
+//! or the terminal `DELETED` once the clock has settled it — and never a status of a
+//! set still in service. Nothing is waited out here: a read that reported the set as
+//! live, or refused the id outright, is the defect, because a client confirming a
+//! deletion by reading the id back could not tell that its delete was taken.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and the
@@ -35,7 +36,9 @@ use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router};
 use crate::entity_set_delete_window::FAMILIES;
-use crate::set_delete_terminality::{assert_entity_set_absent, ABSENT_SET_ID};
+use crate::set_delete_terminality::{
+    assert_entity_set_absent, ABSENT_SET_ID, ENTITY_SET_DELETION_STATUSES,
+};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE,
     ENTITY_SET_INACTIVE,
@@ -235,14 +238,24 @@ async fn the_read_right_after_an_entity_set_delete_reports_the_deletion() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The rule: the very next read of that id is refused, because the delete
-            // took the record away.
+            // The rule: the very next read of that id reports the deletion the delete
+            // accepted, never a set still in service.
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: the read right after the delete"),
-                status,
-                &body,
-                &set_id,
+            let read_case = format!("{case}: the read right after the delete");
+            assert_eq!(
+                status, 200,
+                "case {read_case:?}: expected the deletion to be reported, got {status} {body:?}"
+            );
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                ENTITY_SET_DELETION_STATUSES.contains(&reported),
+                "case {read_case:?}: expected one of {ENTITY_SET_DELETION_STATUSES:?}, got \
+                 {reported:?} {body:?}"
+            );
+            assert_eq!(
+                body["name"], row.create["name"],
+                "case {read_case:?}: the deletion still reports what the create stored, got \
+                 {body:?}"
             );
 
             // The read is a LOOKUP, not a constant: an id of the same form no create

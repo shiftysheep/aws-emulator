@@ -478,6 +478,13 @@ pub(crate) fn evaluate(
             }
             let mut resolved = Vec::with_capacity(items.len());
             for item in items {
+                // An element that resolves to `AWS::NoValue` is REMOVED from the list, and
+                // the elements beside it keep their values
+                // ([`resolves_to_no_value`]) — so the functions that read a list
+                // (`Fn::Join`, `Fn::Select`, `Fn::Length`) read the list without it.
+                if resolves_to_no_value(item, scope, depth + 1, budget) {
+                    continue;
+                }
                 resolved.push(text(item, scope, depth + 1, budget)?);
             }
             bounded(Resolved::List(resolved), budget)
@@ -494,6 +501,39 @@ pub(crate) fn evaluate(
                 .and_then(|resolved| bounded(resolved, budget))
         }
     }
+}
+
+/// Whether an expression resolves to `AWS::NoValue`: the pseudo parameter that stands for the
+/// ABSENCE of a value, written as `{"Ref": "AWS::NoValue"}` or chosen by an `Fn::If` whose
+/// selected branch is one ([`chosen_branch`], the one reader of that choice).
+///
+/// "AWS::NoValue … removes the corresponding resource property", and an element of a LIST is
+/// removed the same way: the list is the remaining elements, which is what [`evaluate`]'s list
+/// arm reads this for — a resolved value a template composes from a conditional element keeps
+/// the elements the condition left in place.
+///
+/// It is a question about the EXPRESSION and not about a failure to evaluate one: an
+/// expression that yields no value for any other reason (a `Ref` naming no resource of the
+/// scope, a function this module does not implement) removes nothing, so a list carrying one
+/// still resolves to no value at all. A condition this module cannot decide selects no branch
+/// and is not a removal either.
+fn resolves_to_no_value(
+    value: &Value,
+    scope: &Scope<'_>,
+    depth: usize,
+    budget: &mut Budget,
+) -> bool {
+    if depth > MAX_INTRINSIC_DEPTH || budget.spend(1).is_none() {
+        return false;
+    }
+    let Some(members) = value.as_object() else {
+        return false;
+    };
+    if let Some(chosen) = selected_branch(members, scope, depth, budget) {
+        return resolves_to_no_value(chosen, scope, depth + 1, budget);
+    }
+    members.len() == 1
+        && members.get(REF_FUNCTION).and_then(Value::as_str) == Some(NO_VALUE)
 }
 
 /// Refuse an evaluated value past [`MAX_RESOLVED_TEXT_BYTES`], and charge the deployment's

@@ -426,6 +426,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A build's output artifacts are encrypted under the key it runs with, so an override
+        // that names no key (`crate::state::encryption_key_violation`, the rule `CreateProject`
+        // applies to the key a project stores) is refused before any state of this project is
+        // touched: neither a build id nor a build number is spent on a build AWS never created.
+        if let Some(message) = input
+            .encryption_key_override
+            .as_deref()
+            .and_then(crate::state::encryption_key_violation)
+        {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A build UPLOADS its output artifacts to the destinations it is started with, so
         // an artifacts override has to describe a destination a build could upload to:
         // artifacts bound for a bucket must name one (the rule in
@@ -536,6 +553,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             project
         };
+
+        // A build CHECKS OUT each secondary source and pins it at the version the
+        // configuration names for it, so every secondary source version the build would run
+        // with has to name one of the secondary sources it would check out — the rule
+        // `crate::state::secondary_source_versions_violation` states, which `CreateProject`
+        // applies to the configuration a project is stored with. Asked of the configuration the
+        // OVERRIDES leave in force, and before any state of this project is touched: neither a
+        // build id nor a build number is spent on a build AWS never created.
+        if let Some(message) = crate::state::secondary_source_versions_violation(
+            input
+                .secondary_sources_version_override
+                .as_deref()
+                .or(project.secondary_source_versions.as_deref())
+                .unwrap_or_default(),
+            input
+                .secondary_sources_override
+                .as_deref()
+                .or(project.secondary_sources.as_deref())
+                .unwrap_or_default(),
+        ) {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
 
         // Every member below is resolved from the stored project with this request's
         // `*Override` applied — never echoed from the request alone. None of it needs

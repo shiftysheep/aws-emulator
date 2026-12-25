@@ -9,7 +9,10 @@
 //!
 //! What the clock owes a modification it accepted — its `modifying` -> `optimizing` ->
 //! `completed` moves — is derived on read from the stored due instants, so a reporting
-//! operation never has to write to observe it.
+//! operation never has to write to observe it. The modification it started is also PUBLISHED
+//! as an EBS Volume Notification ([`crate::state::VolumeNotification::of_modification`]), once
+//! the change it applied is a fact, so a consumer tracks the volume's modification through
+//! events rather than by polling.
 //!
 //! ## Shape of an operation
 //!
@@ -238,12 +241,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             DEFAULT_GP3_IOPS, DEFAULT_GP3_THROUGHPUT, DEFAULT_VOLUME_TYPE, GP3_THROUGHPUT_RANGE,
             PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPES,
-            VOLUME_MODIFICATION_STATE_COMPLETED, VolumeModificationRecord, VolumeRecord,
-            availability_zones_in_region, baseline_volume_iops, invalid_volume_id_not_found,
-            modify_volume_unreadable_id, multi_az_configuration_requested, provisions_throughput,
-            request_region, require_service_state, system_time_to_date_time,
-            volume_id_is_well_formed, volume_iops_range, volume_size_range, volume_standby_zones,
-            volume_types_phrase,
+            VOLUME_MODIFICATION_STATE_COMPLETED, VolumeModificationRecord, VolumeNotification,
+            VolumeRecord, availability_zones_in_region, baseline_volume_iops,
+            invalid_volume_id_not_found, modify_volume_unreadable_id,
+            multi_az_configuration_requested, provisions_throughput, request_region,
+            require_service_state, system_time_to_date_time, volume_id_is_well_formed,
+            volume_iops_range, volume_size_range, volume_standby_zones, volume_types_phrase,
         };
 
         // Both the volume and the Availability Zones a Multi-Availability Zone configuration
@@ -628,23 +631,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for attachment in &standby_attachments {
             volume.begin_detachment(&VolumeRecord::attachment_key(attachment), now);
         }
+        // The ARN the account knows this volume by, read off the record the modification was
+        // applied to: it is what the event below names the volume it is about by.
+        let volume_arn = volume.view.volume_arn.clone().unwrap_or_default();
         // One record per volume: "the most recent volume modification request" is what
         // `DescribeVolumesModifications` reports, so a later modification of the same
         // volume replaces this one rather than piling up beside it.
         store.volume_modifications.insert(volume_id.clone(), record);
 
         // Read the response back OUT of the store, so the caller sees what a later
-        // `DescribeVolumesModifications` will see rather than the record just built.
-        store
+        // `DescribeVolumesModifications` will see rather than the record just built — and, off
+        // that same record, the notification this modification is published as, so what is
+        // published is what the store settled on.
+        let read_back = store
             .volume_modifications
             .get(&volume_id)
-            .map(|record| ModifyVolumeOutput {
-                volume_modification: Some(record.view_at(now)),
+            .map(|record| {
+                (
+                    record.view_at(now),
+                    VolumeNotification::of_modification(record, now, &region, &volume_arn),
+                )
             })
             .ok_or_else(|| {
                 Scaffolded::internal_error(format!(
                     "the modification of volume '{volume_id}' could not be read back"
                 ))
-            })
+            });
+        // The store's guard is given back before the publication is handed on: a lock of this
+        // store is never held while another service is called.
+        drop(store);
+        let (modification, notification) = read_back?;
+
+        // The modification is ANSWERED above and the work it started — the state it reaches
+        // once the change is in place — is published for whatever watches this volume once that
+        // falls due, exactly ONE event per modification this call started.
+        notification.publish_when_due(ctx.callback().clone());
+
+        Ok(ModifyVolumeOutput {
+            volume_modification: Some(modification),
+        })
     }
 }

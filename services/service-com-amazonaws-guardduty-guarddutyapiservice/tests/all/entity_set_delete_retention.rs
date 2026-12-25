@@ -6,10 +6,12 @@
 //!
 //! `threat_entity_set_delete.rs` and `trusted_entity_set_delete.rs` own one delete
 //! each and `entity_set_delete_observability.rs` what a single delete leaves on the id
-//! it named; this suite owns what MANY of them do. A delete TAKES THE RECORD AWAY when
-//! it is served, so the rule a caller can observe under churn is that nothing
-//! accumulates: no cycle's set occupies a slot the allowance bounds, none comes back
-//! into the collection, and no deleted set is still reported.
+//! it named; this suite owns what MANY of them do. A delete RETAINS the record so the
+//! family's read can report the deletion, so the rule a caller can observe under churn
+//! is that the retention is BOUNDED: no cycle's set occupies a slot the allowance
+//! bounds, none comes back into the collection, and no detector keeps more than
+//! [`DELETED_ENTITY_SETS_RETAINED`] deleted records of a family — the oldest deletions
+//! are evicted and refused as ids the detector holds no set for.
 //! Every request goes through
 //! [`smithy_server_runtime::MultiServiceRouter::dispatch`] (the harness lives in the
 //! `detector_lifecycle` suite), so routing, restJson1 (de)serialization and the
@@ -17,13 +19,15 @@
 //!
 //! The rules under test, each asserted over a SET of inputs rather than one call:
 //!
-//! 1. Every id a delete took off the detector is refused with the entity-set families'
-//!    absence refusal — the same one an id no create ever minted gets — from the call
-//!    right after its own delete, because the delete takes the record away.
+//! 1. The read of an id a delete took off the detector reports that deletion from the
+//!    call right after its own delete — never a set in service — while the id's writes
+//!    are refused.
 //! 2. A deleted set occupies no slot: the churn runs past the number of sets a
 //!    detector may hold at once, and every cycle's create is still served.
-//! 3. Nothing is retained: a churn of any length leaves no record behind at all, so no
-//!    caller can make the service keep records without limit.
+//! 3. The retention is bounded: a churn longer than
+//!    [`DELETED_ENTITY_SETS_RETAINED`] keeps exactly the newest that many deleted
+//!    records, and every older one is refused with the entity-set families' absence
+//!    refusal — so no caller can make the service keep records without limit.
 //! 4. The listing names exactly the sets that are live: the churn leaves no ghost in
 //!    the collection, and a create after it is served, mints an unused id and is
 //!    readable and unused.
@@ -35,10 +39,12 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
+use crate::set_delete_terminality::{
+    assert_entity_set_absent, read_entity_set_until_deleted, ENTITY_SET_DELETION_STATUSES,
+};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_INACTIVE, THREAT_ENTITY_SETS_PER_DETECTOR, THREAT_ENTITY_SET_ID_MEMBER,
-    TRUSTED_ENTITY_SET_ID_MEMBER,
+    DELETED_ENTITY_SETS_RETAINED, ENTITY_SET_DELETED, ENTITY_SET_INACTIVE,
+    THREAT_ENTITY_SETS_PER_DETECTOR, THREAT_ENTITY_SET_ID_MEMBER, TRUSTED_ENTITY_SET_ID_MEMBER,
 };
 
 /// One entity-set family: the collection segment of its URI under
@@ -163,13 +169,14 @@ async fn churn_leaves_no_deleted_entity_set_behind() {
     // same detector.
     let mut awaiting_removal: Vec<(Router, String, &Family, Vec<String>, String)> = Vec::new();
     // The rows differ along the number of create-and-delete cycles — one, several,
-    // and more than the sets a detector may hold at once — so each row spans a
+    // and more than the deleted records a detector retains — so each row spans a
     // deletion that has just happened, deletions many cycles old, and a churn longer
-    // than the live allowance, which a deleted set must not consume.
+    // than both the live allowance and the retention, which a deleted set must not
+    // consume without limit.
     for cycles in [
         1_usize,
         THREAT_ENTITY_SETS_PER_DETECTOR - 2,
-        THREAT_ENTITY_SETS_PER_DETECTOR + 3,
+        DELETED_ENTITY_SETS_RETAINED + 3,
     ] {
         for family in &FAMILIES {
             let case = format!("{} churned {cycles} times", family.collection);
@@ -192,13 +199,22 @@ async fn churn_leaves_no_deleted_entity_set_behind() {
                     "case {case:?}: cycle {index} must leave exactly its own set listed"
                 );
                 delete_set(&router, &detector_id, family, &id, case).await;
-                // Rule 1, read right after the delete: the delete TAKES THE RECORD
-                // AWAY when it answers, so the read is already refused from the next
-                // call.
+                // Rule 1, read right after the delete: the delete is ACCEPTED when it
+                // answers, so the read reports the deletion itself from the next call.
                 if index % 2 == 0 {
                     let (status, body) = get_set(&router, &detector_id, family, &id).await;
                     let case = format!("{case}: cycle {index} read straight after its delete");
-                    assert_entity_set_absent(&case, status, &body, &id);
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: expected the deletion to be reported, got {status} \
+                         {body:?}"
+                    );
+                    let reported = body["status"].as_str().unwrap_or_default();
+                    assert!(
+                        ENTITY_SET_DELETION_STATUSES.contains(&reported),
+                        "case {case:?}: expected one of {ENTITY_SET_DELETION_STATUSES:?}, got \
+                         {reported:?} {body:?}"
+                    );
                 }
                 deleted_ids.push(id);
             }
@@ -230,18 +246,36 @@ async fn churn_leaves_no_deleted_entity_set_behind() {
         }
     }
 
-    // Rules 1 and 3: every id the churn deleted is refused, because its delete took the
-    // record away — so a churn of any length leaves no record behind at all. Each wait
-    // ends on the CONDITION, never on a fixed pause.
+    // Rules 1 and 3: the churn's deletions settle on the terminal status, and the
+    // retention is bounded — a detector keeps the newest `DELETED_ENTITY_SETS_RETAINED`
+    // deleted records of a family and refuses every older id. Each wait ends on the
+    // CONDITION, never on a fixed pause.
     for (router, detector_id, family, deleted_ids, case) in &awaiting_removal {
         for (index, id) in deleted_ids.iter().enumerate() {
             let row = format!("{case}: deletion {index}");
-            read_entity_set_until_absent(router, detector_id, family.collection, id, &row).await;
+            read_entity_set_until_deleted(router, detector_id, family.collection, id, &row).await;
         }
+        // The oldest deletions beyond the retention are evicted, so their ids resolve
+        // to nothing at all, while the newest ones still report the deletion they
+        // settled on.
+        let retained_from = deleted_ids.len().saturating_sub(DELETED_ENTITY_SETS_RETAINED);
         for (index, id) in deleted_ids.iter().enumerate() {
             let row = format!("{case}: deletion {index}");
             let (status, body) = get_set(router, detector_id, family, id).await;
-            assert_entity_set_absent(&row, status, &body, id);
+            if index < retained_from {
+                assert_entity_set_absent(&row, status, &body, id);
+            } else {
+                assert_eq!(
+                    status, 200,
+                    "case {row:?}: a retained deletion must still be reported, got {status} \
+                     {body:?}"
+                );
+                assert_eq!(
+                    body["status"].as_str().unwrap_or_default(),
+                    ENTITY_SET_DELETED,
+                    "case {row:?}: a settled deletion reports the terminal status, got {body:?}"
+                );
+            }
         }
     }
 }

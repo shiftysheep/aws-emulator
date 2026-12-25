@@ -1416,19 +1416,23 @@ fn distribution_attributes(answered: &str) -> BTreeMap<String, String> {
 
 /// One attribute value as the stack REPORTS it, given the attribute it is published under.
 ///
-/// Every value travels exactly as the owning service wrote it, INSTANTS included: the value a
-/// stack publishes for an attribute is the one CloudFront answered for the resource, so a
-/// client that compares a stack output against that service's own read of the resource reads
-/// ONE value. Re-rendering an instant to a coarser precision here reported a different instant
-/// from the one CloudFront holds — the two no longer compared equal, which is exactly what a
-/// client reading `LastModifiedTime` off the stack does with it.
+/// Every value travels as the owning service wrote it, except for the ONE normalisation
+/// CloudFormation applies to an instant: a stack publishes an instant in UTC ISO-8601 with
+/// exactly three zero-padded fractional digits and a trailing `Z`, which is the one rendering
+/// of a published instant this crate has ([`super::in_process_calls::published_instant`]) —
+/// the same one every other attribute read off an answering service goes through. A client
+/// compares such an output against the owning service's own read of the resource by rendering
+/// that read's instant at millisecond precision, so an output a digit short — `…:13.75Z` where
+/// the instant is `…:13.750Z` — names the same instant in a form the comparison does not
+/// accept. Normalising keeps the two byte-identical whatever precision the answer was rendered
+/// at, and names the same instant: no fractional digit past the millisecond survives a
+/// millisecond-precision rendering of it either.
 ///
-/// The seam is kept because every per-type arm reads its attributes through it
+/// Every per-type arm reads its attributes through this one seam
 /// ([`policy_and_key_resources`], [`connection_and_store_resources`], [`vpc_origin`],
-/// [`trust_store`]): one place says what a stack does to an answered value, and the answer is
-/// that it does nothing.
+/// [`trust_store`]), so one place says what a stack does to an answered value.
 pub(super) fn published_attribute(value: &str) -> String {
-    value.to_string()
+    super::in_process_calls::published_instant(value)
 }
 
 /// The identifier the create's answer reports for the resource it made, or the refusal for

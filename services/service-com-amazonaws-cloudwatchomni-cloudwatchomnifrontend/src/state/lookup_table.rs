@@ -80,6 +80,17 @@ pub const MAX_LOOKUP_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 /// which is the one rule stated once.
 pub const LOOKUP_SOURCE_REQUIRED: &str = "Exactly one of body and queryId must be specified.";
 
+/// The whole text a write that names BOTH content sources at once is refused with, where
+/// naming neither leaves the content as it is.
+///
+/// The model states the rule on the member it governs — `UpdateLookupRequest$body`'s doc reads
+/// "The replacement CSV content of the lookup table. Omit to leave the content unchanged. At
+/// most one of body and queryId may be specified"
+/// (`smithy_query(query="doc",shape="UpdateLookupRequest",member="body")`) — and this is how
+/// the service words that rule when it refuses a request for breaking it: a write that may
+/// leave the content alone is refused only for naming two things to replace it with.
+pub const LOOKUP_SOURCE_AT_MOST_ONE: &str = "only one of body and queryId may be set";
+
 /// The whole text a body that carries no header record is refused with.
 ///
 /// `LookupBody`'s model doc: "The first record is the header and supplies the column names",
@@ -144,6 +155,34 @@ pub struct LookupContent {
     pub columns: Vec<String>,
     /// How many data records follow that header.
     pub row_count: i64,
+}
+
+impl LookupContent {
+    /// "The size in bytes of the CSV content the table was last written from"
+    /// (`GetLookupResponse$sizeBytes`), which is this content's own length in bytes.
+    pub fn size_bytes(&self) -> i64 {
+        i64::try_from(self.body.len()).unwrap_or(i64::MAX)
+    }
+}
+
+impl StoredLookup {
+    /// Write `content` as this table's content, as of `written_at`.
+    ///
+    /// The ONE place a table's content is written after it exists, because the metadata every
+    /// read reports is DERIVED from the content rather than held beside it: the columns its
+    /// header record names, the number of data records under that header, and the content's
+    /// own byte length all move together with the body, and `updatedAt` is "The timestamp
+    /// when the lookup table's content was last written" (`GetLookupResponse$updatedAt`). A
+    /// content write replaces the whole table — "Replacing the content replaces every row:
+    /// there is no partial row update" (`UpdateLookup`) — so nothing of the previous content
+    /// survives it.
+    pub fn write_content(&mut self, content: LookupContent, written_at: ::aws_smithy_types::DateTime) {
+        self.size_bytes = content.size_bytes();
+        self.body = content.body;
+        self.columns = content.columns;
+        self.row_count = content.row_count;
+        self.updated_at = written_at;
+    }
 }
 
 /// Why `name` is not a column a lookup table can be read by, or `None` when it is one.
@@ -312,12 +351,55 @@ pub fn lookup_bounds_refusal(tables: usize, prospective_bytes: usize) -> Option<
              region"
         ));
     }
+    lookup_bytes_refusal(prospective_bytes)
+}
+
+/// Why this account's lookup tables may not hold `prospective_bytes` of content together —
+/// or `None` when they may.
+///
+/// The byte bound on its own, because a write that REPLACES one table's content moves how
+/// much the collection holds without changing how many tables it holds: the count bound is
+/// not that write's to check, the byte bound is.
+pub fn lookup_bytes_refusal(prospective_bytes: usize) -> Option<String> {
     (prospective_bytes > MAX_LOOKUP_BYTES_TOTAL).then(|| {
         format!(
             "the lookup tables of this account may hold at most {MAX_LOOKUP_BYTES_TOTAL} bytes \
              of content in total in this region"
         )
     })
+}
+
+/// The content a write that names a `queryId` fills its table with, or the text to refuse
+/// that write with.
+///
+/// "The identifier of a query whose results become the lookup table's content" (`queryId`):
+/// the rows are the ones the query COMPUTED over the telemetry the account held when it ran
+/// ([`super::StoredTelemetryQuery`]), rendered as the CSV a lookup table holds and then read
+/// back through the same reading a submitted body goes through — so a table filled from a
+/// query is held to the rule a table filled from CSV is, and reads back the same way.
+///
+/// An id this caller submitted no query under names no result set at all, and so does a run
+/// that produced none: both are refused, with the id withheld or named as this service words
+/// each. Shared by the create that first fills a table and the update that replaces its
+/// content, so one `queryId` names one content whichever call named it.
+pub fn lookup_content_from_query(
+    store: &super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState,
+    owner: &str,
+    query_id: &str,
+) -> Result<LookupContent, String> {
+    let Some(query) = store.telemetry_query(owner, query_id) else {
+        return Err(super::TELEMETRY_QUERY_NOT_FOUND_MESSAGE.to_string());
+    };
+    let rendered = (query.status == super::QUERY_STATUS_COMPLETE)
+        .then(|| query_results_as_lookup_body(&query.columns, &query.rows))
+        .flatten();
+    match rendered {
+        Some(body) => read_lookup_body(&body),
+        None => Err(format!(
+            "queryId {query_id} names a query that produced no results to fill a lookup \
+             table from."
+        )),
+    }
 }
 
 /// The ARN of a lookup table, in this service's ARN namespace.

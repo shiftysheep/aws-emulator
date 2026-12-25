@@ -152,11 +152,17 @@ impl AccessPolicyGrant {
     /// specify" — a namespace-scoped association therefore reaches nothing outside
     /// them, and nothing that addresses no namespace at all; one scoped to the
     /// cluster reaches every namespace and the cluster scope alike.
+    ///
+    /// A named namespace is matched by [`scope_namespace_matches`]: a trailing `*`
+    /// makes the entry a PREFIX, which is how a scope names a family of namespaces.
     #[must_use]
     pub(super) fn applies_in(&self, namespace: &str) -> bool {
         match &self.namespaces {
             Some(namespaces) => {
-                !namespace.is_empty() && namespaces.iter().any(|named| named == namespace)
+                !namespace.is_empty()
+                    && namespaces
+                        .iter()
+                        .any(|named| scope_namespace_matches(named, namespace))
             }
             None => true,
         }
@@ -172,6 +178,30 @@ impl AccessPolicyGrant {
             .is_some_and(|rules| rules.iter().any(|rule| rule.admits(attributes)))
     }
 }
+
+/// Whether the namespace `namespace` is one the scope entry `named` covers.
+///
+/// `AccessScope$namespaces` is "A Kubernetes namespace that an access policy is scoped
+/// to", and an entry may be written with a TRAILING `*`, which scopes the policy to
+/// every namespace whose name starts with the text before it — the way one association
+/// covers a family of namespaces. An entry carrying no `*` names exactly one namespace,
+/// so it matches that name and nothing else; a bare `*` is the prefix every namespace
+/// starts with, so it matches them all.
+///
+/// The wildcard is a PREFIX match and nothing more: a `*` anywhere but at the end is an
+/// ordinary character of the name, because that is the one place the scope gives it a
+/// meaning.
+#[must_use]
+pub fn scope_namespace_matches(named: &str, namespace: &str) -> bool {
+    match named.strip_suffix(SCOPE_NAMESPACE_WILDCARD) {
+        Some(prefix) => namespace.starts_with(prefix),
+        None => named == namespace,
+    }
+}
+
+/// The character a scope's namespace entry ends in to name every namespace with that
+/// prefix (see [`scope_namespace_matches`]).
+pub const SCOPE_NAMESPACE_WILDCARD: char = '*';
 
 impl SubjectIdentity {
     /// The groups every authenticated identity carries beside the ones its access

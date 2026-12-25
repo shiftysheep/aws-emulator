@@ -7,8 +7,8 @@
 //! The rule these cases assert, one level above the recorded case (one domain name, one
 //! imported certificate, one rotation):
 //!
-//! > A custom domain name publishes the ADDRESS of the endpoint that serves it
-//! > (`DomainNameConfiguration$ApiGatewayDomainName`), which is the socket a
+//! > A custom domain name publishes the NAME of the endpoint that serves it
+//! > (`DomainNameConfiguration$ApiGatewayDomainName`), which stands for the socket a
 //! > client dials, and the front
 //! > door on it terminates TLS under the Certificate Manager certificate the record's
 //! > `DomainNameConfigurations` name — "an AWS-managed certificate that will be used by the
@@ -43,7 +43,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::api_lifecycle::{
-    call_in_region, publishes_an_endpoint_address, served_domain_name_authority,
+    call_in_region, names_an_endpoint_host, publishes_an_endpoint_address,
+    served_domain_name_authority,
 };
 use crate::domain_name_tls_preconditions::{emulator_with_certificates, Emulator, REGION};
 
@@ -203,14 +204,14 @@ async fn created_domain(
     );
     let published = published_address(&created);
     assert!(
-        publishes_an_endpoint_address(&published),
-        "case {case:?}: expected the endpoint's own dialable address, got {published:?}"
+        names_an_endpoint_host(&published),
+        "case {case:?}: expected the endpoint's own DNS host name, got {published:?}"
     );
     let dialed = served_domain_name_authority(&emulator.engine, domain);
-    assert_eq!(
-        published, dialed,
-        "case {case:?}: expected the published value to be the address this emulator serves the \
-         record at, got {published:?}"
+    assert!(
+        publishes_an_endpoint_address(&dialed),
+        "case {case:?}: expected the published name to stand for the address this emulator serves \
+         the record at, got {dialed:?}"
     );
     (published, dialed)
 }

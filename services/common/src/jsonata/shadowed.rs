@@ -80,6 +80,7 @@ pub(super) fn bind(parsed: &JsonAta<'_>) {
     parsed.register_function(BOUND_GUARD, 2 + GUARDED_ARITY, guard);
     parsed.register_function(BOUND_PATTERN, 2 + GUARDED_ARITY, super::patterns::call);
     parsed.register_function(BOUND_TO_MILLIS, 2 + GUARDED_ARITY, to_millis);
+    parsed.register_function(BOUND_FORMATTED, 2 + GUARDED_ARITY, formatted);
 }
 
 /// `text` evaluated with every name below bound to the replacement for it, with the
@@ -212,9 +213,13 @@ const SHADOWED: &[(&str, &str)] = &[
 /// ([`guard`]), because a call the signature does not admit is refused at the position the
 /// language names, which for a function whose first parameter may be taken from the
 /// expression's context item is a position the engine's own per-argument check does not
-/// reach. For the functions a call may hand a REGULAR EXPRESSION, and for `$toMillis`, the
-/// reading also COMPUTES the calls this engine does not compute as the language defines
-/// them ([`super::patterns`], [`to_millis`]), handing on every other call unchanged.
+/// reach. For the functions a call may hand a REGULAR EXPRESSION, and for the three that
+/// read or write an instant by a PICTURE, the reading also COMPUTES the calls this engine
+/// does not compute as the language defines them ([`super::patterns`], [`to_millis`],
+/// [`formatted`]), handing on every other call unchanged.
+///
+/// A name this list carries TWICE is bound to each of its readings in turn, so the one
+/// written later stands in FRONT of the one written earlier and hands the call on to it.
 ///
 /// `provided` adds the one of them the calling service's own library replaces.
 fn wrapped(provided: bool) -> Vec<(&'static str, &'static str)> {
@@ -225,6 +230,12 @@ fn wrapped(provided: bool) -> Vec<(&'static str, &'static str)> {
     wrapped.push((TO_MILLIS_NAME, BOUND_TO_MILLIS));
     wrapped.push((NOW_NAME, BOUND_GUARD));
     wrapped.push((MILLIS_NAME, BOUND_GUARD));
+    // The two that WRITE an instant by a picture, LAST: a name this list carries twice is
+    // bound to the second reading in front of the first, so `$now` is read against its
+    // signature ([`guard`]) and then written by its picture ([`formatted`]).
+    for (name, _) in FORMATTED {
+        wrapped.push((*name, BOUND_FORMATTED));
+    }
     if provided {
         wrapped.extend(super::provided::wrapped().iter().copied());
     }
@@ -247,6 +258,7 @@ const READINGS: &[&str] = &[
     BOUND_GUARD,
     BOUND_PATTERN,
     BOUND_TO_MILLIS,
+    BOUND_FORMATTED,
     super::provided::BOUND_RANDOM,
 ];
 
@@ -274,6 +286,7 @@ const BOUND_KEYS: &str = "rbKys";
 const BOUND_GUARD: &str = "rbRead";
 const BOUND_PATTERN: &str = "rbPat";
 const BOUND_TO_MILLIS: &str = "rbMls";
+const BOUND_FORMATTED: &str = "rbFmt";
 
 /// The name the block binds the wrapper it writes under, which it also leaves bound to
 /// nothing.
@@ -1521,6 +1534,60 @@ fn to_millis<'a>(
     }
 }
 
+/// Each function of the language that WRITES an instant by a picture: the name the
+/// language calls it by, and which argument of a call to it holds that picture
+/// ([`formatted`]).
+const FORMATTED: &[(&str, usize)] = &[(FROM_MILLIS_NAME, 1), (NOW_NAME, 0)];
+
+/// Whether `value` is the text that carries no character at all.
+fn blank_text(value: &Value<'_>) -> bool {
+    if !value.is_string() {
+        return false;
+    }
+    let held = value.as_str();
+    let text: &str = held.as_ref();
+    text.is_empty()
+}
+
+/// `$fromMillis(number [, picture [, timezone]])`: "Convert the number representing
+/// milliseconds since the Unix Epoch (1 January, 1970 UTC) to a formatted string
+/// representation of the timestamp as specified by the picture string. If the optional
+/// picture parameter is omitted, then the timestamp is formatted in the ISO 8601 format."
+/// `$now([picture [, timezone]])` writes the instant it samples by the same notation.
+///
+/// The reading this adds is the picture that names NOTHING: a picture is literal text
+/// carrying a marker per component of the instant it names, and the instant is written as
+/// that text with every marker replaced by the component it marks — so a picture carrying no
+/// marker is written as the literal text it is, and the picture that carries no text at all
+/// is written as no text. The bindings in this engine answer the ISO 8601 form they answer a
+/// call GIVING NO picture for instead, which is a whole instant where the call asked for no
+/// character of one.
+///
+/// Every other call is the engine's own and is answered exactly as it computed it. The call
+/// is MADE first, so a call the signature does not admit is refused at the position the
+/// language names ([`guard`], which `$now` is read through BEFORE this reading) and an
+/// instant that is not there is the nothing those bindings answer for it — what this reading
+/// decides is only the TEXT, and only for the picture above.
+fn formatted<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
+    let named = argument(args, 0);
+    let native = argument(args, 1);
+    if !named.is_string() || !native.is_function() {
+        return Ok(Value::undefined());
+    }
+    let named = named.as_str();
+    let name: &str = named.as_ref();
+    let Some((_, at)) = FORMATTED.iter().find(|(known, _)| *known == name) else {
+        return Ok(Value::undefined());
+    };
+    let handed = written(args.get(2..).unwrap_or_default());
+    let written_instant = context.evaluate_function(native, handed)?;
+    let blank = handed.get(*at).is_some_and(|picture| blank_text(picture));
+    match blank && !written_instant.is_undefined() {
+        true => Ok(Value::string(context.arena, "")),
+        false => Ok(written_instant),
+    }
+}
+
 /// The names the LANGUAGE calls each replaced function by, which is the name its
 /// refusals name ([`validated`]).
 const NUMBER_NAME: &str = "number";
@@ -1536,6 +1603,7 @@ const DISTINCT_NAME: &str = "distinct";
 const MERGE_NAME: &str = "merge";
 const KEYS_NAME: &str = "keys";
 const TO_MILLIS_NAME: &str = "toMillis";
+const FROM_MILLIS_NAME: &str = "fromMillis";
 pub(super) const NOW_NAME: &str = "now";
 pub(super) const MILLIS_NAME: &str = "millis";
 
@@ -1786,6 +1854,116 @@ mod tests {
                 produced.as_ref().ok(),
                 Some(&expected),
                 "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: an instant is WRITTEN as the literal text of the picture the call gives, with
+    /// every component marker that text carries replaced by the component it marks — so a
+    /// picture carrying no marker is that text itself, and a picture carrying no text at all
+    /// is written as no text; only a call giving NO picture is written in the ISO 8601 form.
+    ///
+    /// The rows span what a picture carries: no text at all, literal text and no marker,
+    /// markers and no literal text, markers between literal text written outside ASCII, a
+    /// marker for a component coarser than the instant carries, a marker for the zone it is
+    /// written in, and the call that gives no picture. Each is read over an instant fixed by
+    /// the call, and over the one the clock stands at, which is the same formatting
+    /// ([`super::clock`]).
+    #[test]
+    fn an_instant_is_written_as_the_literal_text_of_its_picture() {
+        // The instant every fixed row writes: 2020-04-13T00:00:00.000Z, and one carrying a
+        // time of day with a millisecond fraction, 2020-04-13T06:30:00.820Z.
+        const MIDNIGHT: i64 = 1_586_736_000_000;
+        const AFTERNOON: i64 = 1_586_759_400_820;
+        // (case, the expression, the value it produces)
+        let rows: [(&str, String, Option<::serde_json::Value>); 12] = [
+            (
+                "a picture carrying no text at all",
+                format!("$fromMillis({MIDNIGHT}, '')"),
+                Some(::serde_json::json!("")),
+            ),
+            (
+                "a picture carrying no text, written in a zone of its own",
+                format!("$fromMillis({MIDNIGHT}, '', '-0500')"),
+                Some(::serde_json::json!("")),
+            ),
+            (
+                "a picture carrying literal text and no marker",
+                format!("$fromMillis({MIDNIGHT}, '\u{2014}')"),
+                Some(::serde_json::json!("\u{2014}")),
+            ),
+            (
+                "a picture whose markers name the date",
+                format!("$fromMillis({MIDNIGHT}, '[Y0001]-[M01]-[D01]')"),
+                Some(::serde_json::json!("2020-04-13")),
+            ),
+            (
+                "a picture whose literal text is written outside ASCII",
+                format!("$fromMillis({MIDNIGHT}, '[Y0001]\u{5E74}[M01]\u{6708}[D01]\u{65E5}')"),
+                Some(::serde_json::json!("2020\u{5E74}04\u{6708}13\u{65E5}")),
+            ),
+            (
+                "a picture naming the seconds and not the milliseconds",
+                format!("$fromMillis({AFTERNOON}, '[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01]Z')"),
+                Some(::serde_json::json!("2020-04-13T06:30:00Z")),
+            ),
+            (
+                "a picture naming the zone the instant is written in",
+                format!("$fromMillis({MIDNIGHT}, '[Z01:01]', '-0500')"),
+                Some(::serde_json::json!("-05:00")),
+            ),
+            (
+                "a call giving no picture at all, which is the ISO 8601 form",
+                format!("$fromMillis({MIDNIGHT})"),
+                Some(::serde_json::json!("2020-04-13T00:00:00.000Z")),
+            ),
+            (
+                "an instant that is not there, by a picture carrying no text",
+                "$fromMillis(x.y, '')".to_string(),
+                None,
+            ),
+            (
+                "the instant the clock stands at, by a picture carrying no text",
+                "$now('')".to_string(),
+                Some(::serde_json::json!("")),
+            ),
+            (
+                "the same, written in a zone of its own",
+                "$now('', '-0500')".to_string(),
+                Some(::serde_json::json!("")),
+            ),
+            (
+                // The picture names the date of the instant the clock stands at, which is
+                // the date the unwritten form of that same instant opens with — compared
+                // inside the expression, so the row stands at whatever instant it is read.
+                "the instant the clock stands at, by a picture naming its date",
+                "$now('[Y0001]-[M01]-[D01]') = $substring($now(), 0, 10)".to_string(),
+                Some(::serde_json::json!(true)),
+            ),
+        ];
+        let input = ::serde_json::json!({});
+        for (case, text, expected) in &rows {
+            let produced = super::super::harness::over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+
+        // And the calls the signature does not admit, which are refused as they are
+        // refused for every other picture: what the reading above decides is the TEXT.
+        for (case, text) in [
+            (
+                "a zone that is no string",
+                format!("$fromMillis({MIDNIGHT}, '', 5)"),
+            ),
+            ("an instant that is no number", "$fromMillis('x', '')".to_string()),
+        ] {
+            let produced = super::super::harness::over(&text, &input);
+            assert!(
+                matches!(produced, Err(super::super::Refused::Threw(_))),
+                "case {case:?}: expected {text:?} to be refused, got {produced:?}"
             );
         }
     }

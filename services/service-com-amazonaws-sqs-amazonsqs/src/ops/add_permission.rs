@@ -208,7 +208,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A list that names nothing grants nothing, so the parameter the call requires
         // was not really supplied. Each is named as the request carries it: both lists
-        // are flattened to repeated entries on the wire.
+        // are flattened to repeated entries on the wire. A `Label` holding no character
+        // carries that parameter no more than leaving it out did, so it is answered the
+        // same way (`sqs::absent_required_parameter`).
+        if input.label.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::missing_parameter(
+                sqs::PERMISSION_LABEL_PARAMETER,
+            ));
+        }
         if input.aws_account_ids.is_empty() {
             return Err(crate::scaffolded::Scaffolded::missing_parameter(
                 sqs::PRINCIPAL_PARAMETER,

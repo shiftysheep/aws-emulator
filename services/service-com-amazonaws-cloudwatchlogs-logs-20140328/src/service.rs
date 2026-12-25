@@ -1757,6 +1757,25 @@ pub(crate) fn one_violation_message(member: &str, requirement: &str) -> String {
     one_error_envelope(&clause_at(member, requirement))
 }
 
+/// The whole message this service refuses a request whose COLLECTION member `collection` of
+/// `operation` carries an element outside that member's element constraint set with — the
+/// clause at the collection member, carrying the element shape's whole declared set, in the
+/// envelope one validation error is stated in.
+///
+/// `None` for an operation or a member the model declares no such set for, which is a reading
+/// nothing is refused by.
+///
+/// `pub(crate)` for the reading another service's handler asks BEFORE it makes the call
+/// ([`crate::state::log_group_identifiers`]): a caller that would submit such a value learns
+/// this service's own refusal of that call, worded exactly as the validating walk words it.
+pub(crate) fn element_set_message(operation: &str, collection: &str) -> Option<String> {
+    let requirement = element_constraints::element_set_requirement_at(
+        element_constraints::collection_input_shape(operation),
+        collection,
+    )?;
+    Some(one_error_envelope(&clause_at(collection, &requirement)))
+}
+
 /// The `@length` maximum the model declares on BOTH `LogGroupName` and `LogStreamName`
 /// (1..512 on each): the characters either name may be long.
 const MAX_LOG_NAME_CHARS: i64 = 512;

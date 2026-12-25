@@ -253,11 +253,16 @@ pub fn hub_v2_region_ceiling_reached(
     !store.hubs_v2.contains_key(key) && store.hubs_v2.len() >= MAX_HUB_V2_REGIONS
 }
 
-/// The message a V2 operation refuses a caller with when the account holds no hub V2
-/// subscription in the request's Region — the resource those operations address, so
-/// its absence is the modelled `ResourceNotFoundException`, "The request was rejected
-/// because we can't find the specified resource" (`smithy_query(query="operation",
+/// The message an operation whose own resource IS the subscription refuses a caller with
+/// when the account holds none in the request's Region — the resource those operations
+/// address, so its absence is the modelled `ResourceNotFoundException`, "The request was
+/// rejected because we can't find the specified resource" (`smithy_query(query="operation",
 /// operation="DescribeSecurityHubV2")`).
+///
+/// The `/hubv2` family alone: a read of the subscription, the plan update and the feature
+/// opt-ins. An operation that addresses a resource INSIDE the subscription reads
+/// [`hub_v2_not_enabled_message`] instead, because the resource it named is not what is
+/// absent.
 ///
 /// FIXED TEXT, with no variable part at all: the service states only the precondition
 /// that failed, naming the resource those operations address. Neither the account nor
@@ -266,11 +271,11 @@ pub fn hub_v2_region_ceiling_reached(
 /// request stated, and the account is the one the request is signed for.
 pub const HUB_V2_NOT_FOUND_MESSAGE: &str = "You are not subscribed to HubV2";
 
-/// The message a V2 operation that declares the CONFLICT shape refuses a caller with when
-/// the account holds no hub V2 subscription in the request's Region: the operation is
-/// admitted and the subscription it works inside is simply not there, which is "conflict
+/// The message an operation that addresses a resource INSIDE the subscription refuses a
+/// caller with when the account holds none in the request's Region: the operation is admitted
+/// and the subscription its resource would live in is simply not there, which is "conflict
 /// with the current state of the service resource" (`smithy_query(query="shape",
-/// shape="ConflictException")`).
+/// shape="ConflictException")`) rather than the absence of the resource the request named.
 ///
 /// The account id is the one variable part, read from the request's own credentials as the
 /// not-found sentence's is. The Region is NOT interpolated, for the reason stated on

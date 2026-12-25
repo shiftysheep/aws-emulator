@@ -26,7 +26,7 @@
 //!
 //! Expressions, from the model unless noted
 //! (`smithy_query(query="shape",shape="SessionReason,SessionFilterValue,CommandPluginName,
-//! OpsAggregatorType,DocumentARN")`).
+//! OpsAggregatorType,InventoryDeletionId")`).
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`router`], [`call`]) dispatches `POST /` with
@@ -67,8 +67,10 @@ const COMMAND_PLUGIN_NAME_EXPRESSION: &str = "^.{4,128}$";
 /// opens with and without the one it closes with.
 const OPS_AGGREGATOR_TYPE_DECLARED: &str = "^(range|count|sum)$";
 
-/// The model's text for `DocumentARN`, which this service publishes with neither anchor.
-const DOCUMENT_NAME_DECLARED: &str = r"^[a-zA-Z0-9_\-.:/]{3,128}$";
+/// The model's text for `InventoryDeletionId`, which this service publishes with neither
+/// anchor.
+const DELETION_ID_DECLARED: &str =
+    "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$";
 
 /// A value of `length` characters that every expression under test admits each character of,
 /// so only the LENGTH of the value puts it outside a band.
@@ -332,12 +334,12 @@ async fn each_shapes_clause_quotes_the_form_that_shape_is_published_in() {
             published: "^(range|count|sum)",
         },
         Published {
-            case: "a document name, published with neither anchor",
-            operation: "GetDocument",
-            request: || json!({ "Name": "no" }),
-            value: "no",
-            declared: DOCUMENT_NAME_DECLARED,
-            published: r"[a-zA-Z0-9_\-.:/]{3,128}",
+            case: "an inventory deletion id, published with neither anchor",
+            operation: "DescribeInventoryDeletions",
+            request: || json!({ "DeletionId": "not-a-valid-deletion-id" }),
+            value: "not-a-valid-deletion-id",
+            declared: DELETION_ID_DECLARED,
+            published: "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
         },
         Published {
             case: "a session reason, published exactly as the model declares it",

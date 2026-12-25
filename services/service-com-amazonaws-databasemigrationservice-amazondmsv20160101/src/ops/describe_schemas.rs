@@ -172,12 +172,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one, and the schemas it found are what this report pages through.
         if !store.endpoints.contains_key(&input.endpoint_arn) {
             return Err(not_found(
-                crate::state::refresh_endpoint_not_found_message(&input.endpoint_arn),
+                crate::state::describe_schemas_endpoint_not_found_message(&input.endpoint_arn),
             ));
         }
         let Some(record) = store.refresh_schemas.get(&input.endpoint_arn) else {
             return Err(invalid_state(
-                crate::state::schemas_never_refreshed_message(&input.endpoint_arn),
+                crate::state::describe_schemas_never_refreshed_message(&input.endpoint_arn),
             ));
         };
 

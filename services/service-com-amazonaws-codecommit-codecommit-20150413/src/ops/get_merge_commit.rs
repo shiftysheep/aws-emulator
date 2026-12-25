@@ -15,10 +15,13 @@
 //! merge. Nothing is computed here that a merge did not already do, so asking the
 //! question twice answers the same way and changes nothing.
 //!
-//! A pair this repository has made no merge of carries no `mergedCommitId` — the
-//! member is absent rather than an id that resolves to nothing — which is also
-//! what a fast-forward merge of the pair leaves behind: "If the fast-forward
-//! merge strategy was used, there is no merge commit."
+//! A pair this repository has made no merge of is REFUSED with
+//! `CommitDoesNotExistException`: the lookup is for a merge commit, so where there is
+//! none there is nothing for the report to be about — which is equally the case when
+//! the merge of the pair was a fast-forward, "If the fast-forward merge strategy was
+//! used, there is no merge commit", and when the pair itself names a merge that was
+//! never made. A caller branching on the typed exception is what tells those apart
+//! from a merge this repository holds.
 //!
 //! `baseCommitId` is left out where the two histories share no commit at all, or
 //! where resolving the base exceeds this emulator's merge allowance: this
@@ -101,6 +104,18 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// `CommitDoesNotExistException`'s message for a lookup no merge commit matches: a
+/// FIXED sentence, naming nothing from the request. It states the two reasons the
+/// lookup finds nothing — the merge was a fast-forward, which writes no merge commit,
+/// or a parameter does not match the merge that was made — and then the parameters to
+/// check, which are the four this operation takes beside the repository.
+const NO_MERGE_COMMIT_MESSAGE: &str =
+    "No merge commit was found that matches the input parameters. Either the merge was made by \
+     fast-forward, which does not create a merge commit, or one of the parameters does not match \
+     the merge information. Verify that the source and destination are correct, and that the \
+     conflict resolution strategy and detail level match those used in the merge, and then try \
+     again.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -322,11 +337,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetMergeCommitOutput {
             // "The commit ID for the merge commit created when the source branch
             // was merged into the destination branch": the merge this repository
-            // recorded for that pair of commits, and nothing where it has made
-            // none of them.
-            merged_commit_id: repository
-                .merge_commit_of(&source_commit_id, &destination_commit_id)
-                .map(str::to_string),
+            // recorded for that pair of commits. A pair it recorded none for has no
+            // merge commit to report, so the lookup is refused rather than answered
+            // with a merge whose id is missing.
+            merged_commit_id: Some(
+                repository
+                    .merge_commit_of(&source_commit_id, &destination_commit_id)
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        GetMergeCommitErrorModeled::CommitDoesNotExistException(
+                            CommitDoesNotExistException {
+                                message: Some(NO_MERGE_COMMIT_MESSAGE.to_string()),
+                            },
+                        )
+                    })?,
+            ),
             source_commit_id: Some(source_commit_id),
             destination_commit_id: Some(destination_commit_id),
             base_commit_id,

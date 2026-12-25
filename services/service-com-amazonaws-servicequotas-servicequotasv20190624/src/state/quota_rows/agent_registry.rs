@@ -85,6 +85,22 @@ fn agent_registry_keyword_search_sentence(api_name: &str, search_tool: &str) -> 
     )
 }
 
+/// The sentence the registry publishes for the row that throttles the requests of ONE
+/// `searchType` of a search operation: the operation whose requests are counted, the search
+/// type they carry, and the account-and-Region plane of the class.
+///
+/// SOURCE: the recorded default-quota listing of `agent-registry`, which states exactly this
+/// sentence under `L-181BC0B0`. It names the counted requests as the operation's `API`
+/// requests, the way the class's own sentence does ([`agent_registry_rate_sentence`]), with
+/// the search type stated between those requests and the plane they are counted on, which is
+/// why it is not that sentence with a clause after it.
+fn agent_registry_search_type_sentence(api_name: &str, search_type: &str) -> String {
+    format!(
+        "The maximum number of {api_name} API requests with searchType {search_type} per \
+         second per account per Region"
+    )
+}
+
 /// The requests per second each of the three rows below is published at.
 ///
 /// SOURCE: the recorded default-quota listing of `agent-registry`. It is cited PER ROW,
@@ -132,6 +148,19 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         agent_registry_request_rate("GetRegistry", 5.0)
             .code("L-160B222D")
             .fixed(),
+        // The KEYWORD share of the DISCOVERABLE-RECORD search rate: the quota the carve-out
+        // sentence of `L-255B1802` names as the one those requests are counted against,
+        // published under the code the recorded listing states its name, its unit, its
+        // window, its rate, its adjustability and its own sentence under — the sentence that
+        // names the search type the counted requests carry
+        // ([`agent_registry_search_type_sentence`]) rather than reading the class's wording
+        // off the row's own name.
+        agent_registry_request_rate("SearchDiscoverableRegistryRecords KEYWORD", 50.0)
+            .code("L-181BC0B0")
+            .describe(&agent_registry_search_type_sentence(
+                "SearchDiscoverableRegistryRecords",
+                "KEYWORD",
+            )),
         // The REGISTRY plane of an account: a count of resources rather than a call
         // rate, so it is metered by that plane's `AWS/Usage` resource count and carries
         // the five-minute window those counts are published over instead of the class's
@@ -192,6 +221,11 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
             .code("L-4BB62FF5")
             // The one row of this class the recorded listing publishes as NOT
             // adjustable, against the registry's other rate rows.
+            .fixed(),
+        // The TAG-writing rate, published under the code the recorded listing states the
+        // operation, the unit, the rate, the call count and the adjustability of.
+        agent_registry_request_rate("TagResource", AGENT_REGISTRY_REQUEST_RATE)
+            .code("L-51701B73")
             .fixed(),
         // The registry-LISTING row, published at a rate of its own like `GetRegistry`
         // above rather than at the class's, as the evidence behind this catalog states
@@ -282,6 +316,17 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
             .fixed(),
         agent_registry_request_rate("UntagResource", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-F9E1296A")
+            .fixed(),
+        // The REGISTRY update, published under the code the recorded listing states the
+        // operation and the adjustability of. That listing states no figure of its own for
+        // the row, so it carries the rate this registry publishes for the other operations
+        // of the REGISTRY itself (`L-160B222D`, `GetRegistry`, `L-54A26A66`,
+        // `ListRegistries`, `L-46414A87`, `DeleteRegistry`, and `L-81AC7820`,
+        // `CreateRegistry`, all published at this figure) rather than the figure of its
+        // RECORD operations, and is replaced the moment this code's own figure can be
+        // sourced.
+        agent_registry_request_rate("UpdateRegistry", 5.0)
+            .code("L-FA4ADD41")
             .fixed(),
     ]
 }

@@ -252,11 +252,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
 
-            // One practice run at a time per resource, the way one
-            // customer-initiated zonal shift is one at a time.
-            if let Some(existing) =
-                store.active_shift_of_type(&input.resource_identifier, ShiftType::PracticeRun)
-            {
+            // A practice run is the LOWEST-precedence shift there is ("customer-initiated
+            // zonal shifts > autoshifts > practice run zonal shifts",
+            // `ZonalShiftInResource$appliedStatus`), so it is started only into a resource
+            // no zonal shift is in progress for: a resource already held by a shift of ANY
+            // kind — one a customer started, one ARC runs itself, or an earlier practice
+            // run — is a conflict in the resource's current state, named by the shift in
+            // effect for it.
+            if let Some(existing) = store.applied_shift(&input.resource_identifier) {
                 return Err(StartPracticeRunErrorModeled::ConflictException(
                     active_zonal_shift_exists(&existing.zonal_shift_id),
                 )
@@ -288,12 +291,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        // The store was released while the alarms were read, so the conflict another
-        // caller could have created in between is checked once more: a resource still
-        // has at most one practice run in progress.
-        if let Some(existing) =
-            store.active_shift_of_type(&input.resource_identifier, ShiftType::PracticeRun)
-        {
+        // The store was released while the alarms were read, so the shift another caller
+        // could have started in between is checked once more: a practice run still starts
+        // only into a resource no shift holds.
+        if let Some(existing) = store.applied_shift(&input.resource_identifier) {
             return Err(StartPracticeRunErrorModeled::ConflictException(
                 active_zonal_shift_exists(&existing.zonal_shift_id),
             )

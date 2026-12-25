@@ -23,6 +23,23 @@
 //! where the door answers an explicit value, and cannot tell "this engine does not offer
 //! it" from "the service did not answer".
 //!
+//! The gap is WIDER on a record of the DOCUMENT control plane's engine, because the door
+//! answers a catalog read the same way whichever view asked and that view's model declares
+//! fewer members of the door's record than the Amazon RDS view's does: the engine-version
+//! record the wire renders carries the line the release belongs to (`MajorEngineVersion`),
+//! whether the door still offers the release (`Status`) and the whole capability set the door
+//! reports per version (`SupportsReadReplica`, `SupportsGlobalDatabases`,
+//! `SupportsParallelQuery`, `SupportsBabelfish`, `SupportsLimitlessDatabase`,
+//! `SupportsDataGroups`, `SupportsIntegrations`, `SupportsLocalWriteForwarding`), and each
+//! upgrade target of it carries `SupportsDataGroups` as well — every one of them a member the
+//! Amazon RDS model declares and projects itself and the document model declares nowhere
+//! (`smithy_query(query="shape",shape="DBEngineVersion,UpgradeTarget")` on either). They are
+//! answered from that engine's own published catalog
+//! ([`crate::docdb_engine_catalog::VERSION_CAPABILITIES`],
+//! [`crate::docdb_engine_catalog::VERSION_STATUS`]), so the two views report one record for a
+//! version rather than a long one and a short one, and the name guard below leaves the view
+//! that declares a member to its own projection of it.
+//!
 //! The same gap is open on the door's DB CLUSTER record, which the recorded wire renders
 //! `DocdbAnalyticsEnabled` and `DBActivityStreamStatus` on, and on its DB CLUSTER SNAPSHOT
 //! record, which carries `FullSnapshotSizeInBytes` — three more names
@@ -256,6 +273,77 @@ element_schema!(
     ShapeType::Boolean,
     4
 );
+// The elements of an engine-version record that the DOCUMENT control plane's own view of this
+// door declares no member for, which the Amazon RDS view declares and projects itself
+// (`smithy_query(query="shape",shape="DBEngineVersion")` on either model): the line a release
+// belongs to, whether the door still offers it, and the capability flags the door answers for
+// every version. They are written from the engine's own published catalog
+// ([`published_catalog`]) and only where the record did not write them, so the view that
+// declares them keeps its own projection.
+element_schema!(
+    VERSION_MAJOR,
+    "DBEngineVersion",
+    "MajorEngineVersion",
+    ShapeType::String,
+    5
+);
+element_schema!(VERSION_STATUS, "DBEngineVersion", "Status", ShapeType::String, 6);
+element_schema!(
+    VERSION_READ_REPLICA,
+    "DBEngineVersion",
+    "SupportsReadReplica",
+    ShapeType::Boolean,
+    7
+);
+element_schema!(
+    VERSION_GLOBAL_DATABASES,
+    "DBEngineVersion",
+    "SupportsGlobalDatabases",
+    ShapeType::Boolean,
+    8
+);
+element_schema!(
+    VERSION_PARALLEL_QUERY,
+    "DBEngineVersion",
+    "SupportsParallelQuery",
+    ShapeType::Boolean,
+    9
+);
+element_schema!(
+    VERSION_BABELFISH,
+    "DBEngineVersion",
+    "SupportsBabelfish",
+    ShapeType::Boolean,
+    10
+);
+element_schema!(
+    VERSION_LIMITLESS_DATABASE,
+    "DBEngineVersion",
+    "SupportsLimitlessDatabase",
+    ShapeType::Boolean,
+    11
+);
+element_schema!(
+    VERSION_DATA_GROUPS,
+    "DBEngineVersion",
+    "SupportsDataGroups",
+    ShapeType::Boolean,
+    12
+);
+element_schema!(
+    VERSION_INTEGRATIONS,
+    "DBEngineVersion",
+    "SupportsIntegrations",
+    ShapeType::Boolean,
+    13
+);
+element_schema!(
+    VERSION_LOCAL_WRITE_FORWARDING,
+    "DBEngineVersion",
+    "SupportsLocalWriteForwarding",
+    ShapeType::Boolean,
+    14
+);
 
 // One upgrade target of such a record.
 element_schema!(
@@ -285,6 +373,15 @@ element_schema!(
     "SupportsGlobalMinorVersionUpgrade",
     ShapeType::Boolean,
     3
+);
+// The one element of an upgrade target that the DOCUMENT control plane's own view declares no
+// member for while the Amazon RDS view does: whether the target supports data groups.
+element_schema!(
+    TARGET_DATA_GROUPS,
+    "UpgradeTarget",
+    "SupportsDataGroups",
+    ShapeType::Boolean,
+    4
 );
 
 // One orderable instance option.
@@ -663,10 +760,30 @@ impl DoorRecord {
                 let Some(release) = (catalog.release)(version) else {
                     return Vec::new();
                 };
+                let capabilities = catalog.versions;
                 vec![
+                    PublishedElement::Text(&VERSION_MAJOR, release.major.to_string()),
                     PublishedElement::Text(&VERSION_MINOR, release.minor.to_string()),
-                    PublishedElement::Flag(&VERSION_RDS_PROXY, catalog.versions.rds_proxy),
-                    PublishedElement::Flag(&VERSION_CLUSTER, catalog.versions.cluster),
+                    PublishedElement::Text(&VERSION_STATUS, catalog.status.to_string()),
+                    PublishedElement::Flag(&VERSION_RDS_PROXY, capabilities.rds_proxy),
+                    PublishedElement::Flag(&VERSION_CLUSTER, capabilities.cluster),
+                    PublishedElement::Flag(&VERSION_READ_REPLICA, capabilities.read_replica),
+                    PublishedElement::Flag(
+                        &VERSION_GLOBAL_DATABASES,
+                        capabilities.global_databases,
+                    ),
+                    PublishedElement::Flag(&VERSION_PARALLEL_QUERY, capabilities.parallel_query),
+                    PublishedElement::Flag(&VERSION_BABELFISH, capabilities.babelfish),
+                    PublishedElement::Flag(
+                        &VERSION_LIMITLESS_DATABASE,
+                        capabilities.limitless_database,
+                    ),
+                    PublishedElement::Flag(&VERSION_DATA_GROUPS, capabilities.data_groups),
+                    PublishedElement::Flag(&VERSION_INTEGRATIONS, capabilities.integrations),
+                    PublishedElement::Flag(
+                        &VERSION_LOCAL_WRITE_FORWARDING,
+                        capabilities.local_write_forwarding,
+                    ),
                 ]
             }
             Self::UpgradeTarget => {
@@ -680,6 +797,7 @@ impl DoorRecord {
                         &TARGET_SNAPSHOT_UPGRADE,
                         catalog.versions.snapshot_upgrade,
                     ),
+                    PublishedElement::Flag(&TARGET_DATA_GROUPS, catalog.versions.data_groups),
                 ]
             }
             Self::OrderableOption => vec![
@@ -718,6 +836,8 @@ struct PublishedCatalog {
     /// The engine's published row for one release, or `None` for a release it does not
     /// publish.
     release: fn(&str) -> Option<&'static crate::docdb_engine_catalog::EngineVersion>,
+    /// `Status` of a release of the engine: whether the door still offers it.
+    status: &'static str,
 }
 
 /// The catalog `engine`'s own control plane publishes, or `None` for an engine this front
@@ -733,6 +853,7 @@ fn published_catalog(engine: &str) -> Option<PublishedCatalog> {
             versions: crate::docdb_engine_catalog::VERSION_CAPABILITIES,
             options: crate::docdb_engine_catalog::OPTION_CAPABILITIES,
             release: crate::docdb_engine_catalog::engine_version,
+            status: crate::docdb_engine_catalog::VERSION_STATUS,
         });
     }
     None
@@ -1205,16 +1326,27 @@ struct RecordIdentity {
 /// Every element schema this module can write, which is the whole set the name guard has to
 /// recognise on a record — the guard reads the names off these schemas rather than restating
 /// them, so an element added above cannot escape it.
-const PUBLISHED_ELEMENTS: [&Schema; 19] = [
+const PUBLISHED_ELEMENTS: [&Schema; 30] = [
     &VERSION_MINOR,
     &VERSION_RDS_PROXY,
     &VERSION_CLUSTER,
     &VERSION_ENHANCED_BINLOG,
     &VERSION_CHANGE_DATA_CAPTURE_STREAMS,
+    &VERSION_MAJOR,
+    &VERSION_STATUS,
+    &VERSION_READ_REPLICA,
+    &VERSION_GLOBAL_DATABASES,
+    &VERSION_PARALLEL_QUERY,
+    &VERSION_BABELFISH,
+    &VERSION_LIMITLESS_DATABASE,
+    &VERSION_DATA_GROUPS,
+    &VERSION_INTEGRATIONS,
+    &VERSION_LOCAL_WRITE_FORWARDING,
     &TARGET_MAJOR,
     &TARGET_MINOR,
     &TARGET_SNAPSHOT_UPGRADE,
     &TARGET_GLOBAL_MINOR_VERSION_UPGRADE,
+    &TARGET_DATA_GROUPS,
     &OPTION_OPTIMIZED_READS,
     &OPTION_OPTIMIZED_WRITES,
     &OPTION_CUSTOM_PROCESSOR_FEATURES,

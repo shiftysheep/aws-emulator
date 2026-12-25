@@ -203,12 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `resourceArn` is "the ARN of the bot or bot alias that the resource policy is
         // attached to", so a value naming no resource of this control plane names nothing
-        // for this statement to be attached to.
+        // for this statement to be attached to: the refusal names the ARN the request
+        // carried and says to create that resource first.
         let Some(resource) = crate::state::policy_resource(&input.resource_arn) else {
             return Err(
                 CreateResourcePolicyStatementErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                        message: Some(crate::state::no_policy_resource(&input.resource_arn)),
                     },
                 )
                 .into(),
@@ -223,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateResourcePolicyStatementErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                        message: Some(crate::state::no_policy_resource(&input.resource_arn)),
                     },
                 )
                 .into(),

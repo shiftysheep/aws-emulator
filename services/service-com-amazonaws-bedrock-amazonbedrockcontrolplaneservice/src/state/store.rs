@@ -162,6 +162,10 @@ use super::*;
 ///   `projects` already caps — so a further enrollment write replaces the entry it addresses
 ///   rather than adding one.
 ///
+/// * `retention_storage_approvals` holds at most one entry per (writable scope, PUBLISHED
+///   model provider) pair, both of which are bounded the same way, and a grant that is
+///   already there is the entry it addresses rather than a second one.
+///
 /// * `account_data_retention` is a single optional setting, which a put replaces rather
 ///   than appends to, and whose one member is a value out of a fixed enum.
 ///
@@ -531,6 +535,20 @@ pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// complete stored configuration", so a further write to one pair replaces the entry it
     /// addresses rather than adding one.
     pub project_data_retention_storage: BTreeMap<(String, String), DataRetentionStorageRecord>,
+    /// Every scope a storage-capable trusted access program has APPROVED for a model
+    /// provider, keyed by the `(scope, modelProvider)` pair the approval applies at — the
+    /// scopes a retention storage write resolves an approval over ("applicable project,
+    /// account, or organization approval for a storage-capable trusted access program of the
+    /// provider", `smithy_query(query="doc",shape="PutProjectDataRetentionStorage")`) and the
+    /// provider whose retained data it governs.
+    ///
+    /// An approval is the PROVIDER's to grant — no operation of this service creates one, and
+    /// "enrollment is not required to save the configuration", so a stored preference is no
+    /// approval — which is why this is a set of grants rather than a record a request writes.
+    /// Bounded by the writable scopes (one organization, one account, one per project, which
+    /// [`MAX_PROJECTS_PER_ACCOUNT`] caps) times the fixed set of providers
+    /// `DataRetentionStorageModelProvider` publishes.
+    pub retention_storage_approvals: BTreeSet<(TrustedAccessEnrollmentScope, String)>,
     /// Every enrollment preference stored for a trusted access program, keyed by the
     /// `(scope, programId)` pair it was stored at — the scopes
     /// `TrustedAccessProgramScope` names as writable ([`TrustedAccessEnrollmentScope`]) and
@@ -596,6 +614,21 @@ pub enum TaggedResource {
 /// or `None` when the value carries no such field.
 pub(super) fn arn_region(arn: &str) -> Option<&str> {
     arn.split(':').nth(3)
+}
+
+/// Why a tag MUTATION cannot reach the tag set its `resourceARN` named.
+///
+/// The two answers a tagging WRITE gets instead of the list to rewrite, told apart so each
+/// operation answers its own error class for them:
+/// [`ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::mutable_resource_tags`]
+/// resolves both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagMutationRefusal {
+    /// The `resourceARN` names no taggable resource of this account and region.
+    NoSuchResource,
+    /// The resource resolved, and its lifecycle has reached a state whose tag set stays
+    /// readable and stops being writable; the sentence that state is reported with.
+    NotMutable(&'static str),
 }
 
 /// How many tags a resource holding `held` carries once `applied` has been associated with

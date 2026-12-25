@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPlanViolations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPlanViolations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPlanViolations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the reasons the resources this account holds do not fit the plan
+//! tier the request names, one page at a time. Which reasons those are is derived in
+//! [`crate::state::plan_violations`], the one place this service states what a tier allows,
+//! so this listing counts stored apps, environments and branches and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +150,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPlanViolations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPlanViolationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPlanViolations"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure(crate::state::state_unavailable_message()));
+        };
+        // `TargetPlan` targets `PlanTier`, whose value set the boundary validator holds the
+        // request to before this handler runs, so a value this service states no allowances
+        // for is this emulator answering about a tier it does not describe — its own
+        // failure, never a bad request.
+        let Some(limits) = crate::state::plan_limits(&input.target_plan) else {
+            return Err(internal_failure(
+                crate::state::plan_limits_unavailable_message(&input.target_plan),
+            ));
+        };
+
+        let store = state.lock();
+        let sequence = crate::state::plan_violations_sequence(&input.target_plan);
+        let key = store.page_token_key();
+
+        // A token this listing did not issue names no position in it, so it is refused
+        // rather than silently restarting the walk from the first violation.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_next_token(&key, &sequence, token).ok_or_else(|| {
+                    invalid(crate::state::invalid_next_token_message(Self::NAME))
+                })?,
+            ),
+        };
+        // The cursor is the violation CODE the previous page stopped at, and violations are
+        // reported in one total order over the model's codes, so the next page is every
+        // violation whose code comes later in that order — which stays a position in the
+        // listing however the account's resources changed between the two pages.
+        let resume_after = match resume_after.as_deref() {
+            None => None,
+            Some(cursor) => Some(crate::state::violation_code_rank(cursor).ok_or_else(|| {
+                invalid(crate::state::invalid_next_token_message(Self::NAME))
+            })?),
+        };
+
+        let mut remaining = store
+            .plan_violations(&input.target_plan, &limits)
+            .into_iter()
+            .filter(|violation| match resume_after {
+                None => true,
+                Some(reported) => crate::state::violation_code_rank(&violation.code)
+                    .is_some_and(|rank| rank > reported),
+            });
+
+        // `PlanViolationList` is `@length(max: 20)`, which bounds the member and so every
+        // page of it, however large a page the request asked for.
+        let page_size =
+            crate::state::page_size(input.max_results).min(crate::state::MAX_PLAN_VIOLATIONS);
+        let violations: Vec<PlanViolation> = remaining.by_ref().take(page_size).collect();
+        // A `NextToken` only when a violation is left past this page; the last page carries
+        // none.
+        let next_token = remaining.next().and_then(|_| {
+            violations
+                .last()
+                .map(|last| crate::state::encode_next_token(&key, &sequence, &last.code))
+        });
+
+        Ok(ListPlanViolationsOutput {
+            violations,
+            next_token,
+        })
     }
+}
+
+/// A 400 `ValidationException` carrying `message`.
+fn invalid(message: String) -> ListPlanViolationsError {
+    ListPlanViolationsErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// A 500 carrying `message`: this emulator could not answer the request from its own state.
+fn internal_failure(message: String) -> ListPlanViolationsError {
+    ListPlanViolationsErrorModeled::InternalServerException(InternalServerException {
+        message,
+        retry_after_seconds: None,
+    })
+    .into()
 }

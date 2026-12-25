@@ -263,7 +263,7 @@ pub async fn resource_policy_principal_is_absent(
 /// is a READ of another service, so the number of them one request can cause is bounded here
 /// rather than by the size of the document — the same bound, for the same reason, that this
 /// service puts on the Lambda and IAM reads one stored distribution configuration can cause
-/// ([`super::MAX_EDGE_ROLES_RESOLVED_PER_REQUEST`]). It is this emulator's own ceiling, not a
+/// ([`super::MAX_EDGE_FUNCTIONS_RESOLVED_PER_REQUEST`]). It is this emulator's own ceiling, not a
 /// published quota, and it is a ceiling on the READS: a document naming more identities than
 /// this is stored rather than refused, since a refusal has to be grounded in what IAM
 /// answered.

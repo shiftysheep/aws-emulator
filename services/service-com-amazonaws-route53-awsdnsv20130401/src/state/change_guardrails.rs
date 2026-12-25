@@ -457,10 +457,15 @@ fn ns_format_problems(staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>) -
                 NS_FORMAT_CHECK,
                 // `ChangeGuardrail$Name` states the rule this sentence is: the guardrail
                 // "rejects an NS record whose value looks like a Route 53 name server but
-                // isn't one".
+                // isn't one". The refusal then states WHICH forms are accepted — the
+                // grammar Route 53 publishes its name servers under
+                // ([`name_server_form::VALID_FORMATS`]) — and what to do about it, which is
+                // the actionable half of the message.
                 &format!(
                     "The {RECORD_TYPE_NS} record value '{offending}' looks like a Route 53 \
-                     nameserver name but is not one."
+                     nameserver name with a format error. Valid formats: {}. Resubmit with a \
+                     Route 53 nameserver in the valid format.",
+                    name_server_form::VALID_FORMATS
                 ),
             ))
         })
@@ -485,6 +490,13 @@ fn delegation_authority_problems(
     name_servers_hosting: &BTreeMap<String, BTreeSet<String>>,
 ) -> Vec<String> {
     let apex = dns_sort_key(&zone.name);
+    // The delegation set of the zone the change is published in, which is authoritative for
+    // every name inside that zone ([`authoritative_for_the_delegation`]).
+    let own_name_servers: BTreeSet<String> = zone
+        .name_servers
+        .iter()
+        .map(|name| canonical_dns_name(name))
+        .collect();
     written_delegations(staged)
         .filter(|record| dns_sort_key(&record.name) != apex)
         .filter_map(|record| {
@@ -493,7 +505,7 @@ fn delegation_authority_problems(
             record_values(record)
                 .filter(|value| name_server_form::is_well_formed(value))
                 .any(|value| {
-                    hosting.is_none_or(|servers| !servers.contains(&canonical_dns_name(value)))
+                    !authoritative_for_the_delegation(value, hosting, &own_name_servers)
                 })
                 .then(|| {
                     guardrail_message(
@@ -501,15 +513,44 @@ fn delegation_authority_problems(
                         NS_DELEGATION_AUTHORITY_CHECK,
                         // `ChangeGuardrail$Name` states the rule this sentence is: the
                         // guardrail "rejects an NS record that delegates a subdomain to
-                        // Route 53 name servers that don't host it".
+                        // Route 53 name servers that don't host it". The refusal names the
+                        // name servers the change SUBMITTED, in the order it submitted them,
+                        // since they are what the caller has to correct, and says what to
+                        // correct them to.
                         &format!(
-                            "The {RECORD_TYPE_NS} record delegates to Route 53 nameservers that \
-                             don't host it."
+                            "The {RECORD_TYPE_NS} record delegates to Route 53 nameserver \
+                             value(s) [{}], one or more of which are not authoritative for this \
+                             domain. Verify the delegation set and point the delegation at the \
+                             Route 53 nameservers assigned to the child hosted zone.",
+                            record_values(record).collect::<Vec<_>>().join(", ")
                         ),
                     )
                 })
         })
         .collect()
+}
+
+/// Whether the Route 53 name server `value` is AUTHORITATIVE for the name a change delegates:
+/// it belongs to the delegation set of a hosted zone that serves that name.
+///
+/// Two delegation sets serve a name inside a hosted zone, and a value in either resolves:
+///
+/// * the delegation set of a hosted zone standing AT the delegated name (`hosting`, the zone
+///   lookup the caller resolved) — the child zone the delegation hands the name to;
+/// * the delegation set of the zone the record is published IN (`own_name_servers`) — those
+///   name servers answer for every name inside that zone, the delegated name included, so an
+///   `NS` record set naming them publishes a delegation to servers that DO host it.
+///
+/// A value belonging to neither is a name server that hosts no zone for this name, which is
+/// what the guardrail "rejects an NS record that delegates a subdomain to Route 53 name
+/// servers that don't host it" (`ChangeGuardrail$Name`) is about.
+fn authoritative_for_the_delegation(
+    value: &str,
+    hosting: Option<&BTreeSet<String>>,
+    own_name_servers: &BTreeSet<String>,
+) -> bool {
+    let name = canonical_dns_name(value);
+    own_name_servers.contains(&name) || hosting.is_some_and(|servers| servers.contains(&name))
 }
 
 /// What `ALIAS_TARGET_CHECK` refuses: one message per RRSet the batch REMOVES that an alias
@@ -541,32 +582,46 @@ fn alias_target_problems(
     if removed.is_empty() {
         return Vec::new();
     }
-    let still_pointed_at: BTreeSet<(String, String)> = surviving_records(zone, staged)
-        .filter_map(|record| {
-            let alias = record.alias_target.as_ref()?;
-            // An alias names the hosted zone its target stands in; one naming another zone
-            // routes to that zone's record set, not to this one's.
-            (normalize_zone_id(&alias.hosted_zone_id) == zone.id).then(|| {
-                (
-                    canonical_dns_name(&alias.dns_name),
-                    record.r#type.clone(),
-                )
-            })
-        })
-        .collect();
+    // Which address each surviving alias of this zone still routes to, and the NAME of that
+    // alias record set: the refusal names the alias that is blocking the delete, which is the
+    // record set the caller has to retarget or remove. Where several aliases name one address
+    // the first in the order the zone holds its record sets in is the one named.
+    let mut still_pointed_at: BTreeMap<(String, String), String> = BTreeMap::new();
+    for record in surviving_records(zone, staged) {
+        let Some(alias) = record.alias_target.as_ref() else {
+            continue;
+        };
+        // An alias names the hosted zone its target stands in; one naming another zone
+        // routes to that zone's record set, not to this one's.
+        if normalize_zone_id(&alias.hosted_zone_id) != zone.id {
+            continue;
+        }
+        still_pointed_at
+            .entry((
+                canonical_dns_name(&alias.dns_name),
+                record.r#type.clone(),
+            ))
+            .or_insert_with(|| record.name.clone());
+    }
     removed
         .into_iter()
-        .filter(|(address, _)| still_pointed_at.contains(address))
-        .map(|(_, record)| {
-            guardrail_message(
+        .filter_map(|(address, record)| {
+            let referencing = still_pointed_at.get(&address)?;
+            Some(guardrail_message(
                 record,
                 ALIAS_TARGET_CHECK,
                 // `ChangeGuardrail$Name` states the rule this sentence is: the guardrail
                 // "rejects deleting a record that an alias record in the same hosted zone
-                // points to".
-                "The requested change cannot be completed because it would delete a record that \
-                 is still referenced by an alias record in the same hosted zone.",
-            )
+                // points to". The refusal NAMES that alias record set — it is the only place
+                // the service says which one is blocking the delete — and states the three
+                // ways to unblock it.
+                &format!(
+                    "The requested change cannot be completed because it would delete a record \
+                     that is still referenced by alias record '{referencing}'. Remove or \
+                     retarget the referencing alias record(s), or delete them in the same \
+                     batch, before deleting this record."
+                ),
+            ))
         })
         .collect()
 }

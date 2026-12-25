@@ -324,6 +324,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "Set `GlueVersion` to `auto` to turn on automatic version upgrades for the job": the
+        // channel's own requirements are over the definition this update LEAVES — the command
+        // it submits and the retry budget it states, under the version it leaves the job on,
+        // which is the one it states, else the one the definition retains — so a job already
+        // on the channel is held to them by every later write to it
+        // ([`crate::state::auto_glue_version_defect`]).
+        if let Some(message) = crate::state::auto_glue_version_defect(
+            Some(
+                update
+                    .glue_version
+                    .as_deref()
+                    .unwrap_or(entry.glue_version.as_str()),
+            ),
+            command,
+            update.max_retries,
+        ) {
+            return Err(invalid_input(message));
+        }
+
         // "The previous job definition is completely overwritten by this information."
         entry.apply_update(update, ::std::time::SystemTime::now());
         ::tracing::info!(

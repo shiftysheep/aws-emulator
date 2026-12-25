@@ -12,33 +12,53 @@
 //! restored where the request still is, around the operation, by the shared wrapper that
 //! owns that restoring rule and every bound on what one clause may quote
 //! ([`QuotedRefusals`]); the WORDING stays this service's
-//! ([`super::validation`]), asked through the same seam the walk asks, so a refusal the
-//! wrapper answers and one the walk answers cannot differ in anything but a clause's value
-//! half.
+//! ([`super::validation`]), which that wrapper asks with the collections it read, so a refusal
+//! the wrapper answers and one the framework's walk answers cannot differ in anything but a
+//! clause's value half.
+//!
+//! One clause needs those collections rather than merely quoting one: a constraint broken by an
+//! ELEMENT of a list is stated at the LIST this service answers for
+//! ([`super::collection_constraint_clauses`]), quoting the collection that member held — which
+//! no violation carries and only the request can answer. So this layer words the whole refusal
+//! through [`super::validation::stated_quoting`] rather than through the framework's wording
+//! seam, over the same violations and the same restorations.
 
 use ::service_common::quoted_refusals::QuotedRefusals;
 use smithy_server_runtime::{ErasedOperation, OperationRoutingTable};
 use std::sync::Arc;
 
+/// The largest single value one constraint clause of this service quotes: the shared ceiling,
+/// which this model needs no exception to — its longest member is bounded far below it (the
+/// extraction prompt, `@length` 1..30720 characters, is the only one past the shared value and
+/// is a member whose clauses quote no value at all).
+const MAX_QUOTED_VALUE: usize = ::service_common::validation::MAX_RESTORED_ECHO;
+
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind
 /// [`QuotedRefusals`] and keyed by its operation shape name — the routing key
 /// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
 ///
-/// [`QuotedRefusals::over_restoring_elided_values_and_collections`] is the mode this
-/// service's refusals need, because its recordings show both restorations: the whole value
-/// at a member whose clause quotes one, and the collection itself at a collection member
-/// whose clause quotes one.
+/// [`QuotedRefusals::over_grouping_elements_quoting_up_to`] is the mode this service's
+/// refusals need: the clause whose stored text is the framework's ELISION of a value is
+/// restored to that value, the clause whose stored text is the framework's size SUMMARY of a
+/// collection is restored to the collection the request carried, and a constraint one ELEMENT
+/// of a list broke is stated at the LIST, quoting that collection where the member is one whose
+/// clauses quote a value at all ([`super::validation::stated_quoting`], which words the whole
+/// refusal because only this wrapper holds the request the collection is read from).
 macro_rules! wrap_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
                 ::std::boxed::Box::new(
-                    QuotedRefusals::over_restoring_elided_values_and_collections::<
+                    QuotedRefusals::over_grouping_elements_quoting_up_to::<
+                        MAX_QUOTED_VALUE,
                         crate::ops::$module::$operation<Eng>,
-                    >(::std::boxed::Box::new(
-                        crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                    )),
+                    >(
+                        ::std::boxed::Box::new(
+                            crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                        ),
+                        super::validation::stated_quoting,
+                    ),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+

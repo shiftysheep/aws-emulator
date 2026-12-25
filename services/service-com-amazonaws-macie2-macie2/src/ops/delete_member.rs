@@ -159,6 +159,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // associations of the region the request addressed.
         let region = crate::state::request_region(ctx);
 
+        // What the `{id}` label holds is the id of an Amazon Web Services
+        // account, whose form the model states on no member of this request
+        // (`id` targets a bare `__string`), so reading it is this handler's. A
+        // value that is not an account id names no account at all, so it is
+        // refused as the syntax error it is — before any state is consulted,
+        // including whether Macie is enabled, the way every request-line value
+        // of this service is read (`crate::state::request_syntax`).
+        if let Some(refusal) = crate::state::member_account_id_refusal(&input.id) {
+            return Err(DeleteMemberErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         let mut state = store.lock();
 
         // Macie has to be enabled in the region before any of its resources can

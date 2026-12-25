@@ -42,8 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use crate::pool_issuer_address::{
-    authorization, documented_issuer, header_and_claims, member, GOOD_PASSWORD,
-    OPENID_CONFIGURATION, TARGET_PREFIX,
+    authorization, header_and_claims, member, GOOD_PASSWORD, OPENID_CONFIGURATION, TARGET_PREFIX,
 };
 
 /// The response header a browser hands a cross-origin answer to a page by, and the one value
@@ -310,9 +309,9 @@ async fn a_page_bootstraps_from_a_token_through_both_published_documents() {
     let signing_key = member(fixture, &token_header, "kid");
     assert_eq!(
         issuer,
-        documented_issuer(REGION, None, &user_pool_id),
-        "case {fixture:?}: the token must name the pool's provider name as its issuer, got \
-         {issuer:?}"
+        format!("https://{CREATED_AT}/{user_pool_id}"),
+        "case {fixture:?}: the token must name the base the pool publishes its documents \
+         under as its issuer, got {issuer:?}"
     );
 
     for row in ROWS {

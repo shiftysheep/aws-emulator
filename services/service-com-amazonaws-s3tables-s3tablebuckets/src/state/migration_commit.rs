@@ -20,6 +20,16 @@
 //!   record carries that count — so the snapshot summarises data that really
 //!   exists at the source rather than a figure made up here. A migration whose
 //!   source could not be read at all has nothing to commit and commits nothing.
+//!   The OBJECTS it commits are the source's own: a source table's "data is
+//!   stored as Parquet" (`GlueTableSource`), which is the format a table's data
+//!   files are written in, so the data file the destination table holds for a
+//!   source object is that object, stored in the table's warehouse storage
+//!   ([`super::warehouse_objects`]) beside the manifest and the manifest list
+//!   that reach it ([`super::commit_objects`]) — a reader that follows
+//!   `GetTableMetadataLocation` to the document, the document to the snapshot's
+//!   manifest list, that list to its manifests and those to their data objects
+//!   therefore finds the migrated records, and every location the document names
+//!   is one the object store answers for.
 //! * The destination table's SCHEMA is the source table's own, written in the
 //!   Iceberg vocabulary ([`migrated_schema`]): a migration infers the
 //!   destination schema from the source table it reads.
@@ -59,6 +69,10 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
         let Some(counts) = planned else {
             return;
         };
+        // The objects the migration MOVES into the table, taken off the
+        // migration's record: the commit stores them in the table's warehouse
+        // below, so from here on they stand in the table and not beside it.
+        let migrated = self.migrated_source_objects(migration_id);
         // Everything the commit MINTS is minted before the table is taken, since
         // minting reads the store: the file the new description is written to,
         // the snapshot the data is committed as, and the token that names the
@@ -68,7 +82,7 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
         let manifest_id = self.mint_metadata_id();
         let version_token = self.mint_version_token();
         let account = ::engine::emulator_account_id().to_string();
-        let Some(table) = self.table_by_arn_mut(&table_arn) else {
+        let Some(table) = self.table_by_arn(&table_arn) else {
             return;
         };
         let warehouse_location = table.warehouse_location.clone();
@@ -113,6 +127,28 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
                 next
             }
         };
+        // The data objects the migration moved, and the two containers a reader
+        // walks from the snapshot to them, are STORED FIRST, in the table's own
+        // warehouse storage: the snapshot below names the manifest list, so that
+        // list, the manifest it names and the data objects that manifest names
+        // have to stand there before anything points at them.
+        let sequence_number = metadata.last_sequence_number.saturating_add(1);
+        let Some(stored) = self.store_migrated_objects(
+            &warehouse_location,
+            migrated,
+            snapshot_id,
+            sequence_number,
+            &manifest_id,
+            at,
+        ) else {
+            ::tracing::warn!(
+                migration_id,
+                table_arn,
+                "the data this migration moved is not described: its table's warehouse storage \
+                 took none of the objects a reader of the table walks",
+            );
+            return;
+        };
         metadata.commit_data_snapshot(
             snapshot_id,
             manifest_list_location(&warehouse_location, snapshot_id, &manifest_id),
@@ -120,17 +156,121 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             counts.planned,
             at,
         );
+        let Some(table) = self.table_by_arn_mut(&table_arn) else {
+            return;
+        };
         table.metadata_location = Some(metadata_location(
             &warehouse_location,
             metadata.metadata_version,
             &metadata_id,
         ));
         table.iceberg = Some(metadata);
+        // The manifest this commit wrote is the whole of the migrated table's
+        // state ([`migrated_objects`]), so it REPLACES the one an earlier run of
+        // the migration left rather than standing beside it.
+        table.manifests = stored;
         // The commit CHANGES the table — it is at a new metadata file holding
         // data it did not hold before — so the table's version token names that
         // new state and the record carries who changed it and when.
         table.version_token = version_token;
         table.record_modification(account, at);
+    }
+
+    /// The data objects the migration `migration_id` moves into its destination
+    /// table, TAKEN off its record: each planned source object the scan kept
+    /// ([`ScannedSourceObject::data`]), as the data file the destination table
+    /// holds for it.
+    ///
+    /// Taken rather than copied, because the commit stores them in the table's
+    /// warehouse: the bytes then stand in the table, and holding them twice would
+    /// keep a second copy of every migrated object in this process's memory for
+    /// the life of the migration's record.
+    fn migrated_source_objects(&mut self, migration_id: &str) -> Vec<(String, Vec<u8>, u64)> {
+        let Some(migration) = self.migrations.get_mut(migration_id) else {
+            return Vec::new();
+        };
+        migration
+            .scanned_objects
+            .iter_mut()
+            .filter(|object| object.planned)
+            .filter_map(|object| {
+                let body = object.data.take()?;
+                Some((object.key.clone(), body, object.records))
+            })
+            .collect()
+    }
+
+    /// Store, in the warehouse storage of the table at `warehouse_location`, the
+    /// data objects `migrated` and the manifest and manifest list that reach
+    /// them — and answer the manifests the table consists of from this commit on,
+    /// or `None` when the storage took none of them.
+    ///
+    /// All of it or nothing: a commit whose containers the storage has no room
+    /// for leaves the table pointing at the file it was described by, rather than
+    /// at a metadata document whose snapshot names a manifest list that is not
+    /// there.
+    ///
+    /// Every object is stored as of `at`, the instant the commit was OWED, so
+    /// what a later read reports about one does not depend on when the commit was
+    /// materialised.
+    fn store_migrated_objects(
+        &mut self,
+        warehouse_location: &str,
+        migrated: Vec<(String, Vec<u8>, u64)>,
+        snapshot_id: i64,
+        sequence_number: i64,
+        manifest_id: &str,
+        at: SystemTime,
+    ) -> Option<Vec<::service_common::iceberg_manifest::ManifestFileEntry>> {
+        let mut data_files: Vec<PendingDataFile> = Vec::with_capacity(migrated.len());
+        // The payloads are MOVED through to the store: one migrated object is
+        // held once, so the commit never holds a second copy of the data it
+        // moves.
+        let mut written: Vec<(String, Vec<u8>, &'static str)> = Vec::new();
+        for (source_key, body, records) in migrated {
+            let key = migrated_data_file_key(&source_key);
+            data_files.push(PendingDataFile {
+                location: warehouse_object_location(warehouse_location, &key),
+                records,
+                size_bytes: u64::try_from(body.len()).unwrap_or(u64::MAX),
+            });
+            written.push((key, body, DATA_FILE_CONTENT_TYPE));
+        }
+        let objects = migrated_objects(
+            warehouse_location,
+            &data_files,
+            snapshot_id,
+            sequence_number,
+            manifest_id,
+        )?;
+        written.push((objects.manifest.0, objects.manifest.1, MANIFEST_CONTENT_TYPE));
+        written.push((
+            objects.manifest_list.0,
+            objects.manifest_list.1,
+            MANIFEST_CONTENT_TYPE,
+        ));
+        for (key, body, content_type) in written {
+            let stored = self.put_warehouse_object(
+                warehouse_location,
+                &key,
+                WarehouseObject {
+                    body,
+                    content_type: content_type.to_string(),
+                    written_at: at,
+                },
+                COMMITTED_WAREHOUSE_BUDGET,
+            );
+            if stored != WarehouseWrite::Stored {
+                ::tracing::warn!(
+                    warehouse_location,
+                    key,
+                    ?stored,
+                    "the commit of a migration's data stored none of its objects",
+                );
+                return None;
+            }
+        }
+        Some(objects.manifests)
     }
 
     /// A fresh `snapshot-id` for a commit to a table.

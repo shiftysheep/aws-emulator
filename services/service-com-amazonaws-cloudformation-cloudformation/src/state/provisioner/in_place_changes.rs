@@ -579,9 +579,13 @@ impl Provisioner {
             // A schedule group publishes its `Name`, which IS the group's identity, and its
             // `Tags`, which are no part of any call that changes a group that exists and
             // reach EventBridge Scheduler through its own tagging calls ([`Self::retag`]) —
-            // so a declaration whose change is its tags has nothing else to ask of that
-            // service ([`update_schedule_group`]).
-            Self::SchedulerScheduleGroup => Ok(update_schedule_group(resource, declared)),
+            // and the rest of what a declaration may carry is the properties its schema marks
+            // READ-ONLY, which no call of the type takes either. So a declaration whose change
+            // is its tags or one of those has nothing else to ask of that service, and what it
+            // publishes for the group is read back off the group ([`update_schedule_group`]).
+            Self::SchedulerScheduleGroup => {
+                update_schedule_group(ctx, region, resource, declared).await
+            }
             // `UpdateGroup` changes a resource group's description and `UpdateGroupQuery` its
             // resource query, which are the two halves of a group a declaration can state
             // differently; its name is its identity and its tags reach that service through
@@ -2444,6 +2448,23 @@ impl Provisioner {
             // is to end up carrying is reconciled.
             Self::BudgetsBudget | Self::BudgetsAction => {
                 retag_budgets_resource(ctx, region, resource, declared, propagated).await
+            }
+            // A parameter's, a document's, a maintenance window's and an OpsItem's tags are AWS
+            // Systems Manager's own `AddTagsToResource`/`RemoveTagsFromResource`, addressed by
+            // the `(ResourceType, ResourceId)` pair that names each: every create of those
+            // types takes a tag list that applies to the resource THAT CALL makes, while
+            // `PutParameter` refuses tags beside `Overwrite` outright and the other three
+            // updates publish no tag member at all — so this is where the set each of them is
+            // to end up carrying is reconciled ([`ssm_tag_plane`]), a key the revision no
+            // longer declares taken off the live resource rather than left on it.
+            Self::SsmParameter
+            | Self::SsmDocument
+            | Self::SsmMaintenanceWindow
+            | Self::SsmOpsItem => {
+                Box::pin(ssm_tag_plane::retag_ssm_resource(
+                    ctx, region, self, resource, declared, propagated,
+                ))
+                .await
             }
             _ => Ok(()),
         }

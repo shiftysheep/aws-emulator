@@ -45,6 +45,7 @@ fn served(files: &[(&str, &str)], request: &HandlerRequest) -> HandlerOutcome {
         Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
         request,
     )
+    .outcome
 }
 
 /// The status and body of an answer, or a panic naming what the run came to instead.
@@ -377,7 +378,7 @@ fn the_code_reads_the_revisions_own_environment() {
         Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
         &get("/"),
     );
-    let (_, body) = answered("the revision's environment", &outcome);
+    let (_, body) = answered("the revision's environment", &outcome.outcome);
     let read: ::serde_json::Value = ::serde_json::from_str(&body).unwrap_or_default();
     assert_eq!(
         read,
@@ -398,8 +399,10 @@ fn the_code_reads_the_revisions_own_environment() {
 }
 
 /// RULE: a run that produces no response is reported as the run it was, and never as a
-/// response — a package that registers no server, code that raises, code that answers
-/// nothing, and a module that is not there.
+/// response — a package that registers no server, code that answers nothing, and code that
+/// raises while ANSWERING. Code that raises while it is being LOADED is reported apart from
+/// these, as the initialization failure it is
+/// ([`a_run_whose_code_raised_while_loading_is_reported_as_an_initialization_failure`]).
 #[test]
 fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
     // (case, the package's files, what the outcome's clause must name)
@@ -408,16 +411,6 @@ fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
             "a package that registers no server",
             vec![("index.js", "const held = 1 + 1;")],
             "registered no HTTP server",
-        ),
-        (
-            "code that raises while starting",
-            vec![("index.js", "throw new Error('no good');")],
-            "no good",
-        ),
-        (
-            "an ES module that raises while starting",
-            vec![("index.mjs", "throw new Error('no good either');")],
-            "no good either",
         ),
         (
             "a handler that raises",
@@ -442,11 +435,6 @@ fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
             vec![("readme.md", "no code here")],
             "no module to start",
         ),
-        (
-            "a require of a module that is not there",
-            vec![("index.js", "require('./missing');")],
-            "Cannot find module",
-        ),
     ];
     for (case, files, expected) in rows {
         let outcome = served(&files, &get("/"));
@@ -460,16 +448,258 @@ fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
     }
 }
 
+/// One row of the init-failure table: the case, the package's files, what the failure's
+/// message must name, and the lines the code wrote before it raised.
+type InitFailureRow<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str, Vec<&'a str>);
+
+/// RULE: code that raises while it is being LOADED never reached the point of serving, so the
+/// run is reported as the INITIALIZATION failure it is, carrying the message the code's own
+/// error worded — and the lines the code wrote before it raised are reported with it, because
+/// they are what the function's log groups receive.
+///
+/// The rows span what the rule generalises over: the module form the package ships
+/// (CommonJS, ES module), the kind of error the load raises (one the code threw itself, one
+/// the module resolution raised, one the language raised while compiling) and whether the
+/// code had written anything before it raised.
+#[test]
+fn a_run_whose_code_raised_while_loading_is_reported_as_an_initialization_failure() {
+    // (case, the package's files, what the failure's message must name, the lines the code
+    // wrote before it raised)
+    let rows: Vec<InitFailureRow<'_>> = vec![
+        (
+            "a CommonJS package whose code throws",
+            vec![("index.js", "throw new Error('no good');")],
+            "no good",
+            Vec::new(),
+        ),
+        (
+            "an ES module whose code throws",
+            vec![("index.mjs", "throw new Error('no good either');")],
+            "no good either",
+            Vec::new(),
+        ),
+        (
+            "code that logs and then throws",
+            vec![(
+                "index.js",
+                "console.log('marker boot');\nthrow new Error('marker refused to start');\n",
+            )],
+            "marker refused to start",
+            vec!["marker boot"],
+        ),
+        (
+            "a require of a module that is not there",
+            vec![("index.js", "require('./missing');")],
+            "Cannot find module",
+            Vec::new(),
+        ),
+        (
+            "an entry module that does not compile",
+            vec![("index.js", "const held = ;")],
+            "unexpected token",
+            Vec::new(),
+        ),
+    ];
+    for (case, files, expected, wrote) in rows {
+        let report = run_bounded(
+            &package(&files),
+            &BTreeMap::new(),
+            "24.0.0",
+            Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+            &get("/"),
+        );
+        let HandlerOutcome::InitFailed(raised) = &report.outcome else {
+            panic!("case {case:?}: expected an initialization failure, got {report:?}");
+        };
+        assert!(
+            raised.contains(expected),
+            "case {case:?}: expected the message the code raised to name {expected:?}, got \
+             {raised:?}"
+        );
+        assert_eq!(
+            report.output, wrote,
+            "case {case:?}: expected the lines the code wrote before it raised, got {:?}",
+            report.output
+        );
+    }
+}
+
+/// RULE: a package's INITIALIZATION finishes before the request reaches it, as it does in
+/// Node: by the time the code is handed a request, the callbacks its startup scheduled for
+/// NOW have run — the one a server reports itself listening in, an immediate, a zero-delay
+/// timer — and a callback it scheduled for LATER has not, because that instant has not come.
+///
+/// Asserted FROM GUEST CODE: the handler answers with the list of callbacks that had already
+/// run when it was called, so what is read back is the code's own account of its startup.
+#[test]
+fn a_packages_startup_finishes_before_the_request_reaches_it() {
+    let report = run_bounded(
+        &package(&[(
+            "index.js",
+            "const ran = [];\n\
+             console.log('boot');\n\
+             setImmediate(() => { ran.push('immediate'); });\n\
+             setTimeout(() => { ran.push('zero delay'); }, 0);\n\
+             setTimeout(() => { ran.push('later'); }, 5000);\n\
+             require('http').createServer((req, res) => {\n\
+               res.writeHead(200, { 'content-type': 'application/json' });\n\
+               res.end(JSON.stringify(ran));\n\
+             }).listen(8080, () => { ran.push('listening'); console.log('listening'); });\n",
+        )]),
+        &BTreeMap::new(),
+        "24.0.0",
+        Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+        &get("/"),
+    );
+    let (_, body) = answered("a package that reports its own startup", &report.outcome);
+    let read: ::serde_json::Value = ::serde_json::from_str(&body).unwrap_or_default();
+    assert_eq!(
+        read,
+        ::serde_json::json!(["immediate", "zero delay", "listening"]),
+        "expected the startup's own due callbacks to have run before the request, got {read:?}"
+    );
+    assert_eq!(
+        report.output,
+        vec!["boot".to_string(), "listening".to_string()],
+        "expected the lines the startup wrote, got {:?}",
+        report.output
+    );
+}
+
+/// RULE: a message the GUEST worded is held and reported at the size ONE entry may carry,
+/// whatever size the guest built it at — the lines it wrote and the message its error carried
+/// are the same output channel, so a run cannot make this process hold, or a log group
+/// receive, a string of its own sizing.
+///
+/// The rows span both halves of that channel and both sides of the ceiling.
+#[test]
+fn a_message_the_guest_worded_is_reported_at_the_entry_ceiling() {
+    // How many characters the guest builds its oversized message from: far past the ceiling,
+    // and well inside the memory one run may hold.
+    let oversized = super::MAX_LOG_ENTRY_BYTES * 5;
+    // (case, the package's source, what the run then holds)
+    let rows: [(&str, String, bool); 3] = [
+        (
+            "an error message far past the ceiling",
+            format!("throw new Error('x'.repeat({oversized}));"),
+            true,
+        ),
+        (
+            "a written line far past the ceiling",
+            format!("console.log('y'.repeat({oversized}));\nthrow new Error('short');"),
+            true,
+        ),
+        (
+            "a message inside the ceiling",
+            "console.log('a short line');\nthrow new Error('a short raise');".to_string(),
+            false,
+        ),
+    ];
+    for (case, source, oversize) in rows {
+        let report = run_bounded(
+            &package(&[("index.js", source.as_str())]),
+            &BTreeMap::new(),
+            "24.0.0",
+            Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+            &get("/"),
+        );
+        let HandlerOutcome::InitFailed(raised) = &report.outcome else {
+            panic!("case {case:?}: expected an initialization failure, got {report:?}");
+        };
+        assert!(
+            raised.len() <= super::MAX_LOG_ENTRY_BYTES,
+            "case {case:?}: expected the raise to be held within {} bytes, got {}",
+            super::MAX_LOG_ENTRY_BYTES,
+            raised.len()
+        );
+        for line in &report.output {
+            assert!(
+                line.len() <= super::MAX_LOG_ENTRY_BYTES,
+                "case {case:?}: expected a written line to be held within {} bytes, got {}",
+                super::MAX_LOG_ENTRY_BYTES,
+                line.len()
+            );
+        }
+        if !oversize {
+            assert_eq!(
+                (raised.as_str(), report.output.as_slice()),
+                ("a short raise", ["a short line".to_string()].as_slice()),
+                "case {case:?}: expected a message inside the ceiling to be kept whole, got \
+                 {raised:?} and {:?}",
+                report.output
+            );
+        }
+    }
+}
+
+/// RULE: a run that STARTED the revision's own code is reported apart from a request that
+/// reached no run of it at all — which is the fact that decides whether the function's log
+/// groups hear about the request: a run that never loaded any of the code has no output to
+/// report and no initialization to report the outcome of.
+///
+/// The rows span the ways a request reaches no code: a runtime this emulator runs no engine
+/// for, and a package holding no module to start, beside a package that does run.
+#[tokio::test]
+async fn only_a_run_that_started_the_revisions_code_reports_one() {
+    let server = package(&[(
+        "index.js",
+        "console.log('up');\nrequire('http').createServer((req, res) => res.end('ok'))\n  \
+         .listen(8080);\n",
+    )]);
+    let served = super::serve_handler(
+        ::std::sync::Arc::new(server.clone()),
+        BTreeMap::new(),
+        3,
+        RUNTIME.to_string(),
+        get("/"),
+    )
+    .await;
+    assert!(
+        served.started && served.output == vec!["up".to_string()],
+        "expected a run that started the code to report it, got {served:?}"
+    );
+
+    let no_engine = super::serve_handler(
+        ::std::sync::Arc::new(server),
+        BTreeMap::new(),
+        3,
+        "python3.13".to_string(),
+        get("/"),
+    )
+    .await;
+    assert!(
+        !no_engine.started && no_engine.output.is_empty(),
+        "expected a request that reached no run to report none, got {no_engine:?}"
+    );
+
+    let no_module = run_bounded(
+        &package(&[("readme.md", "no code here")]),
+        &BTreeMap::new(),
+        "24.0.0",
+        Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+        &get("/"),
+    );
+    assert!(
+        !no_module.started && no_module.output.is_empty(),
+        "expected a package with no module to start to report no run, got {no_module:?}"
+    );
+}
+
 /// RULE: the host reaches nothing from inside a run — no filesystem, no socket, no child
-/// process, no host thread and no host library — so the modules that would open one are not
-/// there at all, and a run that asks for one is refused from inside the engine.
+/// process, no host thread and no host library — so a module this runtime implements no
+/// object model for at all is not there, and a run that asks for one is refused from inside
+/// the engine. The standard-library modules this runtime DOES supply without the capability
+/// behind them are the other half of the same rule: they load and refuse the CALL
+/// ([`the_code_runs_under_the_environment_the_runtime_identifier_names`]), and reach no host
+/// function either.
 ///
 /// Asserted FROM GUEST CODE: each row is the code's own attempt, and the answer it serves is
 /// the refusal it got.
 #[test]
 fn no_host_surface_is_reachable_from_a_run() {
-    // The module names Node registers for the host surfaces this runtime deliberately does
-    // not implement.
+    // The module names Node registers for the host surfaces this runtime implements nothing
+    // of: a filesystem, a stream socket, a child process, a host thread, a host library and
+    // the engine's own internals.
     let refused = [
         "fs",
         "node:fs",
@@ -478,13 +708,9 @@ fn no_host_surface_is_reachable_from_a_run() {
         "node:child_process",
         "worker_threads",
         "vm",
-        "dgram",
         "tls",
-        "cluster",
         "module",
-        "inspector",
         "v8",
-        "repl",
     ];
     for name in refused {
         let source = format!(
@@ -498,6 +724,39 @@ fn no_host_surface_is_reachable_from_a_run() {
         assert_eq!(
             body, "refused:MODULE_NOT_FOUND",
             "case {name:?}: the module must not be reachable from a run, got {body:?}"
+        );
+    }
+    // The other half: the standard-library modules this runtime SUPPLIES without the
+    // capability behind them. The release the runtime identifier names ships each, so the
+    // IMPORT loads — what is refused is the call that would need the capability, which the
+    // environment table asserts — and what the module can reach of the host is still nothing.
+    for name in [
+        "http2",
+        "node:http2",
+        "dgram",
+        "cluster",
+        "inspector",
+        "node:inspector/promises",
+        "repl",
+        "wasi",
+        "trace_events",
+    ] {
+        let source = format!(
+            "require('http').createServer((req, res) => {{\n\
+               try {{\n\
+                 const held = require('{name}');\n\
+                 const host = Object.keys(globalThis)\n\
+                   .filter((named) => /^__lambdaWebHost/.test(named));\n\
+                 res.end('loaded:' + typeof held + ':' + host.length);\n\
+               }} catch (error) {{ res.end('refused:' + error.code); }}\n\
+             }}).listen(8080);\n"
+        );
+        let outcome = served(&[("index.js", source.as_str())], &get("/"));
+        let (_, body) = answered(name, &outcome);
+        assert_eq!(
+            body, "loaded:object:0",
+            "case {name:?}: the module the release ships must load, reaching no host \
+             function, got {body:?}"
         );
     }
 }
@@ -573,7 +832,7 @@ fn a_run_past_its_bounds_is_stopped_whatever_the_code_catches() {
             Bounds::new(clock, budget),
             &get("/"),
         );
-        let HandlerOutcome::Stopped(reason) = &outcome else {
+        let HandlerOutcome::Stopped(reason) = &outcome.outcome else {
             panic!("case {case:?}: expected the run to be stopped, got {outcome:?}");
         };
         assert!(
@@ -603,7 +862,7 @@ fn a_waiting_run_spends_the_guests_clock_and_not_the_hosts() {
         Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
         &get("/"),
     );
-    let (status, body) = answered("a virtual wait", &outcome);
+    let (status, body) = answered("a virtual wait", &outcome.outcome);
     assert_eq!(
         (status, body.as_str()),
         (200, "an hour later"),
@@ -735,13 +994,14 @@ async fn only_a_runtime_this_emulator_runs_an_engine_for_is_run() {
             get("/"),
         )
         .await;
-        let answered = matches!(&outcome, HandlerOutcome::Answered(answer) if answer.body == b"ran");
+        let answered =
+            matches!(&outcome.outcome, HandlerOutcome::Answered(answer) if answer.body == b"ran");
         assert_eq!(
             answered, runs,
             "case {case:?}: expected a run {runs}, got {outcome:?}"
         );
         if !runs {
-            let HandlerOutcome::Unavailable(reason) = &outcome else {
+            let HandlerOutcome::Unavailable(reason) = &outcome.outcome else {
                 panic!("case {case:?}: expected nothing to have run, got {outcome:?}");
             };
             assert!(
@@ -940,12 +1200,238 @@ async fn a_served_run_holds_its_slot_only_while_the_caller_is_served() {
             get("/"),
         )
         .await;
-        let HandlerOutcome::Answered(answer) = &outcome else {
+        let HandlerOutcome::Answered(answer) = &outcome.outcome else {
             panic!("round {round}: expected the web function to answer, got {outcome:?}");
         };
         assert_eq!(
             answer.body, b"served",
             "round {round}: expected the code's own answer, got {outcome:?}"
+        );
+    }
+}
+
+/// The CommonJS dependency a revision BUNDLES, which a server requires by name exactly as it
+/// requires a module of the runtime itself.
+const BUNDLED_DEPENDENCY: [(&str, &str); 2] = [
+    (
+        "node_modules/greeting/package.json",
+        "{\"main\": \"index.js\"}",
+    ),
+    ("node_modules/greeting/index.js", "module.exports = () => 'hello';"),
+];
+
+/// The files of a package whose entry is `entry`, bundling [`BUNDLED_DEPENDENCY`].
+fn with_dependency(entry: &str) -> Vec<(&str, &str)> {
+    let mut files = vec![("index.js", entry)];
+    files.extend(BUNDLED_DEPENDENCY);
+    files
+}
+
+/// One row of the environment table: the case, the package's files, and the report the
+/// server answers with.
+type EnvironmentRow<'a> = (&'a str, Vec<(&'a str, &'a str)>, ::serde_json::Value);
+
+/// RULE: a revision runs under the EXECUTION ENVIRONMENT of the managed Node.js release its
+/// runtime identifier names — every standard-library module of that release resolves under
+/// both its bare and its `node:` name, through a `require` and through a dynamic `import()`
+/// alike, with only the CALL that needs a capability this runtime holds none of refused, and
+/// every global that release defines without an import is bound before a line of the
+/// package's own code is compiled.
+///
+/// The rows span what that environment is read through: the dynamic import of a module the
+/// issue's own report named (`http2`) and of one it did not (`querystring`, `cluster`,
+/// `dgram`, `trace_events`, `wasi`), the two spellings of one module resolving to one object,
+/// the refusal of a call rather than of an import, the fetch types computing over a request
+/// and a response, and `fetch` itself reading a scheme that carries its own bytes while
+/// rejecting one it can send no request for. The documented values asserted on — the HTTP/2
+/// default `initialWindowSize` and the `:path` pseudo-header — are node's own
+/// (`smithy_query(query="shape", shape="RuntimeConfig")` models only the identifier, so what
+/// the identifier PROVIDES is the release's documented standard library).
+#[test]
+fn the_code_runs_under_the_environment_the_runtime_identifier_names() {
+    // (case, the package's files, the report the server answers with)
+    let rows: Vec<EnvironmentRow<'_>> = vec![
+        (
+            "a bundled dependency, a dynamic import of a node: builtin and the fetch globals",
+            with_dependency(
+                "const greet = require('greeting');\n\
+                 require('http').createServer(async (req, res) => {\n\
+                   const held = { required: greet(), imported: 'failed' };\n\
+                   try {\n\
+                     const http2 = await import('node:http2');\n\
+                     held.imported = typeof http2.connect === 'function'\n\
+                       ? 'ok' : typeof http2.connect;\n\
+                   } catch (err) { held.imported = 'failed:' + err.code; }\n\
+                   held.fetch = typeof fetch;\n\
+                   held.Request = typeof Request;\n\
+                   held.Response = typeof Response;\n\
+                   held.Headers = typeof Headers;\n\
+                   res.end(JSON.stringify(held));\n\
+                 }).listen(8080);\n",
+            ),
+            ::serde_json::json!({
+                "required": "hello",
+                "imported": "ok",
+                "fetch": "function",
+                "Request": "function",
+                "Response": "function",
+                "Headers": "function",
+            }),
+        ),
+        (
+            "a dynamic import under the bare name, read as a namespace and as a default",
+            vec![(
+                "index.js",
+                "require('http').createServer(async (req, res) => {\n\
+                   const held = await import('http2');\n\
+                   res.end(JSON.stringify({\n\
+                     connect: typeof held.connect,\n\
+                     byDefault: typeof held.default.connect,\n\
+                     window: held.default.getDefaultSettings().initialWindowSize,\n\
+                     pseudoHeader: held.constants.HTTP2_HEADER_PATH }));\n\
+                 }).listen(8080);\n",
+            )],
+            ::serde_json::json!({
+                "connect": "function",
+                "byDefault": "function",
+                // The default `initialWindowSize` node documents for a session.
+                "window": 65535,
+                "pseudoHeader": ":path",
+            }),
+        ),
+        (
+            "both spellings of one module, and the CALL refused rather than the import",
+            vec![(
+                "index.js",
+                "const http2 = require('http2');\n\
+                 require('http').createServer((req, res) => {\n\
+                   let refused = 'none';\n\
+                   try { http2.getPackedSettings({}); } catch (err) { refused = err.code; }\n\
+                   res.end(JSON.stringify({\n\
+                     oneModule: require('node:http2') === http2,\n\
+                     refused: refused,\n\
+                     server: typeof http2.createSecureServer }));\n\
+                 }).listen(8080);\n",
+            )],
+            ::serde_json::json!({
+                "oneModule": true,
+                // A call needing a capability this runtime holds none of is the failure a
+                // host answers for a system call that is not there.
+                "refused": "ENOSYS",
+                "server": "function",
+            }),
+        ),
+        (
+            "the fetch types computing over a request and a response",
+            vec![(
+                "index.js",
+                "require('http').createServer(async (req, res) => {\n\
+                   const headers = new Headers({ 'X-One': '1' });\n\
+                   headers.append('x-one', '2');\n\
+                   const sent = new Request('https://example.test/p',\n\
+                                            { method: 'post', body: 'written' });\n\
+                   const answered = new Response('{\\\"n\\\":7}', { status: 201 });\n\
+                   res.end(JSON.stringify({\n\
+                     joined: headers.get('x-one'),\n\
+                     method: sent.method,\n\
+                     body: await sent.text(),\n\
+                     status: answered.status,\n\
+                     ok: answered.ok,\n\
+                     read: (await answered.json()).n,\n\
+                     cloned: structuredClone({ held: [1, 2] }).held[1],\n\
+                     blob: typeof Blob,\n\
+                     form: typeof FormData,\n\
+                     agent: navigator.userAgent }));\n\
+                 }).listen(8080);\n",
+            )],
+            ::serde_json::json!({
+                // "returns … all the values … joined by ', '".
+                "joined": "1, 2",
+                "method": "POST",
+                "body": "written",
+                "status": 201,
+                "ok": true,
+                "read": 7,
+                "cloned": 2,
+                "blob": "function",
+                "form": "function",
+                // The release the runtime identifier named, which the globals read their own
+                // execution environment off.
+                "agent": "Node.js/24",
+            }),
+        ),
+        (
+            "a fetch reading a scheme that carries its own bytes, and one it cannot send",
+            vec![(
+                "index.js",
+                "require('http').createServer(async (req, res) => {\n\
+                   const held = await fetch('data:text/plain;charset=utf-8,hi%20there');\n\
+                   let network = 'sent';\n\
+                   try { await fetch('https://example.test/'); }\n\
+                   catch (err) { network = err.name + ': ' + err.message; }\n\
+                   res.end(JSON.stringify({\n\
+                     status: held.status,\n\
+                     type: held.headers.get('content-type'),\n\
+                     body: await held.text(),\n\
+                     network: network }));\n\
+                 }).listen(8080);\n",
+            )],
+            ::serde_json::json!({
+                "status": 200,
+                "type": "text/plain;charset=utf-8",
+                "body": "hi there",
+                // This runtime serves the requests its code is handed and sends none of its
+                // own, so a fetch of a network scheme is a request that could not be made.
+                "network": "TypeError: fetch failed",
+            }),
+        ),
+        (
+            "a dynamic import of a pure core module the report never named",
+            vec![(
+                "index.js",
+                "require('http').createServer(async (req, res) => {\n\
+                   const held = await import('node:querystring');\n\
+                   res.end(JSON.stringify({\n\
+                     parsed: held.parse('a=1&b=2').b,\n\
+                     stringify: typeof held.stringify }));\n\
+                 }).listen(8080);\n",
+            )],
+            ::serde_json::json!({ "parsed": "2", "stringify": "function" }),
+        ),
+        (
+            "the rest of the standard library whose capability this runtime holds none of",
+            vec![(
+                "index.js",
+                "require('http').createServer(async (req, res) => {\n\
+                   const held = {};\n\
+                   held.cluster = (await import('node:cluster')).default.isPrimary;\n\
+                   held.dgram = typeof require('dgram').createSocket;\n\
+                   held.trace = require('trace_events').getEnabledCategories();\n\
+                   held.repl = typeof require('repl').start;\n\
+                   try { new (require('wasi').WASI)(); held.refused = 'none'; }\n\
+                   catch (err) { held.refused = err.code; }\n\
+                   res.end(JSON.stringify(held));\n\
+                 }).listen(8080);\n",
+            )],
+            ::serde_json::json!({
+                // "the primary process … can fork worker processes": a run happens in one
+                // process, and that process is the primary.
+                "cluster": true,
+                "dgram": "function",
+                "trace": "",
+                "repl": "function",
+                "refused": "ENOSYS",
+            }),
+        ),
+    ];
+    for (case, files, expected) in rows {
+        let outcome = served(&files, &get("/probe"));
+        let (status, body) = answered(case, &outcome);
+        let read: ::serde_json::Value = ::serde_json::from_str(&body).unwrap_or_default();
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status}");
+        assert_eq!(
+            read, expected,
+            "case {case:?}: expected the server to report {expected:?}, got {read:?}"
         );
     }
 }

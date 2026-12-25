@@ -137,8 +137,9 @@ async fn the_owners_answer_about_the_instance_decides_the_discovery() {
         assert_refused(case, answer, instance_id);
     }
 
-    // A discovery is carried out on every instance it was handed or on none: the walk stops
-    // at the FIRST instance no document could be run on, whichever position it is in.
+    // A discovery is carried out on every instance it was handed or on none: the walk is
+    // refused for the FIRST instance no document could be run on, whichever position it is
+    // in.
     let case = "an instance EC2 holds beside one it does not";
     let instances = vec![launched.clone(), UNHELD_LONG.to_string()];
     assert_refused(case, run_document(&ctx, REGION, &instances).await, UNHELD_LONG);

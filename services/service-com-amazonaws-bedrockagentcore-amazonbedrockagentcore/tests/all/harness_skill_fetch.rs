@@ -5,13 +5,16 @@
 //! THE RULE under test: a harness skill kept in Amazon S3 is FETCHED before the agent loop runs,
 //! with the harness's own execution role — "the IAM role that provides permissions for the
 //! harness to access Amazon Web Services services" — so the permissions in force on that role
-//! decide whether the agent gets the skill at all. A fetch those permissions do not allow is not
-//! made and no turn is composed as if the skill had been read: the invocation is refused ON THE
-//! STREAM it opened, as the `runtimeClientError` member of `InvokeHarnessStreamOutput` ("an
-//! error returned by the runtime container during agent execution", source:
-//! `smithy_query(query="shape", shape="InvokeHarnessStreamOutput")`), framed as the exception it
-//! is. A fetch they allow is made, and what the skill says is instruction the turn is composed
-//! over.
+//! decide whether the agent gets the skill at all, for EACH call the fetch makes: the listing of
+//! the bucket the skill's URI names and the read of each object it reports. A call those
+//! permissions do not allow is not made and no turn is composed as if the skill had been read:
+//! the invocation is refused ON THE STREAM it opened, as the `runtimeClientError` member of
+//! `InvokeHarnessStreamOutput` ("an error returned by the runtime container during agent
+//! execution", source: `smithy_query(query="shape", shape="InvokeHarnessStreamOutput")`), framed
+//! as the exception it is, and carrying the error Amazon S3 itself answered the refused call —
+//! the operation called, the code and S3's own sentence naming the principal, the action and the
+//! resource — rather than a sentence of the runtime's own. A fetch they allow is made, and what
+//! the skill says is instruction the turn is composed over.
 //!
 //! Only what was ANSWERED withholds a fetch: a harness whose execution role this emulator's IAM
 //! holds nothing under establishes nothing, so its invocation is served.
@@ -314,17 +317,61 @@ fn staged_skill() -> Value {
     json!([{"s3": {"uri": format!("s3://{BUCKET}/skills/harbor-lookout/")}}])
 }
 
-/// A policy document stating `effect` about `s3:GetObject` over every object of [`BUCKET`].
-fn policy(effect: &str) -> Value {
+/// The IAM actions the two calls a fetch makes are authorized for: the listing of the bucket the
+/// skill's URI names, and the read of each object that listing reports.
+const LIST_ACTION: &str = "s3:ListBucket";
+const READ_ACTION: &str = "s3:GetObject";
+
+/// The Amazon S3 operations those two calls are, as a relayed refusal names the call.
+const LIST_OPERATION: &str = "ListObjectsV2";
+const READ_OPERATION: &str = "GetObject";
+
+/// The name of the session the runtime opens of the execution role to fetch a skill, which is
+/// what a refusal of such a call names the principal by. Spelled out here rather than read off
+/// the code under test.
+const FETCH_SESSION: &str = "harness-skill-fetch";
+
+/// A policy document stating `effect` about `actions` over the two resources the calls of a fetch
+/// address: the bucket itself, which a listing is a call on, and every object under it.
+fn policy_for(effect: &str, actions: &[&str]) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
             "Effect": effect,
-            "Action": "s3:GetObject",
-            "Resource": format!("arn:aws:s3:::{BUCKET}/*"),
+            "Action": actions,
+            "Resource": [
+                format!("arn:aws:s3:::{BUCKET}"),
+                format!("arn:aws:s3:::{BUCKET}/*"),
+            ],
         }],
     })
 }
+
+/// A policy document stating `effect` about BOTH calls a fetch makes.
+fn policy(effect: &str) -> Value {
+    policy_for(effect, &[LIST_ACTION, READ_ACTION])
+}
+
+/// The sentence Amazon S3 answers a call the permissions in force withheld, as the runtime's own
+/// client relays it: the operation that was called, the code the store answers such a call with,
+/// and the store's own sentence naming the session the call was made as, the action it asked for
+/// and the resource it addressed, closed by the clause stating which document withheld the grant.
+/// Spelled out here rather than built from the code under test.
+fn relayed(role_name: &str, operation: &str, action: &str, resource: &str, reason: &str) -> String {
+    format!(
+        "An error occurred (AccessDenied) when calling the {operation} operation: User: \
+         arn:aws:sts::{}:assumed-role/{role_name}/{FETCH_SESSION} is not authorized to perform: \
+         {action} on resource: \"{resource}\" {reason}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// IAM's own closing clauses: a request no policy allows falls to the implicit deny, and an
+/// explicit deny in any policy overrides an allow ("Policy evaluation logic").
+fn no_policy_allows(action: &str) -> String {
+    format!("because no identity-based policy allows the {action} action")
+}
+const IDENTITY_EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
 
 /// The one user turn every invocation here carries.
 fn said() -> Value {
@@ -352,68 +399,126 @@ fn input_tokens(case: &str, frames: &[Frame]) -> i64 {
 
 /// RULE: the fetch of a harness skill kept in Amazon S3 is decided against the permissions in
 /// force on the harness's execution role — the role's own documents and the bucket's policy
-/// weighed together — and an invocation whose skill those permissions withhold is refused on the
-/// stream as `runtimeClientError` rather than served a turn.
+/// weighed together — for EACH call the fetch makes: the listing of the bucket the skill's URI
+/// names and the read of each object it reports. An invocation a call of the fetch is withheld
+/// for is refused on the stream as `runtimeClientError`, carrying the error Amazon S3 itself
+/// answered that call — the operation called, the code and S3's own sentence naming the session,
+/// the action and the resource — rather than a sentence of the runtime's own, and no turn is
+/// served.
 ///
-/// The rows span what the rule generalises over: what the role's documents say about the read
-/// (an allow, an explicit deny, nothing at all), whether this emulator's IAM holds the role at
-/// all, and whether the skill is configured on the harness or declared by the invocation.
+/// The rows span what the rule generalises over: what the role's documents say about each call
+/// (an allow, an explicit deny, nothing at all), WHICH of the two calls the permissions withhold,
+/// whether this emulator's IAM holds the role at all, and whether the skill is configured on the
+/// harness or declared by the invocation.
 #[tokio::test]
 async fn a_skill_the_execution_role_may_not_fetch_refuses_the_invocation() {
     let emulator = Emulator::assembled();
     emulator.given_skill().await;
 
-    // (case, the role's inline policy, whether IAM holds the role, whether the skill is the
-    // invocation's own, whether the fetch must be withheld)
-    let rows: Vec<(&str, Option<Value>, bool, bool, bool)> = vec![
-        (
-            "a role allowed to read the skill",
-            Some(policy("Allow")),
-            true,
-            false,
-            false,
-        ),
-        (
-            "a role whose documents explicitly deny the read",
-            Some(policy("Deny")),
-            true,
-            false,
-            true,
-        ),
-        (
-            "a role no document allows the read to",
-            None,
-            true,
-            false,
-            true,
-        ),
-        (
-            "a role this emulator's IAM holds nothing under",
-            None,
-            false,
-            false,
-            false,
-        ),
-        (
-            "the invocation's own skill, under a role denied the read",
-            Some(policy("Deny")),
-            true,
-            true,
-            true,
-        ),
-        (
-            "the invocation's own skill, under a role allowed the read",
-            Some(policy("Allow")),
-            true,
-            true,
-            false,
-        ),
+    let bucket_resource = format!("arn:aws:s3:::{BUCKET}");
+    let object_resource = format!("arn:aws:s3:::{BUCKET}/{SKILL_KEY}");
+
+    // One row: the harness it drives and what the invocation must answer.
+    struct Row {
+        case: &'static str,
+        /// The role's one inline policy, when the row attaches any.
+        document: Option<Value>,
+        /// Whether this emulator's IAM holds the role at all.
+        held: bool,
+        /// Whether the skill is the invocation's own rather than the harness's.
+        declared: bool,
+        /// The call the permissions withhold — none for a fetch they allow.
+        withheld: Option<Withheld>,
+    }
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a role allowed both calls of the fetch",
+            document: Some(policy("Allow")),
+            held: true,
+            declared: false,
+            withheld: None,
+        },
+        Row {
+            case: "a role whose documents explicitly deny both calls",
+            document: Some(policy("Deny")),
+            held: true,
+            declared: false,
+            withheld: Some(Withheld {
+                operation: LIST_OPERATION,
+                action: LIST_ACTION,
+                resource: bucket_resource.clone(),
+                reason: IDENTITY_EXPLICIT_DENY.to_string(),
+            }),
+        },
+        Row {
+            case: "a role no document allows either call to",
+            document: None,
+            held: true,
+            declared: false,
+            withheld: Some(Withheld {
+                operation: LIST_OPERATION,
+                action: LIST_ACTION,
+                resource: bucket_resource.clone(),
+                reason: no_policy_allows(LIST_ACTION),
+            }),
+        },
+        Row {
+            case: "a role allowed to read the objects but not to list the bucket",
+            document: Some(policy_for("Allow", &[READ_ACTION])),
+            held: true,
+            declared: false,
+            withheld: Some(Withheld {
+                operation: LIST_OPERATION,
+                action: LIST_ACTION,
+                resource: bucket_resource.clone(),
+                reason: no_policy_allows(LIST_ACTION),
+            }),
+        },
+        Row {
+            case: "a role allowed to list the bucket but not to read its objects",
+            document: Some(policy_for("Allow", &[LIST_ACTION])),
+            held: true,
+            declared: false,
+            withheld: Some(Withheld {
+                operation: READ_OPERATION,
+                action: READ_ACTION,
+                resource: object_resource.clone(),
+                reason: no_policy_allows(READ_ACTION),
+            }),
+        },
+        Row {
+            case: "a role this emulator's IAM holds nothing under",
+            document: None,
+            held: false,
+            declared: false,
+            withheld: None,
+        },
+        Row {
+            case: "the invocation's own skill, under a role denied both calls",
+            document: Some(policy("Deny")),
+            held: true,
+            declared: true,
+            withheld: Some(Withheld {
+                operation: LIST_OPERATION,
+                action: LIST_ACTION,
+                resource: bucket_resource.clone(),
+                reason: IDENTITY_EXPLICIT_DENY.to_string(),
+            }),
+        },
+        Row {
+            case: "the invocation's own skill, under a role allowed both calls",
+            document: Some(policy("Allow")),
+            held: true,
+            declared: true,
+            withheld: None,
+        },
     ];
 
-    for (index, (case, document, held, declared, withheld)) in rows.into_iter().enumerate() {
+    for (index, row) in rows.into_iter().enumerate() {
+        let (case, declared) = (row.case, row.declared);
         let name = format!("harness-skill-role-{index}");
-        let role_arn = match held {
-            true => emulator.given_role(&name, document),
+        let role_arn = match row.held {
+            true => emulator.given_role(&name, row.document),
             // A role ARN of this account that IAM holds no record of: nothing about it is
             // established, so nothing is withheld.
             false => format!(
@@ -431,8 +536,14 @@ async fn a_skill_the_execution_role_may_not_fetch_refuses_the_invocation() {
         }
         let served = emulator.invoke(case, &harness_arn, body).await;
         let refused = refusal(&served);
-        if withheld {
-            let expected = format!("Access denied to S3 object - bucket: {BUCKET}, key: {SKILL_KEY}");
+        if let Some(withheld) = row.withheld {
+            let expected = relayed(
+                &name,
+                withheld.operation,
+                withheld.action,
+                &withheld.resource,
+                &withheld.reason,
+            );
             assert_eq!(
                 refused.as_deref(),
                 Some(expected.as_str()),
@@ -456,6 +567,14 @@ async fn a_skill_the_execution_role_may_not_fetch_refuses_the_invocation() {
             );
         }
     }
+}
+
+/// The call of a fetch the permissions in force withhold, and what Amazon S3 answers about it.
+struct Withheld {
+    operation: &'static str,
+    action: &'static str,
+    resource: String,
+    reason: String,
 }
 
 /// RULE: a skill the fetch DID read is instruction the turn is composed over, so an invocation

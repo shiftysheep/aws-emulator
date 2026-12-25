@@ -10,13 +10,13 @@
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
 //! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
-//! same on every write that carries the map; the FORM it is stated in follows the family and
-//! the operation: a refusal about the COMPARISON an entry names is counted in the
-//! `<N> validation error(s) detected: ` envelope on every write that carries the map, while a
-//! refusal about the EXPECTATION it states (`Value` beside `Exists`) is a refusal of the
-//! parameter's SEMANTICS, which the writes that hand over a payload count and the keyed DELETE
-//! states bare. The same clauses, raised by the same checks about the legacy filter of
-//! a READ, are stated bare: a read narrows a result rather than stating an intent.
+//! same on every write that carries the map, and so is the FORM it is stated in: `Expected` is
+//! the member a write states its CONDITION through, so one defective entry of it is one counted
+//! violation, stated inside the `<N> validation error(s) detected: ` envelope — the refusal about
+//! the COMPARISON an entry names and the one about the EXPECTATION it states (`Value` beside
+//! `Exists`) alike, on all three writes. The same clauses, raised by the same checks about the
+//! legacy filter of a READ, are stated bare: a read narrows a result rather than stating an
+//! intent.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -24,13 +24,13 @@
 //!   expectation of absence, an entry stating neither member, the two pairs that state one half
 //!   of the condition twice, a comparison with nothing to compare, and operands naming no
 //!   comparison;
-//! * both families, so the one clause set is read in both forms;
+//! * both families, so the one clause set is read in one form;
 //! * all three conditional writes, each carrying the payload its own model requires, so one
 //!   clause set is read on every write that can carry the map;
 //! * the ATTRIBUTE the entry is keyed by, which is the clause's only variable part — one row
 //!   per clause keys the entry by a different name, so a clause that hard-codes one fails;
 //! * the COUNT the envelope states, which is the number of defects folded into the one message:
-//!   one entry stating one defect is counted once by every write that counts that family, under
+//!   one entry stating one defect is counted once by every write that carries the map, under
 //!   attribute names of every shape the member admits;
 //! * and the control: an entry this service CAN read states a condition that is evaluated, so
 //!   the refusals above are about the entry's shape rather than about the legacy map itself.
@@ -102,17 +102,6 @@ impl Write {
         }
     }
 
-    /// The whole message this write states `clause` of `family` in: a clause about the
-    /// comparison an entry names is counted by every write that carries the map, and one about
-    /// the expectation it states is counted by the writes that hand over a payload and stated
-    /// bare by the keyed delete.
-    fn states(self, clause: &str, family: Family) -> String {
-        match (self, family) {
-            (Self::Delete, Family::Expectation) => clause.to_string(),
-            _ => format!("{ENVELOPE}{clause}"),
-        }
-    }
-
     /// The whole request this write sends with `expected` as its condition: the item it
     /// stores, the legacy update it applies, or the key alone — `Expected` and the expression
     /// members cannot be used in one request, so the update states its write the legacy way.
@@ -131,6 +120,13 @@ impl Write {
     }
 }
 
+/// The whole message a write states `clause` in: `Expected` is the member each of them states
+/// its condition through, so a clause about one of its entries is counted by every one of them,
+/// whichever family it belongs to.
+fn counted(clause: &str) -> String {
+    format!("{ENVELOPE}{clause}")
+}
+
 /// Which part of an `Expected` entry a clause is about, kept as a column of the table below so
 /// each row states which of the two families it exercises — both of which are stated in the one
 /// form.
@@ -144,8 +140,8 @@ enum Family {
 
 /// RULE: every clause of the `Expected`-entry shape family is the same sentence on all three
 /// writes — the comparison family and the expectation family alike, with the attribute the
-/// entry was keyed by as the one variable part — and each is stated in the form the write that
-/// carried the map states that family in.
+/// entry was keyed by as the one variable part — and each is counted in that write's validation
+/// envelope.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() {
     let router = seeded().await;
@@ -222,7 +218,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
     for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
             let case = format!("{case} ({family:?}) on {}", write.operation());
-            let expected = write.states(&clause, family);
+            let expected = counted(&clause);
             let stated = crate::probe::refusal(
                 &router,
                 &case,
@@ -294,9 +290,8 @@ async fn an_expected_entry_the_service_can_read_states_a_condition_that_is_evalu
 }
 
 /// RULE: the envelope states the COUNT of defects folded into the one message, so an `Expected`
-/// map whose single entry states one defect is counted ONCE by the writes that count this
-/// family — whatever the entry is keyed by — and is stated bare, with no count at all, by the
-/// keyed delete.
+/// map whose single entry states one defect is counted ONCE — whatever the entry is keyed by and
+/// whichever write carried the map.
 ///
 /// The rows vary the one variable part of the clause, the attribute name, over the shapes
 /// `AttributeName` admits (`AttributeName` is a plain string, so a name of any length and any
@@ -329,18 +324,17 @@ async fn one_defective_expected_entry_is_counted_once_on_every_write() {
             let clause = format!(
                 "{INVALID}: Value must be provided when Exists is true for Attribute: {attribute}"
             );
-            let expected = write.states(&clause, Family::Expectation);
+            let expected = counted(&clause);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the message {expected:?}, got {stated:?}"
             );
-            // The count is stated once by a write that counts this family and not at all by
-            // the one that states it bare: a message carrying the envelope twice, or a count of
+            // The count is stated once: a message carrying the envelope twice, or a count of
             // anything but one where there is one, is a different sentence from AWS's.
             assert_eq!(
                 stated.matches(ENVELOPE).count(),
-                usize::from(write != Write::Delete),
-                "case {case:?}: expected the count stated as this write words it, got {stated:?}"
+                1,
+                "case {case:?}: expected the one count this write states, got {stated:?}"
             );
         }
     }

@@ -195,7 +195,7 @@ pub use schema_extensions::SchemaExtensionRecord;
 pub use subnet_zones::placement_defect;
 pub use trust_update::{cannot_update_trust, update_refusal, UpdateRefusal, UPDATABLE_TRUST_STATES};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -1189,6 +1189,18 @@ pub const MAX_TOPIC_NAMES_PER_REQUEST: usize = 100;
 /// published per-category quota does: it is well above the [`MAX_DIRECTORIES`]
 /// directories a Region can hold at once, and past it `CreateAlias` is refused.
 pub const MAX_RESERVED_ALIASES: usize = 100;
+
+/// The most directory ids this emulator keeps in its memory of the ids it has ISSUED once
+/// their directories have left the store
+/// ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::issued_directory_id`]).
+///
+/// NOT an AWS quota: a resource guard, the one [`MAX_RESERVED_ALIASES`] is and for the same
+/// reason — an entry outlives the directory it was issued for, so this memory is a store a
+/// caller could otherwise grow without deleting anything (create, delete, repeat). Stated as
+/// its own figure rather than derived from a quota, and well above the [`MAX_DIRECTORIES`]
+/// directories a Region can hold at once; past it the OLDEST id is forgotten, so the memory
+/// holds the most recently issued ones.
+pub const MAX_RETIRED_DIRECTORY_IDS: usize = 100;
 
 /// The most `DirectoryIds` entries a single `DescribeDirectories` will resolve.
 ///
@@ -3593,6 +3605,16 @@ pub struct ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// is why this index carries its own cap, [`MAX_RESERVED_ALIASES`], enforced at
     /// the single insert site in `create_alias.rs`.
     pub aliases: BTreeMap<String, String>,
+    /// The directory ids this account was ISSUED whose directories have since left
+    /// [`Self::directories`], most recently retired last — the service's memory of an id it
+    /// handed out, which is what tells an id of a directory that is GONE from one this
+    /// account was never issued
+    /// ([`Self::issued_directory_id`], written by `Self::retire_directory`).
+    ///
+    /// Held as a queue, and capped by [`MAX_RETIRED_DIRECTORY_IDS`] at that single write
+    /// site: an entry outlives the directory it names, so the oldest is forgotten once the
+    /// cap is reached rather than the memory growing without end.
+    retired_directory_ids: VecDeque<String>,
     /// Drives [`Self::mint_directory_id`]; see there for how an id is derived from it.
     id_seed: u64,
     /// Drives [`Self::mint_assessment_id`], the way [`Self::id_seed`] drives the

@@ -163,6 +163,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(crate::state::invalid_scaling_mode()));
         }
 
+        // A name SES keeps for one of its own pools describes no pool of this account, so
+        // the conversion is refused the input error rather than resolved against the store
+        // (`crate::state::addressed_pool_name_refusal`).
+        if let Some(refusal) = crate::state::addressed_pool_name_refusal(&input.pool_name) {
+            return Err(bad_request(refusal));
+        }
+
         let mut store = state.lock();
         let Some(pool) = store.dedicated_ip_pools.get_mut(&input.pool_name) else {
             // This call converts a pool the account holds; it creates none.

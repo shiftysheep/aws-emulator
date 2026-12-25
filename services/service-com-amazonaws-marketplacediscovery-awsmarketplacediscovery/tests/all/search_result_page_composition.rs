@@ -18,7 +18,8 @@
 //!   reviews THAT source holds (`totalReviews`, "The total number of customer reviews"), so two
 //!   sources reporting about one listing report ratings of their own, and the listing-level
 //!   rating `sortBy=AVERAGE_CUSTOMER_RATING` and the `MIN`/`MAX_AVERAGE_CUSTOMER_RATING`
-//!   filters select by is the review-count-weighted mean across a record's entries;
+//!   filters select by is the HIGHEST of the ratings a record's entries state, one of the
+//!   values the same response publishes;
 //! * position 0 of page 1 is the TOP-RANKED match of the whole match set under the sort the
 //!   request asked for (`sortBy` default `RELEVANCE`, `sortOrder` default `DESCENDING`), the
 //!   same record a repeated call answers there, and the pages of a walk restate that one
@@ -46,7 +47,7 @@ use crate::catalog_drilldown::{array, average_rating, call, ids, ok, router, tex
 const MAX_PAGE: u64 = 100;
 
 /// How close two readings of one rating have to be to count as the same value: the ratings are
-/// carried as decimal strings and recombined as a weighted mean, so the comparison is made to
+/// carried as decimal strings and parsed back to binary floats, so the comparison is made to
 /// within a rounding step rather than bit for bit.
 const RATING_TOLERANCE: f64 = 1e-9;
 
@@ -227,33 +228,25 @@ const RATING_BOUNDS: &[&str] = &["0.0", "1.0", "2.5", "3.0", "4.0", "4.5", "5.0"
 /// The bounds past each end of that range, which name no rating and are refused.
 const RATING_BOUNDS_PAST_THE_RANGE: &[&str] = &["-0.1", "5.1"];
 
-/// RULE: the rating a record is SELECTED and SORTED by is the review-count-weighted mean of
-/// what its sources report, so a rating filter admits exactly the records whose mean satisfies
-/// it and the rating ordering runs over that same value.
+/// RULE: the rating a record is SELECTED and SORTED by is the highest rating its sources
+/// state, so a rating filter admits exactly the records one of whose entries satisfies the
+/// bound and the rating ordering runs over that same published value.
 ///
 /// Rows: every published bound of the documented rating range ([`RATING_BOUNDS`]) as a minimum
 /// and as a maximum, plus the two directions of the rating sort, over the whole catalog.
 #[tokio::test]
-async fn the_rating_a_record_is_filtered_and_sorted_by_is_the_weighted_mean_of_its_sources() {
+async fn the_rating_a_record_is_filtered_and_sorted_by_is_the_highest_its_sources_state() {
     let router = router();
     let catalog = whole_catalog(&router).await;
     // What the rule says each record's rating is, read off the entries the response states.
     let rating_of: Vec<(String, f64)> = catalog
         .iter()
         .map(|summary| {
-            let entries = entries(summary);
-            let weighted: f64 = entries
+            let highest = entries(summary)
                 .iter()
-                .filter(|entry| entry.total_reviews > 0)
-                .map(|entry| entry.average_rating * entry.total_reviews as f64)
-                .sum();
-            let reviews: f64 = entries
-                .iter()
-                .filter(|entry| entry.total_reviews > 0)
-                .map(|entry| entry.total_reviews as f64)
-                .sum();
-            let mean = if reviews > 0.0 { weighted / reviews } else { 0.0 };
-            (text(summary, "listingId"), mean)
+                .map(|entry| entry.average_rating)
+                .fold(0.0_f64, f64::max);
+            (text(summary, "listingId"), highest)
         })
         .collect();
 
@@ -265,8 +258,8 @@ async fn the_rating_a_record_is_filtered_and_sorted_by_is_the_weighted_mean_of_i
             .expect("every row of the page is a row of the page");
         assert!(
             (average_rating(summary) - expected).abs() < RATING_TOLERANCE,
-            "case {listing_id}: the record's rating is the review-count-weighted mean of its \
-             sources, expected {expected}, got {}",
+            "case {listing_id}: the record's rating is the highest its sources state, expected \
+             {expected}, got {}",
             average_rating(summary)
         );
     }
@@ -304,7 +297,7 @@ async fn the_rating_a_record_is_filtered_and_sorted_by_is_the_weighted_mean_of_i
             sorted_expected.sort();
             assert_eq!(
                 sorted_selected, sorted_expected,
-                "case {case}: the filter must admit exactly the records whose weighted mean \
+                "case {case}: the filter must admit exactly the records whose highest stated \
                  rating satisfies the bound, got {selected:?} against {expected:?}"
             );
         }
@@ -352,8 +345,8 @@ async fn the_rating_a_record_is_filtered_and_sorted_by_is_the_weighted_mean_of_i
             };
             assert!(
                 ordered,
-                "case sortOrder={sort_order}: the rating ordering must run over the weighted \
-                 mean of each record's sources, got {ratings:?}"
+                "case sortOrder={sort_order}: the rating ordering must run over the highest \
+                 rating each record's sources state, got {ratings:?}"
             );
         }
     }

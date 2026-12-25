@@ -1072,7 +1072,7 @@ fn record_attempt(
     if !mapping_still_polls(mapping, target) || !wants_polling(mapping) {
         return;
     }
-    mapping.last_processing_result = Some(result.to_string());
+    mapping.record_processing_pass(result);
 }
 
 /// Move the mapping's position for one partition past the record `offset` names, which is what

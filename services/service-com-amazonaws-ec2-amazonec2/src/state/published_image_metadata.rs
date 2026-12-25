@@ -152,16 +152,43 @@ const BOTTLEROCKET_VERSION: &str = "1.46.0";
 /// The `CreationDate` of those images.
 const BOTTLEROCKET_CREATION_DATE: &str = "2025-10-28T09:03:51.000Z";
 
+/// The leaf the container AGENT version is published under, in the ECS-optimized hierarchies
+/// and in the documents the Windows container-host families publish
+/// ([`super::published_windows_container_images`]) alike.
+pub(super) const ECS_AGENT_VERSION_LEAF: &str = "ecs_agent_version";
+
+/// The leaf the container RUNTIME version is published under.
+pub(super) const ECS_RUNTIME_VERSION_LEAF: &str = "ecs_runtime_version";
+
+/// The leaf the operating system a build is made on is published under.
+pub(super) const OS_LEAF: &str = "os";
+
 /// The container-runtime facts the ECS-optimized hierarchies publish beside their image:
 /// the agent and the runtime the build ships, and the schema the hierarchy itself is
 /// published under.
-const ECS_AGENT_VERSION: &str = "1.97.0";
+///
+/// ONE publication of each: every hierarchy of this endpoint that publishes a container agent
+/// or runtime publishes the version shipped by the build it describes, so the Windows
+/// container-host documents read these very constants rather than a second copy that could
+/// come to name another agent.
+///
+/// ONE BUILD per hierarchy, for the same reason: the container-agent release published here is
+/// the release the builds these rows describe SHIP, so it belongs to the same publication as
+/// the runtime version, the build release and the `CreationDate` beside it
+/// ([`ECS_RUNTIME_VERSION`], [`ECS_AL2_IMAGE_VERSION`], [`ECS_OPTIMIZED_CREATION_DATE`]) — a
+/// release of a LATER build would name an agent no image of this catalog carries. A host booted
+/// from one of these images reports it as the agent it is RUNNING (the Amazon ECS service reads
+/// this publication for `ContainerInstance$versionInfo`), which is why the two cannot be chosen
+/// apart.
+pub(super) const ECS_AGENT_VERSION: &str = "1.95.0";
 
 /// See [`ECS_AGENT_VERSION`].
-const ECS_RUNTIME_VERSION: &str = "Docker version 25.0.8";
+pub(super) const ECS_RUNTIME_VERSION: &str = "Docker version 25.0.8";
 
-/// See [`ECS_AGENT_VERSION`].
-const ECS_SCHEMA_VERSION: &str = "1";
+/// The schema version every published image-metadata document of this endpoint is published
+/// under — the ECS-optimized hierarchies, the node-image hierarchies Amazon EKS publishes
+/// ([`super::published_eks_node_images`]) and the Windows container-host documents.
+pub(super) const PUBLISHED_METADATA_SCHEMA_VERSION: &str = "1";
 
 /// The operating system the ECS-optimized Amazon Linux 2023 builds are built on, as the
 /// hierarchy publishes it.
@@ -185,11 +212,11 @@ const fn ecs_optimized_facts(
     source_image: &'static str,
 ) -> [(&'static str, &'static str); 6] {
     [
-        ("ecs_agent_version", ECS_AGENT_VERSION),
-        ("ecs_runtime_version", ECS_RUNTIME_VERSION),
+        (ECS_AGENT_VERSION_LEAF, ECS_AGENT_VERSION),
+        (ECS_RUNTIME_VERSION_LEAF, ECS_RUNTIME_VERSION),
         (IMAGE_VERSION_LEAF, release),
-        ("os", os),
-        (SCHEMA_VERSION_LEAF, ECS_SCHEMA_VERSION),
+        (OS_LEAF, os),
+        (SCHEMA_VERSION_LEAF, PUBLISHED_METADATA_SCHEMA_VERSION),
         ("source_image_name", source_image),
     ]
 }
@@ -609,7 +636,7 @@ pub fn published_image_metadata_specs() -> Vec<ImageSpec> {
 /// itself ([`SCHEMA_VERSION_LEAF`]), which is a number in it. The members are written in the
 /// name order the leaves are held in; JSON gives an object's members no order of their own,
 /// and a client reads a member by name.
-fn manifest(leaves: &BTreeMap<&str, String>) -> String {
+pub(super) fn manifest(leaves: &BTreeMap<&str, String>) -> String {
     let mut document = Map::new();
     for (leaf, value) in leaves {
         let member = if *leaf == SCHEMA_VERSION_LEAF {
@@ -729,6 +756,13 @@ impl ComAmazonawsEc2Amazonec2State {
                 );
             }
         }
+        // The container-host families of the Windows AMI alias namespace publish their whole
+        // metadata document at the family's own name, the `image_id` leaf under it being the
+        // alias already published above
+        // ([`super::published_windows_container_images`]).
+        published.extend(super::published_windows_container_images::published_documents(
+            self, &ids,
+        ));
         published
     }
 }

@@ -20,6 +20,14 @@
 //! wider than the operation serves is refused as invalid input, the way the other
 //! paged operations of this service refuse their own ceilings, rather than narrowed.
 //!
+//! The enumeration is served only to a caller the policies in force ADMIT. It addresses
+//! no single stream, so no resource-based policy is in force for it: the caller's
+//! identity-based policies are evaluated for `dynamodb:ListStreams` on the stream
+//! namespace the enumeration covers — every stream of the Region, or every stream of the
+//! one table the request scopes itself to — and a caller they do not admit is refused
+//! `AccessDeniedException` ([`crate::state::authorization`]) rather than handed the
+//! account's streams.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -196,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // made due at this instant whether or not anybody called — a stream past the
         // documented 24 hours of its disable is deleted, so the page lists what
         // exists now rather than what the registry once held.
-        let _ = ctx;
+        //
         // The same shape check the two operations that take a `StreamArn` apply, on the
         // member this one carries of that shape: a page boundary that is not written as
         // a stream's ARN names no position in the enumeration, so it is refused as
@@ -236,6 +244,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_some_and(|limit| limit > crate::state::MAX_PAGE_LIMIT)
         {
             return Err(limit_above_ceiling());
+        }
+        // Whether the policies in force let this caller enumerate the streams it asked
+        // for. The resource is the namespace the enumeration covers, and no stream of it
+        // is addressed on its own, so no resource-based policy is in force: the decision
+        // rests on the caller's identity-based documents and the scope its credential was
+        // minted with. Taken before anything is read, as IAM takes it.
+        let caller = crate::state::authorization::request_caller(&*self.engine, ctx);
+        let resource =
+            crate::state::authorization::streams_namespace(ctx, input.table_name.as_deref());
+        if let Some(denial) = crate::state::authorization::namespace_denial(
+            &caller,
+            &crate::state::authorization::action(ctx, Self::NAME),
+            &resource,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
         let now = std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

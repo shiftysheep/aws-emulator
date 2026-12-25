@@ -161,13 +161,13 @@ struct Row {
 
 /// The rows, over a revision whose task runs in the documented default network mode — so the
 /// capabilities in play are the ones the way its containers start and stop needs, with the
-/// container-create version those features ask for and nothing the virtualized stack adds.
+/// container-create version every revision requires and nothing the virtualized stack adds.
 fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a container that is neither probed nor ordered",
             containers: json!([container("app", json!({}))]),
-            expected: vec![],
+            expected: vec![DOCKER_1_21],
         },
         Row {
             case: "a probed container",
@@ -249,8 +249,8 @@ async fn startup_capabilities_follow_the_members_the_containers_declare() {
         for (source, definition) in
             register_and_read(&router, &format!("startcap{index}"), request, case).await
         {
-            // The capabilities a row's features need — the container-create version among
-            // them, for the features that call carries — are the WHOLE list.
+            // The capabilities a row's features need, beside the container-create version
+            // every revision requires, are the WHOLE list.
             let expected: Vec<&str> = row.expected.clone();
             let actual = required_attributes(&definition, case);
             assert_eq!(

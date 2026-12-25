@@ -9,10 +9,12 @@
 //! Cloud Control API resolves, whichever API created it, and a group CloudWatch Logs no
 //! longer holds is one Cloud Control API reports as not found.
 //!
-//! The resource model is the type's registry schema. Catalog source: the
-//! `AWS::Logs::LogGroup` resource provider schema's `properties` — `LogGroupName`,
-//! `Tags`, `RetentionInDays`, `LogGroupClass` and the read-only `Arn` and `LogGroupArn`,
-//! each carried by the owning record and each applied here.
+//! The resource model is the type's registry schema, and ONLY it: a field the owning
+//! service's own reader answers that the schema does not declare is no property of this type
+//! and is not projected into the model. Catalog source: the `AWS::Logs::LogGroup` resource
+//! provider schema's `properties` — `LogGroupName`, `Tags`, `RetentionInDays`,
+//! `LogGroupClass` and the read-only `Arn`, each carried by the owning record and each
+//! applied here.
 //!
 //! The schema's remaining properties are ones THIS path cannot apply, so a model that asks
 //! for one is refused rather than accepted and dropped — a property a caller sets has to be
@@ -68,16 +70,14 @@ pub const TYPE_NAME: &str = "AWS::Logs::LogGroup";
 /// `primaryIdentifier` points at (`/properties/LogGroupName`).
 const IDENTIFIER_PROPERTY: &str = "LogGroupName";
 
-/// One of the type's two read-only properties: the group's ARN
-/// (`readOnlyProperties: ["/properties/Arn", "/properties/LogGroupArn"]`), which the owning
-/// service writes with the trailing `:*` it scopes a log group's events with.
+/// The type's one read-only property: the group's ARN
+/// (`readOnlyProperties: ["/properties/Arn"]`), which the owning service writes with the
+/// trailing `:*` it scopes a log group's events with.
+///
+/// The owning service's own reader answers a SECOND spelling of that ARN beside it — the one
+/// without the trailing `:*` (`logs:DescribeLogGroups$logGroups$logGroupArn`) — which this
+/// type's schema declares no property for, so no model this provider renders carries it.
 const ARN: &str = "Arn";
-
-/// The other: the same ARN WITHOUT that trailing `:*` (`LogGroupArn`), which the owning
-/// service reports beside it (`logs:DescribeLogGroups` answers a group's `arn` and its
-/// `logGroupArn`) and which this provider therefore reads from that service's own record
-/// rather than spelling again.
-const LOG_GROUP_ARN: &str = "LogGroupArn";
 
 /// The member of the call this type's READ handler makes that carries the reference it was
 /// handed: the read reports the group through `logs:DescribeLogGroups`, which takes the name
@@ -90,6 +90,16 @@ const READ_PREFIX_MEMBER: &str = "logGroupNamePrefix";
 /// request hands this service has to be allowed to do for a read or a listing of this type to
 /// happen at all ([`super::RolePermissions`]).
 const DESCRIBE_CALL: &str = "logs:DescribeLogGroups";
+
+/// The owning service's own operation the UPDATE handler reads the group through, as that
+/// service's API names it — the call whose members a reference the update carries is held to.
+const UPDATE_READ_CALL: &str = "DescribeLogGroups";
+
+/// The member of that call the UPDATE handler names the group on: "use this array
+/// [`logGroupIdentifiers`] to filter the list of log groups returned", whose elements are "the
+/// names and ARNs of the log groups" — so a reference that is an ARN is submitted there rather
+/// than at the name filter the read builds ([`READ_PREFIX_MEMBER`]).
+const UPDATE_IDENTIFIER_MEMBER: &str = "logGroupIdentifiers";
 
 /// The CloudWatch Logs client this type's handler reaches the owning service through, named as
 /// that client's rendering of an exception names the service.
@@ -150,7 +160,6 @@ pub const DECLARED_PROPERTIES: &[&str] = &[
     DELETION_PROTECTION_ENABLED,
     FIELD_INDEX_POLICIES,
     KMS_KEY_ID,
-    LOG_GROUP_ARN,
     LOG_GROUP_CLASS,
     IDENTIFIER_PROPERTY,
     RETENTION_IN_DAYS,
@@ -273,6 +282,37 @@ impl NativeResourceProvider for LogGroupProvider {
             .map(UnreadableReference::Invalid)
     }
 
+    /// The UPDATE handler names the group it is to patch by the reference it was handed, at
+    /// the member of `logs:DescribeLogGroups` that takes "the names and ARNs of the log groups"
+    /// ([`UPDATE_IDENTIFIER_MEMBER`]) — so a reference that is an ARN travels on THAT member
+    /// rather than on the name filter the read builds, and a value outside that member's
+    /// element shape is refused by the owning service on it, in that service's own words
+    /// ([`logs::log_group_identifiers::log_group_identifier_member_refusal`]), before any group
+    /// is looked for. A group's own `Arn` is such a value: it ends in the wildcard that scopes
+    /// the group's events, which the member's character class excludes.
+    ///
+    /// Everything else is the READ handler's own answer, because the update makes the read's
+    /// calls too: an ARN that member DOES admit still yields no `resourceArn` for the tag read
+    /// ([`Self::unreadable_reference`]), and a reference that is no ARN at all is the name
+    /// filter's to refuse.
+    fn unreadable_update_reference(&self, identifier: &str) -> Option<UnreadableReference> {
+        if logs::is_arn(identifier) {
+            if let Some(refusal) =
+                logs::log_group_identifiers::log_group_identifier_member_refusal(
+                    UPDATE_READ_CALL,
+                    UPDATE_IDENTIFIER_MEMBER,
+                    identifier,
+                )
+            {
+                return Some(UnreadableReference::Invalid(relayed_refusal_message(
+                    &refusal,
+                    RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+                )));
+            }
+        }
+        self.unreadable_reference(identifier)
+    }
+
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
         // The owning service holds its log groups in ONE namespace, so a group is the same
         // group whichever Region a call that names it was signed for.
@@ -319,7 +359,6 @@ impl NativeResourceProvider for LogGroupProvider {
             properties,
             &Held {
                 arn: &logs::log_group_arn(region, identifier, true),
-                log_group_arn: &logs::log_group_arn(region, identifier, false),
                 // No group holds a class or a key yet: this create is what settles the
                 // class, and a key is one this path cannot apply at all.
                 class: None,
@@ -361,9 +400,8 @@ impl NativeResourceProvider for LogGroupProvider {
             .log_groups
             .get(identifier)
             .ok_or(NativeRefusal::NotFound)?;
-        let (arn, log_group_arn, class, kms_key_id) = (
+        let (arn, class, kms_key_id) = (
             held.arn.clone(),
-            held.log_group_arn.clone(),
             held.log_group_class.clone(),
             held.kms_key_id.clone(),
         );
@@ -373,7 +411,6 @@ impl NativeResourceProvider for LogGroupProvider {
             properties,
             &Held {
                 arn: &arn,
-                log_group_arn: &log_group_arn,
                 class: Some(&class),
                 kms_key_id: kms_key_id.as_deref(),
                 unapplied,
@@ -416,10 +453,6 @@ fn model(group: &logs::LogGroupRecord) -> Value {
     let mut model = Map::new();
     model.insert(IDENTIFIER_PROPERTY.to_string(), Value::from(group.name.clone()));
     model.insert(ARN.to_string(), Value::from(group.arn.clone()));
-    model.insert(
-        LOG_GROUP_ARN.to_string(),
-        Value::from(group.log_group_arn.clone()),
-    );
     model.insert(
         LOG_GROUP_CLASS.to_string(),
         Value::from(group.log_group_class.clone()),
@@ -493,8 +526,6 @@ fn policy_document(document: &str) -> Value {
 struct Held<'a> {
     /// The group's own ARN, which every read reports.
     arn: &'a str,
-    /// That ARN without the trailing `:*`, which every read reports beside it.
-    log_group_arn: &'a str,
     /// The class the group is of — `None` where no group holds one yet, which is the create
     /// that settles it.
     class: Option<&'a str>,
@@ -544,7 +575,6 @@ impl DesiredModel {
             match property.as_str() {
                 IDENTIFIER_PROPERTY => require_value(property, value, identifier)?,
                 ARN => require_value(property, value, held.arn)?,
-                LOG_GROUP_ARN => require_value(property, value, held.log_group_arn)?,
                 // Whether this key may encrypt this group is the key policy's answer, which
                 // lives in KMS; see this module's header.
                 KMS_KEY_ID => require_held(TYPE_NAME, property, value, held.kms_key_id)?,

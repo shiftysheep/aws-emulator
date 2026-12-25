@@ -68,9 +68,13 @@ pub fn validate_key_pair_name<E>(key_name: &str) -> Result<(), Scaffolded<E>> {
         )));
     }
     if key_name.chars().count() > MAX_KEY_PAIR_NAME_CHARS {
+        // EC2's own sentence for a name past that maximum: the member as AWS capitalises it in
+        // this refusal and the length it publishes, with nothing of the request in it — the
+        // name the caller sent is already in the request, and stating it back would make the
+        // refusal as long as the name.
         return Err(invalid_parameter_value(format!(
-            "Value ({key_name}) for parameter keyName is invalid. \
-             A key pair name accepts at most {MAX_KEY_PAIR_NAME_CHARS} characters"
+            "Value for parameter {KEY_PAIR_NAME_MEMBER} is invalid. \
+             Length exceeds maximum of {MAX_KEY_PAIR_NAME_CHARS}."
         )));
     }
     if !key_name.is_ascii() {
@@ -90,6 +94,12 @@ pub fn validate_key_pair_name<E>(key_name: &str) -> Result<(), Scaffolded<E>> {
 /// The parameter a key pair name arrives under, as the recorded refusals of it name it: the
 /// member's wire name in lowerCamel (`CreateKeyPairRequest$KeyName`).
 pub const KEY_PAIR_NAME_PARAMETER: &str = "keyName";
+
+/// How the LENGTH refusal above names that same member: as the model DECLARES it
+/// (`CreateKeyPairRequest$KeyName`), which is the capitalisation AWS's recorded sentence for a
+/// name past the published maximum carries — where the refusals of its other two clauses name
+/// it in the lowerCamel the wire spells it ([`KEY_PAIR_NAME_PARAMETER`]).
+pub const KEY_PAIR_NAME_MEMBER: &str = "KeyName";
 
 /// Is `allowed` one of the catalogs that name the TYPE or the FORMAT of a key pair — the
 /// value sets the model declares for "the type of key pair" and "the format of the key

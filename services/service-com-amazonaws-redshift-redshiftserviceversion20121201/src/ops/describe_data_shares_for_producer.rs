@@ -161,9 +161,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     /// Report the datashares the producer namespace the request names produces.
     ///
-    /// A READ: the only write is the store's clock-owed settle, which materialises
-    /// the authorization a namespace registration already owed at this instant —
-    /// nothing a later caller could not already have observed. The namespace is
+    /// A READ: the only write is the store's clock-owed settle, which
+    /// materialises the authorization a namespace registration already owed at
+    /// this instant — nothing a later caller could not already have observed; the
+    /// shares a producer's DATABASE holds are read into a copy of the records
+    /// ([`crate::state::account_data_shares`]). The namespace is
     /// resolved BEFORE the datashares
     /// are walked, so a request naming a namespace that does not exist is refused
     /// rather than served an empty page — and the resolution is the shared rule
@@ -214,13 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         store.settle(::service_common::clock::now(&*self.engine));
+        // A datashare is created on the producer's DATABASE, so the datashares of
+        // the account are this store's records together with the shares those
+        // databases hold — read into a COPY, because a read writes nothing.
+        let account: Vec<st::StoredDataShare> =
+            st::account_data_shares(&*self.engine, &store);
         let matched: Vec<st::StoredDataShare> = match input.producer_arn.as_deref() {
-            Some(producer_arn) => store
-                .data_shares_of_producer(producer_arn)
+            Some(producer_arn) => account
                 .into_iter()
-                .cloned()
+                .filter(|held| st::is_produced_by(held, producer_arn))
                 .collect(),
-            None => store.data_shares.clone(),
+            None => account,
         };
         // "An identifier giving the status of a datashare in the producer. If this
         // field is specified, Amazon Redshift returns the list of datashares that

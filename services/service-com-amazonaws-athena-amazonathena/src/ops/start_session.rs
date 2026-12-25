@@ -423,6 +423,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the instant the session's resources are, so the delivery waits for that instant on a
         // task of its own rather than on this call.
         crate::state::deliver_driver_start(ctx, &region, &record);
+        // And the same output is PUBLISHED as objects under the Amazon S3 location that same
+        // configuration names, encrypted under the key it names, for a session whose
+        // configuration asks for S3 log delivery (`crate::state::session_s3_logs`). The two
+        // destinations are configured independently, so a session can ask for either, both or
+        // neither.
+        crate::state::publish_driver_start(&self.engine, ctx, &region, &record);
         store.sessions.insert(record);
 
         Ok(StartSessionOutput {

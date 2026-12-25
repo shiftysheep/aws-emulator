@@ -10,9 +10,10 @@
 //! holding no such version — is the modelled 404 carrying this read's own not-found
 //! sentence for the address the request gave
 //! ([`crate::state::version_address_image_not_found_message`]). The `imageVersion` LABEL
-//! itself is not judged on its form: every value the member's own modelled constraints admit
-//! is an address this read looks up, so a label in no `major.minor` form is a generation
-//! nothing is held under rather than a bad request.
+//! itself is judged as a GENERATION before the lookup: a label naming a generation number
+//! past the count this service holds is a request this read cannot accept (400), while every
+//! label it can hold is an address this read looks up, so a label in no `major.minor` form is
+//! a generation nothing is held under rather than a bad request.
 //!
 //! ## Shape of an operation
 //!
@@ -252,12 +253,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The VERSION half of the address is NOT judged on its form here: a label the
-        // member's own modelled constraints admit (non-blank, no whitespace, inside its
-        // `@length`) is an ADDRESS like any other, so a label no image holds a generation
-        // under — whatever shape it is written in — is the modelled 404 below, naming the
-        // whole address the request carried. A label those constraints themselves rule out
-        // never reaches this handler: the request boundary refuses it.
+        // The VERSION half of the address is judged as a GENERATION before it is looked up
+        // (`crate::state::is_holdable_image_version`, the one test every call addressed at a
+        // version takes): a label whose decimal components name a generation number past the
+        // count this service holds addresses nothing it can ever hold, so it is a bad REQUEST
+        // rather than a record that happens to be missing. A label it CAN hold is an address
+        // like any other, so a label no image holds a generation under — whatever shape it is
+        // written in — is the modelled 404 below, naming the whole address the request
+        // carried.
+        if !crate::state::is_holdable_image_version(&input.image_version) {
+            return Err(invalid_image_version(&input.image_version));
+        }
 
         let Some(image) = image else {
             // This read is addressed at a version, so its refusal names the whole address
@@ -286,6 +292,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(rendered(image, version))
     }
+}
+
+/// 400: the `imageVersion` path label names no generation this service can hold, so it
+/// addresses nothing this read can look up
+/// ([`crate::state::is_holdable_image_version`]).
+fn invalid_image_version(image_version: &str) -> GetMicrovmImageVersionError {
+    GetMicrovmImageVersionErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::invalid_image_version_message(image_version)),
+    })
+    .into()
 }
 
 /// 404: the request named an image this account's own record no longer holds, or a

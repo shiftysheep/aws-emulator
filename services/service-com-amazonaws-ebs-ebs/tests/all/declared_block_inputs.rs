@@ -143,10 +143,10 @@ pub(crate) fn assert_validation(case: &str, reply: &Reply, reason: &str, message
 
 /// RULE 1, `DataLength`: every declared length other than the one supported size is
 /// refused with the template naming the rejected length and that size — whatever the
-/// payload the request carries, which here always delivers exactly the bytes the request
-/// declared and carries their checksum. The last rows pin the precedence: the snapshot the
-/// request names is resolved, and its ability to take a block judged, before the declared
-/// length is.
+/// payload the request carries, which is swept both over a payload delivering exactly the
+/// declared bytes and over a full block of bytes, each carrying its own checksum. The last
+/// rows pin the precedence: the snapshot the request names is resolved, and its ability to
+/// take a block judged, before the declared length is.
 #[tokio::test]
 async fn an_unsupported_declared_data_length_is_refused_by_the_length_it_declared() {
     let (router, snapshot_id) = pending_snapshot("declared lengths", 1).await;
@@ -182,6 +182,30 @@ async fn an_unsupported_declared_data_length_is_refused_by_the_length_it_declare
             payload.clone(),
             *declared,
             &checksum(&payload),
+        )
+        .await;
+        assert_validation(
+            &case,
+            &reply,
+            "INVALID_PARAMETER_VALUE",
+            &invalid_length_message(*declared),
+        );
+    }
+
+    // The payload the request CARRIES does not change which refusal an unsupported declared
+    // length earns: the declared value is judged against the one supported size before the
+    // payload is read against it, so the same rows presented with a FULL block of bytes —
+    // more than most of them declare, fewer than the largest — are refused by the length they
+    // declared and not by the read.
+    for declared in declared_lengths {
+        let case = format!("a declared DataLength of {declared} against a full block of bytes");
+        let reply = put_block(
+            &router,
+            &snapshot_id,
+            0,
+            data.clone(),
+            *declared,
+            &data_checksum,
         )
         .await;
         assert_validation(

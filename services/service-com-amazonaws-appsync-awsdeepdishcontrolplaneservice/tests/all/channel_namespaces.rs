@@ -135,10 +135,14 @@ pub(crate) async fn create_event_api(
         .to_string()
 }
 
-/// Create one data source of type `NONE` under the API `api_id`, which a channel
-/// namespace's `handlerConfigs` integration can then name: "the unique name of the data
-/// source that has been configured on the API" (`Integration$dataSourceName`), so the
-/// integration names a data source the API really holds.
+/// Create one data source under the API `api_id` that a channel namespace's `handlerConfigs`
+/// integration can then name: "the unique name of the data source that has been configured on
+/// the API" (`Integration$dataSourceName`), so the integration names a data source the API
+/// really holds.
+///
+/// Its type is `AWS_LAMBDA`, one of the backends an Event API's handlers can invoke: an Event
+/// API holds no `NONE` data source (`crate::event_api_data_source_types`), so a namespace's
+/// integration is named against a data source with a backend behind it.
 pub(crate) async fn create_handler_data_source(
     router: &smithy_server_runtime::MultiServiceRouter,
     api_id: &str,
@@ -148,13 +152,27 @@ pub(crate) async fn create_handler_data_source(
         router,
         "POST",
         &format!("/v1/apis/{api_id}/datasources"),
-        Some(json!({"name": name, "type": "NONE"})),
+        Some(handler_data_source_body(name)),
     )
     .await;
     assert_eq!(
         answer.status, 200,
         "case create data source {name:?}: expected 200, got {answer:?}"
     );
+}
+
+/// The `CreateDataSource` body [`create_handler_data_source`] writes: a Lambda data source
+/// named `name`, with the configuration and the service role that backend needs.
+pub(crate) fn handler_data_source_body(name: &str) -> Value {
+    json!({
+        "name": name,
+        "type": "AWS_LAMBDA",
+        "lambdaConfig": {
+            "lambdaFunctionArn":
+                format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}"),
+        },
+        "serviceRoleArn": format!("arn:aws:iam::{ACCOUNT}:role/appsync-data-source"),
+    })
 }
 
 /// Create one channel namespace and return the answer.

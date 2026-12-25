@@ -197,7 +197,8 @@ fn refused_requests() -> Vec<Refused> {
             ),
         },
         // A URI LABEL outside its `@pattern` on the package catalog: `PackageName` is
-        // modelled `^[a-zA-Z0-9-_.]+$`.
+        // modelled `^[a-zA-Z0-9-_.]+$`, one of the expressions this service publishes
+        // exactly as the model declares it, both anchors kept.
         Refused {
             case: "CreatePackage under a name outside its pattern",
             method: "PUT",
@@ -205,7 +206,7 @@ fn refused_requests() -> Vec<Refused> {
             body: Some(json!({})),
             error_code: VALIDATION_EXCEPTION,
             clause: "Value 'probe:package' at 'packageName' failed to satisfy constraint: \
-                     Member must satisfy regular expression pattern: [a-zA-Z0-9-_.]+"
+                     Member must satisfy regular expression pattern: ^[a-zA-Z0-9-_.]+$"
                 .to_string(),
         },
         // The CLASSIC surface, for the same two classes: an absent `@required` member and

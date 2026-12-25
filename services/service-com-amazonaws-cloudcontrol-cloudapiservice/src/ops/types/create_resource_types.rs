@@ -14,7 +14,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudcontrol-cloudapise
 // `skip_validation = ["DesiredState"]`: the declared length of a structured-data document
 // member is applied by this service itself, so the refusal is carried on the operation's own
 // modelled `ValidationException` rather than by the boundary walk
-// (`crate::state::document_refusal`, the one place those bounds are stated).
+// (`crate::state::document_refusal`, the one place those bounds are stated) — and for a MODEL
+// document only its MINIMUM is applied, because recorded behaviour serves a desired state
+// past the maximum the `Properties` shape declares and judges it by what it DESCRIBES.
 // `skip_validation` drops only this member's constraint traits, so `TypeName`,
 // `RoleArn`, `TypeVersionId` and `ClientToken` keep theirs and the member stays `@required`.
 #[smithy_macros::smithy(

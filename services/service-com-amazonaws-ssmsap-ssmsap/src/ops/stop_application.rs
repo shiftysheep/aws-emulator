@@ -314,24 +314,16 @@ fn record_stop(
         application.dbms.stop(now);
     }
 
-    application.status = crate::state::APPLICATION_STATUS_STOPPING.to_string();
-    application.file_pending(
+    // `STOPPING` now and `STOPPED` one span later, with the discovery result the
+    // application is going to report and the sentence explaining it carried forward — for
+    // an application whose registration is still running, the result that registration's
+    // own discovery was going to report, whose delivery this stop takes over rather than
+    // discarding. A stop re-runs no discovery, so this is the one place every call that
+    // moves an application's own `Status` without re-discovering it files that move.
+    application.transition(
         now,
-        crate::state::PendingChange::Status {
-            status: crate::state::APPLICATION_STATUS_STOPPED.to_string(),
-            // Stopping an application does not re-run discovery, so the discovery
-            // status it already reached is the one it keeps — and for an application
-            // whose registration is still running, the result that registration's own
-            // discovery was going to report, which this stop takes over the delivery of
-            // rather than discarding.
-            discovery_status: application.owed_discovery_status().to_string(),
-            // The explanation goes with the discovery result this stop takes over the
-            // delivery of: a registration whose discovery could not be carried out
-            // explains itself the same way whether the stop or the registration is what
-            // delivers that outcome. A stop of a discovered application carries nothing,
-            // because that outcome explains itself.
-            status_message: application.owed_status_message(),
-        },
+        crate::state::APPLICATION_STATUS_STOPPING,
+        crate::state::APPLICATION_STATUS_STOPPED,
     );
 
     // The operation's `Properties` are the parameters of the call that filed it, so

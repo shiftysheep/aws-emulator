@@ -202,15 +202,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(endpoint) =
             state.endpoint_mut(&input.app_instance_user_arn, &input.endpoint_id)
         else {
-            // An `EndpointId` is minted by the service and opaque to the caller, so an
-            // endpoint this live user does not hold — deregistered, or never
-            // registered — is nothing this caller may write to, and the refusal is the
-            // modelled permanent one rather than a report on whether it ever existed.
+            // Which class an `EndpointId` this live user holds no endpoint under earns, and
+            // the `Code` and sentence it carries, is the crate's ONE unheld-endpoint rule
+            // ([`crate::state::unheld_endpoint_refusal`]); all this handler adds is the
+            // variant of its OWN error enum.
+            let refusal = crate::state::unheld_endpoint_refusal();
             return Err(
                 UpdateAppInstanceUserEndpointErrorModeled::ForbiddenException(
                     ForbiddenException {
-                        code: Some("Forbidden".to_string()),
-                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
+                        code: Some(refusal.code.to_string()),
+                        message: Some(refusal.message.to_string()),
                     },
                 )
                 .into(),

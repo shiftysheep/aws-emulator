@@ -155,6 +155,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The name the pool is created under, held to the rule a pool name follows at all
+        // — the characters it may carry, its length ceiling, and the names SES keeps for
+        // its own pools — before anything is read or written
+        // (`crate::state::created_pool_name_refusal`).
+        if let Some(refusal) = crate::state::created_pool_name_refusal(&input.pool_name) {
+            return Err(bad_request(refusal));
+        }
+
         // `ScalingMode` is a plain string in the generated input, so the value set is
         // the handler's to check: the generated const is the model's own
         // (`smithy_query(query="shape",shape="ScalingMode")`).

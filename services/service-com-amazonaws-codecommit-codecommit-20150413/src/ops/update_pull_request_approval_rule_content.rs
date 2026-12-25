@@ -112,28 +112,20 @@ use super::types::*;
 /// `InvalidRuleContentSha256Exception`'s message for a conditional update whose
 /// `existingRuleContentSha256` is not the signature of the content currently stored.
 ///
-/// The signature is a PRECONDITION the caller states about what it read, so the
-/// refusal is worded around the value the CALLER supplied — echoed back so it can see
-/// which stale signature it sent — and ends with the read that reports the current
-/// one. The signature the store holds is NOT disclosed: a caller that wants it calls
-/// that read, which is exactly what the sentence tells it to do.
+/// The sentence the model documents for the shape, then the read that reports the
+/// signature of THIS resource — `GetPullRequest` for a pull request's own approval
+/// rule, the read `existingRuleContentSha256` itself documents ("You can retrieve this
+/// information by using GetPullRequest"). It carries NO value of the request: the
+/// signature the caller supplied is a value the caller already holds, and the one the
+/// store holds is not disclosed — a caller that wants it calls the read the sentence
+/// names.
 ///
 /// Worded here rather than in `crate::state` because the sentence names the operation
-/// that reports the signature of THIS resource — `GetPullRequest` for a pull request's
-/// own approval rule, the read `existingRuleContentSha256` itself documents ("You can
-/// retrieve this information by using GetPullRequest") — where the sibling
+/// that reports the signature of this resource, where the sibling
 /// `UpdateApprovalRuleTemplateContent` names the template's read instead.
-fn rule_content_sha256_mismatch_message(supplied: &str) -> String {
-    format!(
-        "The SHA-256 hash for the current rule content does not match the hash you provided: \
-         {supplied}. Use GetPullRequest to get the SHA-256 of the current approval rule."
-    )
-}
-
-/// `ApprovalRuleDoesNotExistException`'s message: the sentence the model documents for
-/// the shape, which names neither the rule nor the pull request the request asked
-/// about.
-const APPROVAL_RULE_DOES_NOT_EXIST_MESSAGE: &str = "The specified approval rule does not exist.";
+const RULE_CONTENT_SHA256_MISMATCH_MESSAGE: &str =
+    "The SHA-256 hash signature for the rule content is not valid. You can retrieve the \
+     signature for this rule by using GetPullRequest.";
 
 /// `CannotModifyApprovalRuleFromTemplateException`'s message: a FIXED sentence naming
 /// nothing from the request.
@@ -345,7 +337,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdatePullRequestApprovalRuleContentErrorModeled::ApprovalRuleDoesNotExistException(
                     ApprovalRuleDoesNotExistException {
-                        message: Some(APPROVAL_RULE_DOES_NOT_EXIST_MESSAGE.to_string()),
+                        message: Some(crate::state::approval_rule_does_not_exist_message(
+                            &input.approval_rule_name,
+                        )),
                     },
                 )
                 .into(),
@@ -382,7 +376,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     UpdatePullRequestApprovalRuleContentErrorModeled::InvalidRuleContentSha256Exception(
                         InvalidRuleContentSha256Exception {
-                            message: Some(rule_content_sha256_mismatch_message(supplied)),
+                            message: Some(RULE_CONTENT_SHA256_MISMATCH_MESSAGE.to_string()),
                         },
                     )
                     .into(),

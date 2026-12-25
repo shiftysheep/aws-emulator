@@ -450,6 +450,16 @@ async fn the_parameter_group_name_syntax_is_enforced() {
     );
 }
 
+/// The error code this service answers a `ParameterGroupFamily` outside its
+/// catalogue with: the parameter-value code its own clients branch on
+/// (`InvalidParameterValue`), since `CreateClusterParameterGroup` models no error
+/// for an out-of-domain family at all
+/// (`smithy_query(query="operation", operation="CreateClusterParameterGroup")`
+/// lists `ClusterParameterGroupAlreadyExistsFault`,
+/// `ClusterParameterGroupQuotaExceededFault`, `InvalidTagFault` and
+/// `TagLimitExceededFault`).
+const FAMILY_REFUSAL_CODE: &str = "InvalidParameterValue";
+
 /// The valid `ParameterGroupFamily` values are the families of the DEFAULT
 /// parameter groups the account has, and nothing else.
 ///
@@ -514,10 +524,12 @@ async fn the_parameter_group_family_catalogue_is_the_default_groups_families() {
                 answer.text("ParameterGroupFamily")
             );
         } else {
+            // The code this service names a value it cannot honour with — the
+            // family is such a value, and the model declares no error for one.
             assert_eq!(
                 (answer.status, answer.error_code()),
-                (400, Some("ValidationException".to_string())),
-                "case {case}: expected the family {family:?} to be refused with 400 ValidationException, got {} / {:?}",
+                (400, Some(FAMILY_REFUSAL_CODE.to_string())),
+                "case {case}: expected the family {family:?} to be refused with 400 {FAMILY_REFUSAL_CODE}, got {} / {:?}",
                 answer.status,
                 answer.error_code()
             );
@@ -991,4 +1003,125 @@ async fn creating_past_the_parameter_group_quota_is_refused() {
         duplicate.status,
         duplicate.error_code()
     );
+}
+
+/// A `ParameterGroupFamily` outside the catalogue is refused in AWS's own words:
+/// HTTP 400 under the parameter-value code, with the fixed text
+/// `ParameterGroupFamily ` + the family the request carried + ` is not a valid
+/// parameter group family` — the family ECHOED verbatim, and nothing of this
+/// service's catalogue stated after it — and nothing is stored.
+///
+/// Source for the domain: `smithy_query(query="doc",
+/// shape="CreateClusterParameterGroupMessage", member="ParameterGroupFamily")` —
+/// "The parameter group family names associated with the default parameter groups
+/// provide you the valid values" — and the model declares no error for a value
+/// outside it, so the code is the one this service answers an unhonourable
+/// parameter value with.
+///
+/// The rows differ along HOW the stated family misses the catalogue: an engine
+/// version no release offers, another engine's family, a published family in the
+/// wrong case, one carrying trailing space, one with a suffix, the default
+/// GROUP's name rather than its family, a token naming no engine at all, and no
+/// family at all. The recorded case is one row of that table; the control at the
+/// end is every family the service DOES publish, each of which is accepted and
+/// read back.
+#[tokio::test]
+async fn an_unpublished_parameter_group_family_is_refused_in_the_services_own_words() {
+    let emulator = Emulator::new();
+    // The catalogue as the service itself reports it, so no row spells a family
+    // this test assumes is published.
+    let published = state::published_parameter_group_families();
+    let first = published
+        .first()
+        .expect("the account seeds a default parameter group per published family")
+        .clone();
+
+    let rows: Vec<(&str, String)> = vec![
+        ("an engine version no release offers", "redshift-9.9".to_string()),
+        ("another engine's family", "mysql8.0".to_string()),
+        ("a published family in the wrong case", first.to_uppercase()),
+        ("a published family carrying trailing space", format!("{first} ")),
+        ("a published family carrying a suffix", format!("{first}-custom")),
+        ("the default group's name rather than its family", default_group_name()),
+        ("a token naming no engine at all", "notanenginefamily".to_string()),
+        ("no family at all", String::new()),
+    ];
+
+    for (index, (case, family)) in rows.iter().enumerate() {
+        let name = format!("refused-family-{index}");
+        let params = vec![
+            ("ParameterGroupName".to_string(), name.clone()),
+            ("ParameterGroupFamily".to_string(), family.clone()),
+            ("Description".to_string(), "a family case".to_string()),
+        ];
+        let answer = emulator
+            .call("CreateClusterParameterGroup", &borrowed(&params))
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            (400, Some(FAMILY_REFUSAL_CODE.to_string())),
+            "case {case}: expected 400 {FAMILY_REFUSAL_CODE} for {family:?}, got {} / {:?} with \
+             body {}",
+            answer.status,
+            answer.error_code(),
+            answer.body
+        );
+        let expected = format!("ParameterGroupFamily {family} is not a valid parameter group family");
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case}: expected the message {expected:?}, got {:?}",
+            answer.text("Message")
+        );
+        // The catalogue belongs to the READ that publishes it, so the refusal
+        // states none of it.
+        let message = answer.text("Message").unwrap_or_default();
+        assert!(
+            !message.contains("Valid Values"),
+            "case {case}: expected no catalogue in the refusal, got {message:?}"
+        );
+
+        // And the refused create stored nothing: the name it asked for is not a
+        // group the account holds.
+        let listed = emulator.call("DescribeClusterParameterGroups", &[]).await;
+        assert!(
+            !listed_groups(&listed.body).contains(&name),
+            "case {case}: expected the refused create to persist nothing, got {:?}",
+            listed_groups(&listed.body)
+        );
+    }
+
+    // The control: every family the service publishes is accepted, and the group
+    // reads back carrying it — so the refusal above is the catalogue's doing and
+    // not a create that refuses everything.
+    for (index, family) in published.iter().enumerate() {
+        let name = format!("published-family-{index}");
+        let params = vec![
+            ("ParameterGroupName".to_string(), name.clone()),
+            ("ParameterGroupFamily".to_string(), family.clone()),
+            ("Description".to_string(), "a published family".to_string()),
+        ];
+        let answer = emulator
+            .call("CreateClusterParameterGroup", &borrowed(&params))
+            .await;
+        assert_eq!(
+            answer.status, 200,
+            "case the published family {family:?}: expected 200, got {} with body {}",
+            answer.status, answer.body
+        );
+        let read_back = emulator
+            .call(
+                "DescribeClusterParameterGroups",
+                &[("ParameterGroupName", name.as_str())],
+            )
+            .await;
+        assert_eq!(
+            (read_back.status, read_back.text("ParameterGroupFamily")),
+            (200, Some(family.clone())),
+            "case the published family {family:?}: expected the group to read back in it, got {} \
+             with body {}",
+            read_back.status,
+            read_back.body
+        );
+    }
 }

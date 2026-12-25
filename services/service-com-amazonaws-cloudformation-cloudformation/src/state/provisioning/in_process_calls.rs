@@ -840,17 +840,24 @@ fn character_reference(character: char) -> String {
 /// The fraction is TRUNCATED, not rounded: the milliseconds of an instant are its first three
 /// fractional digits. Text this does not recognise as a UTC instant — one carrying an offset
 /// rather than `Z`, or no time at all — is passed through exactly as that service wrote it.
+///
+/// Whether the text IS an instant is decided by the modelled `date-time` parse the answering
+/// service serialized it through, rather than by the characters it happens to carry: an opaque
+/// identifier a service minted can end in `Z` and hold a `T` without naming any instant, and
+/// re-rendering one as an instant would publish an identifier no read of that service resolves.
 pub(crate) fn published_instant(reported: &str) -> String {
     let Some(body) = reported.strip_suffix('Z') else {
         return reported.to_string();
     };
-    if !body.contains('T') {
+    if ::aws_smithy_types::DateTime::from_str(
+        reported,
+        ::aws_smithy_types::date_time::Format::DateTime,
+    )
+    .is_err()
+    {
         return reported.to_string();
     }
     let (seconds, fraction) = body.split_once('.').unwrap_or((body, ""));
-    if !fraction.chars().all(|digit| digit.is_ascii_digit()) {
-        return reported.to_string();
-    }
     let mut milliseconds: String = fraction.chars().take(PUBLISHED_FRACTION_DIGITS).collect();
     while milliseconds.len() < PUBLISHED_FRACTION_DIGITS {
         milliseconds.push('0');
@@ -1940,6 +1947,20 @@ mod request_text_tests {
                 "a date with no time at all",
                 "2026-11-16Z",
                 "2026-11-16Z",
+            ),
+            (
+                // An opaque identifier a service minted is text that ends in `Z` and may hold
+                // a `T` without naming any instant; re-rendering one would publish an
+                // identifier no read of that service resolves.
+                "a namespace-prefixed identifier ending in Z",
+                "cf_8TnQvrLkMaZpdWbxjEyCo3UhZ",
+                "cf_8TnQvrLkMaZpdWbxjEyCo3UhZ",
+            ),
+            (
+                // ...and one whose tail reads like a fraction of a second all the same.
+                "an identifier whose tail reads like a fraction",
+                "dt_1TbKq.250Z",
+                "dt_1TbKq.250Z",
             ),
             ("no instant at all", "READY", "READY"),
         ];

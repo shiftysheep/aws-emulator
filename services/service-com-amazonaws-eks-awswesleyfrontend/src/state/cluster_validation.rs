@@ -466,6 +466,29 @@ pub fn username_refusal(entry_type: &str) -> Option<String> {
     ))
 }
 
+/// The refusal every operation that changes the KUBERNETES IDENTITY an access entry
+/// confers earns on an entry whose `type` is not `STANDARD`. Entirely fixed text: it
+/// names neither the entry, nor its type, nor the member the request carried.
+///
+/// Only a `STANDARD` access entry carries an identity the caller composes — "If you
+/// set the value to `EC2_LINUX` or `EC2_WINDOWS`, you can't specify values for
+/// `kubernetesGroups`, or associate an `AccessPolicy` to the access entry"
+/// (`CreateAccessEntryRequest$type`), and for every other non-`STANDARD` type the
+/// username and the groups are the ones Amazon EKS specifies for a node or a Pod it
+/// admits itself ([`default_username`], [`server_managed_kubernetes_groups`]). So the
+/// operations that associate an access policy to an entry, or edit the groups and the
+/// username of one, apply to `STANDARD` entries alone, and each states this one
+/// sentence for an entry of any other type.
+pub const ACCESS_ENTRY_NOT_STANDARD: &str =
+    "This operation can only be performed on Access Entries with a type of \"STANDARD\".";
+
+/// The refusal an operation of that family earns against an access entry of this
+/// `type` ([`ACCESS_ENTRY_NOT_STANDARD`]), or `None` for the one type those
+/// operations serve.
+pub fn access_entry_not_standard_refusal(entry_type: &str) -> Option<&'static str> {
+    (entry_type != ACCESS_ENTRY_TYPE_STANDARD).then_some(ACCESS_ENTRY_NOT_STANDARD)
+}
+
 /// The only value `EncryptionConfig$resources` supports: "Specifies the resources to
 /// be encrypted. The only supported value is `secrets`".
 pub const ENCRYPTABLE_RESOURCE: &str = "secrets";

@@ -44,10 +44,12 @@
 //!    No host process is started — nothing on this path names `std::process::Command` or any
 //!    other spawn — no host `PATH` is resolved, no host file is opened and no socket is
 //!    reached: a command naming anything that session provides no program for does not run at
-//!    all. Nothing here reads the command text to decide an answer: the lines the stream
-//!    carries are the lines the shell wrote, the exit code is the status it exited with, and
-//!    the status is `COMPLETED` or the `TIMED_OUT` of a command the runtime ended for passing
-//!    the time the invocation allowed it. What one command may spend is bounded by that
+//!    all, which is the modelled `RuntimeClientError` (424) rather than a stream closing on
+//!    some exit code, because the runtime answered with a fault of its own instead of with a
+//!    command's output. Nothing here reads the command text to decide an answer: the lines the
+//!    stream carries are the lines the shell wrote, the exit code is the status it exited with,
+//!    and the status is `COMPLETED` or the `TIMED_OUT` of a command the runtime ended for
+//!    passing the time the invocation allowed it. What one command may spend is bounded by that
 //!    module's ceilings (commands performed, output lines and line bytes, the files and bytes
 //!    of the session's tree, the memory it holds, and that allowance), and by the run permit
 //!    this operation holds over every caller of the endpoint.
@@ -64,7 +66,11 @@
 //!   `@httpHeader("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id")`, `@idempotencyToken`) — the
 //!   session the command runs in.
 //! * `body` (InvokeAgentRuntimeCommandRequestBody, `@httpPayload`) **required** — `command`,
-//!   the shell command line, and `timeout`, how long the caller allows it.
+//!   the shell command line, and `timeout`, how long the caller allows it. The allowance is
+//!   held to the range its own documentation publishes
+//!   ([`crate::state::MIN_COMMAND_TIMEOUT_SECONDS`],
+//!   [`crate::state::MAX_COMMAND_TIMEOUT_SECONDS`]) before anything is performed, so a value
+//!   outside it refuses the invocation instead of being reinterpreted.
 //! * `contentType`, `accept` and the tracing headers — the rest of the invocation. The two
 //!   media types are the HTTP exchange's own metadata, and the command is performed whatever
 //!   length the caller's header value has, so the `@length` their members declare is not
@@ -80,11 +86,13 @@
 //!
 //! ## Errors
 //!
-//! * `ValidationException` (HTTP 400) — the request could not be read.
+//! * `ValidationException` (HTTP 400) — the request could not be read, or the time it allows
+//!   the command is outside the range that member publishes.
 //! * `ResourceNotFoundException` (HTTP 404) — the ARN names no agent runtime of this
 //!   account, or the qualifier names no endpoint on it.
 //! * `RuntimeClientError` (HTTP 424) — the deployment the endpoint serves runs nothing in
-//!   this emulator, so no command ran on it.
+//!   this emulator, or the command named a program that runtime provides none of, so no
+//!   command ran on it.
 //! * `ThrottlingException` (HTTP 429) — every run slot of this endpoint is busy.
 //! * `AccessDeniedException` (403), `InternalServerException` (500),
 //!   `RetryableConflictException` (409), `ServiceQuotaExceededException` (402).
@@ -208,6 +216,15 @@ fn runtime_client_error(message: impl Into<String>) -> InvokeAgentRuntimeCommand
     })
 }
 
+/// What a 424 carries for a command the RUNTIME could not run: the runtime answered the service
+/// with a fault of its own rather than with a command's output, and what went wrong inside it is
+/// in the runtime's own logs rather than in this answer.
+///
+/// Fixed text for this error class — nothing of the request, of the runtime or of this emulator's
+/// state appears in it, so there is nothing in it to compose.
+const RUNTIME_FAULT_MESSAGE: &str =
+    "Received error (500) from runtime. Please check your CloudWatch logs for more information.";
+
 /// The `InvokeAgentRuntimeCommand` operation.
 ///
 /// Owns the shared engine (the constructor seam). `service.rs` holds one wrapped in an
@@ -267,6 +284,24 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
             input.account_id.as_deref(),
         ) {
             return Err(target_refusal(message));
+        }
+
+        // The TIME the invocation allows the command, held to the range the member publishes,
+        // before anything is performed: an allowance outside it is a value this API does not
+        // take, so the command it carries never runs and leaves nothing of itself in the
+        // session.
+        if let Some(asked) = input.body.timeout {
+            let seconds = i64::from(asked);
+            if !(crate::state::MIN_COMMAND_TIMEOUT_SECONDS
+                ..=crate::state::MAX_COMMAND_TIMEOUT_SECONDS)
+                .contains(&seconds)
+            {
+                return Err(validation(format!(
+                    "Command timeout must be between {} and {} seconds. Provided: {asked}",
+                    crate::state::MIN_COMMAND_TIMEOUT_SECONDS,
+                    crate::state::MAX_COMMAND_TIMEOUT_SECONDS,
+                )));
+            }
         }
 
         // The endpoint this command is addressed to, read off the component that owns agent
@@ -370,6 +405,16 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         .await
         .map_err(|error| internal(format!("the command could not be performed: {error}")))?;
         drop(permit);
+
+        // A command whose OWN program the runtime provides nothing for did not run: the runtime
+        // answered the service with a fault rather than with a command's streams, which is the
+        // modelled 424 and not a stream closing on some exit code. Nothing of it reaches the
+        // session either — the tree it was handed is dropped here — so the session this
+        // invocation addressed is exactly as the call before it left it and a later command of
+        // that session still runs.
+        if run.unresolved_program.is_some() {
+            return Err(runtime_client_error(RUNTIME_FAULT_MESSAGE));
+        }
 
         // The command really ran in the session, so the session is recorded with the tree the
         // command left behind: a stop addresses the session an invocation established, and the

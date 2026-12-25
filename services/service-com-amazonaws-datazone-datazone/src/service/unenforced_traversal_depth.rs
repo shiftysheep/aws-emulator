@@ -15,8 +15,8 @@
 //! same answer a query naming the maximum itself is given.
 //!
 //! Nothing else is relaxed. The member's modelled MINIMUM still refuses a value below it —
-//! a walk of no hops asks for no traversal — in the counted envelope stating the value every
-//! other broken bound of this service's body takes ([`super::ranged_body_members`]); the page
+//! a walk of no hops asks for no traversal — in the counted envelope naming the member alone
+//! every broken bound of this operation takes ([`super::validation_message`]); the page
 //! size's own `@range`, which the request line carries, is untouched; and every other member
 //! of the match keeps every clause it had.
 //!
@@ -115,10 +115,10 @@ fn body_at_the_deepest_walk(body: &[u8]) -> Option<String> {
 /// Serves `O` at the deepest walk this service runs, and hands every other request on exactly
 /// as it arrived.
 ///
-/// Generic over the OPERATION, not over this service: the request is handed on to the front
-/// that states a broken bound of a body member ([`super::ranged_body_members`]), which reads
-/// the schema to validate against and the key to resolve off `O`'s own `impl Operation`, so
-/// this seam cannot serve a different operation than the walk behind it.
+/// Generic over the OPERATION, not over this service: the request is handed on to the
+/// GENERATED walk of `O` ([`super::served_by_the_generated_walk`]), which reads the schema to
+/// validate against and the key to resolve off `O`'s own `impl Operation`, so this seam
+/// cannot serve a different operation than the walk behind it.
 pub(crate) struct ServedAtTheDeepestWalk<O>(pub(crate) PhantomData<O>);
 
 impl<O: Operation> ErasedOperation for ServedAtTheDeepestWalk<O> {
@@ -131,9 +131,7 @@ impl<O: Operation> ErasedOperation for ServedAtTheDeepestWalk<O> {
         Box::pin(async move {
             let rewritten = at_the_deepest_walk(req);
             let walked = rewritten.as_ref().unwrap_or(req);
-            let stating_broken_bounds =
-                super::ranged_body_members::RangedBodyMembers::<O>(PhantomData);
-            stating_broken_bounds.run(svc, walked, ctx).await
+            super::served_by_the_generated_walk::<O>(svc, walked, ctx).await
         })
     }
 }

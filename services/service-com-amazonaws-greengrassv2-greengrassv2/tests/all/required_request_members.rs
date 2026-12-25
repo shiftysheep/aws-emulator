@@ -505,7 +505,14 @@ fn pattern_rows() -> Vec<PatternRow> {
     }
 
     // `parentTargetArn` is the narrower `ThingGroupARN`, so a value the WIDER `TargetARN`
-    // admits is still refused here — and against its own expression.
+    // admits is still refused where this model names the PARENT a subdeployment is created
+    // under — and against its own expression.
+    //
+    // The same member on `ListDeployments` is a FILTER and carries no such refusal: the
+    // expression is a requirement of the deployments that filter can match rather than of
+    // the request, so a value naming another kind of resource is accepted and the listing
+    // reports the deployments stored under it (none). That half of the rule is pinned by
+    // `deployment_history_and_tag_removal.rs`, which is why no `GET` row appears here.
     for (case, value) in [
         ("a thing ARN where a thing-group ARN is modelled", good_target.clone()),
         ("text that is no ARN at all", "not-an-arn".to_string()),
@@ -517,18 +524,6 @@ fn pattern_rows() -> Vec<PatternRow> {
             &value,
             THING_GROUP_ARN_PATTERN,
         ));
-        rows.push(PatternRow {
-            case,
-            method: "GET",
-            path: format!(
-                "/greengrass/v2/deployments?parentTargetArn={}",
-                encoded_label(&value)
-            ),
-            body: Value::Null,
-            member: "parentTargetArn",
-            value: value.clone(),
-            pattern: THING_GROUP_ARN_PATTERN,
-        });
     }
 
     // `clientToken` is the same shape on both operations that take one, so the expression

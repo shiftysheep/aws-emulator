@@ -299,6 +299,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ];
         crate::state::validate_protocol_restricted_members(&api.protocol_type, &restricted)
             .map_err(bad_request)?;
+        // The protocol decides the form a route key is stored in, so it is read out of the api
+        // record before the patch below borrows the stage it holds.
+        let protocol_type = api.protocol_type.clone();
 
         let Some(existing) = api.stages.get(&input.stage_name) else {
             return Err(UpdateStageErrorModeled::NotFoundException(NotFoundException {
@@ -309,6 +312,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
+
+        // A patch REPLACES the stage's whole route settings map, so each KEY of the map it
+        // carries names a route OF THIS API exactly as the create's does: a key the api holds
+        // no route for would throttle and meter nothing at all, so it is refused as the
+        // modelled `NotFoundException` in the key's own sentence and the stage is left exactly
+        // as it was (`crate::state::route_key::unresolved_route_settings_key`, the one place
+        // both writers of a stage's route settings resolve a key from).
+        if let Some(route_settings) = input.route_settings.as_ref() {
+            if let Some(unresolved) =
+                crate::state::route_key::unresolved_route_settings_key(api, route_settings)
+            {
+                return Err(UpdateStageErrorModeled::NotFoundException(NotFoundException {
+                    message: Some(
+                        crate::state::route_key::route_settings_route_not_found_message(
+                            unresolved,
+                        ),
+                    ),
+                    resource_type: ::std::option::Option::None,
+                })
+                .into());
+            }
+        }
 
         // The update is a PATCH (`PATCH /v2/apis/{ApiId}/stages/{StageName}`): a member
         // the request carries replaces the stored one, and a member it omits leaves the
@@ -339,7 +364,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated.default_route_settings = Some(settings);
         }
         if let Some(route_settings) = input.route_settings {
-            updated.route_settings = route_settings.into_iter().collect();
+            // Keyed by the route key in the form this service STORES route keys in, exactly as
+            // the create keys them (`crate::state::normalized_route_key`): the settings of a
+            // route are read back by the key its route carries.
+            updated.route_settings = route_settings
+                .into_iter()
+                .map(|(route_key, settings)| {
+                    (
+                        crate::state::normalized_route_key(&protocol_type, &route_key),
+                        settings,
+                    )
+                })
+                .collect();
         }
         if let Some(variables) = stage_variables {
             updated.stage_variables = variables;

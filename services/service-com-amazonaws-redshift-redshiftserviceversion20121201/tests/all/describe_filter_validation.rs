@@ -547,6 +547,10 @@ async fn the_max_records_window_refuses_only_below_its_minimum() {
 /// all, so the read is REFUSED with the service's own invalid-marker sentence —
 /// a pagination loop handed a corrupted or foreign cursor is told the cursor is
 /// bad instead of being told the collection is empty.
+///
+/// `DescribeClusters` is the read recorded doing the other thing — serving such a
+/// cursor as the sequence's empty end — so it is driven there
+/// (`crate::describe_clusters_identifier_filter`) rather than here.
 #[tokio::test]
 async fn a_cursor_the_service_cannot_place_is_refused() {
     let emulator = Emulator::new();
@@ -560,7 +564,6 @@ async fn a_cursor_the_service_cannot_place_is_refused() {
     // One row per paginated read, so the rule is the shared cursor's rather than
     // one operation's: a collection with records in it, and catalogs without.
     let reads = [
-        "DescribeClusters",
         "DescribeClusterSnapshots",
         "DescribeClusterVersions",
         "DescribeEvents",

@@ -206,6 +206,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = std::time::SystemTime::now();
         let store = state.lock();
 
+        // A job is addressed UNDER the dashboard it snapshots, so this path's parent label is
+        // resolved first: a `DashboardId` the account holds no dashboard under is itself the
+        // missing resource, whatever job id follows it.
+        if store.dashboard(&input.aws_account_id, &input.dashboard_id).is_none() {
+            return Err(
+                DescribeDashboardSnapshotJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::snapshot_dashboard_not_found_message()),
+                        // `ExceptionResourceType` declares no member for a dashboard, so this
+                        // refusal reports none rather than an unmodelled value.
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let Some(record) = store.dashboard_snapshot_job(
             &input.aws_account_id,
             &input.dashboard_id,

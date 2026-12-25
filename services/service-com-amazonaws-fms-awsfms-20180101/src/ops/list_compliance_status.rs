@@ -12,7 +12,7 @@
 //! holds a Firewall Manager administrator association. Which accounts the policy
 //! applies to is the stored policy's own scope as the administrative scope in
 //! force narrows it
-//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_scope_accounts`]),
+//! ([`crate::state::policy_scope_in_organization`]),
 //! and each account's evaluation is the violations recorded against it in the
 //! store's violation inventory
 //! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_compliance_status`]);
@@ -173,14 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let store = state.lock();
         // ONE reading of the clock for the whole request: the policy's scope
         // this page is served from is clock-derived (see
-        // [`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_scope_accounts`]).
+        // [`crate::state::policy_scope_in_organization`]).
         let now = ::std::time::SystemTime::now();
+        // The accounts AWS Organizations records as belonging to the caller's
+        // organization, read BEFORE this service's store is locked: that read
+        // takes the Organizations store's lock, and this service holds no lock of
+        // its own while it does (see
+        // `crate::state::caller_organization_accounts`).
+        let roster = crate::state::caller_organization_accounts(&*self.engine);
+        let store = state.lock();
         // Nothing of this answer is read off the request's metadata: the page is
         // the outcome of resolving the payload's `PolicyId` in this service's
-        // own store.
+        // own store and of the organization's roster.
         let _ = ctx;
 
         // "The ID of the Firewall Manager policy that you want the details for":
@@ -224,7 +230,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page boundary is a key: resume at the first account at or after the
         // token's. With no token the lower bound is the empty id, which sorts
         // before every account id.
-        let scope = store.policy_scope_accounts(&policy.policy, now);
+        //
+        // Which accounts a policy that names no `IncludeMap` applies to is the
+        // organization's MEMBERSHIP, and membership of an organization is AWS
+        // Organizations' own state: the scope is this store's records together
+        // with that service's roster, the one answer every surface of this crate
+        // gives to "is this account a member account of the organization?" (see
+        // [`crate::state::policy_scope_in_organization`]).
+        let scope = crate::state::policy_scope_in_organization(&store, &policy.policy, roster, now);
         let lower = start.unwrap_or_default();
         let mut remaining = scope.range(lower..);
 

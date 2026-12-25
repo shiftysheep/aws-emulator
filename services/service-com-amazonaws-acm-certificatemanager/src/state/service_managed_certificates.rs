@@ -110,6 +110,7 @@ pub fn provision_service_managed_certificate<
             &spec.domain_name,
             VALIDATION_METHOD_DNS,
             None,
+            now,
         )],
         options: None,
         certificate_authority_arn: None,

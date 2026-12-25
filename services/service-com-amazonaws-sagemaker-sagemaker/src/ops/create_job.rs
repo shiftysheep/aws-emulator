@@ -254,6 +254,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 secondary_status: crate::state::JOB_SECONDARY_STATUS_STARTING.to_string(),
                 creation_time: now,
                 last_modified_time: now,
+                // Nobody has asked this job to stop, so the clock owes it no move at all.
+                stop_requested_at: None,
             },
         );
         drop(store);

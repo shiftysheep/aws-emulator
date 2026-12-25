@@ -81,7 +81,7 @@ use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtRespons
 use ::aws_smithy_schema::Schema;
 use ::service_common::validation::{
     list_of_element, modelled_instant, refusing_violations_with_mapped_echoes_printing,
-    PrintedStructures, SubmittedEcho,
+    submitted_request_leaves, PrintedStructures, SubmittedEcho,
 };
 use ::service_common::validation_message::quoting_the_submitted_collection;
 use ::smithy_server_runtime::{
@@ -170,7 +170,22 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
         // about the printed form is recorded for this service.
         modelled_instant,
     );
-    quoting_refusal_of(svc, req, Op::INPUT_SCHEMA, refusing, lists)
+    // What the CONFIGURATION this request asks for earns, asked only of a request the walk
+    // refused — the one rule this service answers before the model's own bounds
+    // ([`super::source_versions`]) — and read from the same deserializer the violations came
+    // from, so it is read off the very input they were found in.
+    let stated_configuration = (!refusing.is_empty())
+        .then(|| submitted_request_leaves::<Op>(svc.definition().protocol(), req))
+        .as_deref()
+        .and_then(|leaves| super::source_versions::sentence(Op::INPUT_SCHEMA, leaves));
+    quoting_refusal_of(
+        svc,
+        req,
+        Op::INPUT_SCHEMA,
+        refusing,
+        lists,
+        stated_configuration,
+    )
 }
 
 /// [`quoting_refusal`] once the request has been READ: the violations as the walk found them,
@@ -186,6 +201,7 @@ fn quoting_refusal_of(
     input: &'static Schema,
     refusing: Vec<(Violation, SubmittedEcho)>,
     lists: HashMap<String, String>,
+    stated_configuration: Option<&'static str>,
 ) -> Option<RtResponse> {
     let mut quoted_a_collection = false;
     // Each violation as the walk found it, paired with the collection a clause stated at its
@@ -221,7 +237,7 @@ fn quoting_refusal_of(
     // is the input the violations were found against — so the only difference from the
     // refusal the framework's own channel would have rendered is the collection a clause
     // about a collection quotes.
-    let message = super::refusal::message_quoting(&stated, Some(input));
+    let message = super::refusal::message_quoting(&stated, Some(input), stated_configuration);
     let violations: Vec<Violation> = stated
         .into_iter()
         .map(|(violation, _)| violation)

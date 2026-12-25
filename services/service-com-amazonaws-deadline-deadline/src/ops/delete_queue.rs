@@ -3,12 +3,15 @@
 //! @op DeleteQueue
 //! Deletes a queue from its farm in this service's store, with the jobs held under it.
 //!
-//! `DeleteQueue` DOES model a `ConflictException`, but what the real service refuses with
-//! it is a queue that is still associated with something outside itself (a fleet, a
-//! limit). A queue's fleet and limit associations are reached only through the queue
-//! (`.../queue-fleet-associations/{queueId}/{fleetId}`,
-//! `.../queue-limit-associations/{queueId}/{limitId}`), so they go with it exactly as the
-//! jobs held under it do, and none of them blocks the delete.
+//! `DeleteQueue` models a `ConflictException`, and a queue-limit association is what it
+//! refuses: the association joins one queue and one limit and is reached through both of
+//! them (`.../queue-limit-associations/{queueId}/{limitId}`), so while it exists EITHER end
+//! is still in use — the limit by its queue (`DeleteLimit`), and the queue by its limit,
+//! which is this operation's refusal. The caller's way out is the sequence
+//! `DeleteQueueLimitAssociation` documents: stop the association through
+//! `UpdateQueueLimitAssociation` and delete it, after which the identical delete goes
+//! through. The jobs and environments held under the queue, which nothing outside it
+//! reaches, go with it.
 //!
 //! ## Shape of an operation
 //!
@@ -162,8 +165,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // A queue of another farm is not reachable through this farm's path, so removing
-        // it from THIS farm is the whole deletion; the jobs held under it go with it.
+        // A queue of another farm is not reachable through this farm's path, so a queue
+        // this farm does not hold is the queue that can't be found.
+        if store.queue(&input.farm_id, &input.queue_id).is_none() {
+            return Err(DeleteQueueErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+            )
+            .into());
+        }
+        // A queue-limit association is a live reference to the queue from a limit of its
+        // farm, so the queue is not taken out from under it: the delete is refused as the
+        // resource-in-use conflict (409) carrying the blocked queue as the resource in use,
+        // and which limits are associated with it is not part of the answer. The status the
+        // association is in does not enter the refusal — the association existing is the
+        // use, which is also what blocks the limit at the other end of it.
+        if store
+            .limit_associated_with_queue(&input.farm_id, &input.queue_id)
+            .is_some()
+        {
+            return Err(DeleteQueueErrorModeled::ConflictException(
+                crate::state::queue_in_use_by_limits(&input.queue_id),
+            )
+            .into());
+        }
+
+        // Removing the queue from THIS farm is the whole deletion; the jobs held under it
+        // go with it.
         let removed_queue = store
             .farms
             .get_mut(&input.farm_id)

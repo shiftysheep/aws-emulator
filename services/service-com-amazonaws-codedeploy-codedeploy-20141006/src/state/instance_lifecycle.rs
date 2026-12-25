@@ -156,7 +156,8 @@ const MAX_INSTALLED_BYTES: usize = MAX_BUNDLE_BYTES;
 /// A hook script is a client's own program and what it says it took is what the agent spent
 /// on it ([`::service_com_amazonaws_ec2_amazonec2::state::GuestRun::took`]), so the work one
 /// revision can have a deployment report for one host is bounded HERE, the way the spans a
-/// paced deployment is held open for are bounded ([`super::target_waves::MAX_RUN_SPANS`]):
+/// paced deployment is held open for are bounded
+/// ([`super::target_waves::MAX_PACED_WAVE_SPANS`]):
 /// the same ceiling the host's own session holds one program's `sleep` to
 /// ([`::service_common::posix_shell_session::Bounds::sleep_seconds`]), so a revision cannot
 /// have one host's run report more time than one of its scripts could ask for.

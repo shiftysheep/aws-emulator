@@ -29,24 +29,21 @@
 //!
 //! `change_set_status_refusals.rs` holds the same guard over every `ExecutionStatus` the model
 //! declares and `executed_change_set_delete_refusal.rs` over one execution's conclusion; this
-//! suite is the repeated client cycle, and the one place the empty RESULT of the delete is read.
+//! suite is the repeated client cycle. The call helpers, the readers of the stack's plans and
+//! resources, the empty-result assertion and the addressing enum every such suite shares live in
+//! `change_set_lifecycle.rs`.
 
-use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use service_com_amazonaws_cloudformation_cloudformation::state::execution_status;
-use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    create_change_set, describe_change_set, execute_change_set, settle_the_store,
+    assert_empty_delete_result, awaiting_execution_status, create_change_set, delete_change_set,
+    deployed_logical_ids, describe_change_set, execute_change_set, listed_change_set_names,
+    settle_the_store, AddressedBy, DEPLOY_SET,
 };
-use crate::harness::{call, member, refusal, router_with_engine, xml_text, xml_texts};
+use crate::harness::{member, refusal, router_with_engine, xml_text};
 use crate::stack_lifecycle::describe_stack;
-
-/// The ONE change-set name every round of the deployment plans under, as a deployment tool
-/// does: "the name must be unique among all change sets that are associated with the specified
-/// stack", so the name is free again only once the round before it is done with it.
-const DEPLOY_SET: &str = "deploy-change-set";
 
 const TOPIC: &str = r#"{"Resources":{"A":{"Type":"AWS::SNS::Topic"}}}"#;
 const TOPIC_AND_GROUP: &str =
@@ -66,121 +63,11 @@ const ROUNDS: [(&str, &[&str]); 3] = [
 ];
 
 /// How long a round waits for the change set to report the conclusion of the stack operation its
-/// execution started, and how often it looks. Far longer than the spans this emulator gives a
-/// transition, so neither a loaded nor a fast host can decide a case: what is asserted is the
-/// CONDITION, never the time it took.
+/// execution started. Far longer than the spans this emulator gives a transition, so neither a
+/// loaded nor a fast host can decide a case: what is asserted is the CONDITION, never the time it
+/// took. The waiter itself is the shared
+/// [`crate::change_set_lifecycle::awaiting_execution_status`].
 const EXECUTION_DEADLINE: Duration = Duration::from_secs(180);
-const EXECUTION_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// How a request addresses the record it is about: the two forms `ChangeSetName` admits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AddressedBy {
-    /// The executed record's own ARN, which names it on its own.
-    Arn,
-    /// The name the plan deployed under, with the stack it belonged to beside it.
-    NameAndStack,
-}
-
-async fn delete_change_set(
-    router: &MultiServiceRouter,
-    change_set: &str,
-    stack: &str,
-) -> (u16, String) {
-    call(
-        router,
-        "DeleteChangeSet",
-        &[
-            member("ChangeSetName", change_set),
-            member("StackName", stack),
-        ],
-    )
-    .await
-}
-
-/// Assert one answer is the delete's own EMPTY result: its envelope, a request id in it, no
-/// error element, and none of the members a change-set read would carry — the modelled
-/// `DeleteChangeSetOutput` declares no member at all
-/// (`smithy_query(query="operation",operation="DeleteChangeSet")` reports `output: {}`).
-fn assert_empty_result(case: &str, http_status: u16, body: &str) {
-    assert_eq!(
-        http_status, 200,
-        "case {case:?}: expected the delete to be answered, got {http_status} {body}"
-    );
-    assert!(
-        body.contains("<DeleteChangeSetResponse"),
-        "case {case:?}: expected the DeleteChangeSetResponse envelope, got {body:?}"
-    );
-    assert!(
-        !xml_text(body, "RequestId").unwrap_or_default().is_empty(),
-        "case {case:?}: expected the envelope to carry a RequestId, got {body:?}"
-    );
-    assert!(
-        !body.contains("<Error>"),
-        "case {case:?}: an answered call carries no error element, got {body:?}"
-    );
-    for absent in ["ChangeSetId", "ChangeSetName", "ExecutionStatus", "StackId"] {
-        assert_eq!(
-            xml_text(body, absent),
-            None,
-            "case {case:?}: the empty result carries no {absent}, got {body:?}"
-        );
-    }
-}
-
-/// The logical ids `DescribeStackResources` reports for one stack.
-async fn deployed_logical_ids(
-    case: &str,
-    router: &MultiServiceRouter,
-    stack: &str,
-) -> BTreeSet<String> {
-    let (code, body) = call(
-        router,
-        "DescribeStackResources",
-        &[member("StackName", stack)],
-    )
-    .await;
-    assert_eq!(
-        code, 200,
-        "case {case:?}: DescribeStackResources must succeed, got {code} {body}"
-    );
-    xml_texts(&body, "LogicalResourceId").into_iter().collect()
-}
-
-/// The change-set names `ListChangeSets` reports for one stack.
-async fn listed(case: &str, router: &MultiServiceRouter, stack: &str) -> Vec<String> {
-    let (code, body) = call(router, "ListChangeSets", &[member("StackName", stack)]).await;
-    assert_eq!(
-        code, 200,
-        "case {case:?}: ListChangeSets must succeed, got {code} {body}"
-    );
-    xml_texts(&body, "ChangeSetName")
-}
-
-/// Look again until the record at `arn` reports the conclusion of the stack operation its
-/// execution started, the way a deployment tool's waiter does, settling whatever the store owes
-/// between reads.
-async fn awaiting_the_executions_conclusion(
-    case: &str,
-    router: &MultiServiceRouter,
-    engine: &std::sync::Arc<engine::InMemoryEngine>,
-    arn: &str,
-) {
-    let deadline = Instant::now() + EXECUTION_DEADLINE;
-    loop {
-        settle_the_store(router, engine).await;
-        let (code, body) = describe_change_set(router, arn, None).await;
-        let reported = xml_text(&body, "ExecutionStatus").unwrap_or_default();
-        if code == 200 && reported == execution_status::EXECUTE_COMPLETE {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected the execution to be carried out, last read {code} \
-             {reported:?}"
-        );
-        tokio::time::sleep(EXECUTION_POLL_INTERVAL).await;
-    }
-}
 
 #[tokio::test]
 async fn every_deploy_discards_the_plan_its_execution_carried_out() {
@@ -223,7 +110,15 @@ async fn every_deploy_discards_the_plan_its_execution_carried_out() {
                 code, 200,
                 "case {case:?}: the round's plan must execute, got {code} {body}"
             );
-            awaiting_the_executions_conclusion(&case, &router, &engine, &arn).await;
+            awaiting_execution_status(
+                &case,
+                &router,
+                &engine,
+                &arn,
+                execution_status::EXECUTE_COMPLETE,
+                EXECUTION_DEADLINE,
+            )
+            .await;
 
             // What the stack looks like after the deployment and BEFORE the delete: the delete
             // must leave all of it exactly as it is.
@@ -250,12 +145,12 @@ async fn every_deploy_discards_the_plan_its_execution_carried_out() {
                 AddressedBy::Arn => arn.as_str(),
                 AddressedBy::NameAndStack => DEPLOY_SET,
             };
-            let (code, body) = delete_change_set(&router, addressed, &stack).await;
-            assert_empty_result(&case, code, &body);
+            let (code, body) = delete_change_set(&router, addressed, Some(&stack)).await;
+            assert_empty_delete_result(&case, code, &body);
             // ...and asking again changes nothing: the same request is the same empty success,
             // now addressing no record at all.
-            let (code, body) = delete_change_set(&router, addressed, &stack).await;
-            assert_empty_result(&format!("{case} repeated"), code, &body);
+            let (code, body) = delete_change_set(&router, addressed, Some(&stack)).await;
+            assert_empty_delete_result(&format!("{case} repeated"), code, &body);
 
             // What the delete reached: the ARN took the record away, so a read of it is the
             // modelled not-found; the retired name took nothing, so the record of the execution
@@ -283,7 +178,7 @@ async fn every_deploy_discards_the_plan_its_execution_carried_out() {
             }
 
             // The stack holds no plan, so the next round plans under the same name...
-            let names = listed(&case, &router, &stack).await;
+            let names = listed_change_set_names(&case, &router, &stack).await;
             assert!(
                 names.is_empty(),
                 "case {case:?}: expected the stack to hold no plan, got {names:?}"
@@ -296,8 +191,12 @@ async fn every_deploy_discards_the_plan_its_execution_carried_out() {
                 (200, status_before.clone()),
                 "case {case:?}: discarding a plan leaves its stack alone, got {code} {after}"
             );
-            let expected: BTreeSet<String> =
-                expected_ids.iter().map(|id| (*id).to_string()).collect();
+            let expected: Vec<String> = {
+                let mut ids: Vec<String> =
+                    expected_ids.iter().map(|id| (*id).to_string()).collect();
+                ids.sort();
+                ids
+            };
             let carried = deployed_logical_ids(&case, &router, &stack).await;
             assert_eq!(
                 carried, expected,

@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The media type an asset file's served `metadata` reports, and what the file's PATH has
-//! to do with it: the path's suffix is what names it.
+//! to do with it: nothing.
 //!
 //! THE RULE: `AssetFile$metadata` is an open `Document`, and the one member this service
-//! maintains in it — `mimeType` — describes the individual file: it is the media type the
-//! file's own NAME identifies, and only where the name identifies none does the service
-//! fall back on the form the content was stored in (text, the markdown this plane's assets
-//! are authored in; opaque bytes, a binary stream). A media
+//! maintains in it — `mimeType` — describes the individual file: it is the generic media type
+//! of the FORM its content was stored in (text, the markdown this plane's assets
+//! are authored in; opaque bytes, a binary stream), whatever the file's own name reads as. A media
 //! type the caller wrote into the file's own metadata document is the file's declared type
 //! and is reported instead of it.
 //!
 //! The suffix catalog below is written out here rather than read off the service: each row
 //! names the media type the IANA media-type registry publishes for that suffix — the value a
-//! reader of the file's NAME reports, and which this service reports for each of these
+//! reader of the file's NAME would report, and which this service reports for none of these
 //! files. The rows
 //! span suffixes the asset plane's other suites store files under (`.md`, `.json`) beside
 //! ones they do not (`.txt`, `.html`, `.csv`, `.png`, `.pdf`, `.svg`, `.zip`, `.gif`), a
 //! suffix written in upper case, a suffix the registry publishes nothing for, and no
-//! suffix at all — so both the reading of the name and the fallback are exercised.
+//! suffix at all — so a reading of the name could not pass unnoticed.
 //!
 //! Every case drives `CreateAssetFile`, `GetAssetFile`, `ListAssetFiles` and
 //! `UpdateAssetFile` through the same router the emulator serves, so the routes, status
@@ -180,7 +179,7 @@ async fn listed_metadata(
 
 /// One row: a path suffix, and the media type the IANA media-type registry publishes for
 /// it — `None` for a suffix it publishes none for. The published type is what a reader of the
-/// file's name reports, and is what this service reports for a file stored under it.
+/// file's name would report, and is what this service reports for NO file stored under it.
 struct SuffixRow {
     /// The suffix, without its dot; the empty string for a path that has none.
     suffix: &'static str,
@@ -255,47 +254,50 @@ fn row_path(prefix: &str, row: &SuffixRow) -> String {
     }
 }
 
-/// The media type a file stored at a row's path with the given form must report: the type the
-/// path's suffix publishes, and the generic media type of the stored form only where it
-/// publishes none.
-fn expected_media_type(row: &SuffixRow, text_body: bool) -> &'static str {
-    match row.named_by_the_registry {
-        Some(published) => published,
-        None if text_body => MEDIA_TYPE_MARKDOWN,
-        None => MEDIA_TYPE_OCTET_STREAM,
+/// The media type a file stored with the given form must report: the generic
+/// media type of that stored form, whatever the path's suffix publishes.
+fn expected_media_type(text_body: bool) -> &'static str {
+    if text_body {
+        MEDIA_TYPE_MARKDOWN
+    } else {
+        MEDIA_TYPE_OCTET_STREAM
     }
 }
 
 /// RULE: every operation that serves a stored file's `metadata` — the create that wrote it,
 /// a read of it, the listing it appears in, and the update that rewrote it — reports the
-/// media type the file's own path names, falling back on the form the content was stored in
-/// only where the path names none.
+/// generic media type of the form the file's content is held in, whatever the file's own path
+/// names.
 #[tokio::test]
-async fn a_files_reported_media_type_is_the_one_its_path_names() {
+async fn a_files_reported_media_type_is_not_the_one_its_path_names() {
     let router = new_router();
     let space = create_space(&router, "media-type-by-name").await;
     let asset = create_multi_file_asset(&router, &space, "media type by name").await;
 
     // The rows are discriminating: the registry publishes several DIFFERENT media types
-    // for these suffixes, so a service that ignored the name could not answer them all.
+    // for these suffixes, none of which is the type the stored form answers with, so a service
+    // that read the name could not answer them all as this rule does.
     let named: std::collections::BTreeSet<&str> = SUFFIX_ROWS
         .iter()
         .filter_map(|row| row.named_by_the_registry)
+        .filter(|named| *named != MEDIA_TYPE_MARKDOWN && *named != MEDIA_TYPE_OCTET_STREAM)
         .collect();
     assert!(
         named.len() > 1,
-        "the suffix catalog publishes only {named:?}, so it cannot tell a suffix reader apart"
+        "the suffix catalog publishes only {named:?} beside the types the stored form answers \
+         with, so it cannot tell a suffix reader apart"
     );
 
     for row in SUFFIX_ROWS {
         let path = row_path("named", row);
         let uri = asset_file_uri(&space, &asset, &path);
 
-        // CREATE: the content arrives as TEXT whose syntax is a JSON document, so the
-        // syntax it parses as cannot be read as the reason a row reports the type it does —
-        // every row but the two the registry publishes nothing for is answered from the name.
+        // CREATE: the content arrives as TEXT whose syntax is a JSON document, so neither the
+        // syntax it parses as nor the name it is stored under can be read as the reason a row
+        // reports the type it does — every row is answered from the FORM the content is held
+        // in.
         let case = format!("{path} created as text");
-        let as_text = expected_media_type(row, true);
+        let as_text = expected_media_type(true);
         let (status, created) = call(
             &router,
             "POST",
@@ -335,10 +337,10 @@ async fn a_files_reported_media_type_is_the_one_its_path_names() {
             "case {case:?}: ListAssetFiles served {listed:?}, expected mimeType {as_text:?}"
         );
 
-        // UPDATE: the same file rewritten as BYTES. The name still names the type, so only
-        // the rows whose suffix publishes nothing move with the form.
+        // UPDATE: the same file rewritten as BYTES. The form the rewrite leaves is what the
+        // file is then reported as, under every one of these names.
         let case = format!("{path} rewritten as bytes");
-        let as_bytes = expected_media_type(row, false);
+        let as_bytes = expected_media_type(false);
         let (status, updated) = call(
             &router,
             "PATCH",
@@ -379,18 +381,18 @@ async fn a_files_reported_media_type_is_the_one_its_path_names() {
 }
 
 /// RULE (what it means for the value to be per-file): files of ONE asset are each reported as
-/// the media type their OWN path names — whichever write put
+/// the generic media type of the form THEIR OWN content is held in — whichever write put
 /// them there, the create an asset's content arrives on, a bundle entry, or the file plane's
-/// own create — so two files of one asset differ in the reported type exactly when what their
-/// own names identify differs.
+/// own create — so two files of one asset differ in the reported type exactly when the forms
+/// their contents are held in differ.
 #[tokio::test]
-async fn files_of_one_asset_are_reported_as_their_own_names() {
+async fn files_of_one_asset_are_reported_as_their_own_stored_forms() {
     let router = new_router();
     let space = create_space(&router, "per-file-media-types").await;
 
     // An asset whose content arrives as a BUNDLE: every entry is stored as the bytes the
-    // archive carried, and each is reported as the media type its own name identifies — the
-    // entry named after no published suffix is the one left with its stored form.
+    // archive carried, and each is reported as the binary stream it is held as — including the
+    // two whose names a media-type registry publishes another type for.
     let (status, bundle) = call(
         &router,
         "POST",
@@ -418,11 +420,11 @@ async fn files_of_one_asset_are_reported_as_their_own_names() {
         .to_string();
 
     // The entries' names name three different things, two of them a registered media type,
-    // and all three are stored as the archive's BYTES — so the two that name a type are
-    // reported as it and only the third is reported as the stream of bytes it is held as.
+    // and all three are stored as the archive's BYTES — so all three are reported as the
+    // stream of bytes they are held as.
     let bundled: &[(&str, &str)] = &[
-        ("bundled/guide.md", MEDIA_TYPE_MARKDOWN),
-        ("bundled/config.json", "application/json"),
+        ("bundled/guide.md", MEDIA_TYPE_OCTET_STREAM),
+        ("bundled/config.json", MEDIA_TYPE_OCTET_STREAM),
         ("bundled/payload", MEDIA_TYPE_OCTET_STREAM),
     ];
     for (path, expected) in bundled {
@@ -452,9 +454,9 @@ async fn files_of_one_asset_are_reported_as_their_own_names() {
         );
     }
 
-    // A TEXT file written into the SAME asset, at a name that reads as nothing: the name
-    // names no type, so this one is reported as the markdown form it is held in — beside the
-    // bundle entries, which are reported as what their own names name.
+    // A TEXT file written into the SAME asset: it is held as text, so it is reported as the
+    // markdown form it is held in — beside the bundle entries, which are reported as the bytes
+    // THEY are held as.
     let text_in_the_bundle_asset = "bundled/notes";
     let (status, written) = call(
         &router,
@@ -491,8 +493,8 @@ async fn files_of_one_asset_are_reported_as_their_own_names() {
     );
 
     // An asset whose content IS one file, written as text at a name that names a data
-    // format: the file is reported as the type that name identifies, whichever of the
-    // model's two transport forms carried it.
+    // format: the file is reported as the markdown form the text is held in, whatever that
+    // name names.
     let (status, one_file) = call(
         &router,
         "POST",
@@ -525,10 +527,10 @@ async fn files_of_one_asset_are_reported_as_their_own_names() {
     );
     assert_eq!(
         whole["file"]["metadata"],
-        json!({"mimeType": "application/json"}),
+        json!({"mimeType": MEDIA_TYPE_MARKDOWN}),
         "the one-file asset: GetAssetFile served {:?}, expected mimeType {:?}",
         whole["file"]["metadata"],
-        "application/json"
+        MEDIA_TYPE_MARKDOWN
     );
 }
 

@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SFTP endpoint a connector's `Url` names, resolved against this emulator, and
-//! the verdict a connection to it earns.
+//! The SFTP endpoint a connector's configuration names, resolved against this emulator,
+//! and the verdict a connection to it earns.
 //!
 //! A Transfer Family connector connects OUT to an SFTP server. Where that server is one
-//! this emulator serves — a server of this account, reached at its own endpoint host —
-//! the connection is one the emulator can make: the server's host key is the key the
+//! this emulator serves — a server of this account, reached at its own endpoint host or
+//! through the VPC endpoint it is hosted behind — the connection is one the emulator can
+//! make: the server's host key is the key the
 //! host-key exchange presents, the connector's `UserSecretId` holds the credentials the
 //! session authenticates with, and `TrustedHostKeys` is what the connector checks that
 //! host key against. All three are read from PERSISTED state — this service's own store
 //! and the account's Secrets Manager — so the verdict is about a session that was
 //! really evaluated against the named target rather than a fixed answer.
+//!
+//! WHERE that server is comes from the connector's egress, which is one of two things and
+//! never both: the `Url` a `SERVICE_MANAGED` connector names its partner's endpoint with,
+//! or the VPC Lattice resource configuration a `VPC_LATTICE` connector's `EgressConfig`
+//! points at ([`Target`], resolved by [`super::vpc_lattice_egress`]). Either egress also
+//! says which PORT the connection goes to, which has to be one the server serves SFTP on
+//! ([`Target::port`], [`listens_on`]).
 //!
 //! What the verdict covers, in the order the SFTP protocol settles it:
 //!
@@ -34,11 +42,11 @@
 
 use ::std::time::Instant;
 
-use crate::ops::types::SftpConnectorConfig;
+use crate::ops::types::{ConnectorVpcLatticeEgressConfig, SftpConnectorConfig, SftpPortWithOptions};
 use crate::state as st;
 
-/// `StatusMessage` for a connector whose `Url` names no SFTP server this emulator can
-/// open a connection to: no endpoint at all, an endpoint outside this emulator, or a
+/// `StatusMessage` for a connector whose configuration names no SFTP server this emulator
+/// can open a connection to: no endpoint at all, an endpoint outside this emulator, or a
 /// server of this account that is not serving SFTP right now (one that is not `ONLINE`,
 /// or whose `Protocols` do not include SFTP).
 ///
@@ -65,8 +73,11 @@ const SFTP_CREDENTIALS_REJECTED: &str = "The SFTP server did not authenticate th
 /// connector does not trust: `TrustedHostKeys` is "the public portion of the host key,
 /// or keys, that are used to identify the external server to which you are connecting",
 /// so a key set that does not carry the presented key identifies another server.
-const SFTP_HOST_KEY_NOT_TRUSTED: &str = "The host key the SFTP server presented is not \
-     one of the connector configuration's TrustedHostKeys.";
+///
+/// The service's recorded verdict for this condition, word for word — whole-sentence fixed
+/// text with no variable part, like every verdict beside it.
+const SFTP_HOST_KEY_NOT_TRUSTED: &str =
+    "The server key did not match any of the TrustedHostKeys.";
 
 /// What follows the first label in a Transfer Family server's own endpoint host: a
 /// server is reached at `<server-id>.server.transfer.<region>.amazonaws.com`, so the
@@ -166,7 +177,51 @@ impl Probe {
     }
 }
 
-/// The endpoint one connector's `Url` names, as this emulator holds it.
+/// WHERE one connector's SFTP connection goes, as the connector is stored.
+///
+/// `Url` and `EgressConfig` are mutually exclusive — a `VPC_LATTICE` connector carries the
+/// egress configuration and no `Url`, a `SERVICE_MANAGED` one the other way round — so this
+/// is the ONE value every path that opens a connection on a connector hands over, and
+/// [`endpoint_of`] is the one place that reads the server out of it.
+#[derive(Debug, Clone, Default)]
+pub struct Target {
+    /// `Url`: "the URL of the partner's AS2 or SFTP endpoint".
+    pub url: Option<String>,
+    /// `EgressConfig.VpcLattice`: the resource configuration that "defines the target SFTP
+    /// server location", with the port the target listens on.
+    pub egress_config: Option<ConnectorVpcLatticeEgressConfig>,
+}
+
+impl Target {
+    /// The target the stored connector `connector` connects to.
+    pub fn of(connector: &st::Connector) -> Self {
+        Self {
+            url: connector.url.clone(),
+            egress_config: connector.egress_config.clone(),
+        }
+    }
+
+    /// The TCP port a connection on this target goes to.
+    ///
+    /// A `VPC_LATTICE` connector names it outright (`PortNumber`, "defaults to 22 if not
+    /// specified", already materialised on the stored connector), and a `Url` carries it in
+    /// its authority — that member is "an SSH host and port a transfer dials" — read by the
+    /// URL crate rather than by a hand-written split. A target that names none takes
+    /// `SftpPorts`' documented default, which is the port an SFTP server serves on when its
+    /// own configuration names none.
+    fn port(&self) -> i32 {
+        if let Some(egress) = self.egress_config.as_ref() {
+            return egress.port_number.unwrap_or(st::DEFAULT_VPC_LATTICE_PORT);
+        }
+        self.url
+            .as_deref()
+            .and_then(|url| ::url::Url::parse(url).ok())
+            .and_then(|parsed| parsed.port())
+            .map_or(st::DEFAULT_SFTP_PORT, i32::from)
+    }
+}
+
+/// The endpoint one connector's target names, as this emulator holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Endpoint {
     server_id: String,
@@ -179,20 +234,22 @@ struct Endpoint {
 /// answered.
 ///
 /// `region` is the Region the calling request was signed for — where a secret named by
-/// a bare name, rather than by an ARN, is looked up. The state lock is taken for each
+/// a bare name, rather than by an ARN, is looked up, and where the peers that resolve a
+/// VPC Lattice egress are addressed when the resource configuration's ARN names no Region
+/// label. The state lock is taken for each
 /// lookup and RELEASED before the secret is read, so no other request of this service
 /// waits on Secrets Manager.
 pub async fn probe(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     state: &::engine::ServiceState<st::ComAmazonawsTransferTransferserviceState>,
     region: &str,
-    url: Option<&str>,
+    target: &Target,
     config: &SftpConnectorConfig,
 ) -> Probe {
     // The endpoint comes first, because the host-key exchange comes first: a key is
     // reported for every attempt that reached a server, including the attempts the
     // checks below then refuse.
-    let endpoint = endpoint_of(state, url);
+    let endpoint = endpoint_of(callback, state, region, target).await;
     let host_key = endpoint.as_ref().and_then(|found| found.host_key.clone());
 
     // A configuration this service can already see is unusable needs no session to
@@ -247,20 +304,43 @@ pub async fn probe(
     }
 }
 
-/// The endpoint `url` names, when it names one this emulator serves AND that endpoint
-/// is accepting SFTP sessions.
+/// The endpoint `target` names, when it names one this emulator serves AND that endpoint
+/// is accepting SFTP sessions at the port the target reaches it on.
+///
+/// WHICH server the target names is read from the egress the connector carries: the first
+/// label of the host a `Url` addresses ([`endpoint_server_id`]), or the server the resource
+/// configuration a `VPC_LATTICE` connector points at resolves to
+/// ([`super::vpc_lattice_egress::target_server_id`]). Whether that server is one a session
+/// can be opened on is then decided ONCE, here, whichever egress found it.
 ///
 /// A server that is not `ONLINE` has no SFTP endpoint listening ("the state of the
 /// server ... `ONLINE` indicates that the server can accept jobs and transfer files"),
-/// and one whose `Protocols` do not include SFTP serves another protocol at it, so
-/// neither is an SFTP endpoint a connector can reach. The lock is taken MUTABLY because
+/// one whose `Protocols` do not include SFTP serves another protocol at it, and one whose
+/// `ProtocolDetails.SftpPorts` do not carry the port the connector reaches it on has nothing
+/// listening THERE — the port "must match the port on which the target SFTP server is
+/// listening" ([`Target::port`]) — so none of the three is an SFTP endpoint a connector can
+/// reach. The lock is taken MUTABLY because
 /// a server's state transition is owed to the clock: the same settle every reader of
 /// `State` performs, which materialises only a change that was already due.
-fn endpoint_of(
+async fn endpoint_of(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     state: &::engine::ServiceState<st::ComAmazonawsTransferTransferserviceState>,
-    url: Option<&str>,
+    region: &str,
+    target: &Target,
 ) -> Option<Endpoint> {
-    let server_id = endpoint_server_id(url?)?;
+    let port = target.port();
+    let server_id = match (target.url.as_deref(), target.egress_config.as_ref()) {
+        (Some(url), _) => endpoint_server_id(url)?,
+        // The peers that own the resource configuration and the endpoint interfaces are
+        // asked with NO lock held, so the servers an address could resolve to are read out
+        // first.
+        (None, Some(egress)) => {
+            let candidates = endpointed_servers(state);
+            st::vpc_lattice_egress::target_server_id(callback, region, egress, port, &candidates)
+                .await?
+        }
+        (None, None) => return None,
+    };
     let mut guard = state.lock();
     let server = guard.servers.get_mut(&server_id)?;
     server.settle(Instant::now());
@@ -268,7 +348,8 @@ fn endpoint_of(
         && server
             .protocols
             .iter()
-            .any(|protocol| protocol == st::PROTOCOL_SFTP);
+            .any(|protocol| protocol == st::PROTOCOL_SFTP)
+        && listens_on(server.protocol_details.sftp_ports.as_deref(), port);
     if !serving {
         return None;
     }
@@ -276,6 +357,51 @@ fn endpoint_of(
         host_key: guard.active_host_key_public(&server_id),
         server_id,
     })
+}
+
+/// Whether a server whose `ProtocolDetails.SftpPorts` are `configured` serves SFTP on `port`.
+///
+/// `SftpPorts` is "the ports and communication modes for SFTP connections to the server",
+/// materialised at create time to the documented default
+/// (`SftpPorts`: "if you don't specify any configurations during `CreateServer`, the service
+/// uses port 22 ... by default"), so a server holding no entry at all is one that serves on
+/// that default rather than one that serves nowhere.
+fn listens_on(configured: Option<&[SftpPortWithOptions]>, port: i32) -> bool {
+    let configured = configured.unwrap_or_default();
+    if configured.is_empty() {
+        return port == st::DEFAULT_SFTP_PORT;
+    }
+    configured.iter().any(|entry| entry.sftp_port == port)
+}
+
+/// Every server of this account that is reached THROUGH a VPC endpoint, with the id of that
+/// endpoint: the servers a private address can resolve to.
+///
+/// The endpoint a server is reached through is the one this service placed for a server
+/// hosted in the caller's VPC, or the one a `VPC_ENDPOINT` server names itself — the same
+/// id a description of the server reports ([`st::reported_endpoint_details`]). The settle
+/// is left to the serving check above: this is only WHICH servers an address could belong
+/// to.
+fn endpointed_servers(
+    state: &::engine::ServiceState<st::ComAmazonawsTransferTransferserviceState>,
+) -> Vec<st::vpc_lattice_egress::EndpointedServer> {
+    let guard = state.lock();
+    guard
+        .servers
+        .values()
+        .filter_map(|server| {
+            let vpc_endpoint_id = server.managed_vpc_endpoint_id.clone().or_else(|| {
+                server
+                    .endpoint_details
+                    .as_ref()
+                    .and_then(|details| details.vpc_endpoint_id.clone())
+            })?;
+            Some(st::vpc_lattice_egress::EndpointedServer {
+                server_id: server.server_id.clone(),
+                vpc_endpoint_id,
+            })
+        })
+        .collect()
 }
 
 /// The `ServerId` of the Transfer Family server endpoint `url` addresses, when it
@@ -513,6 +639,99 @@ mod tests {
                 actual.as_deref(),
                 expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the port a connection on a target goes to is the one that target's egress
+    /// names — `PortNumber` for a VPC Lattice egress, the authority's port for a `Url` —
+    /// falling back to the documented default; and a server serves SFTP on the ports its
+    /// `SftpPorts` carry, which is that same default when it carries none.
+    ///
+    /// The rows span both halves over values the recorded call never carried: a named port,
+    /// an absent one, a `Url` with and without a port, a server configured with one
+    /// non-default port, one configured with several, and the port bounds `SftpPort` admits
+    /// (`smithy_query(query="shape",shape="SftpPort")` -> `@range min 1 max 65535`).
+    #[test]
+    fn the_targets_port_is_the_egress_port_and_a_server_serves_on_its_own_ports() {
+        let egress = |port_number: Option<i32>| Target {
+            url: None,
+            egress_config: Some(ConnectorVpcLatticeEgressConfig {
+                resource_configuration_arn: "arn:aws:vpc-lattice:us-east-1:000000000000:\
+                     resourceconfiguration/rcfg-0123456789abcdef0"
+                    .to_string(),
+                port_number,
+            }),
+        };
+        let url = |url: &str| Target {
+            url: Some(url.to_string()),
+            egress_config: None,
+        };
+        // (case, the target, the port a connection on it goes to)
+        let targets: [(&str, Target, i32); 7] = [
+            ("a VPC Lattice egress naming the SFTP port", egress(Some(22)), 22),
+            ("a VPC Lattice egress naming another port", egress(Some(2222)), 2222),
+            ("a VPC Lattice egress naming the lowest port", egress(Some(1)), 1),
+            (
+                "a VPC Lattice egress naming the highest port",
+                egress(Some(65_535)),
+                65_535,
+            ),
+            ("a VPC Lattice egress naming none", egress(None), 22),
+            (
+                "a Url carrying a port in its authority",
+                url("sftp://s-0123456789abcdef0.server.transfer.us-east-1.amazonaws.com:2222"),
+                2222,
+            ),
+            (
+                "a Url carrying no port",
+                url("sftp://s-0123456789abcdef0.server.transfer.us-east-1.amazonaws.com"),
+                22,
+            ),
+        ];
+        for (case, target, expected) in targets {
+            let port = target.port();
+            assert_eq!(
+                port, expected,
+                "case {case:?}: expected the connection to go to port {expected}, got {port}"
+            );
+        }
+
+        let entry = |sftp_port: i32| SftpPortWithOptions {
+            sftp_port,
+            communication_mode: None,
+        };
+        // (case, the server's SftpPorts, the port asked about, whether it serves there)
+        let served: [(&str, Option<Vec<SftpPortWithOptions>>, i32, bool); 7] = [
+            ("no configuration at all: the default port", None, 22, true),
+            ("no configuration at all: another port", None, 2222, false),
+            ("an empty list: the default port", Some(Vec::new()), 22, true),
+            ("one non-default port, asked for", Some(vec![entry(2222)]), 2222, true),
+            (
+                "one non-default port, asked for the default",
+                Some(vec![entry(2222)]),
+                22,
+                false,
+            ),
+            (
+                "several ports, the second of them",
+                Some(vec![entry(22), entry(2222)]),
+                2222,
+                true,
+            ),
+            (
+                "several ports, none of them",
+                Some(vec![entry(22), entry(2222)]),
+                443,
+                false,
+            ),
+        ];
+        for (case, configured, port, expected) in served {
+            let serves = listens_on(configured.as_deref(), port);
+            assert_eq!(
+                serves, expected,
+                "case {case:?}: expected the server to serve port {port}: {expected}, got \
+                 {serves}"
             );
         }
     }

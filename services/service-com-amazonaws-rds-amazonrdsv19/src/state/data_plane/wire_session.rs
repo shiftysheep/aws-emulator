@@ -3321,7 +3321,7 @@ fn server_command(
         | (EngineWire::MySql, "SET", "PERSIST_ONLY") => {
             Err(global_variable_write_denied(&facts.engine))
         }
-        (EngineWire::MySql, "SET", _) => Ok(Some(mysql_set(facts, tokens)?)),
+        (EngineWire::MySql, "SET", _) => Ok(Some(mysql_set(database, facts, tokens)?)),
         (EngineWire::MySql, "USE", _) => {
             let named: String = tokens
                 .iter()
@@ -3501,7 +3501,15 @@ fn postgres_reset(facts: &SessionFacts, tokens: &[Token]) -> Result<StatementAns
 /// MySQL takes any session variable a client names, including the user variables
 /// (`@name`) a client sets for itself, so this records the assignment rather than
 /// resolving the name against a list.
-fn mysql_set(facts: &SessionFacts, tokens: &[Token]) -> Result<StatementAnswer, EngineError> {
+///
+/// One assignment does more than record a value: turning `autocommit` back ON COMMITS the
+/// transaction the session had open, which is why the statement is served with the database in
+/// hand ([`autocommit_implicit_commit`]).
+fn mysql_set(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    tokens: &[Token],
+) -> Result<StatementAnswer, EngineError> {
     let mut answer = StatementAnswer::new("SET", ResultSet::default());
     if let Some((name, value)) = assignment(tokens) {
         let lowered = name.trim_start_matches('@').to_ascii_lowercase();
@@ -3517,6 +3525,11 @@ fn mysql_set(facts: &SessionFacts, tokens: &[Token]) -> Result<StatementAnswer, 
         if scoped_globally {
             return Err(global_variable_write_denied(&facts.engine));
         }
+        // The SESSION's own value of a system variable, written in that same form
+        // (`SET @@SESSION.<name> = …`): the scope is part of the REFERENCE and not of the
+        // variable's name, so the assignment is recorded under the variable itself — the value
+        // `SET <name> = …` sets and the one every reader of this session's settings resolves.
+        let lowered = session_scoped_variable(&name, lowered);
         // `read_only` and `super_read_only` have no session scope at all: "Variable
         // 'read_only' is a GLOBAL variable and should be set with SET GLOBAL" is what the
         // server answers a session that assigns one, so a session cannot give itself the
@@ -3531,9 +3544,69 @@ fn mysql_set(facts: &SessionFacts, tokens: &[Token]) -> Result<StatementAnswer, 
             )
             .with_mysql_error(1229, "HY000"));
         }
+        // Turning `autocommit` back on ENDS the transaction the session had open, committing
+        // it: `SET autocommit = 1` is one of the statements MySQL documents as causing an
+        // implicit commit ("Statements That Cause an Implicit Commit"), so what a session wrote
+        // while autocommit was off is committed HERE and a later `ROLLBACK` has nothing of it
+        // left to undo.
+        autocommit_implicit_commit(database, facts, &lowered, &value)?;
         answer.setting_changed = Some(recorded_setting(facts, lowered, value)?);
     }
     Ok(answer)
+}
+
+/// The VARIABLE a MySQL assignment names, with a scope the reference carried taken off:
+/// `@@SESSION.<name>` and `@@LOCAL.<name>` name this session's own value of `<name>`, which is
+/// the value `SET <name> = …` sets. The scope is part of the REFERENCE and not of the variable's
+/// name, read the one way this tree reads that ([`dialect::variable_without_scope`], which the
+/// READ of a system variable takes too), so the two paths cannot disagree.
+///
+/// `name` is as the client wrote it and `lowered` is that name case-folded and stripped of its
+/// `@` prefix, which is how every reader of a session's settings looks one up: a name carrying
+/// no scope, and a `@name` user variable of the session's own — which is no system variable at
+/// all — are returned unchanged. A GLOBAL scope never reaches this: an assignment naming one is
+/// refused before it ([`global_variable_write_denied`]).
+fn session_scoped_variable(name: &str, lowered: String) -> String {
+    if !name.starts_with(dialect::MYSQL_SYSTEM_VARIABLE_PREFIX) {
+        return lowered;
+    }
+    match dialect::variable_without_scope(&lowered) {
+        Some(variable) => variable.to_string(),
+        None => lowered,
+    }
+}
+
+/// COMMIT the transaction this session has open where the assignment `name` = `value` is the
+/// one that ends it: `SET autocommit = 1` on a session whose `autocommit` is OFF.
+///
+/// "If autocommit mode is disabled within a session with SET autocommit = 0, the session always
+/// has a transaction open" ([`SessionFacts::inside_an_implicit_transaction`]) — so a session
+/// that turns the mode back on has a transaction to end, and MySQL lists `SET autocommit = 1`
+/// among the statements that cause an implicit commit, "if the value is not already 1". Every
+/// statement such a session ran before it is therefore COMMITTED, exactly as each statement of a
+/// session that never turned the mode off commits on its own, and a `ROLLBACK` that follows ends
+/// no transaction and undoes nothing.
+///
+/// The mode this session is in NOW is therefore what decides it: a session whose `autocommit` is
+/// already on has nothing to turn on, so a transaction it opened ITSELF (`START TRANSACTION`) is
+/// left exactly as it was and the `ROLLBACK` that follows undoes what that transaction holds.
+/// Nothing happens either for any other setting, on the PostgreSQL wire (which has no such mode),
+/// or where the session has no transaction open at all.
+fn autocommit_implicit_commit(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    name: &str,
+    value: &str,
+) -> Result<(), EngineError> {
+    if name != "autocommit"
+        || !read_only::setting_is_on(value)
+        || !facts.inside_an_implicit_transaction()
+        || !database.in_transaction(facts.connection_id)
+    {
+        return Ok(());
+    }
+    database.commit_transaction(facts.connection_id, facts.serializable())?;
+    Ok(())
 }
 
 /// The `SHOW` forms a MySQL client sends.

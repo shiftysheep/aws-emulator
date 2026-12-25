@@ -35,6 +35,14 @@ pub const STORE_IMAGE_TASK_COMPLETE_PERCENTAGE: i32 = 100;
 pub const STORE_IMAGE_TASK_MAX_IN_PROGRESS_PERCENTAGE: i32 =
     STORE_IMAGE_TASK_COMPLETE_PERCENTAGE - 1;
 
+/// The percentage `StoreImageTaskResult$ProgressPercentage` reports for an upload that stored
+/// NOTHING: none of it.
+///
+/// A task that reached [`STORE_TASK_STATE_FAILED`] left no AMI object in the bucket — the
+/// object store refused the write, or the store was refused before the upload was ever made —
+/// so none of the AMI was transferred, whatever span the task spent reaching that state.
+pub const STORE_IMAGE_TASK_NO_PROGRESS_PERCENTAGE: i32 = 0;
+
 /// The suffix of the object a store task writes: AWS stores the AMI "as a single object"
 /// named `<ami-id>.bin` in the bucket (`CreateStoreImageTask` / "Store and restore an AMI
 /// using S3"), which is what `CreateStoreImageTaskResult$ObjectKey` and
@@ -156,6 +164,21 @@ impl StoreImageTaskRecord {
         }
     }
 
+    /// A task that did not store the AMI at all: `Failed` from the instant it was recorded,
+    /// with `reason` as its `StoreTaskFailureReason` and none of the AMI transferred.
+    ///
+    /// For the store a precondition of the AMI ITSELF refuses — an AMI whose snapshots hold
+    /// nothing to archive ([`crate::state::ami_snapshots_hold_no_data`]) — where there is no
+    /// upload to make and so no span for the clock to owe the task: "you get a paginated list
+    /// of store tasks from the last 31 days" (`DescribeStoreImageTasks`) reports the task that
+    /// was started either way, and such a task reports the reason it carried out nothing.
+    pub fn failed_now(ami_id: &str, bucket: &str, reason: String) -> Self {
+        let mut record = Self::starting_now(ami_id, bucket);
+        record.completes_at = record.started_at_monotonic;
+        record.failure_reason = Some(reason);
+        record
+    }
+
     /// The task's `StoreTaskState` at `now`.
     ///
     /// [`STORE_TASK_STATE_FAILED`] is the state of a task whose upload the object store did
@@ -177,7 +200,13 @@ impl StoreImageTaskRecord {
     /// finished and is held at [`STORE_IMAGE_TASK_MAX_IN_PROGRESS_PERCENTAGE`] until then.
     pub fn progress_at(&self, now: Instant) -> i32 {
         if now >= self.completes_at {
-            return STORE_IMAGE_TASK_COMPLETE_PERCENTAGE;
+            // A task that reached `Failed` stored no AMI object at all
+            // ([`STORE_IMAGE_TASK_NO_PROGRESS_PERCENTAGE`]), so the percentage it reports is
+            // the same fact as its state, as it is for one that reached `Completed`.
+            return match self.failure_reason {
+                Some(_) => STORE_IMAGE_TASK_NO_PROGRESS_PERCENTAGE,
+                None => STORE_IMAGE_TASK_COMPLETE_PERCENTAGE,
+            };
         }
         let span = self
             .completes_at
@@ -250,11 +279,16 @@ pub fn stored_ami_object(image: &Image) -> Vec<u8> {
         "ownerId": image.owner_id,
         "architecture": image.architecture,
         "imageType": image.image_type,
+        "platform": image.platform,
         "platformDetails": image.platform_details,
+        "usageOperation": image.usage_operation,
         "rootDeviceName": image.root_device_name,
         "rootDeviceType": image.root_device_type,
         "virtualizationType": image.virtualization_type,
         "bootMode": image.boot_mode,
+        "imdsSupport": image.imds_support,
+        "tpmSupport": image.tpm_support,
+        "sriovNetSupport": image.sriov_net_support,
         "enaSupport": image.ena_support,
         "kernelId": image.kernel_id,
         "ramdiskId": image.ramdisk_id,
@@ -264,8 +298,9 @@ pub fn stored_ami_object(image: &Image) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Write the stored AMI object `body` into `bucket` under `object_key`, and answer the
-/// reason the upload did not store it — `None` when the object store took it.
+/// Write the stored AMI object `body` into `bucket` under `object_key`, carrying the object tag
+/// set `tagging` names, and answer the reason the upload did not store it — `None` when the
+/// object store took it.
 ///
 /// "The AMI object appears in the bucket" (`CreateStoreImageTaskRequest$Bucket`) once the
 /// task has stored it, and that bucket is Amazon S3's resource rather than this service's: so
@@ -282,6 +317,12 @@ pub fn stored_ami_object(image: &Image) -> Vec<u8> {
 /// so it establishes nothing and fails no task, the rule every cross-service hop of this
 /// crate follows ([`crate::state::flow_log_destination_existence`]).
 ///
+/// `tagging` is "the tags to apply to the AMI object that will be stored in the Amazon S3
+/// bucket" (`CreateStoreImageTaskRequest$S3ObjectTags`) in the form Amazon S3 takes a tag set
+/// in ([`crate::state::s3_object_tagging_header`]): the tags are the OBJECT's, so they are
+/// applied by the write that stores it and read back through Amazon S3's own
+/// `GetObjectTagging`.
+///
 /// Call it with NO state guard held — it awaits.
 pub async fn write_stored_ami_object(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -289,6 +330,7 @@ pub async fn write_stored_ami_object(
     bucket: &str,
     object_key: &str,
     body: Vec<u8>,
+    tagging: Option<String>,
 ) -> Option<String> {
     use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
@@ -296,6 +338,7 @@ pub async fn write_stored_ami_object(
         .put_object()
         .bucket(bucket)
         .key(object_key)
+        .set_tagging(tagging)
         .body(::aws_sdk_s3::primitives::ByteStream::from(body))
         .send()
         .await;

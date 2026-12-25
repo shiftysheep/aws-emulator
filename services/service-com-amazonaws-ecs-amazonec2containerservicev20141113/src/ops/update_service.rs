@@ -708,6 +708,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let snapshot = stored.clone();
         let daemon = snapshot.scheduling_strategy == crate::state::SCHEDULING_DAEMON;
         let scheduler_owned = snapshot.places_tasks();
+        // The cluster's Service Connect DEFAULT, which a configuration this update turns
+        // Service Connect on with and names no namespace joins
+        // ([`crate::state::stored_service_connect_configuration`]). Read here, before the
+        // service record is taken mutably.
+        let cluster_default_namespace = guard
+            .cluster(&region, &cluster_name)
+            .and_then(|cluster| cluster.service_connect_defaults.as_ref())
+            .and_then(|defaults| defaults.namespace.clone());
+        // The configuration this update would leave the service holding, in the form the
+        // service holds it in — which is what both the rollout question below and the write
+        // itself are about.
+        let requested_service_connect = crate::state::stored_service_connect_configuration(
+            input.service_connect_configuration.as_ref(),
+            cluster_default_namespace.as_deref(),
+        );
 
         // A service the blue/green (CODE_DEPLOY) controller deploys runs the revision and the
         // networking of the task SET that controller shifts traffic onto, so neither is this
@@ -1357,7 +1372,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .is_some_and(|requested| requested != snapshot.service_registries.as_slice())
             || input.service_connect_configuration.is_some()
-                && input.service_connect_configuration != snapshot.service_connect_configuration
+                && requested_service_connect != snapshot.service_connect_configuration
             || input
                 .volume_configurations
                 .as_deref()
@@ -1529,7 +1544,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service.service_registries = registries;
         }
         if input.service_connect_configuration.is_some() {
-            service.service_connect_configuration = input.service_connect_configuration.clone();
+            service.service_connect_configuration = requested_service_connect.clone();
         }
         if let Some(volumes) = input.volume_configurations.clone() {
             service.volume_configurations = volumes;
@@ -1620,10 +1635,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the call that asked for the change ([`crate::state::gateway_routes`]).
         guard.settle_gateway_routes(now);
 
-        let stored = guard
-            .services
-            .get(&key)
-            .expect("the service was just updated");
+        // "When you add, update, or remove the service connect configuration ... Amazon ECS
+        // starts a new deployment": the Cloud Map services the configuration this update leaves
+        // the service with asks for are created here, and the deployment publishes each as a
+        // `serviceConnectResources` entry — with OUR guard dropped, since that write takes the
+        // Cloud Map store's lock, and taken again so the service is reported with what it now
+        // publishes ([`crate::state::settle_service_connect_resources`]).
+        drop(guard);
+        crate::state::settle_service_connect_resources(&*self.engine);
+        let guard = state.lock();
+
+        // The service this update left behind, read back through the guard retaken above. A
+        // record this call owns can only be gone if another request in flight removed it while
+        // the guard was down, which is the server's own account of what happened rather than
+        // anything the caller sent — so it is answered as such and never unwound on.
+        let Some(stored) = guard.services.get(&key) else {
+            return Err(UpdateServiceErrorModeled::ServerException(ServerException {
+                message: Some("the updated service is no longer held by this account".to_string()),
+            })
+            .into());
+        };
         // `UpdateService` has no `include` member to narrow the response with, so the
         // service it just mutated is reported with its tags.
         let view = guard.service_view(stored, crate::state::ServiceFields::all());

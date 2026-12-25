@@ -562,6 +562,159 @@ async fn an_entry_receipt_handle_at_the_maximum_earns_no_parameter_refusal() {
     }
 }
 
+/// RULE, the two stages and who owns what: a value outside a member's own MODELLED `@pattern` is a
+/// defect the request-level constraint pass owns and is answered in the family that pass answers in,
+/// while a bound the surface's own PARAMETER layer owns — a receive's `@range`, a batch entry's
+/// `ReceiptHandle` `@length` — is answered as the modelled parameter error naming the parameter as
+/// the API spells it. A request breaking one of EACH is therefore answered by the parameter layer,
+/// whose bound the constraint pass never states, and no refusal of either stage echoes a value the
+/// request carried.
+///
+/// Which of the layer's sentences a request breaking one of each earns follows the layer that owns
+/// each defect: the walk reports the violations in the order the input shape declares its members,
+/// which puts `QueueARN` ahead of the batch and the ranged parameters, so on the DEAD-LETTER family —
+/// whose own layer owns the queue ARN grammar — the ARN's own sentence is the answer, while on the
+/// live-queue family that violation belongs to the constraint pass and the first bound this layer
+/// owns decides.
+///
+/// The rows differ along which stage each defect belongs to (one of the parameter layer's bounds
+/// alone, and one of each at once), which bound of that layer is broken (a ranged receive parameter,
+/// an entry's handle), and which operation of the surface carries it.
+#[tokio::test]
+async fn the_parameter_layer_answers_a_request_that_also_breaks_a_modelled_constraint() {
+    let emulator = Emulator::new();
+
+    // A `QueueARN` the member's own `@pattern` excludes — a resource of another kind — so every
+    // request below carries a defect of the constraint pass beside the bound its case is about.
+    let off_pattern = format!(
+        "arn:aws:kinesis:{REGION}:{}:stream/s",
+        engine::EMULATOR_ACCOUNT_ID
+    );
+    // One character past the entry handle's own `@length`, which is a bound of the parameter layer.
+    let over_long = "r".repeat(MAX_RECEIPT_HANDLE_LENGTH + 1);
+    // The sentence the ARN's own defect earns from the layer that reads the queue ARN grammar, which
+    // is the other parameter sentence a request breaking one of each may be answered with.
+    let arn_grammar = arn_form_message("resource must start with 'queue/'.");
+    // A queue ARN the member's own expression admits, so a row carrying it breaks the bound its case
+    // is about and nothing else.
+    let well_formed = queue_arn("two-stages");
+
+    for (operation, entry) in batch_operations() {
+        // Each row: the case, the ARN the request carried, whether that ARN is outside the member's
+        // own expression, and the sentence the bound this row breaks earns from the layer.
+        let rows: Vec<(&str, &str, bool, String)> = vec![
+            (
+                "an entry handle past its length, with a queue ARN the model admits",
+                &well_formed,
+                false,
+                handle_length_message("must have length less than or equal to 1024."),
+            ),
+            (
+                "an entry handle past its length and a queue ARN outside its expression",
+                &off_pattern,
+                true,
+                handle_length_message("must have length less than or equal to 1024."),
+            ),
+        ];
+        for (case, arn, off_pattern_arn, layer_sentence) in rows {
+            let case = format!("{operation}/{case}");
+            let mut entries = vec![entry.clone()];
+            entries[0]["ReceiptHandle"] = json!(over_long);
+            let (status, response) = emulator
+                .call(operation, &json!({ "QueueARN": arn, "Entries": entries }))
+                .await;
+            let expected = expected_sentence(
+                operation,
+                off_pattern_arn,
+                &layer_sentence,
+                &arn_grammar,
+            );
+            assert_parameter_layer_answered(&case, status, &response, &expected, &over_long, arn);
+        }
+    }
+
+    for operation in RECEIVE_OPERATIONS {
+        // The bound of the parameter layer a receive carries is its ranged parameter: `Limit`'s own
+        // `@range` of 1..10 (`smithy_query(query="operation",operation="ReceiveQueueRecords")`).
+        let range = range_message("Limit", 0, 1, 10);
+        let rows: Vec<(&str, &str, bool, String)> = vec![
+            (
+                "a limit under its range, with a queue ARN the model admits",
+                &well_formed,
+                false,
+                range.clone(),
+            ),
+            (
+                "a limit under its range and a queue ARN outside its expression",
+                &off_pattern,
+                true,
+                range.clone(),
+            ),
+        ];
+        for (case, arn, off_pattern_arn, layer_sentence) in rows {
+            let case = format!("{operation}/{case}");
+            let (status, response) = emulator
+                .call(operation, &json!({ "QueueARN": arn, "Limit": 0 }))
+                .await;
+            let expected = expected_sentence(
+                operation,
+                off_pattern_arn,
+                &layer_sentence,
+                &arn_grammar,
+            );
+            assert_parameter_layer_answered(&case, status, &response, &expected, &over_long, arn);
+        }
+    }
+}
+
+/// The ONE sentence the rule above admits for a request to `operation`: the ARN's own sentence where
+/// the request also carried an ARN outside the member's expression and the operation's own layer owns
+/// the queue ARN grammar — the dead-letter family, whose `QueueARN` violation the walk reports ahead
+/// of the bound the row breaks — and the sentence of that bound everywhere else.
+fn expected_sentence(
+    operation: &str,
+    off_pattern_arn: bool,
+    layer_sentence: &str,
+    arn_grammar: &str,
+) -> String {
+    if off_pattern_arn && operation.contains("DeadLetter") {
+        arn_grammar.to_string()
+    } else {
+        layer_sentence.to_string()
+    }
+}
+
+/// That one refusal, asserted as the rule above states it: the modelled parameter error, the sentence
+/// the parameter layer states for the bound the request broke, and nothing of either value the
+/// request carried.
+fn assert_parameter_layer_answered(
+    case: &str,
+    status: u16,
+    response: &Value,
+    expected: &str,
+    handle: &str,
+    arn: &str,
+) {
+    assert_eq!(
+        status, 400,
+        "case {case}: expected the parameter refusal, got {status} with body {response}"
+    );
+    let code = error_code(response);
+    assert_eq!(
+        code, INVALID_ARGUMENT_EXCEPTION,
+        "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+    );
+    let message = error_message(response);
+    assert_eq!(
+        message, expected,
+        "case {case}: expected {expected:?}, got {message:?}"
+    );
+    assert!(
+        !message.contains(handle) && !message.contains(arn),
+        "case {case}: expected the submitted values to be withheld, got {message:?}"
+    );
+}
+
 /// The contrast: the queue CONTROL plane declares `ValidationException` itself, so a broken
 /// constraint there keeps the shared constraint envelope rather than this surface's parameter
 /// error — the rule follows the operation's own model, not the word "queue".

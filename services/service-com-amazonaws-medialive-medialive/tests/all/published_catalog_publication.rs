@@ -42,8 +42,10 @@ use crate::wire::{call_in_region, medialive, DEFAULT_REGION};
 /// travel at, rather than echoing the table the service builds them from.
 ///
 /// The nine groups the catalog was seeded with were published within two minutes
-/// of each other on one day; the group the catalog gained afterwards carries its
-/// own, later instant.
+/// of each other on one day; the groups the catalog gained afterwards carry
+/// own, later instants. A group no recording of the catalog reports a
+/// `createdAt` for is not pinned here, because the instant it is published at is
+/// then this emulator's own.
 const PUBLISHED_INSTANTS: [(&str, &str); 10] = [
     ("AWS-CloudFrontGeneralWorkflows", "2024-04-09T16:15:25.342Z"),
     (
@@ -77,8 +79,9 @@ const PUBLISHED_INSTANTS: [(&str, &str); 10] = [
 /// catalog's own data — a client sizes a follow-up listing by it — spelled here
 /// so the suite pins the published counts rather than echoing the table the
 /// service builds them from.
-const PUBLISHED_TEMPLATE_COUNTS: [(&str, usize); 10] = [
+const PUBLISHED_TEMPLATE_COUNTS: [(&str, usize); 11] = [
     ("AWS-CloudFrontGeneralWorkflows", 2),
+    ("AWS-ElementalInferenceFeedWorkflows", 4),
     ("AWS-MediaConnectArqProtocolWorkflows", 5),
     ("AWS-MediaConnectCdiJpegxsWorkflows", 3),
     ("AWS-MediaConnectInputFailoverWorkflows", 6),

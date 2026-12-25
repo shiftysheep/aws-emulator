@@ -226,7 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // result set of this caller is a parameter specified incorrectly.
         let content = match source {
             LookupSource::Body(body) => crate::state::read_lookup_body(body),
-            LookupSource::QueryId(query_id) => query_content(&store, &owner, query_id),
+            LookupSource::QueryId(query_id) => {
+                crate::state::lookup_content_from_query(&store, &owner, query_id)
+            }
         };
         let content = match content {
             Ok(content) => content,
@@ -288,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input
                 .description
                 .filter(|description| !description.is_empty()),
-            size_bytes: i64::try_from(content.body.len()).unwrap_or(i64::MAX),
+            size_bytes: content.size_bytes(),
             body: content.body,
             columns: content.columns,
             row_count: content.row_count,
@@ -321,38 +323,6 @@ enum LookupSource<'a> {
     Body(&'a str),
     /// The id of the query whose results become the table's content.
     QueryId(&'a str),
-}
-
-/// The content a create that names a `queryId` fills its table with, or the text to refuse
-/// the create with.
-///
-/// "The identifier of a query whose results become the lookup table's content" (`queryId`):
-/// the rows are the ones the query COMPUTED over the telemetry the account held when it ran
-/// ([`crate::state::StoredTelemetryQuery`]), rendered as the CSV a lookup table holds and
-/// then read back through the same reading a submitted body goes through — so a table filled
-/// from a query is held to the rule a table filled from CSV is, and reads back the same way.
-///
-/// An id this caller submitted no query under names no result set at all, and so does a run
-/// that produced none: both are refused, with the id withheld or named as this service words
-/// each.
-fn query_content(
-    store: &crate::state::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState,
-    owner: &str,
-    query_id: &str,
-) -> Result<crate::state::LookupContent, String> {
-    let Some(query) = store.telemetry_query(owner, query_id) else {
-        return Err(crate::state::TELEMETRY_QUERY_NOT_FOUND_MESSAGE.to_string());
-    };
-    let rendered = (query.status == crate::state::QUERY_STATUS_COMPLETE)
-        .then(|| crate::state::query_results_as_lookup_body(&query.columns, &query.rows))
-        .flatten();
-    match rendered {
-        Some(body) => crate::state::read_lookup_body(&body),
-        None => Err(format!(
-            "queryId {query_id} names a query that produced no results to fill a lookup \
-             table from."
-        )),
-    }
 }
 
 /// The persisted table as this operation reports it: the ARN it was minted under and when it

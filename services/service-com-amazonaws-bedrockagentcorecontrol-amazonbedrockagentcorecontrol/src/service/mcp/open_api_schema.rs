@@ -38,8 +38,20 @@
 //! target CARRIES whenever the gateway is asked, so an update that rewrites the schema is
 //! reflected by the next `tools/list`. The projection is a READ and writes nothing.
 //!
+//! WHERE the document is read from is the configuration's own choice of the two spellings of
+//! one api schema definition, and both describe the same api, so a target configured either
+//! way advertises the same operations ([`schema_payload`]): an `inlinePayload` carries the
+//! document in the request, while the `s3` variant names the OBJECT the document is stored
+//! as, whose bytes are fetched from this emulator's own object storage over the one
+//! in-process hop every emulated service reaches it through
+//! ([`::service_common::s3_object_read`]) — the same store a caller stages the document in,
+//! and the same store the create that accepted the target resolved that address against
+//! ([`crate::state::unresolved_target_s3_objects`]).
+//!
 //! It is also BOUNDED, because the document is a caller's: a payload past
-//! [`MAX_SCHEMA_BYTES`] is not read at all, the YAML spelling's nesting is bounded before any
+//! [`MAX_SCHEMA_BYTES`] is not read at all — an inline one is measured before it is parsed
+//! and a stored one is fetched under that same bound, so neither spelling reads more than
+//! the other — the YAML spelling's nesting is bounded before any
 //! parser sees it ([`MAX_YAML_NESTING`]) and the JSON spelling by the reader's own depth
 //! limit, the references one schema is followed through are bounded in number
 //! ([`MAX_REF_DEPTH`]) and what following them may add to what this reader holds is spent
@@ -47,11 +59,11 @@
 //! `tools/list` costs stay linear in the bounded size of the payload, whatever a document
 //! refers to. The projection runs with no store guard held.
 //!
-//! A schema this reader cannot read as a document — one written in neither spelling an API
-//! schema definition is written in (JSON, and the YAML of which JSON is a subset), or one
-//! declaring no `paths` — declares no tool here, exactly as a schema stored in Amazon
-//! S3 declares none: nothing is known about the operations behind it without reading it, and
-//! a tool list invented for it would name operations no target serves.
+//! A schema nothing was READ from declares no tool here — a payload written in neither
+//! spelling an API schema definition is written in (JSON, and the YAML of which JSON is a
+//! subset), one declaring no `paths`, and an Amazon S3 address the object store served
+//! nothing from: nothing is known about the operations behind it without reading it, and a
+//! tool list invented for it would name operations no target serves.
 //!
 //! # What a call of one of them does
 //!
@@ -355,18 +367,73 @@ pub(super) struct OpenApiCall {
 /// The tools the target `target_name` contributes, for a target configured with the OpenAPI
 /// schema `schema` and reaching its api with `credential`.
 ///
-/// Empty for a schema this reader cannot read as a document, and for one whose operations
-/// name no tool: nothing is listed that a call could not name.
-pub(super) fn projected_tools(
+/// The document is read from wherever `schema` holds it — carried in the configuration, or
+/// held as an object of this emulator's own object storage in `region` ([`schema_payload`]) —
+/// so the same definition declares the same operations in either spelling.
+///
+/// Empty for a schema nothing was read from, and for one whose operations name no tool:
+/// nothing is listed that a call could not name.
+pub(super) async fn projected_tools(
+    ctx: &OperationContext<'_>,
+    region: &str,
     target_name: &str,
     schema: &ApiSchemaConfiguration,
     credential: &state::FetchCredential,
 ) -> Vec<OpenApiTool> {
-    // A schema stored as an Amazon S3 object is not carried on the target, so nothing is
-    // known here about the operations behind it.
-    let ApiSchemaConfiguration::inlinePayload(payload) = schema else {
+    let Some(payload) = schema_payload(ctx, region, schema).await else {
         return Vec::new();
     };
+    tools_from_payload(target_name, &payload, credential)
+}
+
+/// The API schema definition the configuration `schema` HOLDS, in whichever of the two
+/// spellings of one definition it holds it: the document an `inlinePayload` carries in the
+/// request, and the bytes of the object the `s3` variant names, read from this emulator's own
+/// object storage over the in-process hop ([`::service_common::s3_object_read::read_object`]),
+/// under the same [`MAX_SCHEMA_BYTES`] bound an inline payload is read under.
+///
+/// `None` when no document was read: an address that names no object at all, and every answer
+/// the object store gave other than the object itself — an address it holds nothing at, a read
+/// it would not permit, an object past what this reader buffers, or no object store to ask —
+/// and bytes that are no text. Nothing is invented for a document nothing was read from.
+///
+/// The address is read the one way this tree reads an `s3://` URI
+/// ([`::service_common::s3_uri::object_address`]), which is the same reading the create that
+/// accepted the target resolved it by, so the object a gateway projects from is the object the
+/// control plane established was there.
+async fn schema_payload(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    schema: &ApiSchemaConfiguration,
+) -> Option<String> {
+    let stored = match schema {
+        ApiSchemaConfiguration::inlinePayload(payload) => return Some(payload.clone()),
+        ApiSchemaConfiguration::S3(stored) => stored,
+    };
+    let (bucket, key) = ::service_common::s3_uri::object_address(stored.uri.as_deref()?)?;
+    let read = ::service_common::s3_object_read::read_object(
+        ctx.callback(),
+        region,
+        &bucket,
+        &key,
+        None,
+        MAX_SCHEMA_BYTES,
+    )
+    .await;
+    match read {
+        ::service_common::s3_object_read::ObjectRead::Served(bytes) => String::from_utf8(bytes).ok(),
+        _ => None,
+    }
+}
+
+/// The tools the API schema definition `payload` declares for the target `target_name`; see
+/// [`projected_tools`], whose reading of a document this is whichever spelling of its location
+/// the target carried.
+fn tools_from_payload(
+    target_name: &str,
+    payload: &str,
+    credential: &state::FetchCredential,
+) -> Vec<OpenApiTool> {
     // The one caller-chosen size on this path, bounded before anything reads it.
     if payload.len() > MAX_SCHEMA_BYTES {
         return Vec::new();
@@ -796,11 +863,7 @@ mod tests {
 
     /// The tools `payload` declares for the target `target_name`.
     fn tools(target_name: &str, payload: &Value) -> Vec<OpenApiTool> {
-        projected_tools(
-            target_name,
-            &ApiSchemaConfiguration::inlinePayload(payload.to_string()),
-            &credential(),
-        )
+        tools_from_payload(target_name, &payload.to_string(), &credential())
     }
 
     /// The property names a tool advertises, sorted, so a row states a SET of properties
@@ -1058,36 +1121,34 @@ mod tests {
         );
     }
 
-    /// RULE: a schema this reader cannot read as a document, and one stored as an Amazon S3
-    /// object, declare no tool at all — nothing is invented for a schema nothing was read
-    /// from.
+    /// RULE: a document this reader cannot read declares no tool at all — nothing is invented
+    /// for a schema nothing was read from, whichever spelling of its location the target
+    /// carried.
     #[test]
     fn a_schema_that_was_not_read_declares_no_tool() {
-        /// One row: the case and the schema configuration under test.
-        type UnreadRow = (&'static str, ApiSchemaConfiguration);
+        /// One row: the case and the payload under test.
+        type UnreadRow = (&'static str, String);
         let rows: Vec<UnreadRow> = vec![
             (
                 "a payload written in neither spelling of a document",
-                ApiSchemaConfiguration::inlinePayload("paths: [unclosed".to_string()),
+                "paths: [unclosed".to_string(),
             ),
-            (
-                "an empty payload",
-                ApiSchemaConfiguration::inlinePayload(String::new()),
-            ),
+            ("an empty payload", String::new()),
             (
                 "a payload that is a JSON scalar",
-                ApiSchemaConfiguration::inlinePayload("\"a schema\"".to_string()),
+                "\"a schema\"".to_string(),
             ),
             (
-                "a schema stored in Amazon S3",
-                ApiSchemaConfiguration::S3(crate::ops::types::S3Configuration {
-                    uri: Some("s3://schemas/visits.json".to_string()),
-                    bucket_owner_account_id: None,
-                }),
+                "a payload that is a JSON array",
+                "[{\"paths\": {}}]".to_string(),
+            ),
+            (
+                "a document declaring no paths at all",
+                json!({"openapi": "3.0.0", "info": {"title": "visits"}}).to_string(),
             ),
         ];
-        for (case, schema) in rows {
-            let projected = projected_tools("visits", &schema, &credential());
+        for (case, payload) in rows {
+            let projected = tools_from_payload("visits", &payload, &credential());
             assert!(
                 projected.is_empty(),
                 "case {case:?}: expected no tool, got {:?}",
@@ -1126,11 +1187,7 @@ paths:
               required:
                 - visitor_note
 ";
-        let projected = projected_tools(
-            "visits",
-            &ApiSchemaConfiguration::inlinePayload(yaml.to_string()),
-            &credential(),
-        );
+        let projected = tools_from_payload("visits", yaml, &credential());
         assert_eq!(
             projected.len(),
             1,
@@ -1256,11 +1313,7 @@ paths:
             "the case needs a payload past the bound, got {} bytes",
             payload.len()
         );
-        let projected = projected_tools(
-            "visits",
-            &ApiSchemaConfiguration::inlinePayload(payload),
-            &credential(),
-        );
+        let projected = tools_from_payload("visits", &payload, &credential());
         assert!(
             projected.is_empty(),
             "expected no tool for a payload past the read bound, got {:?}",

@@ -4,10 +4,13 @@
 //!
 //! The rule under test: a delete ACCEPTS the removal of exactly what the request named
 //! and the clock owes it one span later — the dataset record with its whole version
-//! history when the request carries no `datasetVersion`, only the snapshot it names when
-//! it carries a published version, and the working copy's examples when it names `DRAFT`
-//! — reporting `DELETING` in the meantime, in which reads are still served and writes
-//! conflict, and answering the modelled 404 once the removal is due.
+//! history when the request carries no `datasetVersion`, and only the snapshot it names
+//! when it carries a published version number — reporting the status that deletion put the
+//! dataset in (`DELETING` for the record itself, the `UPDATING` of a modification for one
+//! of its versions), in which reads are still served and writes conflict, and answering the
+//! modelled 404 once the removal is due. A `datasetVersion` that is not a published version
+//! number at all — `DRAFT`, the working copy — names nothing a version-scoped delete can
+//! remove and is refused.
 //!
 //! Every test drives the service the way the router does: an `http::Request` through
 //! [`MultiServiceRouter::dispatch`], so the wire protocol (`restJson1`), the boundary
@@ -51,6 +54,12 @@ const SCHEMA_TYPE: &str = "AGENTCORE_EVALUATION_PREDEFINED_V1";
 /// (`crate::state::dataset_not_found`).
 const DATASET_NOT_FOUND: &str =
     "The specified dataset does not exist. Please verify the datasetId and try again.";
+
+/// The sentence this service refuses a `datasetVersion` that is not a published version
+/// number in (`crate::state::dataset_version_not_an_integer`). Fixed text: the member the
+/// caller has to correct, and what it has to hold.
+const DATASET_VERSION_NOT_AN_INTEGER: &str =
+    "datasetVersion must be a valid integer for version-specific delete";
 
 /// The sentence this service reports a `datasetVersion` this dataset never published in
 /// (`crate::state::dataset_version_not_found`): the version the request named and the
@@ -414,8 +423,9 @@ fn dataset_arn(dataset_id: &str) -> String {
 
 /// Assert the five members `DeleteDatasetResponse` declares, for a delete that was
 /// accepted: the dataset it addressed, the version it is removing, the status the dataset
-/// reports from now on, and when the delete was initiated.
-fn assert_accepted(case: &str, answer: &Answer, dataset_id: &str, version: &str) {
+/// reports from now on — `DELETING` for a delete of the record itself, `UPDATING` for one
+/// of a single version, which the record survives — and when the delete was initiated.
+fn assert_accepted(case: &str, answer: &Answer, dataset_id: &str, version: &str, status: &str) {
     assert_eq!(
         answer.status, 202,
         "case {case:?}: expected HTTP 202 from DeleteDataset, got {} and body {}",
@@ -441,8 +451,8 @@ fn assert_accepted(case: &str, answer: &Answer, dataset_id: &str, version: &str)
     );
     assert_eq!(
         answer.text("status"),
-        "DELETING",
-        "case {case:?}: an accepted delete reports DELETING, got {:?} and body {}",
+        status,
+        "case {case:?}: an accepted delete reports {status}, got {:?} and body {}",
         answer.text("status"),
         answer.body
     );
@@ -479,7 +489,7 @@ async fn a_delete_naming_no_version_removes_the_whole_dataset() {
     // the working copy every dataset route resolves to when a request names no version is
     // what the response reports as deleted.
     let accepted = emulator.delete_dataset(&dataset_id, None).await;
-    assert_accepted(case, &accepted, &dataset_id, "DRAFT");
+    assert_accepted(case, &accepted, &dataset_id, "DRAFT", "DELETING");
 
     // The deletion is asynchronous, so the dataset is still there and reporting
     // `DELETING`, in which "read operations are still allowed".
@@ -509,7 +519,7 @@ async fn a_delete_naming_no_version_removes_the_whole_dataset() {
 
     // `@idempotent`: a repeat while the deletion is under way reports that same deletion.
     let repeat = emulator.delete_dataset(&dataset_id, None).await;
-    assert_accepted("a repeated delete", &repeat, &dataset_id, "DRAFT");
+    assert_accepted("a repeated delete", &repeat, &dataset_id, "DRAFT", "DELETING");
 
     // Once the span the clock owed has passed, the record is gone: a read is the modelled
     // 404, the listing no longer reports it, and so is a read of its version history.
@@ -570,17 +580,18 @@ struct VersionRow {
     /// The published versions the dataset still holds once the removal is due, as the
     /// listing reports them: newest first.
     remaining: &'static [&'static str],
-    /// How many examples the DRAFT working copy holds afterwards.
-    draft_examples: i64,
+    /// What `draftStatus` reports afterwards: the working copy is untouched either way,
+    /// and every version here holds the same examples it does.
+    draft_status: &'static str,
 }
 
 /// A delete that names a version removes ONLY that version: the dataset record, its other
-/// versions and the examples each of them holds are left exactly as they were.
+/// versions, the examples each of them holds and the DRAFT working copy are left exactly as
+/// they were.
 ///
-/// The rows differ along what the rule generalises over: which of a dataset's versions is
-/// named — the oldest published, the latest published, and the `DRAFT` working copy, which
-/// exists for as long as the dataset record does and so loses its examples rather than
-/// itself.
+/// The rows differ along what the rule generalises over: which of a dataset's published
+/// versions is named — the oldest, one in the middle, and the latest, whose removal also
+/// changes which version the working copy is compared against.
 #[tokio::test]
 async fn a_delete_naming_a_version_removes_only_that_version() {
     let emulator = Emulator::new();
@@ -597,21 +608,23 @@ async fn a_delete_naming_a_version_removes_only_that_version() {
             name: "oldest_set",
             label: "1",
             remaining: &["3", "2"],
-            draft_examples: EXAMPLES as i64,
+            draft_status: "UNMODIFIED",
+        },
+        VersionRow {
+            case: "a published version in the middle",
+            name: "middle_set",
+            label: "2",
+            remaining: &["3", "1"],
+            draft_status: "UNMODIFIED",
         },
         VersionRow {
             case: "the latest published version",
             name: "latest_set",
             label: "3",
             remaining: &["2", "1"],
-            draft_examples: EXAMPLES as i64,
-        },
-        VersionRow {
-            case: "the DRAFT working copy",
-            name: "draft_set",
-            label: "DRAFT",
-            remaining: &["3", "2", "1"],
-            draft_examples: 0,
+            // Nothing changed the working copy between the publications, so with version 3
+            // gone the draft still matches the version that is now the latest.
+            draft_status: "UNMODIFIED",
         },
     ];
 
@@ -658,15 +671,17 @@ async fn a_delete_naming_a_version_removes_only_that_version() {
     for (row, dataset_id) in &datasets {
         let case = row.case;
         let accepted = emulator.delete_dataset(dataset_id, Some(row.label)).await;
-        assert_accepted(case, &accepted, dataset_id, row.label);
+        assert_accepted(case, &accepted, dataset_id, row.label, "UPDATING");
 
         // The version is still readable while its removal is only owed, and the dataset
-        // itself is reporting the deletion under way.
+        // itself — which this deletion does not remove — is reporting the modification
+        // under way rather than a record on its way out.
         let during = emulator.get_dataset(dataset_id).await;
         assert_eq!(
             during.text("status"),
-            "DELETING",
-            "case {case:?}: expected DELETING while the removal is owed, got {:?} and body {}",
+            "UPDATING",
+            "case {case:?}: expected UPDATING while the version removal is owed, got {:?} and \
+             body {}",
             during.text("status"),
             during.body
         );
@@ -697,17 +712,21 @@ async fn a_delete_naming_a_version_removes_only_that_version() {
         );
         assert_eq!(
             draft.number("exampleCount"),
-            row.draft_examples,
-            "case {case:?}: expected the DRAFT to hold {} examples, got {}",
-            row.draft_examples,
+            EXAMPLES as i64,
+            "case {case:?}: the DRAFT working copy keeps the examples it held, got {}",
             draft.body["exampleCount"]
+        );
+        assert_eq!(
+            draft.text("draftStatus"),
+            row.draft_status,
+            "case {case:?}: expected draftStatus {}, got {:?} and body {}",
+            row.draft_status,
+            draft.text("draftStatus"),
+            draft.body
         );
 
         // A read of the version the delete removed is the modelled 404; a version it left
         // still reports the examples it snapshotted.
-        if row.label == "DRAFT" {
-            continue;
-        }
         let removed = emulator.get_dataset_version(dataset_id, row.label).await;
         assert_eq!(
             removed.status, 404,
@@ -787,7 +806,7 @@ async fn writes_conflict_while_a_delete_is_under_way() {
 
     let case = "DELETING";
     let accepted = emulator.delete_dataset(&busy_id, None).await;
-    assert_accepted(case, &accepted, &busy_id, "DRAFT");
+    assert_accepted(case, &accepted, &busy_id, "DRAFT", "DELETING");
 
     // Every write of a dataset on its way out conflicts with the deletion already under
     // way on it, in the one sentence this service words a blocked write in.
@@ -838,11 +857,12 @@ struct RefusalRow {
 }
 
 /// A delete that names no dataset, or a version the dataset never published, is refused —
-/// and a `datasetVersion` outside the member's own pattern never reaches the handler.
+/// and so is one whose `datasetVersion` is not a published version number at all.
 ///
 /// The rows differ along which part of the request is wrong: the `datasetId`, the
-/// `datasetVersion` as a value the dataset does not hold, and the `datasetVersion` as a
-/// spelling the model does not admit.
+/// `datasetVersion` as a number the dataset does not hold, and the `datasetVersion` as a
+/// spelling that names no published version — the working copy's own label, a spelling the
+/// model does not admit, and the member bound to nothing at all.
 #[tokio::test]
 async fn a_delete_naming_no_dataset_or_version_is_refused() {
     let emulator = Emulator::new();
@@ -860,7 +880,7 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
         .poll_until_settled("setup", &dataset_id, "ACTIVE")
         .await;
 
-    let rows: [RefusalRow; 5] = [
+    let rows: [RefusalRow; 7] = [
         RefusalRow {
             case: "a datasetId naming no dataset",
             known_dataset: false,
@@ -894,8 +914,29 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
             message: dataset_version_not_found("4294967295", &dataset_id),
         },
         RefusalRow {
-            // `DatasetVersion` is `^(DRAFT|[0-9]+)$` (`smithy_query shape=DatasetVersion`),
-            // so a spelling outside it is refused by the boundary before any handler runs.
+            // `DatasetVersion` admits "DRAFT" beside a published version number
+            // (`smithy_query shape=DatasetVersion`), and the working copy it names is not
+            // a version a delete can remove: it exists for as long as the record does.
+            case: "the DRAFT working copy",
+            known_dataset: true,
+            version: Some("DRAFT"),
+            status: 400,
+            error_code: "ValidationException",
+            message: DATASET_VERSION_NOT_AN_INTEGER.to_string(),
+        },
+        RefusalRow {
+            // Bound to nothing, and bound to a spelling the member's own pattern does not
+            // admit: neither names a published version, so neither is served — whether the
+            // sentence is this delete's own or the one the model's `@pattern` earns, which
+            // is why these two rows assert the refusal rather than its wording.
+            case: "a datasetVersion bound to nothing",
+            known_dataset: true,
+            version: Some(""),
+            status: 400,
+            error_code: "ValidationException",
+            message: String::new(),
+        },
+        RefusalRow {
             case: "a datasetVersion outside the modelled pattern",
             known_dataset: true,
             version: Some("latest"),
@@ -962,11 +1003,18 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
 async fn a_delete_answers_only_for_the_deletion_that_was_asked_for() {
     let emulator = Emulator::new();
 
-    // A deletion of the DRAFT working copy is accepted first.
-    let case = "the DRAFT first";
-    let drafted = emulator.settled_dataset(case, "draft_first_set", 2).await;
-    let draft_delete = emulator.delete_dataset(&drafted, Some("DRAFT")).await;
-    assert_accepted(case, &draft_delete, &drafted, "DRAFT");
+    // A deletion of ONE published version is accepted first.
+    let case = "a version first";
+    let drafted = emulator.settled_dataset(case, "version_first_set", 2).await;
+    let published = emulator.publish_version(&drafted).await;
+    assert_eq!(
+        published.status, 202,
+        "case {case:?}: expected HTTP 202 from CreateDatasetVersion, got {} and body {}",
+        published.status, published.body
+    );
+    emulator.poll_until_settled(case, &drafted, "ACTIVE").await;
+    let version_delete = emulator.delete_dataset(&drafted, Some("1")).await;
+    assert_accepted(case, &version_delete, &drafted, "1", "UPDATING");
 
     // The whole-dataset delete is a deletion nothing has accepted, so it is refused as
     // the conflict it is rather than answered by the version delete already running —
@@ -974,8 +1022,8 @@ async fn a_delete_answers_only_for_the_deletion_that_was_asked_for() {
     let whole = emulator.delete_dataset(&drafted, None).await;
     assert_eq!(
         whole.status, 409,
-        "case {case:?}: expected HTTP 409 deleting a dataset already DELETING, got {} and \
-         body {}",
+        "case {case:?}: expected HTTP 409 deleting a dataset already being modified, got {} \
+         and body {}",
         whole.status, whole.body
     );
     assert_eq!(
@@ -987,7 +1035,7 @@ async fn a_delete_answers_only_for_the_deletion_that_was_asked_for() {
     );
     assert_eq!(
         whole.text("message"),
-        "Dataset is not in a state that allows this operation: DELETING",
+        "Dataset is not in a state that allows this operation: UPDATING",
         "case {case:?}: the refusal names the state the dataset is in, got {:?}",
         whole.text("message")
     );
@@ -996,7 +1044,7 @@ async fn a_delete_answers_only_for_the_deletion_that_was_asked_for() {
     // record really goes.
     emulator.poll_until_settled(case, &drafted, "ACTIVE").await;
     let whole = emulator.delete_dataset(&drafted, None).await;
-    assert_accepted(case, &whole, &drafted, "DRAFT");
+    assert_accepted(case, &whole, &drafted, "DRAFT", "DELETING");
     emulator.poll_until_gone(case, &drafted).await;
 
     // The other order: while the WHOLE dataset is going away, a request naming one of its
@@ -1012,12 +1060,116 @@ async fn a_delete_answers_only_for_the_deletion_that_was_asked_for() {
     emulator.poll_until_settled(case, &doomed, "ACTIVE").await;
 
     let whole = emulator.delete_dataset(&doomed, None).await;
-    assert_accepted(case, &whole, &doomed, "DRAFT");
-    for version in ["DRAFT", "1"] {
-        let named = emulator.delete_dataset(&doomed, Some(version)).await;
-        assert_accepted(case, &named, &doomed, version);
-    }
+    assert_accepted(case, &whole, &doomed, "DRAFT", "DELETING");
+    // The record's own deletion is taking every version with it, so a request naming one
+    // of them is answered by that deletion — which is the status it reports.
+    let named = emulator.delete_dataset(&doomed, Some("1")).await;
+    assert_accepted(case, &named, &doomed, "1", "DELETING");
     emulator.poll_until_gone(case, &doomed).await;
+}
+
+/// `draftStatus` reports whether the working copy matches the LATEST published version, so
+/// the deletion of a published version moves it: with the version the draft matched gone,
+/// the draft is compared against the version that remains, and against none at all once
+/// every version has been deleted.
+///
+/// The steps differ along what the rule generalises over: no version published yet, a
+/// version the draft matches, a working copy written after that publication, the deletion
+/// of the latest version, and the deletion of the only version left.
+#[tokio::test]
+async fn deleting_a_published_version_moves_the_draft_status() {
+    let emulator = Emulator::new();
+    let case = "a dataset with no version published yet";
+
+    let dataset_id = emulator.settled_dataset(case, "draft_status_set", 2).await;
+    assert_draft_status(case, &emulator, &dataset_id, "MODIFIED").await;
+
+    // Published: the working copy now matches the version just frozen from it.
+    let case = "a version the draft matches";
+    let published = emulator.publish_version(&dataset_id).await;
+    assert_eq!(
+        published.status, 202,
+        "case {case:?}: expected HTTP 202 from CreateDatasetVersion, got {} and body {}",
+        published.status, published.body
+    );
+    emulator.poll_until_settled(case, &dataset_id, "ACTIVE").await;
+    assert_draft_status(case, &emulator, &dataset_id, "UNMODIFIED").await;
+
+    // Written again: the working copy holds an example version 1 does not reflect.
+    let case = "a working copy written after the publication";
+    let added = emulator
+        .call(
+            "POST",
+            &format!("/datasets/{dataset_id}/examples/add"),
+            Some(&json!({"source": {"inlineExamples": {"examples": [{
+                "scenario_id": "scenario-added",
+                "turns": [{"role": "user", "content": "added turn"}],
+                "input": "added turn",
+            }]}}})),
+        )
+        .await;
+    assert_eq!(
+        added.status, 202,
+        "case {case:?}: expected HTTP 202 from AddDatasetExamples, got {} and body {}",
+        added.status, added.body
+    );
+    emulator.poll_until_settled(case, &dataset_id, "ACTIVE").await;
+    assert_draft_status(case, &emulator, &dataset_id, "MODIFIED").await;
+
+    // Published again: version 2 freezes the larger working copy, which matches it.
+    let case = "the second publication";
+    let published = emulator.publish_version(&dataset_id).await;
+    assert_eq!(
+        published.text("datasetVersion"),
+        "2",
+        "case {case:?}: expected the next version number, got {:?} and body {}",
+        published.text("datasetVersion"),
+        published.body
+    );
+    emulator.poll_until_settled(case, &dataset_id, "ACTIVE").await;
+    assert_draft_status(case, &emulator, &dataset_id, "UNMODIFIED").await;
+
+    // With version 2 gone the latest published version is 1, which the working copy does
+    // NOT match: it holds the example added after that publication.
+    let case = "the latest published version deleted";
+    let accepted = emulator.delete_dataset(&dataset_id, Some("2")).await;
+    assert_accepted(case, &accepted, &dataset_id, "2", "UPDATING");
+    emulator.poll_until_settled(case, &dataset_id, "ACTIVE").await;
+    assert_draft_status(case, &emulator, &dataset_id, "MODIFIED").await;
+
+    // And with version 1 gone too there is no published version at all — "no versions …
+    // published yet" is the other half of MODIFIED.
+    let case = "every published version deleted";
+    let accepted = emulator.delete_dataset(&dataset_id, Some("1")).await;
+    assert_accepted(case, &accepted, &dataset_id, "1", "UPDATING");
+    emulator.poll_until_settled(case, &dataset_id, "ACTIVE").await;
+    assert_draft_status(case, &emulator, &dataset_id, "MODIFIED").await;
+    assert!(
+        emulator
+            .list_versions(&dataset_id)
+            .await
+            .listed_versions()
+            .is_empty(),
+        "case {case:?}: both versions are gone, got {:?}",
+        emulator.list_versions(&dataset_id).await.listed_versions()
+    );
+}
+
+/// Assert what a read of the dataset's working copy reports as its `draftStatus`.
+async fn assert_draft_status(
+    case: &str,
+    emulator: &Emulator,
+    dataset_id: &str,
+    expected: &str,
+) {
+    let read = emulator.get_dataset(dataset_id).await;
+    assert_eq!(
+        read.text("draftStatus"),
+        expected,
+        "case {case:?}: expected draftStatus {expected}, got {:?} and body {}",
+        read.text("draftStatus"),
+        read.body
+    );
 }
 
 /// The bucket this suite's JSONL file lives in, inside `S3Uri`'s pattern
@@ -1025,63 +1177,82 @@ async fn a_delete_answers_only_for_the_deletion_that_was_asked_for() {
 const BUCKET: &str = "agentcore-deleted-datasets";
 
 /// A version delete removes the version and nothing else: the status the dataset was
-/// already settled in — here the `CREATE_FAILED` of an ingestion that yielded nothing,
-/// with the reason it reports — is what it reports again once the delete settles, rather
-/// than a failure an unrelated delete resurrected as `ACTIVE`.
+/// already settled in — here the `UPDATE_FAILED` of an example mutation that wrote
+/// nothing, with the reason it reports — is what it reports again once the delete settles,
+/// rather than a failure an unrelated delete resurrected as `ACTIVE`.
 #[tokio::test]
 async fn a_version_delete_leaves_a_failed_dataset_in_its_failure() {
     let emulator = Emulator::with_object_storage();
-    let case = "a dataset whose ingestion failed";
+    let case = "a dataset whose last example mutation failed";
 
-    // A file that resolves but holds no example: "initial ingestion failed. DRAFT record
-    // exists but contains no examples" (`smithy_query shape=DatasetStatus`).
+    // A dataset holding examples, with one version published from it: the version this
+    // delete removes.
+    let dataset_id = emulator.settled_dataset(case, "failed_set", 2).await;
+    let published = emulator.publish_version(&dataset_id).await;
+    assert_eq!(
+        published.status, 202,
+        "case {case:?}: expected HTTP 202 from CreateDatasetVersion, got {} and body {}",
+        published.status, published.body
+    );
+    emulator.poll_until_settled(case, &dataset_id, "ACTIVE").await;
+
+    // A file that resolves but holds no example: the mutation naming it writes nothing,
+    // which is the asynchronous failure the dataset reports as `UPDATE_FAILED` — "last
+    // example mutation or CreateDatasetVersion failed" (`smithy_query shape=DatasetStatus`).
     let key = "failed/examples.jsonl";
     emulator.put_object(BUCKET, key, b"\n  \n").await;
-    let created = emulator
+    let added = emulator
         .call(
             "POST",
-            "/datasets",
+            &format!("/datasets/{dataset_id}/examples/add"),
             Some(&json!({
-                "datasetName": "failed_set",
-                "schemaType": SCHEMA_TYPE,
                 "source": {"s3Source": {"s3Uri": format!("s3://{BUCKET}/{key}")}},
             })),
         )
         .await;
     assert_eq!(
-        created.status, 202,
-        "case {case:?}: expected HTTP 202 from CreateDataset, got {} and body {}",
-        created.status, created.body
+        added.status, 202,
+        "case {case:?}: expected HTTP 202 from AddDatasetExamples, got {} and body {}",
+        added.status, added.body
     );
-    let dataset_id = created.text("datasetId");
     let failed = emulator
-        .poll_until_settled(case, &dataset_id, "CREATE_FAILED")
+        .poll_until_settled(case, &dataset_id, "UPDATE_FAILED")
         .await;
     let reason = failed.text("failureReason");
     assert!(
         !reason.is_empty(),
-        "case {case:?}: a failed ingestion reports why, got body {}",
+        "case {case:?}: a failed example mutation reports why, got body {}",
         failed.body
     );
 
-    // A failed ingestion blocks no write, so the delete of its working copy is accepted.
-    let accepted = emulator.delete_dataset(&dataset_id, Some("DRAFT")).await;
-    assert_accepted(case, &accepted, &dataset_id, "DRAFT");
+    // A failed mutation blocks no write, so the delete of the published version is
+    // accepted — and the dataset, which survives it, reports the modification under way.
+    let accepted = emulator.delete_dataset(&dataset_id, Some("1")).await;
+    assert_accepted(case, &accepted, &dataset_id, "1", "UPDATING");
 
     let settled = emulator
-        .poll_until_settled(case, &dataset_id, "CREATE_FAILED")
+        .poll_until_settled(case, &dataset_id, "UPDATE_FAILED")
         .await;
     assert_eq!(
         settled.text("failureReason"),
         reason,
-        "case {case:?}: the delete of a version changes nothing about why the ingestion \
+        "case {case:?}: the delete of a version changes nothing about why the mutation \
          failed, got {:?}",
         settled.text("failureReason")
     );
     assert_eq!(
         settled.number("exampleCount"),
-        0,
-        "case {case:?}: the working copy holds nothing either way, got {}",
+        2,
+        "case {case:?}: the working copy keeps the examples it held, got {}",
         settled.body["exampleCount"]
+    );
+    assert!(
+        emulator
+            .list_versions(&dataset_id)
+            .await
+            .listed_versions()
+            .is_empty(),
+        "case {case:?}: the version the delete named is gone, got {:?}",
+        emulator.list_versions(&dataset_id).await.listed_versions()
     );
 }

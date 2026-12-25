@@ -841,7 +841,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The Object Lock state this HEAD reports, rendered off the version's own record by
         // the renderer `GetObject` reports it through — see the three members below.
-        let lock = object.reported_object_lock();
+        let lock = object.reported_object_lock(::std::time::SystemTime::now());
 
         // The SSE-KMS encryption context this object's data key is bound to, which an answer
         // about the object reports on `x-amz-server-side-encryption-context`: the pairs the
@@ -964,11 +964,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the tag set and size it carries right now, so a later tagging call moves the
             // object into or out of a tag-filtered rule — and, for a bucket class that dates no
             // expiry at all, the token that class reports the member by, which is the one rule
-            // every READ of an object answers this member with
-            // ([`crate::state::Bucket::read_object_expiration_header`]).
+            // every operation reporting this member answers it with
+            // ([`crate::state::Bucket::object_expiration_header`]).
             expiration: store
                 .bucket(&input.bucket)
-                .and_then(|bucket| bucket.read_object_expiration_header(&input.key, object)),
+                .and_then(|bucket| bucket.object_expiration_header(&input.key, object)),
             // "If the object is an archived object …, the response includes this header if
             // either the archive restoration is in progress … or an archive copy is already
             // restored" (`HeadObjectOutput$Restore`): the state of the restore

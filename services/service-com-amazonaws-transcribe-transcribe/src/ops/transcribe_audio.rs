@@ -23,7 +23,12 @@
 //! present, exactly as the document a finished job serves does
 //! ([`crate::state::transcript_document`]) — so audio this service can recover no speech
 //! from answers an EMPTY transcript rather than an invented one. A member only decoding
-//! the audio could fill is left absent rather than guessed.
+//! the audio could fill is left absent rather than guessed. The LAYERS over that word
+//! stream are the ones the request asked for, read the way a batch job reads them: the
+//! speakers the audio's own speech names, where `ShowSpeakerLabels` asked for the
+//! partitioning ([`crate::state::SpeakerPartition`]), and the personally identifiable
+//! information taken out of the redacted results, where `ContentRedaction` asked for it
+//! ([`crate::state::PiiRedaction`]).
 //!
 //! WHAT IS REFUSED, AND WITH WHICH CODE. `BadRequestException$Reason` is "A code that
 //! identifies why the audio in your request was rejected. Currently, `TranscribeAudio`
@@ -521,6 +526,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             crate::state::Recogniser::new(spoken_language.as_deref(), &terms).heard(&audio.speech)
         };
+        // The speakers the request asked to have the word stream partitioned by, read off
+        // the audio's own speech ([`crate::state::SpeakerPartition`]).
+        let partition = partitioning
+            .then(|| crate::state::SpeakerPartition::of(&recognised, input.max_speaker_labels));
 
         let metadata = TranscribeAudioMetadata {
             language_code: identified.clone(),
@@ -540,10 +549,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             media_format: reported_media_format(&audio, &input.media),
             media_sample_rate_hertz: audio.sample_rate,
             // "The number of speakers identified in your audio. Present if you enabled
-            // ShowSpeakerLabels": nothing here partitions the word stream by speaker, so
-            // no speaker was identified in it and the count is none — reported, because
-            // the request asked for it, rather than a figure nothing counted.
-            speakers_count: partitioning.then_some(0),
+            // ShowSpeakerLabels": the speakers the audio's own speech names
+            // ([`crate::state::SpeakerPartition`]), counted — so a recording spliced from
+            // two voices reports two and one carrying a single voice reports one.
+            speakers_count: partition
+                .as_ref()
+                .and_then(|partition| i32::try_from(partition.speakers()).ok()),
             // "The number of audio channels in your media. Present if you enabled
             // ChannelIdentification": the count the container header declares, absent for
             // audio that declares none.
@@ -558,17 +569,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // set RedactionOutput to redacted_and_unredacted, Amazon Transcribe also returns
         // the unredacted transcript in Results" — so which results are reported is the
         // redaction the request asked for, and each of them carries the speech this
-        // service recovered from the audio ([`results_of`]; nothing redacts a word here,
-        // so the redacted half carries the same words).
+        // service recovered from the audio ([`results_of`]): the unredacted half as it was
+        // written, the redacted half with the words that evidence personally identifiable
+        // information taken out ([`crate::state::PiiRedaction`]).
         let redaction = input.content_redaction.as_ref();
         let both = redaction.is_some_and(|redaction| {
             redaction.redaction_output == crate::state::REDACTION_OUTPUT_REDACTED_AND_UNREDACTED
         });
-        let results = results_of(&recognised);
+        let pii = crate::state::PiiRedaction::of(redaction);
+        let unredacted_results = results_of(&recognised, partition.as_ref(), None);
+        let redacted_results = results_of(&recognised, partition.as_ref(), pii.as_ref());
         let transcript = TranscriptResponse {
             metadata: Some(metadata.clone()),
-            results: (redaction.is_none() || both).then(|| results.clone()),
-            redacted_results: redaction.map(|_| results.clone()),
+            results: (redaction.is_none() || both).then(|| unredacted_results.clone()),
+            redacted_results: redaction.map(|_| redacted_results.clone()),
         };
 
         let Some(location) = output else {
@@ -592,22 +606,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has the redacted transcript written beside it, named as the member documents
         // ([`redacted_output_location`]); what the response reports is the unredacted
         // location where both were written, and the redacted one where that is the only
-        // file.
-        let body = crate::state::sync_transcript_document(&metadata, &results);
+        // file. Each file holds the results it is named for, exactly as the two locations
+        // a batch job reports do.
         let redacted = redaction.map(|_| redacted_output_location(&location));
         let mut objects = Vec::new();
         if redaction.is_none() || both {
             objects.push(crate::state::OutputObject {
                 bucket: location.bucket.clone(),
                 key: location.key.clone(),
-                body: body.clone(),
+                body: crate::state::sync_transcript_document(&metadata, &unredacted_results),
             });
         }
         if let Some(redacted) = redacted.as_ref() {
             objects.push(crate::state::OutputObject {
                 bucket: redacted.bucket.clone(),
                 key: redacted.key.clone(),
-                body: body.clone(),
+                body: crate::state::sync_transcript_document(&metadata, &redacted_results),
             });
         }
         if !crate::state::store_job_outputs(ctx, &region, &objects).await {
@@ -1275,26 +1289,44 @@ fn unsupported_redaction_language_message() -> String {
 /// and an empty item list — never an invented word. Present rather than absent, so a
 /// client that walks the items finds a list it can read to its end.
 ///
-/// The members of an item that name a LAYER over the word stream — the speaker and channel
-/// it is labelled with, the vocabulary filter it matched, the redactions over it — stay
-/// absent: nothing here partitions, filters or redacts, so no item claims one.
-fn results_of(speech: &[crate::state::SpokenUtterance]) -> TranscribeAudioResults {
+/// Two LAYERS over that word stream are reported where the request asked for them, exactly
+/// as the batch families report them in their transcript documents: the SPEAKER each word
+/// belongs to, where the request enabled speaker partitioning (`partition`,
+/// [`crate::state::SpeakerPartition`]), and the REDACTION of the words that evidence
+/// personally identifiable information, where this is the redacted copy (`redaction`,
+/// [`crate::state::PiiRedaction`]). The members naming a layer nothing here performs — the
+/// channel a word was heard on, the vocabulary filter it matched — stay absent rather than
+/// claiming one.
+fn results_of(
+    speech: &[crate::state::SpokenUtterance],
+    partition: Option<&crate::state::SpeakerPartition>,
+    redaction: Option<&crate::state::PiiRedaction>,
+) -> TranscribeAudioResults {
     let mut items = Vec::new();
-    for word in speech.iter().flat_map(|utterance| &utterance.words) {
-        items.push(SyncItem {
-            id: i32::try_from(items.len()).ok(),
-            content: Some(word.text.clone()),
-            start_time: Some(word.start_ms as f64 / 1000.0),
-            end_time: Some(word.end_ms as f64 / 1000.0),
-            language_code: None,
-            channel_label: None,
-            speaker_label: None,
-            vocabulary_filter_match: None,
-            redactions: None,
-        });
+    let mut transcript: Vec<String> = Vec::new();
+    for (index, utterance) in speech.iter().enumerate() {
+        let speaker = partition.and_then(|partition| partition.label_of(index));
+        for word in &utterance.words {
+            let content = match redaction {
+                Some(redaction) => redaction.written(&word.text),
+                None => word.text.clone(),
+            };
+            transcript.push(content.clone());
+            items.push(SyncItem {
+                id: i32::try_from(items.len()).ok(),
+                content: Some(content),
+                start_time: Some(word.start_ms as f64 / 1000.0),
+                end_time: Some(word.end_ms as f64 / 1000.0),
+                language_code: None,
+                channel_label: None,
+                speaker_label: speaker.map(str::to_string),
+                vocabulary_filter_match: None,
+                redactions: None,
+            });
+        }
     }
     TranscribeAudioResults {
-        transcript: Some(crate::state::transcript_text(speech)),
+        transcript: Some(transcript.join(" ")),
         items: Some(items),
     }
 }
@@ -1387,7 +1419,14 @@ async fn read_media(
     use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
     let uri = match media {
-        SyncMedia::MediaBytes(bytes) => return MediaRead::Audio(audio_of(bytes, true), None),
+        SyncMedia::MediaBytes(bytes) => {
+            // Inline bytes are the whole audio: there is no stored object to declare
+            // anything about them and no address to read, so what they evidence about
+            // their language is what their SPEECH is spoken in.
+            let audio = audio_of(bytes, true);
+            let language = crate::state::media_language_evidence(None, "", &audio.speech);
+            return MediaRead::Audio(audio, language);
+        }
         SyncMedia::MediaFileUri(uri) => uri.trim(),
     };
     let unread = |language| MediaRead::Audio(Audio::default(), language);
@@ -1395,7 +1434,7 @@ async fn read_media(
         if crate::state::s3_uri_addresses_no_object(uri) {
             return MediaRead::Refused(AudioRefusal::of(REASON_MEDIA_DOWNLOAD_FAILED));
         }
-        return unread(crate::state::media_language_evidence(None, uri));
+        return unread(crate::state::media_language_evidence(None, uri, &[]));
     };
     let client = crate::state::s3_client(ctx, region);
     let head = match client.head_object().bucket(bucket).key(key).send().await {
@@ -1415,14 +1454,16 @@ async fn read_media(
                 code = ?error.code(),
                 "the audio could not be read from this emulator's Amazon S3"
             );
-            return unread(crate::state::media_language_evidence(None, uri));
+            return unread(crate::state::media_language_evidence(None, uri, &[]));
         }
     };
     let size = u64::try_from(head.content_length().unwrap_or_default()).unwrap_or(u64::MAX);
     if size > MAX_MEDIA_FILE_BYTES {
         return MediaRead::Refused(AudioRefusal::of(REASON_AUDIO_FILE_TOO_LARGE));
     }
-    let language = crate::state::media_language_evidence(head.content_language(), uri);
+    // What the object says about its language before its bytes are in hand; the audio's own
+    // speech is weighed in once they are, below.
+    let language = crate::state::media_language_evidence(head.content_language(), uri, &[]);
     let read = match client
         .get_object()
         .bucket(bucket)
@@ -1452,7 +1493,16 @@ async fn read_media(
     };
     // The prefix IS the whole audio when the object is no longer than what was read.
     let whole = size <= bytes.len() as u64;
-    MediaRead::Audio(audio_of(&bytes, whole), language)
+    let audio = audio_of(&bytes, whole);
+    // Now that the samples are in hand, the recording's own speech answers for its
+    // language, and what the object declared is what answers where that speech says
+    // nothing ([`crate::state::media_language_evidence`]).
+    let language = crate::state::media_language_evidence(
+        head.content_language(),
+        uri,
+        &audio.speech,
+    );
+    MediaRead::Audio(audio, language)
 }
 
 #[cfg(test)]

@@ -222,6 +222,26 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `crate::state::provisioner::iam_identities`'s
         // `INSTANCE_PROFILE_IN_PLACE_PROPERTIES`.)
         crate::state::provisioner::IAM_INSTANCE_PROFILE => &["Path"],
+        // An IAM ROLE keeps the PATH it was created under, for the same reason: the path is
+        // part of the role's ARN, `CreateRole` is the only call that sets it, and `UpdateRole`
+        // takes a role's description and its maximum session length and NOTHING else — IAM
+        // publishes no call that moves a role to another path — so a declaration stating a
+        // different one asks for a DIFFERENT role, which CloudFormation replaces. (Its
+        // `RoleName` is in that position through [`name_is_create_only`], and every other
+        // property of the type is one the arm that owns it applies to the role in place:
+        // `crate::state::provisioner::iam_identities`'s `ROLE_IN_PLACE_PROPERTIES`.)
+        crate::state::provisioner::IAM_ROLE => &["Path"],
+        // An IAM MANAGED POLICY keeps its PATH and its DESCRIPTION: the path is part of the
+        // policy's ARN and `CreatePolicy` is the only call that takes either — the calls IAM
+        // publishes on a policy that exists write a new VERSION of its document, set which
+        // version is in force, attach or detach it and delete it, and none of them moves a
+        // policy to another path or re-words it — so a declaration stating either differently
+        // asks for a DIFFERENT policy, which CloudFormation replaces. (Its
+        // `ManagedPolicyName` is in that position through [`name_is_create_only`], and the
+        // document and the three attachment lists are what the arm that owns it applies to the
+        // policy in place: `crate::state::provisioner::iam_identities`'s
+        // `MANAGED_POLICY_IN_PLACE_PROPERTIES`.)
+        crate::state::provisioner::IAM_MANAGED_POLICY => &["Description", "Path"],
         // An Amazon EventBridge PIPE keeps the SOURCE it reads: `CreatePipe$Source` is
         // `create-and-read` in that service's own model and `UpdatePipe` takes no `Source`
         // member at all — EventBridge Pipes publishes no call that re-points a pipe at another
@@ -246,6 +266,22 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // replaces a subscription. (The type declares no name of its own, so
         // [`name_is_create_only`] has nothing to catch here.)
         SNS_SUBSCRIPTION => crate::state::provisioner::SUBSCRIPTION_IDENTITY_PROPERTIES,
+        // The property that DESIGNATES the FIFO variant of a queue or a topic is fixed when
+        // the owning service creates it: "You can provide this attribute only during queue
+        // creation. You can't change it for an existing queue" (`CreateQueue`'s `FifoQueue`),
+        // and `SetQueueAttributes` takes every settable attribute EXCEPT that one — Amazon SQS
+        // publishes no call that converts a queue between standard and FIFO, and Amazon SNS
+        // none that converts a topic. So a declaration that states — or stops stating — the
+        // designator asks for a DIFFERENT queue or topic, which CloudFormation replaces: the
+        // new resource is created and the one it replaces deleted, rather than a change sent to
+        // an attribute that service refuses.
+        //
+        // The two types are exactly the ones whose variant a declaration designates
+        // ([`fifo_variant_property`], the one reading of which property that is — the suffix a
+        // generated name needs is computed from the same answer), so the two arms below and
+        // that reading cannot name different properties.
+        SQS_QUEUE => &["FifoQueue"],
+        SNS_TOPIC => &["FifoTopic"],
         // A pull through cache rule keeps the UPSTREAM it caches from: `upstreamRegistry`,
         // `upstreamRegistryUrl` and `upstreamRepositoryPrefix` are members of
         // `CreatePullThroughCacheRule` and of no member of `UpdatePullThroughCacheRule` — which
@@ -1473,11 +1509,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // released to one stage besides: `CreateDeployment` takes that stage and
         // `UpdateDeployment` takes the description alone
         // (`crate::state::provisioner::ApiGatewayV2Child::create_only`).
-        APIGATEWAYV2_INTEGRATION
-        | APIGATEWAYV2_ROUTE
-        | APIGATEWAYV2_STAGE
-        | APIGATEWAYV2_AUTHORIZER => &["ApiId"],
-        APIGATEWAYV2_DEPLOYMENT => &["ApiId", "StageName"],
+        //
+        // Each type whose identifier that service ASSIGNS publishes that identifier as a
+        // READ-ONLY property, and a declaration stating one is the resource's physical id
+        // (`crate::state::provisioner::apigatewayv2_stated_identifier`) — an identity no call
+        // of the type can move — so a declaration stating it differently asks for a resource
+        // with another identity, which CloudFormation makes by replacing this one. (A STAGE
+        // publishes no such property: it is addressed by the name its own declaration states.)
+        APIGATEWAYV2_STAGE => &["ApiId"],
+        APIGATEWAYV2_INTEGRATION => &["ApiId", "IntegrationId"],
+        APIGATEWAYV2_ROUTE => &["ApiId", "RouteId"],
+        APIGATEWAYV2_AUTHORIZER => &["ApiId", "AuthorizerId"],
+        APIGATEWAYV2_DEPLOYMENT => &["ApiId", "DeploymentId", "StageName"],
         // An INTEGRATION RESPONSE lives inside one integration of one api and a ROUTE
         // RESPONSE inside one route of one api: both labels address every call on the
         // resource, the create included, and API Gateway v2 publishes no call that moves one
@@ -1485,10 +1528,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // different resource. A MODEL lives in its api the same way. Every other property of
         // the three is a member of their own patches
         // (`UpdateIntegrationResponse`, `UpdateRouteResponse`, `UpdateModel`), so stating one
-        // differently is a change to the resource the stack already has.
-        APIGATEWAYV2_INTEGRATION_RESPONSE => &["ApiId", "IntegrationId"],
-        APIGATEWAYV2_ROUTE_RESPONSE => &["ApiId", "RouteId"],
-        APIGATEWAYV2_MODEL => &["ApiId"],
+        // differently is a change to the resource the stack already has — their own read-only
+        // identifiers apart, which are in the position the four types above record.
+        APIGATEWAYV2_INTEGRATION_RESPONSE => {
+            &["ApiId", "IntegrationId", "IntegrationResponseId"]
+        }
+        APIGATEWAYV2_ROUTE_RESPONSE => &["ApiId", "RouteId", "RouteResponseId"],
+        APIGATEWAYV2_MODEL => &["ApiId", "ModelId"],
         // A ROUTING RULE exists on the custom domain name its `DomainNameArn` names, and API
         // Gateway v2 publishes no call that moves one to another domain — the domain is an
         // `@httpLabel` of every call on a rule, the create included — so a declaration naming

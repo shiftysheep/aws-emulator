@@ -367,6 +367,175 @@ async fn the_managed_default_stage_takes_an_update_after_a_delete_and_reads_back
     }
 }
 
+/// One patch applied to the managed `$default` stage after the delete that addressed it.
+struct Patch {
+    case: &'static str,
+    /// The `UpdateStage` request body.
+    request: Value,
+    /// `(member, value)` pairs every later read of the stage must report.
+    expected: Vec<(&'static str, Value)>,
+}
+
+/// The members `UpdateStage` carries for a stage of an HTTP api, one row each, plus a patch
+/// that carries none at all.
+///
+/// The member list is `UpdateStage`'s own input
+/// (`smithy_query(query="operation", operation="UpdateStage")`): `AccessLogSettings`,
+/// `AutoDeploy`, `ClientCertificateId`, `DefaultRouteSettings`, `DeploymentId`,
+/// `Description`, `RouteSettings` and `StageVariables`. `ClientCertificateId` and the
+/// `RouteSettings` members `DataTraceEnabled` and `LoggingLevel` are "Supported only for
+/// WebSocket APIs", and a `DeploymentId` cannot be named while the stage auto-deploys
+/// (`UpdateStage$DeploymentId`), so neither belongs on this stage; `AccessLogSettings` names
+/// a log group of another service and has its own suite. The rest are patched here.
+fn patches() -> Vec<Patch> {
+    vec![
+        Patch {
+            case: "a patch that configures nothing at all",
+            request: json!({}),
+            expected: vec![("autoDeploy", json!(true))],
+        },
+        Patch {
+            case: "the description alone",
+            request: json!({ "description": "reconfigured by the caller" }),
+            expected: vec![("description", json!("reconfigured by the caller"))],
+        },
+        Patch {
+            case: "the stage variables alone",
+            request: json!({ "stageVariables": { "alpha": "1", "beta": "two" } }),
+            expected: vec![("stageVariables", json!({ "alpha": "1", "beta": "two" }))],
+        },
+        Patch {
+            case: "the default route settings alone",
+            request: json!({
+                "defaultRouteSettings": {
+                    "detailedMetricsEnabled": true,
+                    "throttlingBurstLimit": 50,
+                    "throttlingRateLimit": 12.5
+                }
+            }),
+            expected: vec![(
+                "defaultRouteSettings",
+                json!({
+                    "detailedMetricsEnabled": true,
+                    "throttlingBurstLimit": 50,
+                    "throttlingRateLimit": 12.5
+                }),
+            )],
+        },
+        Patch {
+            case: "the settings of one route alone",
+            request: json!({ "routeSettings": { "$default": { "throttlingBurstLimit": 7 } } }),
+            expected: vec![(
+                "routeSettings",
+                json!({ "$default": { "throttlingBurstLimit": 7 } }),
+            )],
+        },
+        Patch {
+            case: "auto-deploy switched off",
+            request: json!({ "autoDeploy": false }),
+            expected: vec![("autoDeploy", json!(false))],
+        },
+        Patch {
+            case: "several members at once",
+            request: json!({
+                "description": "reconfigured wholesale",
+                "stageVariables": { "stack": "prod" },
+                "defaultRouteSettings": { "detailedMetricsEnabled": true }
+            }),
+            expected: vec![
+                ("description", json!("reconfigured wholesale")),
+                ("stageVariables", json!({ "stack": "prod" })),
+                ("defaultRouteSettings", json!({ "detailedMetricsEnabled": true })),
+            ],
+        },
+    ]
+}
+
+/// The managed `$default` stage the delete left in place is a stage like any other for
+/// every member `UpdateStage` carries: the patch answers 200 with the merged record,
+/// `GetStage` reports exactly that record back, and what the SERVICE supplied when quick
+/// create minted the stage — the name it is keyed by, its creation instant, the deployment
+/// it serves and the fact that API Gateway manages it — is carried over untouched.
+#[tokio::test]
+async fn the_managed_default_stage_takes_a_patch_of_any_member_after_a_delete() {
+    for patch in patches() {
+        let case = patch.case;
+        let emulator = emulator();
+        let api_id = create_api(
+            &emulator,
+            case,
+            &json!({
+                "name": "managed-stage-patch",
+                "protocolType": "HTTP",
+                "target": "https://example.com/upstream"
+            }),
+        )
+        .await;
+        let stage_path = format!("/v2/apis/{api_id}/stages/$default");
+
+        let (status, before) = call(&emulator, "GET", &stage_path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 reading the stage quick create minted, got {status} \
+             {before}"
+        );
+
+        let (status, deleted) = call(&emulator, "DELETE", &stage_path, None).await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: expected 204 deleting the managed $default stage, got {status} \
+             {deleted}"
+        );
+
+        let (status, patched) =
+            call(&emulator, "PATCH", &stage_path, Some(patch.request.clone())).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from UpdateStage on the managed stage the delete \
+             left in place, got {status} {patched}"
+        );
+
+        let (status, read) = call(&emulator, "GET", &stage_path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetStage for the managed stage, got {status} \
+             {read}"
+        );
+        assert_eq!(
+            read, patched,
+            "case {case:?}: expected GetStage to report exactly the record UpdateStage \
+             answered with, got {read}"
+        );
+
+        for (member, value) in &patch.expected {
+            assert_eq!(
+                read.get(*member),
+                Some(value),
+                "case {case:?}: expected {member} to be {value}, got {read}"
+            );
+        }
+
+        // What the service itself supplied cannot be moved by a patch of the caller's own
+        // settings: the stage keeps its name, its creation instant, the deployment it serves
+        // (so the api is still invocable on it), its empty tag map and its owner.
+        for member in ["stageName", "createdDate", "deploymentId", "tags"] {
+            assert_eq!(
+                read.get(member),
+                before.get(member),
+                "case {case:?}: expected the patched stage to keep the {member} quick create \
+                 gave it ({:?}), got {read}",
+                before.get(member)
+            );
+        }
+        assert_eq!(
+            read.get("apiGatewayManaged"),
+            Some(&json!(true)),
+            "case {case:?}: expected the patched stage to still be API-Gateway-managed, got \
+             {read}"
+        );
+    }
+}
+
 /// Who owns the record is what the rule turns on, not the name or id the delete addresses:
 /// a `$default` stage and an integration the CALLER created report no `apiGatewayManaged`
 /// member at all, and the very same deletes remove them.

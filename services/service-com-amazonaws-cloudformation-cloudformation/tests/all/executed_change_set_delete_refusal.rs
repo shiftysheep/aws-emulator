@@ -28,14 +28,14 @@
 //! a stack, addressing the change set both ways a request may (by ARN, and by name beside its
 //! stack), with the execution still in flight as the refusing control.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use service_com_amazonaws_cloudformation_cloudformation::state::execution_status;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    assert_refused_delete, create_change_set, describe_change_set, execute_change_set,
-    settle_the_store,
+    assert_refused_delete, awaiting_execution_status, create_change_set, describe_change_set,
+    execute_change_set, settle_the_store, AddressedBy,
 };
 use crate::harness::{call, create_stack, member, router_with_engine, xml_text};
 use crate::stack_lifecycle::describe_stack;
@@ -49,11 +49,11 @@ const RENAMED_TOPIC: &str =
     r#"{"Resources":{"A":{"Type":"AWS::SNS::Topic","Properties":{"DisplayName":"renamed"}}}}"#;
 
 /// How long a case waits for a change set to reach the execution status the stack operation
-/// it started owes it, and how often it looks. Far longer than the spans this emulator gives
-/// a transition, so neither a loaded host nor a busy test run can decide a case: what is
-/// asserted is the CONDITION, never the time it took.
+/// it started owes it. Far longer than the spans this emulator gives a transition, so neither a
+/// loaded host nor a busy test run can decide a case: what is asserted is the CONDITION, never
+/// the time it took. The waiter itself is the shared
+/// [`crate::change_set_lifecycle::awaiting_execution_status`].
 const EXECUTION_DEADLINE: Duration = Duration::from_secs(180);
-const EXECUTION_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 async fn delete_change_set(
     router: &MultiServiceRouter,
@@ -65,15 +65,6 @@ async fn delete_change_set(
         members.push(member("StackName", stack_name));
     }
     call(router, "DeleteChangeSet", &members).await
-}
-
-/// How a request addresses the change set it is about: the two forms `ChangeSetName` admits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AddressedBy {
-    /// The change set's own ARN, which names it on its own.
-    Arn,
-    /// Its name, with the stack it belongs to beside it.
-    NameAndStack,
 }
 
 /// The `(Code, Message)` of a refusal envelope.
@@ -117,33 +108,6 @@ async fn plan(
     );
     xml_text(&described, "ChangeSetId")
         .unwrap_or_else(|| panic!("case {case:?}: a described change set carries its ARN"))
-}
-
-/// Look again until the change set at `arn` reports `execution`, settling whatever the store
-/// owes between reads: a change set's execution follows the stack operation it started, so
-/// what a case waits for is that status appearing.
-async fn awaiting_execution_status(
-    case: &str,
-    router: &MultiServiceRouter,
-    engine: &std::sync::Arc<engine::InMemoryEngine>,
-    arn: &str,
-    execution: &str,
-) {
-    let deadline = Instant::now() + EXECUTION_DEADLINE;
-    loop {
-        settle_the_store(router, engine).await;
-        let (code, body) = describe_change_set(router, arn, None).await;
-        let reported = xml_text(&body, "ExecutionStatus").unwrap_or_default();
-        if code == 200 && reported == execution {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected the change set to reach {execution}, last read {code} \
-             {reported:?}"
-        );
-        tokio::time::sleep(EXECUTION_POLL_INTERVAL).await;
-    }
 }
 
 /// The rule over the statuses the real path reaches, for each change-set type whose execution
@@ -228,6 +192,7 @@ async fn an_executed_change_sets_record_is_discarded_once_its_execution_has_sett
                 &engine,
                 &applied_arn,
                 execution_status::EXECUTE_COMPLETE,
+                EXECUTION_DEADLINE,
             )
             .await;
             let (_, before) = describe_stack(&router, &stack_name).await;

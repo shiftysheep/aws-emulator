@@ -524,7 +524,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(RegisterContainerInstanceOutput { container_instance });
         }
 
-        if guard.container_instances.len() >= crate::state::MAX_CONTAINER_INSTANCES {
+        if !guard.room_for_one_more_container_instance() {
             return Err(RegisterContainerInstanceErrorModeled::ClientException(
                 ClientException {
                     message: Some(format!(

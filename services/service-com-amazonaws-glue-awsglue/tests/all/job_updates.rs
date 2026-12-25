@@ -260,7 +260,9 @@ async fn an_update_overwrites_the_whole_job_definition() {
                 "Command": {
                     "Name": "pythonshell",
                     "ScriptLocation": "s3://etl/shell.py",
-                    "PythonVersion": "3",
+                    // The interpreter RELEASE a Python shell job runs under, which is what
+                    // such a command reads back naming.
+                    "PythonVersion": "3.9",
                 },
                 "GlueVersion": "3.0",
                 "MaxCapacity": 0.0625,

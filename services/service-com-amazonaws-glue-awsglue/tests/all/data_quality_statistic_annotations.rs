@@ -13,10 +13,11 @@
 //! datapoint under one profile, which is the address every entry of a batch states in full —
 //! so what a batch writes is reported by every later read of that datapoint and of no other,
 //! the last write to a datapoint is the annotation it carries, and the annotated datapoint
-//! leaves the set a model over that statistic's history is trained on. A batch naming a
-//! datapoint no address could resolve to, leaving out one of the two ids, naming no value to
-//! apply, or spanning two statistics, is a malformed request that annotates nothing; an entry
-//! addressing a datapoint this account does not hold is reported per entry.
+//! leaves the set a model over that statistic's history is trained on. A batch leaving out one
+//! of the two ids, naming no value to apply, or spanning two statistics, is a malformed request
+//! that annotates nothing; an entry whose own ids address no datapoint — one this account does
+//! not hold, or one outside the grammar the service mints these ids with — is reported per
+//! entry.
 //!
 //! The rows of each table differ along what the rule generalises over: the annotation value
 //! written, which of a profile's datapoints is annotated, how many profiles one batch spans,
@@ -365,6 +366,157 @@ async fn an_annotated_datapoint_leaves_the_model_training_set() {
 // Entries this service cannot apply
 // ---------------------------------------------------------------------------
 
+/// One reported failure of a batch, as a row of the table below states it: the two ids the
+/// entry sent and the reason the write gives for not applying it.
+#[derive(Debug, PartialEq, Eq)]
+struct ReportedFailure {
+    profile_id: String,
+    statistic_id: String,
+    reason: String,
+}
+
+/// A failure the table states, built from the ids the entry sent and the reason expected.
+fn failure(profile_id: &str, statistic_id: &str, reason: String) -> ReportedFailure {
+    ReportedFailure {
+        profile_id: profile_id.to_string(),
+        statistic_id: statistic_id.to_string(),
+        reason,
+    }
+}
+
+/// An entry whose own `ProfileId` or `StatisticId` is no id this service mints leaves that entry
+/// unapplied and is reported in `FailedInclusionAnnotations` beside the ids the entry sent,
+/// while the entries beside it are written — the batch itself is served (HTTP 200).
+///
+/// RULE: this write reports a verdict on ONE entry per entry, because its output models a
+/// failure per entry (`AnnotationError`) and every entry states the whole address of the one
+/// datapoint it annotates — so a value that addresses no datapoint, whether because nothing
+/// holds the datapoint it names or because the value is outside the grammar the service mints
+/// that id with, is that entry's failure and not the batch's. The reason names the value the
+/// entry sent and the member it failed, so a caller reading the batch's answer can tell WHICH
+/// of its entries was not applied and why.
+///
+/// The rows differ along which id is outside the grammar, the form the value outside it takes
+/// (another kind of identifier, a bare name, the other id's own prefix), whether both are, and
+/// whether a resolvable entry travels beside it.
+#[tokio::test]
+async fn an_entry_whose_id_is_no_id_this_service_mints_is_reported_per_entry() {
+    let (router, engine) = emulator_with_s3();
+    store_ruleset(&router, "grammar-ruleset", &MEASURING_RULES).await;
+    store_table(&router, "grammar", ROWS).await;
+    let profile = given_profile(&router, &engine, "grammar", &["grammar-ruleset"]).await;
+    make_owed_transitions_due(&engine);
+    let statistic = statistics_of(&router, &profile).await[0].clone();
+    // A value spelled the way the OTHER id of this surface is: well formed for that one and no
+    // id of this member's kind ([`DATA_QUALITY_PROFILE_ID_PREFIX`],
+    // [`DATA_QUALITY_STATISTIC_ID_PREFIX`]).
+    let statistic_shaped = format!("{DATA_QUALITY_STATISTIC_ID_PREFIX}0123456789abcdef");
+    let profile_shaped = format!("{DATA_QUALITY_PROFILE_ID_PREFIX}0123456789abcdef");
+
+    // (case, the entries the batch carries, the failures it reports in order, how many
+    // annotations the profile holds afterwards)
+    let rows: Vec<(&str, Value, Vec<ReportedFailure>, usize)> = vec![
+        (
+            "a ProfileId spelled as another kind of identifier",
+            json!([entry("12345678-1234-1234-1234-123456789012", &statistic, "INCLUDE")]),
+            vec![failure(
+                "12345678-1234-1234-1234-123456789012",
+                &statistic,
+                messages::not_a_valid_data_quality_profile_id(
+                    "12345678-1234-1234-1234-123456789012",
+                ),
+            )],
+            0,
+        ),
+        (
+            "a ProfileId spelled the way a statistic id is",
+            json!([entry(&statistic_shaped, &statistic, "INCLUDE")]),
+            vec![failure(
+                &statistic_shaped,
+                &statistic,
+                messages::not_a_valid_data_quality_profile_id(&statistic_shaped),
+            )],
+            0,
+        ),
+        (
+            "a StatisticId spelled as a bare name",
+            json!([entry(&profile, "statistic-1", "INCLUDE")]),
+            vec![failure(
+                &profile,
+                "statistic-1",
+                messages::not_a_valid_data_quality_statistic_id("statistic-1"),
+            )],
+            0,
+        ),
+        (
+            "a StatisticId spelled the way a profile id is",
+            json!([entry(&profile, &profile_shaped, "INCLUDE")]),
+            vec![failure(
+                &profile,
+                &profile_shaped,
+                messages::not_a_valid_data_quality_statistic_id(&profile_shaped),
+            )],
+            0,
+        ),
+        (
+            "both ids outside the grammar, reported for the one the entry states first",
+            json!([entry("not-a-profile", "not-a-statistic", "INCLUDE")]),
+            vec![failure(
+                "not-a-profile",
+                "not-a-statistic",
+                messages::not_a_valid_data_quality_profile_id("not-a-profile"),
+            )],
+            0,
+        ),
+        (
+            "a malformed entry beside one this account holds a datapoint for",
+            json!([
+                entry(&profile, &statistic, "INCLUDE"),
+                entry("not-a-profile", &statistic, "INCLUDE"),
+            ]),
+            vec![failure(
+                "not-a-profile",
+                &statistic,
+                messages::not_a_valid_data_quality_profile_id("not-a-profile"),
+            )],
+            1,
+        ),
+    ];
+
+    for (case, entries, expected, annotated) in rows {
+        let failed = batch_put(&router, &entries).await;
+        let reported: Vec<ReportedFailure> = failed
+            .iter()
+            .map(|reported| {
+                let member = |name: &str| {
+                    reported
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                ReportedFailure {
+                    profile_id: member("ProfileId"),
+                    statistic_id: member("StatisticId"),
+                    reason: member("FailureReason"),
+                }
+            })
+            .collect();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: the batch reports the entries it could not apply beside the ids \
+             they sent, got {failed:?}"
+        );
+        assert_eq!(
+            annotations(&router, &json!({ "ProfileId": &profile }))
+                .await
+                .len(),
+            annotated,
+            "case {case:?}: only the entries this service could apply are written"
+        );
+    }
+}
+
 /// An entry addressing a datapoint this account does not hold leaves that entry unapplied and
 /// is reported in `FailedInclusionAnnotations` beside its own two ids, while the entries beside
 /// it are written.
@@ -461,8 +613,8 @@ async fn an_entry_naming_a_datapoint_this_account_does_not_hold_fails_alone() {
 /// is still unannotated afterwards.
 ///
 /// The rows span the ways a batch names no set of datapoints this service could annotate:
-/// either id left out, no value to apply, an id outside the grammar the service mints one with,
-/// a batch spanning two statistics, and a batch carrying more entries than one request may.
+/// either id left out, no value to apply, a batch spanning two statistics, and a batch carrying
+/// more entries than one request may.
 #[tokio::test]
 async fn a_batch_this_service_will_not_take_annotates_nothing() {
     let (router, engine) = emulator_with_s3();
@@ -478,7 +630,7 @@ async fn a_batch_this_service_will_not_take_annotates_nothing() {
         .map(|_| entry(&profile, &statistic, "INCLUDE"))
         .collect();
 
-    let cases: [(&str, Value, String); 8] = [
+    let cases: [(&str, Value, String); 6] = [
         (
             "an entry without a ProfileId",
             json!([{ "StatisticId": &statistic, "InclusionAnnotation": "INCLUDE" }]),
@@ -498,16 +650,6 @@ async fn a_batch_this_service_will_not_take_annotates_nothing() {
             "an entry naming no annotation to apply",
             json!([{ "ProfileId": &profile, "StatisticId": &statistic }]),
             messages::INCLUSION_ANNOTATION_REQUIRES_A_VALUE.to_string(),
-        ),
-        (
-            "an entry whose ProfileId is outside the grammar",
-            json!([entry("profile-1", &statistic, "INCLUDE")]),
-            messages::invalid_data_quality_profile_id(),
-        ),
-        (
-            "an entry whose StatisticId is outside the grammar",
-            json!([entry(&profile, "statistic-1", "INCLUDE")]),
-            messages::invalid_data_quality_statistic_id(),
         ),
         (
             "a batch spanning two statistics",

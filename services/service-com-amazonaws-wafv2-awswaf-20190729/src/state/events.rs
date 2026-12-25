@@ -36,12 +36,12 @@
 //!
 //! # What is reported, and what cannot be
 //!
-//! An actor's `ClientIp` and `AuthFingerprint` are read off the request. Its `Asn`,
-//! `AsnOrganization` and `Country` are not: those need the ASN and geolocation databases
-//! this emulator holds none of — the same reason `HTTPRequest$Country` is absent from a
-//! sampled request — so they are left out rather than invented, and an actor's
-//! `TlsFingerprint` likewise, because a request reaching this process in-process
-//! completed no TLS handshake of its own to fingerprint.
+//! An actor's `ClientIp` and `AuthFingerprint` are read off the request, and its
+//! `Country` is the country that address resolves to
+//! ([`crate::service::edge::origin_country`]). Its `Asn` and `AsnOrganization` are not:
+//! those need the routing data this emulator holds none of — so they are left out rather
+//! than invented, and an actor's `TlsFingerprint` likewise, because a request reaching
+//! this process in-process completed no TLS handshake of its own to fingerprint.
 
 use super::*;
 use crate::ops::types::{
@@ -483,6 +483,10 @@ pub struct EventActorRecord {
     /// `EventActorSummary$ClientIp`: "the client IP address of the event actor", as last
     /// observed.
     pub client_ip: String,
+    /// `EventActorSummary$Country`: "the country of the client IP address of the event
+    /// actor", as the two-letter code that address resolves to; `None` for an address
+    /// that resolves to no country.
+    pub country: Option<String>,
     /// `EventActorSummary$CreatedAt`: "the time when WAF first observed the event
     /// actor", in milliseconds since the Unix epoch.
     pub created_millis: i64,
@@ -499,8 +503,8 @@ impl EventActorRecord {
     /// detail ("the latest observed attributes of the event actor",
     /// `EventActorDetail$Summary`).
     ///
-    /// `TlsFingerprint`, `Asn`, `AsnOrganization` and `Country` are left out for the
-    /// reason this module's own documentation gives: nothing here can observe them.
+    /// `TlsFingerprint`, `Asn` and `AsnOrganization` are left out for the reason this
+    /// module's own documentation gives: nothing here can observe them.
     pub fn detail_summary(&self) -> EventActorDetailSummary {
         EventActorDetailSummary {
             event_actor_id: self.event_actor_id.clone(),
@@ -508,7 +512,7 @@ impl EventActorRecord {
             tls_fingerprint: None,
             asn: None,
             asn_organization: None,
-            country: None,
+            country: self.country.clone(),
             auth_fingerprint: Some(self.auth_fingerprint.clone()),
             created_at: Some(::aws_smithy_types::DateTime::from_millis(
                 self.created_millis,

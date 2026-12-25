@@ -77,9 +77,16 @@ const MAX_GROUP_NAME_CHARACTERS: usize = 255;
 const NOT_FOUND_TEXT: &str = "ClusterParameterGroup not found: ";
 const NOT_FOUND_CLASS: &str = "HandlerErrorCode: NotFound";
 
+/// What a resource provider's quoted message carries after the owning service's own sentence:
+/// the diagnostic Amazon Redshift's SDK appends to the exception it raises for a refused call,
+/// which names that service. Only the fixed head of it is spelled here — the status belongs to
+/// the refusal (404 for a group that is not there), and the call's id and the attempt count are
+/// per call.
+const SDK_DIAGNOSTIC_OPENING: &str = " (Service: Redshift, Status Code: ";
+
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -134,7 +141,7 @@ async fn query(
 }
 
 /// Call one CloudFormation operation over its awsQuery wire.
-async fn cloudformation(
+pub(crate) async fn cloudformation(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(&str, &str)],
@@ -143,7 +150,7 @@ async fn cloudformation(
 }
 
 /// Call one Amazon Redshift operation over its awsQuery wire.
-async fn redshift(
+pub(crate) async fn redshift(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(&str, &str)],
@@ -154,7 +161,7 @@ async fn redshift(
 /// Why a stack's resources failed, as CloudFormation records it on the stack's own events:
 /// quoted in an assertion message, so a stack that did not complete says what the owning
 /// service refused rather than only that it rolled back.
-async fn failure_reasons(router: &MultiServiceRouter, stack_name: &str) -> Vec<String> {
+pub(crate) async fn failure_reasons(router: &MultiServiceRouter, stack_name: &str) -> Vec<String> {
     let (_, body) =
         cloudformation(router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
     elements(&body, "ResourceStatusReason")
@@ -163,7 +170,7 @@ async fn failure_reasons(router: &MultiServiceRouter, stack_name: &str) -> Vec<S
 /// The `DescribeStacks` body once the stack rests in a status that is not in progress, or the
 /// last one read when the deadline passes. Waits for the CONDITION, looking again until the
 /// stack has settled.
-async fn settled_stack(router: &MultiServiceRouter, case: &str, stack_name: &str) -> String {
+pub(crate) async fn settled_stack(router: &MultiServiceRouter, case: &str, stack_name: &str) -> String {
     let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, body) =
@@ -182,7 +189,7 @@ async fn settled_stack(router: &MultiServiceRouter, case: &str, stack_name: &str
 }
 
 /// Create the stack `stack_name` from `template` and answer its settled `DescribeStacks` body.
-async fn create_and_settle(
+pub(crate) async fn create_and_settle(
     router: &MultiServiceRouter,
     case: &str,
     stack_name: &str,
@@ -646,10 +653,11 @@ async fn a_cluster_naming_an_absent_parameter_group_fails_with_that_name() {
         );
 
         // The owning service's own sentence, naming the value the REQUEST carried, reported on
-        // the resource that failed and classified as a resource that is not there. The closing
-        // quote of the handler envelope is part of what is matched, so the sentence has to END
-        // with that value rather than merely begin with it.
-        let sentence = format!("{NOT_FOUND_TEXT}{}\"", row.named);
+        // the resource that failed and classified as a resource that is not there. What follows
+        // the value is matched too — the diagnostic that service's SDK appends to the exception
+        // it raises — so the sentence has to END with that value rather than merely begin with
+        // it.
+        let sentence = format!("{NOT_FOUND_TEXT}{}{SDK_DIAGNOSTIC_OPENING}", row.named);
         let reasons = failure_reasons(&router, row.stack_name).await;
         assert!(
             reasons
@@ -661,7 +669,7 @@ async fn a_cluster_naming_an_absent_parameter_group_fails_with_that_name() {
         // And never the name of a group that DOES exist: a refusal naming another group would
         // send its reader looking for the wrong missing dependency.
         if let Some(existing) = row.declared_group {
-            let misnamed = format!("{NOT_FOUND_TEXT}{existing}\"");
+            let misnamed = format!("{NOT_FOUND_TEXT}{existing}{SDK_DIAGNOSTIC_OPENING}");
             assert!(
                 !reasons.iter().any(|reason| reason.contains(&misnamed)),
                 "case {case:?}: expected the refusal to name the value asked for rather than \

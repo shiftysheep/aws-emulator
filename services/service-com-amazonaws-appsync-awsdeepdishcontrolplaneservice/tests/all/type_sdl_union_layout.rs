@@ -76,7 +76,7 @@ fn rows() -> Vec<Row> {
             label: "a described union",
             name: "Described",
             stated: "\"\"\"Whatever a search finds.\"\"\"\nunion Described = Post | Blog\n",
-            rendered: "\"\"\"Whatever a search finds.\"\"\"\nunion Described\n\n = \nPost | Blog\n",
+            rendered: "union Described\n\n = \nPost | Blog\n",
         },
         Row {
             label: "a union carrying two directives",
@@ -88,7 +88,7 @@ fn rows() -> Vec<Row> {
             label: "a described union carrying a directive, written on one line",
             name: "Both",
             stated: "\"\"\"Both at once.\"\"\" union Both @aws_api_key = Post | Comment",
-            rendered: "\"\"\"Both at once.\"\"\"\nunion Both @aws_api_key\n\n = \nPost | Comment\n",
+            rendered: "union Both @aws_api_key\n\n = \nPost | Comment\n",
         },
     ]
 }

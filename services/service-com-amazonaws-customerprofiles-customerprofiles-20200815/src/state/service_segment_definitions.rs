@@ -26,15 +26,12 @@
 //! model nor derivable from it, so the only thing that establishes an entry is an
 //! observation of the service: an entry is in the table below only where that observation
 //! states its name, and it carries the label and the sentence that observation states for
-//! it. The LABEL of every entry is established that way — the service writes a definition's
-//! label as the prose its own name reads as, which is how each of these names is labelled.
-//! The SENTENCE is carried only where the observation states it, and left NONE otherwise,
-//! with the member then unreported rather than filled with prose of this emulator's own: the
-//! service's descriptions are text no rule derives from an entry's name or from the sentence
-//! of another entry, so an entry the service HAS is reported, discoverable and addressable,
-//! and its own description is not invented for it. A recording of `ListSegmentDefinitions`
-//! for a domain is what carries the missing sentences; the shape of every entry here stays
-//! exactly as it is.
+//! it. Both are established that way — the service writes a definition's label as the prose
+//! its own name reads as, and its sentence as the selection rule that definition applies,
+//! stated for each name the service provisions. Neither is text this emulator may author:
+//! they are text no rule derives from an entry's name or from another entry's, so an entry
+//! belongs in the table only once the service's own label AND sentence for it are known,
+//! and every entry present therefore reports both.
 //!
 //! A provisioned definition's CRITERIA are not published at all — neither the segment-group
 //! structure nor a query is observable through any read of one — so none are stored for it,
@@ -58,10 +55,8 @@ struct ServiceSegmentSpec {
     /// read of it reports.
     display_name: &'static str,
     /// `Description`: the service's own sentence saying which customers this definition
-    /// selects, or `None` for an entry whose sentence no observation of the service states —
-    /// the member is then not reported, rather than reported with prose of this emulator's
-    /// own.
-    description: Option<&'static str>,
+    /// selects — fixed text of the service, carried for every entry the catalog holds.
+    description: &'static str,
 }
 
 /// Every definition the service provisions in a domain, keyed by `SegmentDefinitionName` —
@@ -95,12 +90,9 @@ pub fn service_segment_definition_names() -> Vec<&'static str> {
 }
 
 /// The service's own label and sentence for the definition `name`, or `None` for a name the
-/// service provisions no definition under. The sentence is itself optional: an entry whose
-/// label is established and whose sentence is not carries none.
-#[allow(clippy::type_complexity)]
-pub fn service_segment_definition_metadata(
-    name: &str,
-) -> Option<(&'static str, Option<&'static str>)> {
+/// service provisions no definition under. A definition the service provisions always
+/// carries both, so a name the catalog holds answers with a label and a sentence.
+pub fn service_segment_definition_metadata(name: &str) -> Option<(&'static str, &'static str)> {
     SERVICE_CATALOG
         .iter()
         .find(|spec| spec.name == name)
@@ -122,7 +114,7 @@ fn stored(
         // The service's own label and sentence, which is what a provisioned definition is
         // labelled and described with.
         display_name: spec.display_name.to_string(),
-        description: spec.description.map(str::to_string),
+        description: Some(spec.description.to_string()),
         // The criteria of a provisioned definition are not published, so none are stored and
         // nothing is guessed for them; carrying no query is what makes it one of the CLASSIC
         // kind, the kind the service reports for every entry here.
@@ -140,32 +132,32 @@ fn stored(
 /// The definitions the service provisions, in `SegmentDefinitionName` order — the order a
 /// listing walks the definitions in, so one page's cursor resumes the next.
 ///
-/// Every entry's label is the prose the service writes that definition's own name as; the
-/// sentence is carried only for the entry an observation of the service states it for. See
-/// the module docs for what establishes an entry, and why an entry may carry no sentence.
+/// Every entry's label is the prose the service writes that definition's own name as, and
+/// every entry's sentence is the selection rule the service states for it. See the module
+/// docs for what establishes an entry.
 const SERVICE_CATALOG: &[ServiceSegmentSpec] = &[
     ServiceSegmentSpec {
         name: "_default_lifetime_value_high",
         display_name: "High lifetime value",
-        description: Some(
-            "Customers whose total order value meets or exceeds the high lifetime value \
-             threshold.",
-        ),
+        description: "Customers whose total order value meets or exceeds the high lifetime \
+                      value threshold.",
     },
     ServiceSegmentSpec {
         name: "_default_lifetime_value_low",
         display_name: "Low lifetime value",
-        description: None,
+        description: "Customers whose total order value is at or below the low lifetime value \
+                      threshold.",
     },
     ServiceSegmentSpec {
         name: "_default_lifetime_value_medium",
         display_name: "Medium lifetime value",
-        description: None,
+        description: "Customers whose total order value falls between the high and low \
+                      lifetime value thresholds.",
     },
     ServiceSegmentSpec {
         name: "_default_repeat_caller",
         display_name: "Repeat caller",
-        description: None,
+        description: "Customers who have called multiple times.",
     },
 ];
 
@@ -217,9 +209,9 @@ mod tests {
         );
     }
 
-    /// RULE: every provisioned definition carries the service's own label, and the service's
-    /// own sentence wherever one is established for it, both within the bounds the listing
-    /// item models for them, and the label is never the definition's internal name.
+    /// RULE: every provisioned definition carries the service's own label AND the service's
+    /// own sentence, both within the bounds the listing item models for them, and the label
+    /// is never the definition's internal name.
     #[test]
     fn a_seeded_definition_carries_the_label_and_sentence_the_service_states() {
         let now = SystemTime::now();
@@ -243,7 +235,7 @@ mod tests {
             );
             assert_eq!(
                 definition.description.as_deref(),
-                spec.description,
+                Some(spec.description),
                 "case {case:?}: expected the service's own sentence, got {:?}",
                 definition.description
             );
@@ -251,40 +243,47 @@ mod tests {
                 definition.display_name, spec.name,
                 "case {case:?}: a provisioned definition is never labelled by its own name"
             );
-            // `SegmentDefinitionItem$DisplayName` is @length 1-255 and `$Description` is
-            // @length 1-1000, so the catalog's text stays inside both.
+            // `SegmentDefinitionItem$DisplayName` is @length 1-255 and `$Description`
+            // targets sensitiveString1To4000 (@length 1-4000), so the catalog's text stays
+            // inside both.
             assert!(
                 (1..=255).contains(&definition.display_name.chars().count()),
                 "case {case:?}: expected a label of the modelled length, got {:?}",
                 definition.display_name
             );
             assert!(
-                spec.description
-                    .is_none_or(|sentence| (1..=1000).contains(&sentence.chars().count())),
+                (1..=4000).contains(&spec.description.chars().count()),
                 "case {case:?}: expected a sentence of the modelled length, got {:?}",
                 spec.description
             );
         }
 
         // The label and the sentence of each entry, spelled out: this is the service's own
-        // fixed text, so a row here is the text itself, not a shape. An entry whose sentence
-        // no observation of the service states carries `None`.
+        // fixed text, so a row here is the text itself, not a shape.
         for (name, label, sentence) in [
             (
                 "_default_lifetime_value_high",
                 "High lifetime value",
-                Some(
-                    "Customers whose total order value meets or exceeds the high lifetime \
-                     value threshold.",
-                ),
+                "Customers whose total order value meets or exceeds the high lifetime value \
+                 threshold.",
             ),
-            ("_default_lifetime_value_low", "Low lifetime value", None),
+            (
+                "_default_lifetime_value_low",
+                "Low lifetime value",
+                "Customers whose total order value is at or below the low lifetime value \
+                 threshold.",
+            ),
             (
                 "_default_lifetime_value_medium",
                 "Medium lifetime value",
-                None,
+                "Customers whose total order value falls between the high and low lifetime \
+                 value thresholds.",
             ),
-            ("_default_repeat_caller", "Repeat caller", None),
+            (
+                "_default_repeat_caller",
+                "Repeat caller",
+                "Customers who have called multiple times.",
+            ),
         ] {
             assert_eq!(
                 service_segment_definition_metadata(name),

@@ -46,6 +46,20 @@ pub fn invalid_parameter_message(value: &str, parameter: &str, reason: &str) -> 
     format!("Value {value} for parameter {parameter} is invalid. Reason: {reason}")
 }
 
+/// The same template with the offending value in SQUARE BRACKETS: the form Amazon SQS words
+/// a refusal in where the value it names is one it looked up rather than one it parsed, so a
+/// value holding spaces or punctuation is still legible as one value.
+///
+/// RECORDED: a grant whose principal is no account number is refused "Value [<the principal>]
+/// for parameter PrincipalId is invalid. Reason: Unable to verify." The value is always
+/// interpolated here, so a refusal of one value among several still says which one
+/// ([`super::unverifiable_principal_message`]).
+///
+/// `reason` is a whole sentence and carries its own terminal period.
+pub fn bracketed_invalid_parameter_message(value: &str, parameter: &str, reason: &str) -> String {
+    format!("Value [{value}] for parameter {parameter} is invalid. Reason: {reason}")
+}
+
 /// The same fault as one ENTRY of a batch states it: the rule the entry's value broke,
 /// and nothing else.
 ///
@@ -194,7 +208,8 @@ pub const TASK_ALREADY_RUNNING: &str =
 pub const ONLY_ACTIVE_TASKS_CANCELLABLE: &str = "Only active tasks can be cancelled.";
 
 /// How a refusal states that the message movement task a handle NAMES is not one this
-/// service holds: the handle reads as naming a task ([`is_message_move_task_handle`]) and no
+/// service holds: the handle reads as naming a task ([`message_move_task_handle_source_arn`])
+/// and no
 /// record answers to it, so what the request asked about is a resource that does not exist.
 ///
 /// Fixed text, with no variable part: the task is the one resource the refusal is about, and
@@ -869,6 +884,24 @@ pub fn no_changeable_message_batch_failure(
         }
         other => unresolvable_receipt_handle_batch_failure(other, parts),
     }
+}
+
+/// The `Code` and `Message` a batch entry fails with when the receipt handle it names is one
+/// this queue minted for a message it still holds whose LEASE has ended — a handle a later
+/// receive of the same message superseded, or one whose visibility window has run out.
+///
+/// A handle is what the entry supplied and the handle is what is no longer current, so the
+/// fault is reported as the handle class ([`RECEIPT_HANDLE_IS_INVALID_CODE`]) rather than as
+/// a parameter value, and the entry carries the rule alone ([`batch_entry_reason`]) — no
+/// batch hands the caller's own handle back. RECORDED: a `DeleteMessageBatch` entry naming a
+/// superseded handle fails alone with that code and that sentence, where the single-message
+/// call refuses the same handle as the parameter value it supplied
+/// ([`receipt_handle_expired_message`]).
+pub fn expired_receipt_handle_batch_failure() -> (&'static str, Option<String>) {
+    (
+        RECEIPT_HANDLE_IS_INVALID_CODE,
+        Some(batch_entry_reason(RECEIPT_HANDLE_EXPIRED_REASON)),
+    )
 }
 
 /// Which step a DOCUMENT attribute's unreadable value is answered in.

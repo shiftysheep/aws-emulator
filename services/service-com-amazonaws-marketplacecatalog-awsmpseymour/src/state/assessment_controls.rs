@@ -139,6 +139,8 @@ pub fn framework_controls(framework: &str) -> &'static [&'static str] {
     match framework {
         FRAMEWORK_AMI_SECURITY => AMI_SECURITY_CONTROLS,
         FRAMEWORK_CONTAINER_SECURITY => CONTAINER_SECURITY_CONTROLS,
+        FRAMEWORK_LISTING_QUALITY => LISTING_QUALITY_CONTROLS,
+        FRAMEWORK_LISTING_RECOMMENDATIONS => LISTING_RECOMMENDATIONS_CONTROLS,
         _ => &[],
     }
 }
@@ -147,10 +149,11 @@ pub fn framework_controls(framework: &str) -> &'static [&'static str] {
 /// `None` when `control` names no control of this catalog — nothing ran, so
 /// nothing is reported for it.
 ///
-/// The members a control reads are the delivery form's own ([`AMI_IMAGE_PATH`]
-/// and the paths beside it), so the same control runs over whatever map carries
-/// them: the details of a submitted delivery option, or the input a request
-/// supplied for that control.
+/// The members a control reads are the delivery form's own
+/// ([`AMI_IMAGE_PATH`] and the paths beside it for a delivery form,
+/// [`LISTING_FIELDS`] for a listing), so the same control runs over whatever map
+/// carries them: the details of a submitted delivery option, the listing members
+/// an entity holds, or the input a request supplied for that control.
 pub fn assess_control(control: &str, details: &Map<String, Value>) -> Option<ControlAssessment> {
     Some(match control {
         CONTROL_AMI_SOURCE_IMAGE => {
@@ -166,7 +169,18 @@ pub fn assess_control(control: &str, details: &Map<String, Value>) -> Option<Con
         }
         CONTROL_CONTAINER_IMAGES => container_images_declared_control(details),
         CONTROL_CONTAINER_IMAGES_PINNED => container_images_pinned_control(details),
-        _ => return None,
+        CONTROL_LISTING_CONTENT_RECOMMENDATIONS => {
+            listing_content_recommendations_control(details)
+        }
+        CONTROL_LISTING_FEATURE_RECOMMENDATIONS => {
+            listing_feature_recommendations_control(details)
+        }
+        // One control per field of a listing, each reading the member of
+        // `LISTING_FIELDS` it belongs to.
+        control => {
+            let field = listing_field(control)?;
+            listing_field_control(field, details)
+        }
     })
 }
 
@@ -267,14 +281,17 @@ pub(super) fn detail_at<'a>(details: &'a Map<String, Value>, path: &[&str]) -> O
     Some(value)
 }
 
-/// The `ControlSummary` a control of these frameworks reports: none.
+/// The `ControlSummary` a control that produces a VERDICT and nothing else
+/// reports: none.
 ///
 /// `ControlSummary` is "a summary of what a control produced" whose one member
 /// is `ListingRecommendations`, "the recommendations that a listing
 /// recommendations control produced for the listing" — so the member is set by
-/// a control that PRODUCES recommendations, and every control here is a check
-/// over a submitted value that produces a verdict and nothing else. Reported
-/// absent rather than filled with recommendations the catalog did not generate.
+/// a control that PRODUCES recommendations, which is what the controls of
+/// [`FRAMEWORK_LISTING_RECOMMENDATIONS`] do
+/// ([`listing_content_recommendations_control`]). A control that checks a
+/// submitted value and produces a verdict reports none rather than
+/// recommendations the catalog did not generate.
 pub(super) const NO_CONTROL_SUMMARY: Option<ControlSummary> = None;
 
 /// The assessment of a control whose condition held.

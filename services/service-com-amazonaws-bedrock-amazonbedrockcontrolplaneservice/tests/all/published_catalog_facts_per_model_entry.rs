@@ -71,6 +71,15 @@ const REASONING_EFFORT_WITH_NONE: &str = concat!(
 /// field of its provider's own.
 const NO_REQUEST_FIELD: &str = "{}";
 
+/// The field set the Anthropic Claude line publishes for every model it serves, bounded by the
+/// 64,000-token ceiling that line publishes: the sampling cut-off its API accepts and the
+/// reasoning budget a request may spend, which stops one token under the ceiling.
+const CLAUDE_LINE_FIELDS: &str = concat!(
+    r#"{"top_k":{"type":"number","default":250,"minimum":0,"maximum":500},"#,
+    r#""reasoningConfig":{"enabled":{"type":"boolean","default":false},"#,
+    r#""budgetTokens":{"type":"integer","default":2048,"minimum":1024,"maximum":63999}}}"#
+);
+
 /// `InferenceType` as the catalogue publishes it for a model offered on demand.
 const ON_DEMAND: &[&str] = &["ON_DEMAND"];
 /// What the catalogue publishes for the qualified id AWS sells reserved capacity over.
@@ -87,13 +96,11 @@ struct Case {
     note: &'static str,
     model_family: &'static str,
     inference_types: &'static [&'static str],
-    /// Whether each region scope's own batch-inference FEATURE table lists the model.
+    /// Whether batch inference is published for the model in each region scope, which that
+    /// scope's own supported-models list states ONCE: both
+    /// `featuresSupported.batchInference` and `batchSupported` report it.
     feature_in_region: bool,
     feature_cross_region: bool,
-    /// Whether a model-invocation JOB accepts the model in that scope, which the feature's
-    /// own table is no statement about.
-    job_in_region: bool,
-    job_cross_region: bool,
     count_tokens: bool,
     prompt_caching: bool,
     /// Where the model's reasoning arrives, or `None` for a model whose entry publishes none.
@@ -108,39 +115,35 @@ struct Case {
 /// differ on a flag are chosen to AGREE on whatever the emulator used to derive that flag
 /// from: two Anthropic Claude models for the token count, two Z AI models for prompt caching
 /// and for where reasoning arrives, two models of one OpenAI line for the request-field
-/// schema, two Mistral AI models for the image formats, and one model whose batch-inference
-/// FEATURE scopes differ from the scopes a batch JOB accepts it in.
+/// schema, two Mistral AI models for the image formats, and models whose two batch scopes
+/// differ from each other.
 const CASES: &[Case] = &[
     Case {
         model_id: "anthropic.claude-opus-4-6-v1",
         note: "a token count is answered for it, prompt caching is published for it, and only \
-               the CROSS-REGION batch tables list it",
+               the CROSS-REGION batch list carries it",
         model_family: "Claude Opus",
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: true,
-        job_in_region: false,
-        job_cross_region: true,
         count_tokens: true,
         prompt_caching: true,
         reasoning_embedded: Some(false),
-        request_fields_schema: None,
+        request_fields_schema: Some(CLAUDE_LINE_FIELDS),
         takes_an_image: true,
     },
     Case {
         model_id: "anthropic.claude-opus-4-7",
         note: "a model of the SAME provider and line no token count is answered for, which \
-               no batch table lists",
+               no batch list carries, and which reads the same field set off its line",
         model_family: "Claude Opus",
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: true,
         reasoning_embedded: Some(false),
-        request_fields_schema: None,
+        request_fields_schema: Some(CLAUDE_LINE_FIELDS),
         takes_an_image: true,
     },
     Case {
@@ -151,8 +154,6 @@ const CASES: &[Case] = &[
         inference_types: ON_DEMAND,
         feature_in_region: true,
         feature_cross_region: false,
-        job_in_region: true,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: Some(false),
@@ -167,8 +168,6 @@ const CASES: &[Case] = &[
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: true,
         reasoning_embedded: Some(true),
@@ -184,8 +183,6 @@ const CASES: &[Case] = &[
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: true,
         reasoning_embedded: Some(false),
@@ -200,8 +197,6 @@ const CASES: &[Case] = &[
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: true,
         reasoning_embedded: Some(false),
@@ -216,8 +211,6 @@ const CASES: &[Case] = &[
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: Some(false),
@@ -227,14 +220,12 @@ const CASES: &[Case] = &[
     Case {
         model_id: "openai.gpt-oss-120b-1:0",
         note: "an open-weight model of that same provider, offered ON DEMAND, publishing no \
-               provider-specific request field, and listed by the in-region batch-inference \
-               FEATURE table while no job accepts it",
+               provider-specific request field, and carried by the in-region batch list \
+               alone",
         model_family: "GPT-OSS",
         inference_types: ON_DEMAND,
         feature_in_region: true,
         feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: Some(false),
@@ -243,14 +234,12 @@ const CASES: &[Case] = &[
     },
     Case {
         model_id: "meta.llama3-1-70b-instruct-v1:0",
-        note: "a model BOTH batch tables list, served on demand while the qualified id below \
+        note: "a model BOTH batch lists carry, served on demand while the qualified id below \
                carries the reserved capacity sold over it",
         model_family: "Llama 3.1",
         inference_types: ON_DEMAND,
         feature_in_region: true,
         feature_cross_region: true,
-        job_in_region: true,
-        job_cross_region: true,
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: None,
@@ -265,8 +254,6 @@ const CASES: &[Case] = &[
         inference_types: PROVISIONED,
         feature_in_region: true,
         feature_cross_region: true,
-        job_in_region: true,
-        job_cross_region: true,
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: None,
@@ -280,8 +267,6 @@ const CASES: &[Case] = &[
         inference_types: ON_DEMAND,
         feature_in_region: true,
         feature_cross_region: false,
-        job_in_region: true,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: None,
@@ -295,8 +280,6 @@ const CASES: &[Case] = &[
         inference_types: ON_DEMAND,
         feature_in_region: true,
         feature_cross_region: false,
-        job_in_region: true,
-        job_cross_region: false,
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: None,
@@ -405,7 +388,7 @@ async fn every_published_capability_is_read_off_the_models_own_entry() {
         ),
         (
             "batchSupported.baseModelSupported",
-            CASES.iter().map(|case| case.job_in_region).collect(),
+            CASES.iter().map(|case| case.feature_in_region).collect(),
         ),
         (
             "converse.userImageTypesSupported",
@@ -418,15 +401,6 @@ async fn every_published_capability_is_read_off_the_models_own_entry() {
              bite, got {answers:?}"
         );
     }
-
-    // The feature's own table and the models a job accepts are two published facts, so some
-    // row has to answer them differently or either could be read off the other.
-    assert!(
-        CASES.iter().any(|case| case.feature_in_region != case.job_in_region
-            || case.feature_cross_region != case.job_cross_region),
-        "case \"the batch scopes\": the table must carry a model whose batch-inference \
-         feature scopes and job scopes differ for the rule to bite"
-    );
 
     for case in CASES {
         let name = case.model_id;
@@ -510,11 +484,11 @@ async fn every_published_capability_is_read_off_the_models_own_entry() {
                 flag(batch, "baseModelSupported"),
                 flag(batch, "crossRegionSupported")
             ),
-            (Some(case.job_in_region), Some(case.job_cross_region)),
-            "case {name:?} ({note}): expected batchSupported to report {:?} and {:?}, got \
-             {batch:?}",
-            case.job_in_region,
-            case.job_cross_region
+            (Some(case.feature_in_region), Some(case.feature_cross_region)),
+            "case {name:?} ({note}): batchSupported reports the same published per-scope lists \
+             the feature record does, so expected {:?} and {:?}, got {batch:?}",
+            case.feature_in_region,
+            case.feature_cross_region
         );
 
         let converse = summary.get("converse").unwrap_or_else(|| {

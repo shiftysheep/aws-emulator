@@ -10,6 +10,15 @@
 //! holds nothing for — and the refusal hands the caller no authorization id, console address or
 //! any other pointer at the decision behind it.
 //!
+//! The classes on the other side of that line are the ones whose grant is BEYOND the caller's
+//! reach, where AWS hands its caller the pointer at the decision's authorization detail: a grant
+//! narrowed by a `Condition` over the calling credential's MULTI-FACTOR claim, refused to a
+//! request that answers no value for that claim, and a grant that would have to be written into
+//! a trust document the account cannot write — a role the identity service linked to a service.
+//! One of each is driven here, to keep both sides of the line in one place; the tables for those
+//! classes are `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs` and
+//! `tests/all/service_linked_role_assume_refusal_detail_pointer.rs`.
+//!
 //! The rows differ along what the rule generalises over: WHICH condition key the trust policy's
 //! grant was narrowed by (the global multi-factor key, the external id, the session name, the
 //! calling principal's ARN, a tag the mint would set), WHICH operator wrote the clause (an
@@ -26,8 +35,8 @@
 //! what those calls stored.
 
 use super::sts_sessions::{
-    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member,
-    LONG_TERM_KEY,
+    authorization_id, call, denial_sentence_alone, element, emulator_account, emulator_with_iam,
+    member, AUTHORIZATION_DETAILS_API, AUTHORIZATION_DETAILS_CONSOLE, LONG_TERM_KEY,
 };
 
 /// The access key id the setup calls are made with: the account's own credential, which no
@@ -144,6 +153,9 @@ enum Expect {
     Minted,
     /// Refused, naming `action`, with the message stopping at the sentence.
     SentenceAlone(&'static str),
+    /// Refused, naming `action`, with the message closing with the pointer at the
+    /// authorization detail of the decision.
+    PointsAtItsDetail(&'static str),
 }
 
 /// One row: the trust policy the role carries, what the assume carries, who signs it and what
@@ -275,7 +287,7 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
             )])),
             extra: Vec::new(),
             signer: Signer::LongTermKey,
-            expect: Expect::SentenceAlone(ASSUME),
+            expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The same shape over the external id, under an equality: the request carries a value,
         // and it is not the one the clause names.
@@ -545,11 +557,26 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
         let head = format!(
             "User: {principal} is not authorized to perform: {action} on resource: {role_arn}"
         );
-        let expected = denial_sentence_alone(&head, &message);
+        let expected = match expect {
+            // The id is minted per refused request, so it is read back OUT of the message and
+            // the whole message compared against the sentence closed by the pointer naming it.
+            Expect::PointsAtItsDetail(_) => {
+                let id = authorization_id(&message).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the refusal to close with the pointer at its \
+                         authorization detail, got {message:?}"
+                    )
+                });
+                format!(
+                    "{head}{AUTHORIZATION_DETAILS_CONSOLE}{id}{AUTHORIZATION_DETAILS_API}{id}"
+                )
+            }
+            _ => denial_sentence_alone(&head, &message),
+        };
         assert_eq!(
             message, expected,
             "case {case:?}: expected the refusal to name the principal, the action and the role, \
-             and to stop there, got {message:?}"
+             and to say exactly what its class says after that, got {message:?}"
         );
         assert!(
             element(&body, "AccessKeyId").is_none(),
@@ -558,9 +585,11 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
     }
 
     // The role IAM itself wrote the trust policy of: it admits the service the role is linked
-    // to and nothing else. Whether it is assumed by a session whose role's own policy SPELLS
-    // the assume, or with the account's own long-term key which no identity-based document
-    // bounds, the refusal is the same one sentence.
+    // to and nothing else, and no caller may replace that document — so the grant this refusal
+    // could not find is beyond every caller's reach and the refusal closes with the pointer at
+    // the decision's authorization detail, whether it is assumed by a session whose role's own
+    // policy SPELLS the assume or with the account's own long-term key. The table for that class
+    // is `tests/all/service_linked_role_assume_refusal_detail_pointer.rs`.
     let (case, role_arn) = service_linked;
     for (signer, signing_key, principal) in [
         (
@@ -584,10 +613,18 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
         let head = format!(
             "User: {principal} is not authorized to perform: {ASSUME} on resource: {role_arn}"
         );
-        let expected = denial_sentence_alone(&head, &message);
+        // The id is minted per refused request, so it is read back OUT of the message and the
+        // whole message compared against the sentence closed by the pointer naming it twice.
+        let id = authorization_id(&message).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the refusal to close with the pointer at its \
+                 authorization detail, got {message:?}"
+            )
+        });
         assert_eq!(
-            message, expected,
-            "case {case:?}: expected the refusal to state its sentence and stop there, got \
+            message,
+            format!("{head}{AUTHORIZATION_DETAILS_CONSOLE}{id}{AUTHORIZATION_DETAILS_API}{id}"),
+            "case {case:?}: expected the sentence closed by the pointer at its detail, got \
              {message:?}"
         );
     }
@@ -597,6 +634,6 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
 fn refused_action(expect: Expect) -> Option<&'static str> {
     match expect {
         Expect::Minted => None,
-        Expect::SentenceAlone(action) => Some(action),
+        Expect::SentenceAlone(action) | Expect::PointsAtItsDetail(action) => Some(action),
     }
 }

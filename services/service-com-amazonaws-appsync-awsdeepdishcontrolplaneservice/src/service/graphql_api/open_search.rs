@@ -27,14 +27,22 @@
 //!   system assumes this role when accessing the data source"): the request is signed with a
 //!   SESSION of that role ([`super::role_session`]), so the domain resolves that session as its
 //!   caller and ITS OWN authorization — the domain's access policy, and the fine-grained access
-//!   control of a domain that has it — decides the call. A refusal is the domain's own, in its
-//!   own words, and the step is handed it exactly as it is handed any other answer.
+//!   control of a domain that has it — decides the call. A refusal is the domain's own: the step
+//!   is told that the search service answered the call with a failure and which failure that was,
+//!   under the class of the OpenSearch family such an answer is reported in
+//!   ([`refused_by_the_domain`]), so a definition can tell a refusal the DOMAIN decided from a
+//!   fault of its own code.
 //!
 //! A request object the data source CANNOT act on is never sent at all: the step reports it as a
 //! fault of the definition that produced it, locating the member at fault. Those rules are the
 //! request object's own, so they are applied to the object a REQUEST half returned and to
 //! nothing else — the object a RESPONSE half returns is the field's value, and judging it by
-//! them would refuse a perfectly good answer.
+//! them would refuse a perfectly good answer. They are the rules of what one HTTP request CARRIES
+//! — the operation it is made with, the path it is made at, the text one field and one parameter
+//! hold, and the one document a body is — and nothing beyond them: which media types a cluster
+//! reads a body in, which paths it serves and which documents it holds are the DOMAIN's own
+//! decisions, so a request this object describes is sent and the domain's answer is what decides
+//! it.
 //!
 //! Nothing of the stored record is changed here: this module reads the data source's
 //! configuration and places one call.
@@ -208,7 +216,6 @@ impl Call {
             }
         }
         let headers = read_pairs(params, HEADERS_MEMBER)?;
-        content_type_refusal(&headers)?;
         let query = read_pairs(params, QUERY_STRING_MEMBER)?;
         let body = read_body(params)?;
         Ok(Self {
@@ -263,8 +270,14 @@ impl Call {
     /// engine's API takes.
     ///
     /// The fields the TRANSPORT owns are not a request object's to set ([`RESERVED_FIELDS`]): the
-    /// endpoint's own host, the signature the data source's role decides, and the framing of the
+    /// endpoint's own host, the signature the data source's role decides, and the length of the
     /// body.
+    ///
+    /// The MEDIA TYPE the body is framed in is the request object's own: a `Content-Type` the
+    /// request states travels to the domain as it stands, and the JSON one a search engine's API
+    /// takes is sent only for a request stating none. Which media types a cluster reads a body in
+    /// is the DOMAIN's decision, taken by its own REST layer, so a request stating one it does not
+    /// read is sent and refused there rather than refused here.
     fn http_request(&self, addressed: &str) -> Result<::http::Request<Vec<u8>>, String> {
         let uri: ::http::Uri = addressed
             .parse()
@@ -278,18 +291,22 @@ impl Call {
         let mut request = ::http::Request::builder()
             .method(method)
             .uri(uri)
-            .header(::http::header::HOST, host)
-            .header(::http::header::CONTENT_TYPE, JSON_MEDIA_TYPE);
+            .header(::http::header::HOST, host);
+        let mut framing_stated = false;
         for (name, value) in &self.headers {
             let field = name.to_ascii_lowercase();
-            if RESERVED_FIELDS.contains(&field.as_str()) || field == CONTENT_TYPE_FIELD {
+            if RESERVED_FIELDS.contains(&field.as_str()) {
                 continue;
             }
+            framing_stated |= field == CONTENT_TYPE_FIELD;
             let field = ::http::header::HeaderName::try_from(name.as_str())
                 .map_err(|_| header_refusal(name))?;
             let carried = ::http::header::HeaderValue::try_from(value.as_str())
                 .map_err(|_| header_refusal(name))?;
             request = request.header(field, carried);
+        }
+        if !framing_stated {
+            request = request.header(::http::header::CONTENT_TYPE, JSON_MEDIA_TYPE);
         }
         let payload = match &self.body {
             None => Vec::new(),
@@ -304,11 +321,11 @@ impl Call {
 /// Send `request` over the emulator's own in-process transport and answer what came back, as the
 /// result a step of this data source is handed: the domain's own answer document.
 ///
-/// An answer the domain REFUSED is reported as the failure the step's `ctx.error` carries, under
-/// the class that domain stated for it — so a definition reading `ctx.error.type` sees what the
-/// search engine said rather than a class invented here. A refusal the TRANSPORT itself answered
-/// — no endpoint of this emulator serves the address — is not an answer from anything, so it is
-/// reported as a call that reached nothing.
+/// An answer the domain REFUSED is reported as the failure the step's `ctx.error` carries
+/// ([`refused_by_the_domain`]), so a definition reading `ctx.error.type` sees that the search
+/// service refused the call rather than a fault of its own code. A refusal the TRANSPORT itself
+/// answered — no endpoint of this emulator serves the address — is not an answer from anything, so
+/// it is reported as a call that reached nothing.
 async fn sent(context: &PlaneContext, request: ::http::Request<Vec<u8>>) -> Result<Json, Refused> {
     let (parts, payload) = request.into_parts();
     let request = ::aws_smithy_runtime_api::http::Request::try_from(::http::Request::from_parts(
@@ -345,32 +362,28 @@ async fn sent(context: &PlaneContext, request: ::http::Request<Vec<u8>>) -> Resu
     if (200..300).contains(&status) {
         return Ok(document);
     }
-    Err(refused_by_the_domain(status, &document))
+    Err(refused_by_the_domain(status))
 }
 
-/// The failure a step is handed for an answer the DOMAIN refused: the sentence that domain
-/// stated and the class it stated it under.
+/// The failure a step is handed for an answer the DOMAIN refused: AppSync's own sentence for a
+/// call a domain answered with a failure, and the class of the OpenSearch family it reports such
+/// an answer under.
 ///
-/// A search engine words a refusal as `error.reason` under `error.type` ("the error type and the
-/// reason for it"), so both are read off the answer; one worded any other way is carried as it
-/// stands, under the status the domain answered, because the class a client branches on has to
-/// come from the refusal rather than from a guess.
-fn refused_by_the_domain(status: u16, document: &Json) -> Refused {
-    let error = document.get(ERROR_MEMBER);
-    let message = error
-        .and_then(|error| error.get(REASON_MEMBER))
-        .and_then(Json::as_str)
-        .map(str::to_string)
-        .or_else(|| error.and_then(Json::as_str).map(str::to_string))
-        .unwrap_or_else(|| document.to_string());
-    let class = error
-        .and_then(|error| error.get(TYPE_MEMBER))
-        .and_then(Json::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| status.to_string());
+/// What a step is told about such an answer is the ANSWER itself rather than the document under
+/// it: AppSync states that the search service responded with an error and names the status it
+/// responded with, in the one form an HTTP status is named by — its reason phrase — and reports
+/// it under the one class it reports a call a domain refused under, so a definition reading
+/// `ctx.error.type` can tell a domain's refusal from a fault of its own code. A status outside
+/// the set a reason phrase is published for is named by its number, which is all there is to
+/// name it by.
+fn refused_by_the_domain(status: u16) -> Refused {
+    let answered = ::http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|status| status.canonical_reason())
+        .map_or_else(|| status.to_string(), str::to_string);
     Refused {
-        message,
-        error_type: format!("{ANSWERED_ERROR_TYPE_PREFIX}{class}"),
+        message: format!("{ANSWERED_WITH_AN_ERROR} {answered}"),
+        error_type: format!("{ANSWERED_ERROR_TYPE_PREFIX}{ANSWERED_ERROR_CLASS}"),
     }
 }
 
@@ -408,50 +421,24 @@ fn read_pairs(params: Option<&Json>, member: &str) -> Result<Vec<(String, String
     Ok(pairs)
 }
 
-/// How a request stating a content type that is not JSON is refused, and `Ok` for one that states
-/// a JSON content type or none at all.
-///
-/// "AWS AppSync only supports JSON" as the content type of an OpenSearch request, so a request
-/// stating any other media type asks for a body this data source does not send. The field is
-/// matched case-insensitively, as an HTTP field name is, and the media type is read off the value
-/// ahead of its parameters, so a charset travels with it.
-///
-/// The refusal is stated in AppSync's OWN sentence for a field of a request object carrying
-/// something the data source cannot act on ([`super::data_source_role::value_must_be`]), over the
-/// field path taken from the request: the value the field has to carry is the one content type the
-/// documented rule names, and nothing of a recorded request is written into it.
-fn content_type_refusal(headers: &[(String, String)]) -> Result<(), String> {
-    for (name, value) in headers {
-        if !name.eq_ignore_ascii_case(CONTENT_TYPE_FIELD) {
-            continue;
-        }
-        let stated = value.split(';').next().unwrap_or_default().trim();
-        if !stated.eq_ignore_ascii_case(JSON_MEDIA_TYPE) {
-            return Err(super::data_source_role::value_must_be(
-                &[PARAMS_MEMBER, HEADERS_MEMBER, name],
-                BODY_CONTENT_TYPE,
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// The document `params.body` carries, or how a body that is not one is refused.
 ///
 /// "The body is always an object": a search engine's APIs take one JSON document per request, so a
 /// body stated as text, a number, a flag or a list is not a body this data source can send, and
 /// one stated as neither is a request carrying none.
 ///
-/// Refused in the same sentence the rest of this request object's faults are
-/// ([`super::data_source_role::value_must_be`]), over the field path taken from the request.
+/// A member of the request object AppSync cannot turn INTO the request it sends is refused in
+/// AppSync's own transform wording for that fault
+/// ([`super::data_source_role::unable_to_transform_body`]), over the field path taken from the
+/// request.
 fn read_body(params: Option<&Json>) -> Result<Option<Json>, String> {
     match params.and_then(|params| params.get(BODY_MEMBER)) {
         None | Some(Json::Null) => Ok(None),
         Some(Json::Object(members)) => Ok(Some(Json::Object(members.clone()))),
-        Some(_) => Err(super::data_source_role::value_must_be(
-            &[PARAMS_MEMBER, BODY_MEMBER],
-            BODY_TYPE,
-        )),
+        Some(_) => Err(super::data_source_role::unable_to_transform_body(&[
+            PARAMS_MEMBER,
+            BODY_MEMBER,
+        ])),
     }
 }
 
@@ -491,23 +478,14 @@ const QUERY_STRING_MEMBER: &str = "queryString";
 const HEADERS_MEMBER: &str = "headers";
 const BODY_MEMBER: &str = "body";
 
-/// The members a search engine words a refusal in.
-const ERROR_MEMBER: &str = "error";
-const REASON_MEMBER: &str = "reason";
-const TYPE_MEMBER: &str = "type";
-
-/// The one content type such a request is sent with, and the field it travels in.
+/// The one content type such a request is sent with where its own object states none, and the
+/// field a stated one travels in.
 const JSON_MEDIA_TYPE: &str = "application/json";
 const CONTENT_TYPE_FIELD: &str = "content-type";
 
-/// What a refusal of a body that is not a JSON object states the body has to carry ("the body of
-/// your request", which "is always an object"), and what a refusal of a content type that is not
-/// JSON states such a request is sent as ("AWS AppSync only supports JSON as the content type").
-const BODY_TYPE: &str = "a JSON object";
-const BODY_CONTENT_TYPE: &str = "application/json";
-
 /// The HTTP fields a request object does not set, because the transport owns them: the endpoint's
-/// own host, the signature the data source's role decides, and the framing of the body.
+/// own host, the signature the data source's role decides, and the length and the framing of the
+/// body on the wire.
 const RESERVED_FIELDS: &[&str] = &[
     "host",
     "authorization",
@@ -528,8 +506,14 @@ const UNSENT_ERROR_TYPE: &str = "OpenSearch:RequestNotSent";
 
 /// The prefix a refusal the DOMAIN answered is reported under — the `<service>:<class>` form a
 /// downstream refusal is read by, the same form every other calling data source of this endpoint
-/// reports one in.
+/// reports one in — and the class of that family AppSync reports an answer a domain refused a call
+/// with under.
 const ANSWERED_ERROR_TYPE_PREFIX: &str = "OpenSearch:";
+const ANSWERED_ERROR_CLASS: &str = "UserIllegalArgumentException";
+
+/// How AppSync states that the domain answered the call with a failure, ahead of the status it
+/// answered with.
+const ANSWERED_WITH_AN_ERROR: &str = "OpenSearch responded with an error:";
 
 /// How many bytes of a domain's answer one step binds into its result.
 ///
@@ -650,42 +634,70 @@ mod tests {
         }
     }
 
-    /// RULE: a content type that is not JSON is refused, whatever the operation, and a JSON one —
-    /// with or without its parameters, in whatever case the field name is written — is sent.
+    /// RULE: the media type the request object states is the one the request is SENT with — this
+    /// data source refuses none of them, because which media types a cluster reads a body in is the
+    /// domain's own decision — and a request stating none is sent as the JSON a search engine's
+    /// API takes.
     ///
     /// The rows span the media types a definition states, the parameters carried after one, the
     /// case of the field name, and both a reading operation and a writing one.
     #[test]
-    fn only_a_json_content_type_is_sent() {
-        let rows: &[(&str, &str, &str, bool)] = &[
-            ("the JSON media type", "GET", "application/json", true),
+    fn the_content_type_the_request_states_is_the_one_it_is_sent_with() {
+        let rows: &[(&str, &str, &str)] = &[
+            ("the JSON media type", "GET", "application/json"),
             (
                 "JSON with a charset parameter",
                 "GET",
                 "application/json; charset=utf-8",
-                true,
             ),
-            ("JSON in capitals", "PUT", "APPLICATION/JSON", true),
-            ("plain text", "GET", "text/plain", false),
-            ("plain text on a write", "PUT", "text/plain", false),
-            ("form encoding", "POST", "application/x-www-form-urlencoded", false),
-            ("newline-delimited JSON", "POST", "application/x-ndjson", false),
-            ("no media type at all", "GET", "", false),
+            ("JSON in capitals", "PUT", "APPLICATION/JSON"),
+            ("plain text", "GET", "text/plain"),
+            ("plain text on a write", "PUT", "text/plain"),
+            ("form encoding", "POST", "application/x-www-form-urlencoded"),
+            ("newline-delimited JSON", "POST", "application/x-ndjson"),
         ];
-        for (case, operation, media_type, sent) in rows {
+        for (case, operation, media_type) in rows {
             for field in ["Content-Type", "content-type"] {
                 let request = requested(
                     operation,
                     json!({"headers": {field: media_type}, "body": {"id": "1"}}),
                 );
-                let read = Call::read(&request);
+                let call = Call::read(&request)
+                    .unwrap_or_else(|error| panic!("case {case:?}: the request reads: {error}"));
+                let built = call
+                    .http_request("https://127.0.0.1:41234/catalog/_doc/1")
+                    .unwrap_or_else(|error| panic!("case {case:?}: the request builds: {error}"));
+                let carried: Vec<&str> = built
+                    .headers()
+                    .get_all(::http::header::CONTENT_TYPE)
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .collect();
                 assert_eq!(
-                    read.is_ok(),
-                    *sent,
-                    "case {case:?} under {field:?}: expected sent={sent}, got {read:?}"
+                    carried,
+                    vec![*media_type],
+                    "case {case:?} under {field:?}: expected the stated media type to be sent, \
+                     got {carried:?}"
                 );
             }
         }
+        // A request stating no media type at all is sent as the JSON such an API takes.
+        let request = requested("PUT", json!({"body": {"id": "1"}}));
+        let call = Call::read(&request).expect("a request stating no media type reads");
+        let built = call
+            .http_request("https://127.0.0.1:41234/catalog/_doc/1")
+            .expect("a request stating no media type builds");
+        let carried: Vec<&str> = built
+            .headers()
+            .get_all(::http::header::CONTENT_TYPE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        assert_eq!(
+            carried,
+            vec![JSON_MEDIA_TYPE],
+            "a request stating no media type is sent as JSON, got {carried:?}"
+        );
     }
 
     /// RULE: the operation a request object states is one of the operations an OpenSearch request
@@ -859,55 +871,98 @@ mod tests {
         }
     }
 
-    /// RULE: a refusal the DOMAIN answered is reported with the sentence and the class that domain
-    /// stated, so a definition reading `ctx.error.type` sees what the search engine said.
+    /// RULE: an answer the DOMAIN refused the call with is reported as AppSync's own statement that
+    /// the search service answered with a failure — naming the status it answered by its reason
+    /// phrase — under the one class of the OpenSearch family such an answer is reported in, so a
+    /// definition reading `ctx.error.type` can tell a refusal the domain decided from a fault of
+    /// its own code.
+    ///
+    /// The rows span the statuses a cluster refuses a call with — a framing it does not read, a
+    /// resource it does not hold, a call its security plugin refused, a request it could not parse
+    /// and a failure of its own — the document each carries beside the status, and a status no
+    /// reason phrase is published for.
     #[test]
-    fn a_refusal_the_domain_answered_is_reported_as_the_domain_worded_it() {
-        let rows: &[(&str, u16, Json, &str, &str)] = &[
+    fn a_refusal_the_domain_answered_is_reported_as_the_answer_it_was() {
+        let rows: &[(&str, u16, Json, &str)] = &[
+            (
+                "a body in a media type the cluster does not read",
+                406,
+                json!({"error": "Content-Type header [text/plain] is not supported",
+                       "status": 406}),
+                "OpenSearch responded with an error: Not Acceptable",
+            ),
             (
                 "an index the cluster holds nothing under",
                 404,
                 json!({"error": {"type": "index_not_found_exception",
                                  "reason": "no such index [catalog]"},
                        "status": 404}),
-                "no such index [catalog]",
-                "OpenSearch:index_not_found_exception",
+                "OpenSearch responded with an error: Not Found",
             ),
             (
                 "a request the security plugin refused",
                 403,
                 json!({"error": {"type": "security_exception", "reason": "no permissions"},
                        "status": 403}),
-                "no permissions",
-                "OpenSearch:security_exception",
+                "OpenSearch responded with an error: Forbidden",
             ),
             (
                 "a refusal worded as text",
                 400,
                 json!({"error": "parse failure"}),
-                "parse failure",
-                "OpenSearch:400",
+                "OpenSearch responded with an error: Bad Request",
             ),
             (
                 "a refusal carrying no error member at all",
                 500,
                 json!({"status": 500}),
-                r#"{"status":500}"#,
-                "OpenSearch:500",
+                "OpenSearch responded with an error: Internal Server Error",
+            ),
+            (
+                "a status no reason phrase is published for",
+                599,
+                Json::Null,
+                "OpenSearch responded with an error: 599",
             ),
         ];
-        for (case, status, document, message, error_type) in rows {
-            let refused = refused_by_the_domain(*status, document);
+        for (case, status, document, message) in rows {
+            let refused = refused_by_the_domain(*status);
             assert_eq!(
                 refused.message, *message,
-                "case {case:?}: expected the message {message:?}, got {:?}",
+                "case {case:?} answering {document}: expected the message {message:?}, got {:?}",
                 refused.message
             );
             assert_eq!(
-                refused.error_type, *error_type,
-                "case {case:?}: expected the class {error_type:?}, got {:?}",
+                refused.error_type, "OpenSearch:UserIllegalArgumentException",
+                "case {case:?}: expected the OpenSearch family's class, got {:?}",
                 refused.error_type
             );
+        }
+    }
+
+    /// RULE: a member of the request object AppSync cannot transform into the body of the request
+    /// it sends is refused in its own transform wording, naming that member by its field path.
+    ///
+    /// The rows differ along what the member carries where a document is required: text, a number,
+    /// a flag and a list, under both a reading operation and a writing one.
+    #[test]
+    fn a_body_that_is_not_a_document_is_refused_in_the_transform_wording() {
+        let rows: &[(&str, Json)] = &[
+            ("a body stated as text", json!("{\"id\":\"1\"}")),
+            ("a body stated as a number", json!(7)),
+            ("a body stated as a flag", json!(true)),
+            ("a body stated as a list", json!([{"id": "1"}])),
+        ];
+        for (case, body) in rows {
+            for operation in ["GET", "PUT"] {
+                let request = requested(operation, json!({"body": body}));
+                let read = Call::read(&request);
+                assert_eq!(
+                    read.as_ref().err().map(String::as_str),
+                    Some("Unable to transform for the body: $[params][body]."),
+                    "case {case:?} under {operation}: expected the transform refusal, got {read:?}"
+                );
+            }
         }
     }
 }

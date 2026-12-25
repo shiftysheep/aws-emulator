@@ -40,6 +40,12 @@ const STATISTICS: [&str; 9] = [
     "RECENT_OCCURRENCES",
 ];
 
+/// The most items one page of this service may carry, spelled out rather than imported so a
+/// wrong constant in the implementation cannot make this suite pass: every paginated read
+/// models `MaxResults` as `maxSize100`, `range` 1..100
+/// (`smithy_query(query="operation",operation="ListCalculatedAttributeDefinitions")`).
+const MAX_PAGE_ITEMS: usize = 100;
+
 /// The sentence the service refuses a create of an already-existing calculated attribute
 /// with: fixed text whose only variable part is the contested name, taken from the
 /// request's `{CalculatedAttributeName}` path label.
@@ -849,6 +855,160 @@ async fn the_listing_pages_through_the_definitions_in_name_order() {
             seen, held,
             "case \"page size {page_size}\": expected every definition once, in name order, \
              got {seen:?}"
+        );
+    }
+}
+
+/// RULE: a read that documents no default page size withholds nothing from a caller that
+/// named none — `ListCalculatedAttributeDefinitions$MaxResults` is "The maximum number of
+/// calculated attribute definitions returned per page"
+/// (`smithy_query(query="doc",shape="ListCalculatedAttributeDefinitionsRequest",member="MaxResults")`)
+/// and states no default, so a request carrying none answers the definitions the domain holds
+/// in ONE page with no `NextToken`. (The one read of this service whose `MaxResults` DOES
+/// document a default is `SearchProfiles` — "The default is 20 if this parameter is not
+/// included in the request" — and `domain_profile_lifecycle.rs` pins that default; the most a
+/// page may carry either way is [`MAX_PAGE_ITEMS`], which
+/// `one_page_never_carries_more_than_the_modelled_maximum` pins.)
+///
+/// The rows differ along what the rule generalises over: how many definitions the caller added
+/// to the ones the service provides, which is what moves the held count across the twenty a
+/// default page size would have cut it at.
+#[tokio::test]
+async fn a_listing_that_names_no_page_size_withholds_no_definition() {
+    for added in [0usize, 1, 5] {
+        let case = format!("{added} definition(s) created beside the service's own");
+        let emulator = Emulator::new();
+        let domain = format!("nopagesize{added}");
+        create_domain_with_object_type(&emulator, &domain, 30).await;
+
+        let mut held: Vec<String> = standard_calculated_attribute_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for index in 0..added {
+            let name = format!("Added_{index}");
+            let (status, created) = create(&emulator, &domain, &name, definition("SUM")).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the create of {name:?} to succeed, got {status} \
+                 {created:?}"
+            );
+            held.push(name);
+        }
+        held.sort();
+        assert!(
+            held.len() >= 20,
+            "case {case:?}: the row must hold at least as many definitions as a default page \
+             size would have cut it at, got {}",
+            held.len()
+        );
+
+        let (status, body) = list(&emulator, &domain, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the listing to answer 200, got {status} {body:?}"
+        );
+        assert_eq!(
+            item_names(&body),
+            held,
+            "case {case:?}: expected every definition the domain holds in one page, got {:?}",
+            item_names(&body)
+        );
+        assert!(
+            body.get("NextToken").is_none_or(Value::is_null),
+            "case {case:?}: a page that withheld nothing hands back no NextToken, got {:?}",
+            body.get("NextToken")
+        );
+    }
+}
+
+/// RULE (the bound on the same page): whatever the caller asked for, one page carries at most
+/// the most items any page of this service may hold — every paginated read models `MaxResults`
+/// as `maxSize100`, `range` 1..100
+/// (`smithy_query(query="operation",operation="ListCalculatedAttributeDefinitions")`) — so a
+/// domain holding more definitions than that is answered a full page and the `NextToken` the
+/// rest resumes at, and walking from there reports every one of them exactly once.
+#[tokio::test]
+async fn one_page_never_carries_more_than_the_modelled_maximum() {
+    let emulator = Emulator::new();
+    let domain = "pagecapdom";
+    create_domain_with_object_type(&emulator, domain, 30).await;
+
+    // Enough of the caller's own definitions that the domain holds more than one page, beside
+    // the ones the service provides in every domain.
+    let mut held: Vec<String> = standard_calculated_attribute_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let wanted = MAX_PAGE_ITEMS + 5;
+    for index in 0..wanted.saturating_sub(held.len()) {
+        let name = format!("Capped_{index:03}");
+        let (status, created) = create(&emulator, domain, &name, definition("COUNT")).await;
+        assert_eq!(
+            status, 200,
+            "case \"the page cap\": expected the create of {name:?} to succeed, got {status} \
+             {created:?}"
+        );
+        held.push(name);
+    }
+    held.sort();
+    assert!(
+        held.len() > MAX_PAGE_ITEMS,
+        "case \"the page cap\": the fixture must hold more than one page, got {}",
+        held.len()
+    );
+
+    // Rows differ along what the caller asked for: nothing at all, and the largest page the
+    // model admits. Both are answered the same full page.
+    for query in ["", "?max-results=100"] {
+        let case = format!("the page cap with query {query:?}");
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            let asked = match (&token, query.is_empty()) {
+                (Some(cursor), true) => format!("?next-token={cursor}"),
+                (Some(cursor), false) => format!("{query}&next-token={cursor}"),
+                (None, _) => query.to_string(),
+            };
+            let (status, body) = list(&emulator, domain, &asked).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} {body:?}"
+            );
+            let page = item_names(&body);
+            assert!(
+                page.len() <= MAX_PAGE_ITEMS,
+                "case {case:?}: a page carries at most {MAX_PAGE_ITEMS} items, got {}",
+                page.len()
+            );
+            if pages == 0 {
+                assert_eq!(
+                    page.len(),
+                    MAX_PAGE_ITEMS,
+                    "case {case:?}: the first page of a domain holding more is full, got {}",
+                    page.len()
+                );
+            }
+            seen.extend(page);
+            pages += 1;
+            assert!(
+                pages <= held.len(),
+                "case {case:?}: the cursor must terminate, got {seen:?}"
+            );
+            token = body
+                .get("NextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if token.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            seen, held,
+            "case {case:?}: expected every definition the domain holds exactly once, in name \
+             order, got {} name(s)",
+            seen.len()
         );
     }
 }

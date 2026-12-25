@@ -152,8 +152,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             address_transfer_not_available, internal_error, is_ipv4_address, require_service_state,
-            tag_bytes, tags_from_specifications, ADDRESS_TAGGABLE_RESOURCE, MAX_STORED_BYTES,
-            MAX_TAGS_PER_RESOURCE,
+            tag_bytes, tag_limit_exceeded_message, tags_from_specifications,
+            ADDRESS_TAGGABLE_RESOURCE, MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it — a transfer
@@ -228,11 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             merged.insert(key.clone(), value.clone());
         }
         if merged.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "The resource '{allocation_id}' would carry {} tags, \
-                 above the maximum of {MAX_TAGS_PER_RESOURCE}",
-                merged.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
         let added_bytes = tag_bytes(&merged).saturating_sub(tag_bytes(&current));
         if store.would_exceed_stored_bytes(added_bytes) {

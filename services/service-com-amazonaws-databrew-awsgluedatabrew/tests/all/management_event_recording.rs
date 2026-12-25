@@ -403,14 +403,20 @@ async fn the_sensitive_member_of_a_project_session_is_recorded_redacted() {
 /// operation this emulator answers as not implemented leaves no record at all.
 ///
 /// The probe is whichever operation of this service still carries the scaffold header; when
-/// `ListRecipes` is implemented, swap it for another stub rather than deleting the case — the
-/// rule is about the 501, not about that operation.
+/// `UpdateProject` is implemented, swap it for another stub rather than deleting the case —
+/// the rule is about the 501, not about that operation.
 #[tokio::test]
 async fn an_operation_this_emulator_does_not_serve_is_recorded_nowhere() {
     let case = "an operation answered as not implemented";
     let emulator = Emulator::new();
     let before = recorded(&emulator).len();
-    let answered = emulator.call("GET", "/recipes", None).await;
+    let answered = emulator
+        .call(
+            "PUT",
+            &format!("/projects/{}", label("unserved-project")),
+            Some(json!({"RoleArn": ROLE_ARN})),
+        )
+        .await;
     assert_eq!(
         answered.status, 501,
         "case {case:?}: expected the scaffold's 501, got {} {:?}",

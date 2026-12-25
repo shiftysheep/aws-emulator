@@ -186,6 +186,10 @@ impl TypeRecord {
 
     /// This record as the modelled `Type` shape carrying `definition`: every other member
     /// comes from the stored record whichever call is answering.
+    ///
+    /// `description` included: a type a caller stated keeps none
+    /// ([`TypeDefinition::without_description`]), so the member is absent from every body
+    /// that reports such a type — which is what AppSync answers.
     fn projected(&self, format: &str, definition: String) -> Type {
         Type {
             name: Some(self.parsed.name.clone()),
@@ -310,6 +314,13 @@ impl TypeDefinition {
 /// Only the members the kind can hold are filled, so a projection reads them by kind
 /// rather than guessing from what is empty.
 ///
+/// The definition's own DESCRIPTION — the string the SDL writes in front of it — is read
+/// here, and the service keeps it only for the type definitions of its OWN schema (the
+/// introspection system's, `super::introspection_meta_schema`): a type a CALLER states keeps
+/// none, because AppSync does not report an SDL description as a type's description
+/// ([`TypeDefinition::without_description`]). A member's description is the member's own
+/// ([`FieldDefinition`] and the rest) and is kept whoever stated it.
+///
 /// Compared member by member where two source APIs declare one type name: two
 /// declarations of a member that are EQUAL say the same thing and compose to one
 /// (`super::combine_type_definitions`).
@@ -318,8 +329,8 @@ pub struct TypeDefinition {
     /// The `__TypeKind` the SDL keyword declares ([`OBJECT_KIND`] and the rest).
     pub kind: &'static str,
     pub name: String,
-    /// The definition's description, i.e. the SDL description string written in front
-    /// of it, which is what a GraphQL type's description is.
+    /// The description the definition carries in the SDL, for the definitions whose
+    /// description the service keeps (see the type's own documentation above).
     pub description: Option<String>,
     /// The interfaces an object or interface type implements.
     pub interfaces: Vec<String>,
@@ -489,6 +500,9 @@ impl TypeDefinitionError {
 /// The parse is bounded by [`DEFINITION_RECURSION_LIMIT`] and
 /// [`DEFINITION_TOKEN_LIMIT`], so neither the depth nor the amount of work one
 /// caller-supplied definition costs comes from the request.
+///
+/// What the service KEEPS of a caller's definition leaves the definition's own description
+/// out ([`TypeDefinition::without_description`]).
 pub fn parse_type_definition(definition: &str) -> Result<TypeDefinition, TypeDefinitionError> {
     let tree = Parser::new(definition)
         .recursion_limit(DEFINITION_RECURSION_LIMIT)
@@ -508,12 +522,31 @@ pub fn parse_type_definition(definition: &str) -> Result<TypeDefinition, TypeDef
         let Some(parsed) = declared_type(&node) else {
             return Err(TypeDefinitionError::NoTypeDeclared);
         };
-        if declared.replace(parsed?).is_some() {
+        if declared.replace(parsed?.without_description()).is_some() {
             return Err(TypeDefinitionError::MoreThanOneTypeDeclared);
         }
     }
 
     declared.ok_or(TypeDefinitionError::NoTypeDeclared)
+}
+
+impl TypeDefinition {
+    /// This definition with the DESCRIPTION the SDL wrote in front of it dropped, which is
+    /// what the service keeps of a type a CALLER states.
+    ///
+    /// Recorded behaviour: a type created from a definition carrying a description is
+    /// reported with no `Type$description` member at all, and the description appears in
+    /// neither rendering of its definition — the introspection JSON a `JSON` report answers
+    /// with nor the SDL an `SDL` report answers with — so AppSync keeps no description for
+    /// the type itself. The descriptions written in front of its MEMBERS are the members'
+    /// own and are kept, as is the description of a definition of the service's OWN schema
+    /// (`super::introspection_meta_schema`), which no caller states.
+    pub fn without_description(self) -> Self {
+        Self {
+            description: None,
+            ..self
+        }
+    }
 }
 
 /// The type `node` declares, or `None` for a definition that declares no type at all.

@@ -62,9 +62,10 @@ pub enum Unresolved {
     Version,
     /// The alias does not invoke the version the move was to start from
     /// ([`AliasMove::from_version`]), so the move the deployment declared is not a
-    /// move this alias can take. The field is the version the alias invokes NOW,
-    /// which is what the deployment reports to a client triaging the conflict.
-    CurrentVersionOvertaken(String),
+    /// move this alias can take. The version the alias invokes instead is not
+    /// carried: the sentence CodeDeploy reports for this conflict states that the
+    /// alias's version and the AppSpec's disagree and names neither of them.
+    CurrentVersionOvertaken,
 }
 
 /// Move the alias `alias_name` of `function_name` as `move_to` asks.
@@ -115,9 +116,7 @@ pub fn move_alias<Eng: Send + Sync + 'static>(
     // weighted routing it carries is left exactly as it is.
     if let Some(from_version) = move_to.from_version.as_ref() {
         if &alias.function_version != from_version {
-            return Err(Unresolved::CurrentVersionOvertaken(
-                alias.function_version.clone(),
-            ));
+            return Err(Unresolved::CurrentVersionOvertaken);
         }
     }
     if let Some(function_version) = move_to.function_version.as_ref() {

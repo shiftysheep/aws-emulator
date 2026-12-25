@@ -13,8 +13,11 @@
 //!
 //! The other half of the rule is what KEEPS the model-driven walk's clause: every other
 //! constraint of those same members — the minimum number of names a read admits — and the
-//! maximum of every member whose value ECR publishes no name for, each stated under the
-//! member path the walk reported and in the walk's own `Member must …` wording.
+//! maximum of every value class ECR publishes no name for, each stated under the member path
+//! the walk reported and in the walk's own `Member must …` wording. A member NAME is not the
+//! class: the list of names the scanning batch carries is a modelled class of its own, spelled
+//! under the same `repositoryNames` as the listing's and bounded differently, and its ceiling
+//! is the walk's to state.
 //!
 //! The rows span the class rather than the one request that showed it: each operation that
 //! carries one of these values, each value's own modelled maximum, and for every one of them
@@ -141,13 +144,6 @@ async fn a_value_past_its_ceiling_is_refused_against_the_published_value() {
             json!({ "repositoryNames": names(MAX_DESCRIBED_NAMES + 1) }),
             "RepositoryNameList",
             MAX_DESCRIBED_NAMES,
-        ),
-        (
-            "one name past the scanning batch's ceiling",
-            "BatchGetRepositoryScanningConfiguration",
-            json!({ "repositoryNames": names(MAX_SCANNED_NAMES + 1) }),
-            "RepositoryNameList",
-            MAX_SCANNED_NAMES,
         ),
         (
             "one character past the repository policy's ceiling",
@@ -287,6 +283,16 @@ async fn every_other_bound_keeps_the_walks_member_clause() {
             "description",
             walk_requirement("less", MAX_TEMPLATE_DESCRIPTION),
         ),
+        (
+            // The same member NAME as the listing's ceiling carrying a DIFFERENT value class:
+            // the scanning batch's own list of names, whose maximum ECR publishes no name
+            // for, so the walk states it about the `Member` at the wire member spelled.
+            "one name past the scanning batch's own ceiling",
+            "BatchGetRepositoryScanningConfiguration",
+            json!({ "repositoryNames": names(MAX_SCANNED_NAMES + 1) }),
+            "repositoryNames",
+            walk_requirement("less", MAX_SCANNED_NAMES),
+        ),
     ];
 
     let router = emulator();
@@ -296,6 +302,62 @@ async fn every_other_bound_keeps_the_walks_member_clause() {
         assert_eq!(
             message, expected,
             "case {case:?}: expected the walk's clause {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// What a maximum is stated against is the VALUE CLASS the member carries, not the member's
+/// NAME: the two reads that batch over a list of repository names spell it under the same
+/// `repositoryNames`, and carry different modelled classes of list — the 100-name list ECR
+/// publishes as the value a listing enumerates, and the scanning batch's own 25-name list,
+/// which ECR publishes no name for. So one of them is refused in ECR's own voice against the
+/// published value and the other in the walk's, about the `Member` at the member the request
+/// spells.
+///
+/// The rows cross the two classes with HOW FAR past the bound the call went, so neither the
+/// member name nor one particular length can be what decides the clause.
+#[tokio::test]
+async fn a_maximum_is_stated_against_the_value_class_and_not_the_member_name() {
+    // (case, operation, how many names, the parameter the clause names, its requirement)
+    let rows: Vec<(&str, &str, usize, &str, String)> = vec![
+        (
+            "one name past the listing's published ceiling",
+            "DescribeRepositories",
+            MAX_DESCRIBED_NAMES + 1,
+            "RepositoryNameList",
+            ceiling_requirement(MAX_DESCRIBED_NAMES),
+        ),
+        (
+            "far past the listing's published ceiling",
+            "DescribeRepositories",
+            MAX_DESCRIBED_NAMES * 2,
+            "RepositoryNameList",
+            ceiling_requirement(MAX_DESCRIBED_NAMES),
+        ),
+        (
+            "one name past the scanning batch's modelled maximum",
+            "BatchGetRepositoryScanningConfiguration",
+            MAX_SCANNED_NAMES + 1,
+            "repositoryNames",
+            walk_requirement("less", MAX_SCANNED_NAMES),
+        ),
+        (
+            "far past the scanning batch's modelled maximum",
+            "BatchGetRepositoryScanningConfiguration",
+            MAX_SCANNED_NAMES * 4,
+            "repositoryNames",
+            walk_requirement("less", MAX_SCANNED_NAMES),
+        ),
+    ];
+
+    let router = emulator();
+    for (case, operation, count, parameter, requirement) in rows {
+        let expected = clause(parameter, &requirement);
+        let request = json!({ "repositoryNames": names(count) });
+        let message = refusal(&router, case, operation, &request).await;
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
 }

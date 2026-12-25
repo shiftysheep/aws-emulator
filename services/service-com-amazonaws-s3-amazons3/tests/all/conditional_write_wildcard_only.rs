@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ONE form of `If-None-Match` a write admits.
+//! The ONE form of `If-None-Match` an object WRITE admits.
 //!
-//! The rule under test: **a write's `If-None-Match` admits only the wildcard — every member
-//! bound to that header on a write says "expects the '*' (asterisk) character"
-//! (`PutObjectRequest$IfNoneMatch`, `CopyObjectRequest$IfNoneMatch`,
-//! `CompleteMultipartUploadRequest$IfNoneMatch`, and `RenameObjectRequest$DestinationIfNoneMatch`
-//! as "expects the `*` character (asterisk)") — so a value naming a specific entity tag asks
+//! The rule under test: **an object write's `If-None-Match` admits only the wildcard — every
+//! member bound to that header on such a write says "expects the '*' (asterisk) character"
+//! (`PutObjectRequest$IfNoneMatch`, `CopyObjectRequest$IfNoneMatch` and
+//! `CompleteMultipartUploadRequest$IfNoneMatch`) — so a value naming a specific entity tag asks
 //! for a write conditioned on WHICH representation the key holds, which is functionality the
 //! header implies and the operation does not implement: HTTP 501 `NotImplemented` with the
 //! fixed sentence that code publishes for a header, the `<Header>` naming the one the caller
 //! must drop, and nothing written.**
+//!
+//! The CONTRAST is a directory bucket's RENAME, whose `DestinationIfNoneMatch` carries the same
+//! condition: recorded behaviour HONOURS the condition whatever tag the value names rather than
+//! refusing the value, because what the condition asks either way is that the destination hold
+//! nothing — so the same value that a write is refused for is served there.
 //!
 //! What the wildcard itself asks is unchanged and is pinned beside it on every row: the key
 //! must hold NOTHING, so a write carrying `If-None-Match: *` onto a free key is served and
@@ -21,8 +25,8 @@
 //! wildcard, the wildcard with surrounding whitespace, the entity tag the destination would
 //! hold, that tag unquoted, another object's tag, a tag list, the weak form of a tag, and the
 //! wildcard inside quotes, which is a tag of its own and not the wildcard), and the WRITE that
-//! carries it — the one-shot write, a copy's destination, the completion of a multipart upload
-//! and a directory bucket's rename are judged by the one rule.
+//! carries it — the one-shot write, a copy's destination and the completion of a multipart
+//! upload are judged by the one rule, where the rename implements the condition.
 
 use service_com_amazonaws_s3_amazons3::state::{
     NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_HEADER_MESSAGE, NOT_IMPLEMENTED_STATUS,
@@ -311,6 +315,32 @@ async fn a_write_whose_if_none_match_names_a_tag_is_refused_for_the_header() {
                 continue;
             }
 
+            if write == Write::Rename {
+                // The RENAME implements the condition instead of refusing its value: the
+                // destination holds nothing, so the condition holds and the object is moved.
+                assert_eq!(
+                    answered.status,
+                    200,
+                    "case {case:?}: a rename must honour the condition, got {} with body {:?}",
+                    answered.status,
+                    text(&answered)
+                );
+                assert_eq!(
+                    read.status,
+                    200,
+                    "case {case:?}: the honoured rename must have moved the object, got {}",
+                    read.status
+                );
+                let moved = get_object(&router, write.bucket(), &source, "", &[]).await;
+                assert_eq!(
+                    moved.status,
+                    404,
+                    "case {case:?}: the moved object must leave its source key, got {}",
+                    moved.status
+                );
+                continue;
+            }
+
             assert_eq!(
                 answered.status,
                 NOT_IMPLEMENTED_STATUS,
@@ -343,16 +373,6 @@ async fn a_write_whose_if_none_match_names_a_tag_is_refused_for_the_header() {
                 read.status,
                 text(&read)
             );
-            if write == Write::Rename {
-                // A refused rename leaves the object where it was, rather than half-moving it.
-                let left = get_object(&router, write.bucket(), &source, "", &[]).await;
-                assert_eq!(
-                    left.status,
-                    200,
-                    "case {case:?}: a refused rename must leave its source in place, got {}",
-                    left.status
-                );
-            }
         }
     }
 }

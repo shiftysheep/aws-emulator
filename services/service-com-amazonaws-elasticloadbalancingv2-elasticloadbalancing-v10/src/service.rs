@@ -168,6 +168,10 @@ pub mod management_events;
 /// collection.
 mod quoted_values;
 
+/// WHERE a constraint clause of this service is stated and what it quotes, and the
+/// per-operation wrapper that has the request both answers need.
+mod constraint_clauses;
+
 /// Whether the IAM policies in force on the calling principal permit a call addressed to the
 /// target group it names, which every call that WRITES one takes before it reads the store.
 pub mod target_group_authorization;
@@ -370,19 +374,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // closes that.
         //
         // The MESSAGE is the framework's own envelope over the same violations, so the
-        // sentence a caller reads is unchanged and the two layers cannot drift — with one
-        // exception, which is a property of this service rather than of the model: the
-        // ORDER an enum's value set is listed in ([`enum_value_sets`]). That order is
-        // restated on the VIOLATION, so the clause and the envelope stay with the
-        // framework. `None` when there is nothing to state, and for an authentication
-        // refusal, which keeps the framework's 403 and its wording.
+        // sentence a caller reads is unchanged and the two layers cannot drift — with two
+        // exceptions, which are properties of this service rather than of the model: the
+        // ORDER an enum's value set is listed in ([`enum_value_sets`]) and the member a
+        // constraint broken by one of a list's ELEMENTS is reported at. Both are applied by
+        // the one place this service words a constraint refusal ([`constraint_clauses`]),
+        // which this seam is the request-less half of. `None` when there is nothing to
+        // state, and for an authentication refusal, which keeps the framework's 403 and its
+        // wording.
         match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: crate::scaffolded::VALIDATION_ERROR.to_string(),
-                message: aws_smithy_schema_server::envelope(&enum_value_sets::in_stated_order(
-                    violations,
-                ))?,
-            }),
+            Refusal::Invalid(violations) => constraint_clauses::refused(violations),
             _ => None,
         }
     }

@@ -63,33 +63,6 @@ pub fn check_legacy_operand_types_match(operands: &[AttributeValue]) -> Result<(
     Ok(())
 }
 
-/// The FORM a write states a clause about the EXPECTATION one `Expected` entry carries in —
-/// the `Value`/`Exists` pair an entry states its expectation through, whose refusals are
-/// parameter SEMANTICS rather than a modelled constraint on a member.
-///
-/// Which of the two a write states them in is that operation's own, as each one's recorded
-/// refusal words it: the writes that hand over an ITEM count the clause in the
-/// `<N> validation error(s) detected: ` envelope, while the keyed DELETE states the sentence as
-/// it is. Every other clause about such an entry — the comparison it names and the operands it
-/// names it over — is counted on all of them, so only the expectation family reads this.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExpectationClauseForm {
-    /// Counted in the `<N> validation error(s) detected: ` envelope.
-    Counted,
-    /// Stated as the bare sentence, with no count in front of it.
-    Bare,
-}
-
-impl ExpectationClauseForm {
-    /// One clause, stated in this form.
-    fn state(self, error: RequestError) -> RequestError {
-        match self {
-            Self::Counted => in_the_validation_envelope(error),
-            Self::Bare => error,
-        }
-    }
-}
-
 /// How an `Expected` entry carrying an `AttributeValueList` and no `ComparisonOperator` is
 /// refused.
 ///
@@ -184,15 +157,14 @@ pub fn check_expected_condition_values(
 ///
 /// How a refusal about one entry of that map is stated follows the form every refusal
 /// about a legacy condition entry is stated in, so every write that carries the map states
-/// the clause one of its entries earns the same way ([`legacy_parameter_refusal`]) — in the
-/// form `expectation_form` names for the expectation family ([`ExpectationClauseForm`]).
+/// the clause one of its entries earns the same way ([`legacy_parameter_refusal`]), counted in
+/// the `<N> validation error(s) detected: ` envelope the member it arrived in carries.
 pub fn write_condition_satisfied(
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
     conditional_operator: Option<&str>,
     substitutions: Substitutions<'_>,
     item: Option<&Item>,
-    expectation_form: ExpectationClauseForm,
 ) -> Result<bool, RequestError> {
     // Every fact of the REQUEST its condition carries is settled first, by the same
     // check the handlers make before they look the table up, so one condition cannot be
@@ -202,16 +174,13 @@ pub fn write_condition_satisfied(
         expected,
         conditional_operator,
         substitutions,
-        expectation_form,
     )?;
     let expected = expected.filter(|map| !map.is_empty());
     match (condition_expression, expected) {
         (Some(expression), None) => {
             ParsedCondition::parse("ConditionExpression", expression, substitutions)?.evaluate(item)
         }
-        (None, Some(expected)) => {
-            expected_satisfied(expected, conditional_operator, item, expectation_form)
-        }
+        (None, Some(expected)) => expected_satisfied(expected, conditional_operator, item),
         // A request stating its condition both ways was refused above, and one stating
         // it neither way asks for nothing to be checked.
         (Some(_), Some(_)) | (None, None) => Ok(true),
@@ -232,16 +201,14 @@ pub fn write_condition_satisfied(
 /// Every clause about the legacy members a WRITE states its condition through is counted in
 /// the `<N> validation error(s) detected: ` envelope ([`in_the_validation_envelope`]), the
 /// same form the `ConditionExpression` branch beside it states its clauses in: the member
-/// COMBINING the entries (`ConditionalOperator`) and the comparison one entry names alike, on
-/// every write that carries the map. The EXPECTATION family is the one that follows the
-/// operation instead ([`ExpectationClauseForm`]). The legacy filters of a READ, which carry
-/// the very same checks, state theirs bare.
+/// COMBINING the entries (`ConditionalOperator`), the comparison one entry names and the
+/// expectation it states alike, on every write that carries the map. The legacy filters of a
+/// READ, which carry the very same checks, state theirs bare.
 pub fn check_write_condition(
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
     conditional_operator: Option<&str>,
     substitutions: Substitutions<'_>,
-    expectation_form: ExpectationClauseForm,
 ) -> Result<(), RequestError> {
     let expected = expected.filter(|map| !map.is_empty());
     match (condition_expression, expected) {
@@ -268,7 +235,7 @@ pub fn check_write_condition(
             for (name, condition) in expected {
                 // Read against NO item: every refusal an entry earns is a fact of the
                 // entry, so the walk that evaluates one surfaces exactly those.
-                expected_entry_satisfied(name, condition, None, expectation_form)?;
+                expected_entry_satisfied(name, condition, None)?;
             }
             Ok(())
         }
@@ -299,7 +266,6 @@ pub(super) fn expected_satisfied(
     expected: &HashMap<String, ExpectedAttributeValue>,
     conditional_operator: Option<&str>,
     item: Option<&Item>,
-    expectation_form: ExpectationClauseForm,
 ) -> Result<bool, RequestError> {
     let any = conditional_operator_any(conditional_operator)?;
     let absent = Item::new();
@@ -307,7 +273,7 @@ pub(super) fn expected_satisfied(
     let mut satisfied = !any;
     for (name, condition) in expected {
         let held = item.get(name);
-        let holds = expected_entry_satisfied(name, condition, held, expectation_form)?;
+        let holds = expected_entry_satisfied(name, condition, held)?;
         if any {
             satisfied |= holds;
         } else {
@@ -328,15 +294,15 @@ pub(super) fn expected_satisfied(
 /// every write that carries the map: `Expected` is the member a write states its CONDITION
 /// through, and the envelope follows that member. A refusal about the EXPECTATION it states
 /// (`Value` beside `Exists`, the two members an entry expects an attribute to exist and to hold
-/// something through) is a refusal of the parameter's SEMANTICS, and which form a write states
-/// one in is that operation's own ([`ExpectationClauseForm`]). The same clauses, raised by the
-/// same checks about the legacy filter of a READ, are stated bare
+/// something through) is a refusal of the parameter's SEMANTICS and is counted in that very
+/// envelope too, on every write that carries the map: `Expected` is one member, so one
+/// defective entry of it is one counted violation whichever write handed it over. The same
+/// clauses, raised by the same checks about the legacy filter of a READ, are stated bare
 /// ([`legacy_parameter_refusal`]). The sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
     held: Option<&AttributeValue>,
-    expectation_form: ExpectationClauseForm,
 ) -> Result<bool, RequestError> {
     // Every refusal about the COMPARISON this entry names is COUNTED in the envelope,
     // whichever check below notices and whichever write carried the map: the ones the helpers
@@ -401,11 +367,9 @@ pub(super) fn expected_entry_satisfied(
     }
     // What the entry EXPECTS, read off the two members an expectation is stated through. These
     // are refusals of the parameter's SEMANTICS rather than of a modelled constraint on a
-    // member, so the form they are stated in is the one the write that carried the map states
-    // such a clause in ([`ExpectationClauseForm`]); the sentence is the same either way
-    // ([`legacy_parameter_refusal`]).
-    let expectation_refusal =
-        |clause: String| expectation_form.state(legacy_parameter_refusal(clause));
+    // member, and they are counted in the same envelope every other clause about this map is
+    // ([`legacy_parameter_refusal`] words the sentence, which is the same on every write).
+    let expectation_refusal = shape_refusal;
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
         // — the attribute must be there AND match.

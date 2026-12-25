@@ -12,13 +12,16 @@
 //!    (`smithy_query(query="operation",operation="TagResource,UntagResource")`), so neither
 //!    leaves its caller anything to parse. A success that DOES report members keeps its 200
 //!    and its body, which `ListTagsForResource` is here to show.
-//! 2. An ARN the plane cannot resolve is refused `ResourceNotFoundException` (404, the
-//!    modelled `httpError`) with FIXED text that echoes no part of the request: whichever
+//! 2. An ARN the plane cannot resolve is refused with the shared tagging layer's own
+//!    not-found class (404) and FIXED text that echoes no part of the request: whichever
 //!    resource was addressed, and by whichever of the three operations, the sentence is the
 //!    same and the ARN does not appear in it.
 //! 3. A `TagResource` request supplying a key carrying the reserved `aws:` prefix is refused
-//!    `ValidationException` (400, the modelled `httpError`) with FIXED text naming the rule,
-//!    which carries no part of the request either.
+//!    with that layer's bad-request class (400) and FIXED text naming the rule, which carries
+//!    no part of the request either.
+//!
+//! WHICH class each of those refusals names is the neighbouring suite's subject
+//! ([`crate::tagging_plane_error_type`]); here they are the status and the sentence.
 //!
 //! The tag SETS those calls operate on are the neighbouring suite's subject
 //! ([`crate::resource_tagging`]); nothing here re-asserts them.
@@ -179,7 +182,7 @@ async fn an_unresolvable_arn_is_refused_with_one_fixed_sentence() {
             let answer = dz.call(method, &uri, body).await;
             assert_eq!(
                 (answer.status, answer.error_code.as_str()),
-                (404, "ResourceNotFoundException"),
+                (404, "NotFoundException"),
                 "case {case:?}/{operation}: unexpected refusal {:?}",
                 answer.body
             );
@@ -237,7 +240,7 @@ async fn a_reserved_tag_key_is_refused_with_one_fixed_sentence() {
             .await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
-            (400, "ValidationException"),
+            (400, "BadRequestException"),
             "case {case:?}: unexpected refusal {:?}",
             answer.body
         );

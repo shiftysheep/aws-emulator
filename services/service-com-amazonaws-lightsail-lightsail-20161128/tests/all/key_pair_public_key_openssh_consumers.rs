@@ -9,23 +9,23 @@
 //! dispatched by the multi-service router, so the modelled-constraint walk and
 //! the handlers are exercised rather than bypassed.
 //!
-//! The rule under test: a member that is the only place a response reports an
-//! SSH public key carries the key's whole OpenSSH public-key line, so a consumer
-//! of the OpenSSH text formats takes the value VERBATIM — nothing has to be
-//! prepended to it and nothing stripped off it.
+//! The rule under test: a member documented as a base64-encoded key carries the
+//! key's base64 alone, so an OpenSSH consumer puts the algorithm name and one
+//! space in front of the value and has the key's whole public-key LINE — the
+//! value itself is the line's key column and nothing has to be stripped off it.
 //!
 //! The consumers each row's value is put through:
 //!
-//! * a `.pub` file's contents, which is the value and the line ending a file
+//! * a `.pub` file's contents, which is that line and the line ending a file
 //!   carries;
 //! * an `authorized_keys` entry, which is that same line with the options an
 //!   entry may carry before it;
 //! * the key's own encoder: the text that key's encoder writes for it is the
-//!   reported value, so the value is this key's line rather than an unrelated
-//!   blob;
+//!   algorithm name and the reported value, so the value is this key's material
+//!   rather than an unrelated blob;
 //! * a `known_hosts`-style field, where the algorithm travels in a column of its
-//!   own: the value's own second column is the key material such a field takes,
-//!   which is how this service reports an instance's SSH host key.
+//!   own: the reported value IS the key material such a field takes, which is how
+//!   this service reports an instance's SSH host key.
 //!
 //! The rows differ along what the rule generalises over: which call reports the
 //! key, the Region the call is made in — including the one a request carrying no
@@ -134,13 +134,13 @@ impl Row {
     }
 }
 
-/// RULE: a reported public half is the key's whole OpenSSH line, so every
-/// consumer of those text formats takes the value verbatim — as a `.pub` file's
-/// contents, as an `authorized_keys` entry, as the text the key's own encoder
-/// writes, and, through its own second column, as a field whose algorithm
-/// travels apart from the key.
+/// RULE: a reported public half is the key column of that key's OpenSSH line, so
+/// every consumer of those text formats reads the key once the algorithm name
+/// stands in front of the value — as a `.pub` file's contents, as an
+/// `authorized_keys` entry, as the text the key's own encoder writes, and, as it
+/// stands, as a field whose algorithm travels apart from the key.
 #[tokio::test]
-async fn a_reported_public_key_is_read_verbatim_by_an_openssh_consumer() {
+async fn a_reported_public_key_is_read_by_an_openssh_consumer() {
     for row in ROWS {
         let case = row.case;
         // One emulator per row: a row's calls are the first of their kind on a
@@ -153,11 +153,13 @@ async fn a_reported_public_key_is_read_verbatim_by_an_openssh_consumer() {
             // The rendering, checked where that rule lives, which also answers
             // the key the value carries.
             let key = assert_reported_ssh_public_key(case, reported);
+            // The line an OpenSSH consumer builds from the member: the algorithm
+            // the modelled member documents, one space and the reported key.
+            let line = format!("{SSH_RSA} {reported}");
 
-            // A `.pub` file: the reported value and the line ending a file
-            // carries. The key read out of the file is the one the response
-            // reported.
-            let file = format!("{reported}\n");
+            // A `.pub` file: that line and the line ending a file carries. The
+            // key read out of the file is the one the response reported.
+            let file = format!("{line}\n");
             let from_file = ::ssh_key::PublicKey::from_openssh(&file).unwrap_or_else(|error| {
                 panic!("case {case}: expected {file:?} to be a .pub file: {error}")
             });
@@ -168,17 +170,17 @@ async fn a_reported_public_key_is_read_verbatim_by_an_openssh_consumer() {
             );
 
             // An `authorized_keys` entry, which may carry login options before
-            // the key: what follows them is the reported value unchanged.
-            let entry = format!("no-agent-forwarding {reported}");
+            // the key: what follows them is that line unchanged.
+            let entry = format!("no-agent-forwarding {line}");
             let key_fields: Vec<&str> = entry.split_whitespace().skip(1).collect();
             assert_eq!(
                 key_fields.join(" "),
-                reported.as_str(),
-                "case {case}: expected the entry's key to be the reported value, got {entry:?}"
+                line,
+                "case {case}: expected the entry's key to be the reported key, got {entry:?}"
             );
 
-            // The key type the value opens with is the one the KEY reports, read
-            // off the key rather than assumed, so the token the value carries and
+            // The key type the consumer puts in front is the one the KEY
+            // reports, read off the key rather than assumed, so the label and
             // the blob behind it agree.
             assert_eq!(
                 key.algorithm().as_str(),
@@ -187,20 +189,20 @@ async fn a_reported_public_key_is_read_verbatim_by_an_openssh_consumer() {
             );
 
             // And the reported value is what the key's own encoder writes for
-            // it: the value is exactly this key's OpenSSH line.
+            // it: that line is exactly this key's OpenSSH text.
             let written = key
                 .to_openssh()
                 .unwrap_or_else(|error| panic!("case {case}: expected the key to encode: {error}"));
             assert_eq!(
                 written.trim_end(),
-                reported.as_str(),
+                line,
                 "case {case}: expected the key's own OpenSSH text, got {written:?}"
             );
 
             // A field whose algorithm travels in a column of its own — the way
             // this service reports an instance's SSH host key, and the way a
-            // `known_hosts` entry carries the two apart — takes the value's own
-            // second column, which is the key material behind the token.
+            // `known_hosts` entry carries the two apart — takes the reported
+            // value as it stands, which is that line's key column.
             assert_eq!(
                 written.split_whitespace().nth(1),
                 Some(reported_key_body(case, reported)),
@@ -211,10 +213,10 @@ async fn a_reported_public_key_is_read_verbatim_by_an_openssh_consumer() {
 }
 
 /// RULE: the rendering holds for every pair an account reports, however many it
-/// mints — each is fresh key material, so each value is a different OpenSSH line,
+/// mints — each is fresh key material, so each value is a different base64 token,
 /// and no two pairs of one account share a key.
 #[tokio::test]
-async fn every_pair_an_account_reports_is_its_own_openssh_public_key() {
+async fn every_pair_an_account_reports_is_its_own_public_key() {
     use std::collections::BTreeSet;
 
     let emulator = Emulator::new();

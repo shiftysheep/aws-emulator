@@ -161,25 +161,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
-        // `nextToken` is this listing's own opaque cursor, recognised by the
-        // authenticator this store issued it under: a token of any other shape —
-        // including one a caller composed to look like a cursor of this listing —
-        // was never issued here, so it is refused rather than served as a page. That
-        // decision is the codec's own ([`crate::state::resume_at`]), one rule for
-        // every listing; this handler names its page tag and words the refusal in
-        // its own modelled variant.
-        let token_key = state.page_token_key;
-        let after = crate::state::resume_at(
-            &token_key,
-            crate::state::MONITORS_PAGE_TAG,
-            input.next_token.as_deref(),
-        )
-        .map_err(ListMonitorsErrorModeled::ValidationException)?;
-
         // The `monitorStatus` query filter. Its value is checked against
         // `MonitorStatus`' members by the boundary validator, so an unmodelled one
         // never reaches here; a modelled status no monitor holds matches nothing.
         let wanted = input.monitor_status.as_deref();
+
+        // The sequence this request walks: the monitors under the filter it named
+        // ([`crate::state::page_scope`]). A cursor names a position in THAT sequence,
+        // so it is sealed under it — a request filtering differently walks another
+        // sequence, in which this position names nothing, and the cursor it hands back
+        // is one that walk never issued.
+        let scope = crate::state::page_scope(
+            crate::state::MONITORS_PAGE_TAG,
+            &[("monitorStatus", wanted)],
+        );
+
+        // `nextToken` is this walk's own opaque cursor, recognised by the
+        // authenticator this store issued it under: a token of any other shape —
+        // including one this listing minted under another filter, and one a caller
+        // composed to look like a cursor of this listing — was never issued here, so
+        // it is refused rather than served as a page. That decision is the codec's own
+        // ([`crate::state::resume_at`]), one rule for every listing; this handler
+        // names its own sequence and words the refusal in its own modelled variant.
+        let token_key = state.page_token_key;
+        let after = crate::state::resume_at(&token_key, &scope, input.next_token.as_deref())
+            .map_err(ListMonitorsErrorModeled::ValidationException)?;
+
         let matching = state.monitors.iter().filter(|(_, monitor)| {
             wanted.is_none_or(|status| monitor.monitor_status.as_wire() == status)
         });
@@ -187,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (page, next_token) = crate::state::page(
             matching,
             &token_key,
-            crate::state::MONITORS_PAGE_TAG,
+            &scope,
             after.as_deref(),
             input.max_results,
         );

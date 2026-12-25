@@ -134,13 +134,48 @@ pub async fn call_bytes_as(
     uri: &str,
     raw: &[u8],
 ) -> (u16, String, Value) {
+    call_bytes_as_encoded(router, access_key_id, method, uri, &[], raw).await
+}
+
+/// As [`call_bytes`], stating each of `codings` as a `content-encoding` header of
+/// its own over the body as it TRAVELS: the one way a suite says which transport
+/// coding a request's body arrived under.
+///
+/// The codings are stated as separate header fields so a case can send them as one
+/// list value (`"identity, gzip"`) or as repeated fields, which is how a client
+/// really sends them. Every request of this crate is built in one place, so a case
+/// that states a coding differs from its plain neighbour in nothing else.
+pub async fn call_bytes_encoded(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    codings: &[&str],
+    raw: &[u8],
+) -> (u16, String, Value) {
+    call_bytes_as_encoded(router, DEFAULT_ACCESS_KEY_ID, method, uri, codings, raw).await
+}
+
+/// As [`call_bytes_as`], stating each of `codings` as a `content-encoding` header
+/// of its own: the one request builder every helper above funnels into.
+pub async fn call_bytes_as_encoded(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    method: &str,
+    uri: &str,
+    codings: &[&str],
+    raw: &[u8],
+) -> (u16, String, Value) {
     let raw = raw.to_vec();
-    let request = http::Request::builder()
+    let mut builder = http::Request::builder()
         .method(method)
         .uri(uri)
         .header("host", "uxc.us-east-1.amazonaws.com")
         .header("authorization", sigv4_header(access_key_id))
-        .header("content-type", "application/json")
+        .header("content-type", "application/json");
+    for coding in codings {
+        builder = builder.header("content-encoding", *coding);
+    }
+    let request = builder
         .body(bytes::Bytes::from(raw))
         .expect("build the request");
 
@@ -185,6 +220,27 @@ pub async fn update_customizations_bytes(
     raw: &[u8],
 ) -> (u16, String, Value) {
     call_bytes(router, "PATCH", "/v1/account-customizations", raw).await
+}
+
+/// `UpdateAccountCustomizations` with the body given as RAW BYTES under the stated
+/// transport `codings` ([`call_bytes_encoded`]): how a suite sends this operation a
+/// body that travelled compressed.
+pub async fn update_customizations_encoded(
+    router: &MultiServiceRouter,
+    codings: &[&str],
+    raw: &[u8],
+) -> (u16, String, Value) {
+    call_bytes_encoded(router, "PATCH", "/v1/account-customizations", codings, raw).await
+}
+
+/// `payload` as a gzip stream: the body a client that compresses its request sends,
+/// which states `content-encoding: gzip` over the stream.
+pub fn gzipped(payload: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    writer.write_all(payload).expect("the stream is written");
+    writer.finish().expect("the stream is finished")
 }
 
 /// The `ListServices` request URI for one page request.

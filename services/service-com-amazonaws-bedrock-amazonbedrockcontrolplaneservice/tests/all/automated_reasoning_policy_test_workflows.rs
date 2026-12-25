@@ -236,7 +236,10 @@ async fn cancel_build_workflow(emu: &Emulator, policy_arn: &str, build_workflow_
 /// `StartAutomatedReasoningPolicyTestWorkflow`: the policy ARN and the build workflow id are
 /// path labels, while `testCaseIds` and `clientRequestToken` travel in the body (neither
 /// carries an HTTP binding of its own).
-async fn start_test_workflow(
+///
+/// `pub(crate)` so the sibling suite that LISTS the results of a test workflow schedules its
+/// runs the SAME way rather than carrying a second copy of this request.
+pub(crate) async fn start_test_workflow(
     emu: &Emulator,
     policy_arn: &str,
     build_workflow_id: &str,
@@ -261,7 +264,12 @@ async fn start_test_workflow(
     .await
 }
 
-async fn get_test_result(
+/// `GetAutomatedReasoningPolicyTestResult`: the policy ARN, the build workflow id and the
+/// test id are all path labels.
+///
+/// `pub(crate)` for the same reason [`start_test_workflow`] is: the suite that LISTS a build
+/// workflow's results reads one of them back through the SAME request.
+pub(crate) async fn get_test_result(
     emu: &Emulator,
     policy_arn: &str,
     build_workflow_id: &str,

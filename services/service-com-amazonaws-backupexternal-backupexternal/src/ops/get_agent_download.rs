@@ -247,12 +247,13 @@ fn agent_not_found() -> ResourceNotFoundException {
 
 /// See [`agent_not_found`].
 ///
-/// The terse form this service's refusals take — its recorded 404 for an appliance it does
-/// not hold is "Appliance not found: <id>" and its refusal of a continuation token it never
-/// issued is "Invalid NextToken" — naming the resource that was not found, with no value of
-/// the request spliced in: the agent is what is missing, and every platform is answered the
-/// same way.
-const AGENT_NOT_FOUND_MESSAGE: &str = "Agent not found";
+/// The sentence this refusal is recorded carrying: it reports that no agent build is
+/// COMPATIBLE with the appliance the request named — which is the condition, since the build
+/// an appliance serves is the one its nodes report — and it names neither the appliance nor
+/// the platform, because the appliance named is the one the caller meant and every platform
+/// is refused alike. Fixed text throughout, with no trailing period, the way this service's
+/// other fixed refusal ("Invalid NextToken") is worded.
+const AGENT_NOT_FOUND_MESSAGE: &str = "No compatible agent found for the specified appliance";
 
 /// The installation format the installer for `platform` is downloaded as, as the file
 /// extension that format's artifact carries, or `None` for a platform this service

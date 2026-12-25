@@ -1545,7 +1545,7 @@ async fn a_request_the_service_cannot_accept_is_refused_and_stores_nothing() {
                 one_request(),
                 vec![
                     p("TagSpecification.1.ResourceType", SPOT_REQUEST_TAGGABLE_RESOURCE),
-                    p("TagSpecification.1.Tag.1.Key", "k".repeat(128)),
+                    p("TagSpecification.1.Tag.1.Key", "k".repeat(129)),
                     p("TagSpecification.1.Tag.1.Value", "v"),
                 ],
             ]

@@ -35,6 +35,20 @@
 //!   registry, and the token sentence from the one whose front door resolved the token the
 //!   request presented.
 //!
+//! WHEN the second side begins is the other half of the rule: **the account stops holding the
+//! role at the instant of the delete — it reads back as gone and no new session of it is vended
+//! — while the credentials ALREADY ISSUED for it keep resolving until that going reaches the
+//! services that resolve one, one propagation span later.** The recorded behaviour of the
+//! deletion boundary (the behavioral corpus `simparity-behavioral-aws-v1`, the role-lifecycle
+//! fixtures) is exactly that: with the delete fully observable on the control plane — `GetRole`
+//! answering that the role cannot be found and `AssumeRole` on it refused — the session minted
+//! BEFORE the delete still answers `GetCallerIdentity` with the identity it carries, and the
+//! refusal is what a caller that waits for it observes. So every row below reads the identity
+//! report on the call that immediately follows the delete, and then crosses that span on the
+//! emulator's own clock before reading it again. A role the account holds under ANOTHER id is a
+//! principal it does not hold at all, so a session of the role that went is refused from the
+//! instant the new one is created, with no span to cross.
+//!
 //! The rows differ along what the rule generalises over: the SHAPE of the session (a role at
 //! the default path, a role under a nested path assumed for a raised `MaxSessionDuration`, and
 //! a CHAINED session — the session of a role assumed from another session) and what became of
@@ -57,7 +71,9 @@ use service_common::authentication_refusal::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::role_deletion_withdraws_its_credentials::{iam_call, sts_call, Signer};
+use super::role_deletion_withdraws_its_credentials::{
+    iam_call, past_the_withdrawal_propagation, sts_call, Signer,
+};
 use super::sts_sessions::{element, emulator_account, member};
 
 /// What each service answers a request whose credential resolves to no principal this account
@@ -422,12 +438,26 @@ async fn a_session_whose_role_is_gone_resolves_to_nobody() {
                 "case {case:?}: a role created again must carry a RoleId of its own, got \
                  {second_id:?}"
             );
+        } else {
+            // The call that IMMEDIATELY follows the delete: the account holds no role at that
+            // ARN any more, and this credential was issued before it went, so it still reports
+            // the identity it was minted for.
+            let reported =
+                served_identity(&router, &session, case, "the call right after the delete").await;
+            assert_eq!(
+                reported, expected_identity,
+                "case {case:?}: the session issued before the delete must still report the \
+                 identity it was minted for"
+            );
         }
 
-        // The principal the credential spoke for is gone, so the operation that REPORTS an
-        // identity — and requires no permission — has none to report: this service renders the
+        // ...and once that going has reached the services that resolve a credential — a span
+        // this suite crosses on the emulator's own clock rather than by waiting — the
+        // principal the credential spoke for is gone, so the operation that REPORTS an
+        // identity, which requires no permission, has none to report: this service renders the
         // refusal off its own registry, in the sentence its credential-resolution stage
         // carries.
+        past_the_withdrawal_propagation(&engine);
         refused_as_an_unknown_credential(
             case,
             "the identity report",

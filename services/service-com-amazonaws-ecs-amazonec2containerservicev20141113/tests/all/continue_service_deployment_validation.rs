@@ -247,8 +247,9 @@ fn unminted_hook_id(hook_type: &str) -> String {
 /// hands out: a value written in any other form is the id of no hook at all and is refused for
 /// that, while one of that form naming none of the hooks this call can act on earns the one
 /// sentence reserved for exactly that. What the spelling asks of the identifier segment is the
-/// characters and the width an identifier of this kind has — not the grouping a minted id
-/// carries — so an id altered INSIDE its own width is answered about the hook it names none of.
+/// CHARACTERS an identifier of this kind is written in — neither its width nor its grouping,
+/// because this API hands such ids out in more than one width — so an id written in those
+/// characters is answered about the hook it names none of, whatever its width.
 #[tokio::test]
 async fn a_hook_id_is_refused_for_the_hook_it_names_whatever_its_form() {
     let router = service();
@@ -318,23 +319,18 @@ async fn a_hook_id_is_refused_for_the_hook_it_names_whatever_its_form() {
             HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
-            "an id segment of no identifier's width",
-            "ecs-p-1".to_string(),
-            HOOK_ID_MALFORMED_MESSAGE,
-        ),
-        (
-            "an id segment one character short of an identifier's width",
-            "ecs-pause-0000000-0000-0000-0000-000000000001".to_string(),
-            HOOK_ID_MALFORMED_MESSAGE,
-        ),
-        (
             "an id segment carrying a character no identifier of this kind uses",
             "ecs-pause-0000000g-0000-0000-0000-000000000001".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
-            "an id segment past an identifier's width",
-            "ecs-pause-00000000-0000-0000-0000-000000000001-0000".to_string(),
+            "an id segment whose every group is empty",
+            "ecs-pause---".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        (
+            "an id segment carrying a word of a hook id no digit of one appears in",
+            "ecs-pause-this-hook-is-long-gone".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
@@ -357,17 +353,39 @@ async fn a_hook_id_is_refused_for_the_hook_it_names_whatever_its_form() {
             "lambda-pause-0001".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
         ),
-        // And the rows INSIDE the form, whose identifier segment carries the characters and the
-        // width one has while falling in no group a minted id's hyphens fall in: the caller
-        // altered an identifier rather than spelling none, so the refusal is about the HOOK.
+        // And the rows INSIDE the form, whose identifier segment carries the characters one is
+        // written in at whatever width and grouping: the caller altered an identifier rather
+        // than spelling none, so the refusal is about the HOOK. The widths span the ones this
+        // API is recorded handing an id out in — the grouped form this service mints and the
+        // longer unbroken token a recorded id carries — and the ones either side of them.
         (
-            "an identifier of the right width regrouped by its hyphens",
+            "an identifier regrouped by its hyphens",
             "ecs-pause-100000000000-0000-0000-0000-00000000".to_string(),
             HOOK_UNAVAILABLE_MESSAGE,
         ),
         (
-            "an identifier of the right width carrying no hyphen at all",
+            "an identifier of the minted width carrying no hyphen at all",
             format!("ecs-pause-{}", "0".repeat(36)),
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            "an identifier one character short of the minted width",
+            "ecs-pause-0000000-0000-0000-0000-000000000001".to_string(),
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            "an identifier past the minted width",
+            "ecs-pause-00000000-0000-0000-0000-000000000001-0000".to_string(),
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            "an unbroken identifier wider than the minted one",
+            format!("ecs-pause-{}", "d9e1bc".repeat(7)),
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            "an identifier of a single digit",
+            "ecs-p-1".to_string(),
             HOOK_UNAVAILABLE_MESSAGE,
         ),
     ];
@@ -422,6 +440,106 @@ async fn a_hook_id_is_refused_for_the_hook_it_names_whatever_its_form() {
 
     // And the id that rollout REPORTS is the one this operation acts on, so the hook the
     // refusals named none of is reachable through the value the service hands out.
+    let answered = ok(
+        &router,
+        "ContinueServiceDeployment",
+        json!({ "serviceDeploymentArn": arn, "hookId": waiting_hook_id }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        string(&answered, "serviceDeploymentArn", case),
+        arn,
+        "case {case:?}: expected the continued rollout's ARN back, got {answered}"
+    );
+}
+
+/// `width` hexadecimal digits: an identifier segment of a hook id written as an unbroken
+/// token, at whatever width the caller spells one in.
+fn hex_identifier(width: usize) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdef";
+    (0..width)
+        .map(|position| char::from(DIGITS[(position * 7 + 3) % DIGITS.len()]))
+        .collect()
+}
+
+/// What the `hookId` FORM asks of the identifier segment is the CHARACTERS an identifier of
+/// this kind is written in, and nothing about how WIDE it is: ids of this API are handed out
+/// both in the grouped form this service mints and as a longer unbroken token, so no one width
+/// can be required of a value a client sends back. Each row is the same request at a different
+/// width, and each width is asserted twice — once written in those characters, where the value
+/// is an identity and the refusal is about the HOOK it names none of, and once with one
+/// character no identifier of this kind uses, where it is the id of no hook at all and the
+/// refusal is about the FORM.
+#[tokio::test]
+async fn a_well_formed_hook_id_names_a_hook_at_every_width() {
+    let case = "hook id widths";
+    let router = service();
+    cluster_with_capacity(&router, CLUSTER, case).await;
+    let definition = register_definition(&router, "hook-id-widths", case).await;
+    let arn = paused_service(&router, "hook-id-widths", &definition, "PRE_SCALE_UP", case).await;
+    let deployment = deployment_awaiting_a_hook(&router, &arn, case).await;
+    let waiting_hook_id = string(&awaiting_hook(&deployment, case), "hookId", case);
+
+    // The widths span the ones this API is recorded handing an id out in — the grouped form
+    // this service mints is 36 characters wide and a recorded id carries an unbroken token of
+    // 43 — and the ones around them, down to a single digit and up past both.
+    for width in [1usize, 8, 32, 36, 43, 64] {
+        let identifier = hex_identifier(width);
+        let case = format!("an identifier of {width} hexadecimal digits");
+        let (code, message) =
+            refused_continue(&router, &arn, &format!("ecs-pause-{identifier}"), &case).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, HOOK_UNAVAILABLE_MESSAGE),
+            "case {case:?}: expected the sentence for a hookId naming no hook this call can act \
+             on, got {code} with {message:?}"
+        );
+
+        // The same width, with its last character replaced by one no identifier of this kind is
+        // written in: the value is spelled as no identifier at all.
+        let altered = format!("{}z", &identifier[..width - 1]);
+        let case = format!("{width} characters, one of them no hexadecimal digit");
+        let (code, message) =
+            refused_continue(&router, &arn, &format!("ecs-pause-{altered}"), &case).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, HOOK_ID_MALFORMED_MESSAGE),
+            "case {case:?}: expected the sentence for a hookId spelled in no form this API \
+             hands one out in, got {code} with {message:?}"
+        );
+
+        // And the same characters broken into groups by a hyphen, which the grouped form a
+        // minted id takes carries and an unbroken one does not: the grouping is not asked
+        // either, so the value is an identity at this width too.
+        if width > 1 {
+            let grouped = format!("{}-{}", &identifier[..width / 2], &identifier[width / 2..]);
+            let case = format!("{width} characters in two groups");
+            let (code, message) =
+                refused_continue(&router, &arn, &format!("ecs-pause-{grouped}"), &case).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, HOOK_UNAVAILABLE_MESSAGE),
+                "case {case:?}: expected the sentence for a hookId naming no hook this call can \
+                 act on, got {code} with {message:?}"
+            );
+        }
+    }
+
+    // None of those refusals moved anything: the rollout's own hook is still the one waiting,
+    // the rollout is still under way, and the id it REPORTS is still the one that acts on it.
+    let case = "after the width rows";
+    let deployment = describe_deployment(&router, &arn, case).await;
+    assert_eq!(
+        string(&awaiting_hook(&deployment, case), "hookId", case),
+        waiting_hook_id,
+        "case {case:?}: expected the same hook to be waiting still, got {deployment}"
+    );
+    let status = string(&deployment, "status", case);
+    assert!(
+        ONGOING.contains(&status.as_str()),
+        "case {case:?}: expected a refused request to leave the rollout ongoing, got {status}"
+    );
     let answered = ok(
         &router,
         "ContinueServiceDeployment",

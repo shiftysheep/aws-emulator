@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let sftp_config = connector.sftp_config.clone();
-        let connector_url = connector.url.clone();
+        let connector_target = st::sftp_target::Target::of(connector);
 
         // A move acts on the partner's REMOTE SFTP SERVER ("moves or renames a file or
         // directory on the remote SFTP server"), which an AS2 connector configures none
@@ -250,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     region: st::request_region(ctx.parts()),
                     connector_id: input.connector_id,
                     operation_id: move_id.clone(),
-                    url: connector_url,
+                    target: connector_target,
                     sftp_config,
                     work: st::connector_plane::RemoteWork::Move {
                         source_path: input.source_path,

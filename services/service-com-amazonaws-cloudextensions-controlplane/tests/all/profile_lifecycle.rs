@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, call_in, create_entry, create_profile, create_profile_in, dependency_state,
-    duplicate_value, error_code, error_message, id_of, ACCOUNT, CACHE_EXTENSION,
-    PARAMETERS_EXTENSION, REGION, SECRETS_EXTENSION,
+    duplicate_value, error_code, error_message, id_of, required_capability_paths, ACCOUNT,
+    CACHE_EXTENSION, PARAMETERS_EXTENSION, REGION, SECRETS_EXTENSION,
 };
 
 /// A profile `Id` is what the model says it is: `^[a-z0-9]{10,63}$`.
@@ -561,6 +561,8 @@ async fn a_repeated_client_token_creates_one_resource() {
     let entry_request = json!({
         "extensionIdentifier": PARAMETERS_EXTENSION,
         "clientToken": "token-2",
+        // A binding approves what the extension declares as mandatory, whatever else it says.
+        "approve": required_capability_paths(&router, PARAMETERS_EXTENSION).await,
     });
     let (status, first) = call(
         &router,

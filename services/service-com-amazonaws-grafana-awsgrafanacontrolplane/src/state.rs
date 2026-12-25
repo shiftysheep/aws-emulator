@@ -42,6 +42,11 @@ pub use permissions::{
     SSO_GROUP, SSO_ID_PATTERN, SSO_USER,
 };
 
+/// HOW every paginated read of this service cuts one page out of its records and names
+/// the position the next one resumes at.
+pub mod pagination;
+pub use pagination::cut_page;
+
 /// How a value outside the PATTERN its member is constrained to is refused — the one
 /// sentence this service states for such a value, wherever it is decided.
 pub mod pattern_refusal;
@@ -1429,31 +1434,24 @@ impl DecimalIdRecord for ServiceAccountToken {
 /// only when a record is left after it — the id of the first unserved record — so the
 /// last page of a listing carries none.
 ///
-/// Every listing of this service that pages over decimal-id records computes its page
-/// this one way, so the rule lives here ONCE instead of once per handler, beside the
-/// [`decimal_id_resume`] half that resolved the token and the [`page_size`] half that
-/// resolved the cut.
+/// That is [`cut_page`]'s rule, which every paginated read of this service cuts its page
+/// by; this is how a decimal-id listing states it: ordered by [`decimal_id_order`], the
+/// position rendered back as the id itself, and the page carrying the record's own
+/// summary. What differs between the listings sharing THIS statement of it is only the
+/// collection walked and the summary pushed ([`DecimalIdRecord`]).
 pub fn decimal_id_page<Record: DecimalIdRecord>(
     records: &[Record],
     resume_at: Option<u64>,
     page_size: usize,
 ) -> (Vec<Record::Summary>, Option<String>) {
-    let mut page = Vec::with_capacity(page_size.min(records.len()));
-    let mut next_token = None;
-    for record in records {
-        let id = record.page_id();
-        let before_token = resume_at
-            .is_some_and(|start| decimal_id_order(id).is_some_and(|order| order < start));
-        if before_token {
-            continue;
-        }
-        if page.len() == page_size {
-            next_token = Some(id.to_string());
-            break;
-        }
-        page.push(record.to_page_summary());
-    }
-    (page, next_token)
+    cut_page(
+        records,
+        resume_at,
+        page_size,
+        |record| decimal_id_order(record.page_id()),
+        |record| record.page_id().to_string(),
+        |record| record.to_page_summary(),
+    )
 }
 
 /// The sort key of a Grafana version: its dot-separated components as numbers.

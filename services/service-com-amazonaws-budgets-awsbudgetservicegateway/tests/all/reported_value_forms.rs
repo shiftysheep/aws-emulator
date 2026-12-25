@@ -5,13 +5,15 @@
 //! Three rules, each asserted over a table whose rows differ along what the rule
 //! generalises over:
 //!
-//! 1. Every timestamp this service reports is a WHOLE number of seconds since the epoch.
+//! 1. Every timestamp this service reports is epoch seconds at no finer resolution than a
+//!    MILLISECOND, and every bound of a budget's time period is a whole second.
 //!    `GenericTimestamp` is what every timestamp member of this model targets
-//!    (`smithy_query(query="shape",shape="GenericTimestamp,TimePeriod,HealthStatus")`), the
-//!    awsJson protocol renders it as epoch seconds, and the recorded answers carry each of
-//!    them as a whole-second value — the same form the `TimePeriod` bounds beside them take.
-//!    A host clock reads finer than that, so a service that stamped its reading unrounded
-//!    would answer with a fraction no AWS answer carries.
+//!    (`smithy_query(query="shape",shape="GenericTimestamp,TimePeriod,HealthStatus")`) and the
+//!    awsJson protocol renders it as epoch seconds. A `TimePeriod` bound is a calendar instant
+//!    the caller stated or the documented default for the budget's time unit, so it names a
+//!    whole second; an instant the SERVICE stamps is its record of when it wrote, so it is the
+//!    clock's own reading to the millisecond, which is what lets two writes of one budget be
+//!    told apart (`tests/all/budget_write_stamp_ordering.rs`).
 //! 2. A budget's `BudgetLimitDimensions` is reported as the LIST it is — "if you don't set
 //!    `BudgetLimitDimensions`, the limit applies to the total spend of the budget"
 //!    (`Budget$BudgetLimitDimensions`), so a budget that carries no dimension has an EMPTY
@@ -205,9 +207,18 @@ fn reads(account_id: &str, name: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE 1: every timestamp a read of this service reports is a whole number of seconds
-/// since the epoch — on every read of a budget, of its spend, of its performance history
-/// and of a budget action's history.
+/// The timestamp members whose value is a bound of a budget's TIME PERIOD rather than an
+/// instant this service stamped: a calendar instant, so a whole number of seconds.
+const PERIOD_BOUND_MEMBERS: [&str; 2] = ["Start", "End"];
+
+/// How many decimal digits of epoch seconds a reported timestamp may carry: a millisecond,
+/// the finest resolution this service's stamps are read at.
+const MAX_FRACTION_DIGITS: usize = 3;
+
+/// RULE 1: every timestamp a read of this service reports is epoch seconds at no finer
+/// resolution than a millisecond, and every bound of a budget's time period is a whole
+/// second — on every read of a budget, of its spend, of its performance history and of a
+/// budget action's history.
 #[tokio::test]
 async fn every_timestamp_a_read_reports_is_a_whole_number_of_epoch_seconds() {
     for row in rows() {
@@ -246,10 +257,26 @@ async fn every_timestamp_a_read_reports_is_a_whole_number_of_epoch_seconds() {
                         row.case
                     )
                 });
+                let member = path.rsplit('.').next().unwrap_or(path.as_str());
+                if PERIOD_BOUND_MEMBERS.contains(&member) {
+                    assert!(
+                        seconds.fract() == 0.0,
+                        "case {:?} {operation}: expected {path} in whole epoch seconds, got \
+                         {seconds}",
+                        row.case
+                    );
+                    continue;
+                }
+                // Read off the rendered number rather than the float, so the assertion is
+                // about the digits the answer carries.
+                let rendered = value.to_string();
+                let digits = rendered
+                    .split_once('.')
+                    .map_or(0, |(_whole, fraction)| fraction.len());
                 assert!(
-                    seconds.fract() == 0.0,
-                    "case {:?} {operation}: expected {path} in whole epoch seconds, got \
-                     {seconds}",
+                    digits <= MAX_FRACTION_DIGITS,
+                    "case {:?} {operation}: expected {path} in epoch seconds to no finer than \
+                     a millisecond, got {rendered}",
                     row.case
                 );
             }

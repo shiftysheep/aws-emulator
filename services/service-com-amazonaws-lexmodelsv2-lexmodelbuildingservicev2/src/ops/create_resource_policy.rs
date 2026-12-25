@@ -169,10 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Amazon Lex returns a validation exception", and the modelled `Policy` shape
         // bounds only its length — so the grammar of the IAM JSON policy language is read
         // here, through the one reading of that language this tree has.
-        if let Some(defect) = ::service_common::iam_policy::resource_policy_defect(&input.policy) {
+        if ::service_common::iam_policy::resource_policy_defect(&input.policy).is_some() {
             return Err(CreateResourcePolicyErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(crate::state::invalid_policy_document(defect)),
+                    message: Some(crate::state::INVALID_POLICY_DOCUMENT_MESSAGE.to_string()),
                 },
             )
             .into());
@@ -180,11 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `resourceArn` is "the ARN of the bot or bot alias that the resource policy is
         // attached to", so a value naming no resource of this control plane names nothing
-        // for this operation to attach a policy to.
+        // for this operation to attach a policy to: the refusal names the ARN the request
+        // carried and says to create that resource first.
         let Some(resource) = crate::state::policy_resource(&input.resource_arn) else {
             return Err(CreateResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::no_policy_resource(&input.resource_arn)),
                 },
             )
             .into());
@@ -197,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !store.holds_policy_resource(&resource) {
             return Err(CreateResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::no_policy_resource(&input.resource_arn)),
                 },
             )
             .into());

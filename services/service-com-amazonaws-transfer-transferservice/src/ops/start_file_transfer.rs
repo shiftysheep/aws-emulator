@@ -214,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let sftp_config = connector.sftp_config.clone();
-        let connector_url = connector.url.clone();
+        let connector_target = st::sftp_target::Target::of(connector);
         let configures_sftp = sftp_config.is_some();
 
         // The direction of the transfer comes from which paths the request names:
@@ -292,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     region: st::request_region(ctx.parts()),
                     connector_id: input.connector_id,
                     transfer_id: transfer_id.clone(),
-                    url: connector_url,
+                    target: connector_target,
                     sftp_config,
                     remote_directory_path: input.remote_directory_path,
                     files: outbound_files,

@@ -1603,7 +1603,10 @@ async fn a_leg_this_service_cannot_compute_is_refused_not_ignored() {
                     "managedSearchConfiguration": { "rerankingModelType": "CUSTOM" },
                 },
             }),
-            "managedSearchConfiguration.rerankingConfiguration",
+            // The refusal of THIS combination names the two members by their bare leaf
+            // names, the way the service words that requirement (see the sibling suite
+            // `tests/all/managed_search_reranking_requirement_wording.rs`).
+            "rerankingConfiguration is required when rerankingModelType is CUSTOM.",
         ),
         (
             "a managed search reranked by the service's own model",

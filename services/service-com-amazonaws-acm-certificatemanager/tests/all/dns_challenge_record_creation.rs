@@ -9,9 +9,9 @@
 //! to your DNS configuration to validate domain ownership" and this operation's own doc says
 //! "you can use the results … to retrieve the CNAME records required for DNS validation"
 //! (`smithy_query(query="doc",shape="com.amazonaws.acm#DnsValidationChallenge")`), so the
-//! record a summary carries is byte for byte the one the certificate's own detail publishes
-//! at `DomainValidationOptions[*].ResourceRecord` for the same name, and reading again
-//! reports that same record rather than a second one.
+//! record the configuration IN EFFECT carries is byte for byte the one the certificate's own
+//! detail publishes at `DomainValidationOptions[*].ResourceRecord` for the same name, and
+//! reading again reports that same record rather than a second one.
 //!
 //! WHICH surfaces report it and what the other methods' arms carry is
 //! [`crate::dns_validation_challenge_record`]; what a POLLING client reaches is
@@ -29,13 +29,16 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_domain_validations::{
-    assert_resource_record, described_validations, summaries,
+    assert_resource_record, described_validations, summaries, ACTIVE_CONFIGURATION_MEMBER,
+    CONFIGURATION_MEMBER,
 };
 use crate::certificate_lifecycle::{
-    hold_pending_validations, request_certificate, router_with_engine,
+    hold_pending_validations, put_validation_configurations_in_effect_now, request_certificate,
+    router_with_engine,
 };
 
-/// The `ValidationChallenge` of the summary `domain` falls on.
+/// The `ValidationChallenge` the configuration IN EFFECT publishes for `domain` — asserting
+/// on the way that the configuration merely REQUESTED publishes no record of its own.
 async fn challenge(router: &MultiServiceRouter, case: &str, arn: &str, domain: &str) -> Value {
     let (list, _next) = summaries(router, &json!({ "CertificateArn": arn })).await;
     let summary = list
@@ -47,7 +50,13 @@ async fn challenge(router: &MultiServiceRouter, case: &str, arn: &str, domain: &
         })
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"))
         .clone();
-    summary["RequestedValidationConfiguration"]["ValidationChallenge"].clone()
+    assert_eq!(
+        summary[CONFIGURATION_MEMBER]["ValidationChallenge"],
+        json!({ "DnsValidationChallenge": {} }),
+        "case {case}: the requested configuration names the DNS arm and publishes no record, \
+         got {summary}"
+    );
+    summary[ACTIVE_CONFIGURATION_MEMBER]["ValidationChallenge"].clone()
 }
 
 /// One row: what it is, the `RequestCertificate` body, and the names the certificate covers.
@@ -98,7 +107,8 @@ fn challenge_cases() -> Vec<ChallengeCase<'static>> {
 }
 
 /// RULE: a DNS-validated name's challenge carries the stored record for THAT name — the one
-/// the certificate's detail publishes — and carries it alone.
+/// the certificate's detail publishes — and carries it alone, under the configuration in
+/// effect.
 #[tokio::test]
 async fn the_dns_challenge_carries_the_record_the_store_holds() {
     for (case, body, names) in challenge_cases() {
@@ -107,6 +117,7 @@ async fn the_dns_challenge_carries_the_record_the_store_holds() {
         let (router, engine) = router_with_engine();
         let arn = request_certificate(&router, &body).await;
         hold_pending_validations(&engine);
+        put_validation_configurations_in_effect_now(&engine);
         let described = described_validations(&router, &arn).await;
 
         for name in names {

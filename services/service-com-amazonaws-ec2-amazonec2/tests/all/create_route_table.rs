@@ -38,6 +38,7 @@ use ec2::state::{
     INVALID_VPC_ID_NOT_FOUND, LOCAL_ROUTE_GATEWAY_ID, MAX_CLIENT_TOKEN_CHARS,
     MAX_TAGS_PER_RESOURCE, MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS, RESOURCE_TYPE_ROUTE_TABLE,
     ROUTE_ORIGIN_CREATE_ROUTE_TABLE, ROUTE_STATE_ACTIVE, ROUTE_TABLE_ID_PREFIX,
+    tag_limit_exceeded_message,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -842,11 +843,7 @@ async fn a_create_one_past_a_published_bound_is_refused_and_stores_nothing() {
             case: format!("{} tags", MAX_TAGS_PER_RESOURCE + 1),
             extra: owned_tag_params(&over_count),
             code: "TagLimitExceeded",
-            message: format!(
-                "The request carries {count} tags, above the maximum of \
-                 {MAX_TAGS_PER_RESOURCE} per resource",
-                count = MAX_TAGS_PER_RESOURCE + 1,
-            ),
+            message: tag_limit_exceeded_message(),
         },
         PastBoundCase {
             case: format!("a tag key of {} characters", MAX_TAG_KEY_CHARS + 1),
@@ -855,7 +852,11 @@ async fn a_create_one_past_a_published_bound_is_refused_and_stores_nothing() {
                 "past the key bound".to_string(),
             )]),
             code: "InvalidParameterValue",
-            message: format!("A tag key accepts at most {MAX_TAG_KEY_CHARS} characters"),
+            message: format!(
+                "Value ( {key} ) for parameter key is invalid. Tag key exceeds the maximum \
+                 length of {MAX_TAG_KEY_CHARS} characters",
+                key = "k".repeat(MAX_TAG_KEY_CHARS + 1),
+            ),
         },
         PastBoundCase {
             case: format!("a tag value of {} characters", MAX_TAG_VALUE_CHARS + 1),
@@ -865,8 +866,9 @@ async fn a_create_one_past_a_published_bound_is_refused_and_stores_nothing() {
             )]),
             code: "InvalidParameterValue",
             message: format!(
-                "The value of tag key 'PastValueBound' accepts at most \
-                 {MAX_TAG_VALUE_CHARS} characters"
+                "Value ( {value} ) for parameter value is invalid. Tag value exceeds the \
+                 maximum length of {MAX_TAG_VALUE_CHARS} characters",
+                value = "v".repeat(MAX_TAG_VALUE_CHARS + 1),
             ),
         },
         PastBoundCase {
@@ -919,7 +921,7 @@ async fn a_create_one_past_a_published_bound_is_refused_and_stores_nothing() {
 /// A tag whose key or value carries the characters that delimit the XML this protocol answers
 /// in comes back as the caller wrote it, both from the SUCCESS envelope (the create and the
 /// describe that reads the table back) and from the MESSAGE of a refusal that quotes the
-/// caller's own tag key: the envelope escapes the text it carries rather than letting it end
+/// caller's own tag text: the envelope escapes the text it carries rather than letting it end
 /// an element.
 #[tokio::test]
 async fn a_tag_carrying_xml_delimiters_round_trips_and_is_quoted_back_in_a_refusal() {
@@ -949,14 +951,17 @@ async fn a_tag_carrying_xml_delimiters_round_trips_and_is_quoted_back_in_a_refus
         );
     }
 
-    // The same key in a refusal that quotes it: one character past the value bound, so the
-    // message is built from the caller's key and the bound rather than from a literal.
-    let refused_case = "a quoted tag key carrying XML delimiters";
+    // The same caller text in a refusal that quotes it: a tag VALUE one character past the
+    // value bound, carrying those same delimiters, so the message is built from the caller's
+    // own text and the bound rather than from a literal.
+    let refused_case = "a quoted tag value carrying XML delimiters";
+    let delimiters = "a < b & c > d \" e ' f";
+    let long_value = format!(
+        "{delimiters}{}",
+        "v".repeat(MAX_TAG_VALUE_CHARS + 1 - delimiters.chars().count())
+    );
     let mut params = vec![param("VpcId", &vpc_id)];
-    params.extend(owned_tag_params(&[(
-        key.clone(),
-        "v".repeat(MAX_TAG_VALUE_CHARS + 1),
-    )]));
+    params.extend(owned_tag_params(&[(key.clone(), long_value.clone())]));
     let (status, body) = create(&router, &params).await;
     assert_eq!(
         status, 400,
@@ -964,8 +969,11 @@ async fn a_tag_carrying_xml_delimiters_round_trips_and_is_quoted_back_in_a_refus
     );
     assert_eq!(
         error_message(&body),
-        format!("The value of tag key '{key}' accepts at most {MAX_TAG_VALUE_CHARS} characters"),
-        "case {refused_case:?}: the message must quote the caller's own key, got {actual:?}",
+        format!(
+            "Value ( {long_value} ) for parameter value is invalid. Tag value exceeds the \
+             maximum length of {MAX_TAG_VALUE_CHARS} characters"
+        ),
+        "case {refused_case:?}: the message must quote the caller's own text, got {actual:?}",
         actual = error_message(&body)
     );
 }

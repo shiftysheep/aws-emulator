@@ -634,18 +634,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 ));
             }
-            // The Auto Scaling processes this update would have suspended are
-            // suspended on the group's Auto Scaling groups AFTER the update — the
-            // list this request names, or the one the stored group keeps where it
-            // names none — so an update may not leave a group asking to suspend
-            // processes it has no Auto Scaling group to suspend them on either
-            // ([`crate::state::auto_scaling_processes`]). Only the processes the
-            // REQUEST names are judged; the ones the stored group keeps were
-            // judged when they were set.
+            // The Auto Scaling processes this update would leave the group asking
+            // to have suspended are suspended on the group's Auto Scaling groups
+            // AFTER the update, so BOTH members are read as the group would carry
+            // them: the value this request states, or the one the stored group
+            // keeps where it states none. An update may not leave a group asking to
+            // suspend processes it has no Auto Scaling group to suspend them on —
+            // whether it is the processes or the Auto Scaling groups the call
+            // changes ([`crate::state::auto_scaling_processes`]).
             if crate::state::auto_scaling_processes::no_group_to_suspend_on(
                 input
                     .ec2_deployment_options
                     .as_ref()
+                    .or(stored.ec2_deployment_options.as_ref())
                     .and_then(|options| options.auto_scaling_group_processes_to_suspend.as_deref()),
                 input
                     .auto_scaling_groups
@@ -663,14 +664,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
-            // The load balancer the group would route its traffic through AFTER
-            // this update: the same precondition `CreateDeploymentGroup` applies
-            // ([`crate::state::load_balancer_gate`]), judged on the configuration
-            // the group would END UP with — the style and the load balancer this
-            // request names, or the ones the stored group keeps where it names
-            // none — so an update may not leave a group describing a traffic move
-            // it could never perform either. Ordered ahead of the `ecsServices`
-            // verdict for the reason the created group's is.
+            // The style the group would HAVE after this update: the member the
+            // request names replaces the stored one, so this is the style every
+            // precondition below reads the group's deployment off.
             let style_after_update = match input.deployment_style.clone() {
                 Some(style) => crate::state::effective_deployment_style(Some(style)),
                 None => stored.deployment_style.clone(),
@@ -721,21 +717,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
-            if let Some(message) = crate::state::load_balancer_gate::load_balancer_refusal(
-                &stored.compute_platform,
-                style_after_update.as_ref(),
-                input
-                    .load_balancer_info
-                    .as_ref()
-                    .or(stored.load_balancer_info.as_ref()),
-            ) {
+            // And what becomes of the ORIGINAL environment the group's blue/green
+            // deployment would replace after this update: the same precondition
+            // `CreateDeploymentGroup` applies
+            // ([`crate::state::blue_green_configuration_gate`]), read off the style
+            // the group would HAVE and the configuration this update WRITES — an
+            // update that writes none leaves the group's configuration where it was
+            // and is judged for nothing.
+            if let Some(message) =
+                crate::state::blue_green_configuration_gate::blue_green_termination_refusal(
+                    style_after_update.as_ref(),
+                    input.blue_green_deployment_configuration.as_ref(),
+                )
+            {
                 return Err(
-                    UpdateDeploymentGroupErrorModeled::InvalidLoadBalancerInfoException(
-                        InvalidLoadBalancerInfoException {
-                            message: Some(message),
+                    UpdateDeploymentGroupErrorModeled::InvalidBlueGreenDeploymentConfigurationException(
+                        InvalidBlueGreenDeploymentConfigurationException {
+                            message: Some(message.to_string()),
                         },
                     ),
                 );
+            }
+            // The load balancer specification this update WRITES: a
+            // `loadBalancerInfo` the request names replaces the stored one whole, so
+            // the specification the request states is the one the group would end up
+            // with, and it is judged by the same precondition
+            // `CreateDeploymentGroup` applies
+            // ([`crate::state::load_balancer_gate`]) — an update may not put a
+            // specification naming no load balancer on a group that routes its
+            // traffic behind one. An update that writes NO specification is judged
+            // for none: it leaves the group's load balancing exactly as it was, and
+            // CodeDeploy asks a group to name a load balancer where that load
+            // balancing is WRITTEN, which is why a recorded update that moves a
+            // group onto the traffic-controlled option without restating
+            // `loadBalancerInfo` is served. Ordered ahead of the `ecsServices`
+            // verdict for the reason the created group's is.
+            if input.load_balancer_info.is_some() {
+                if let Some(message) = crate::state::load_balancer_gate::load_balancer_refusal(
+                    &stored.compute_platform,
+                    style_after_update.as_ref(),
+                    input.load_balancer_info.as_ref(),
+                ) {
+                    return Err(
+                        UpdateDeploymentGroupErrorModeled::InvalidLoadBalancerInfoException(
+                            InvalidLoadBalancerInfoException {
+                                message: Some(message),
+                            },
+                        ),
+                    );
+                }
             }
             // And the SIZE of each list this update would store: the same bounds
             // `CreateDeploymentGroup` applies, read off the configuration the
@@ -1108,19 +1138,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::publish_due_announcements(&*self.engine, ctx.callback()).await;
 
         Ok(UpdateDeploymentGroupOutput {
-            // `hooksNotCleanedUp` reports the Auto Scaling groups whose
-            // CodeDeploy lifecycle hooks could NOT be removed, and the member's
-            // own documentation makes the ABSENCE of data the statement that
-            // every hook was removed: "if the output contains no data, and the
-            // corresponding deployment group contained at least one Auto Scaling
-            // group, CodeDeploy successfully removed all corresponding Auto
-            // Scaling lifecycle event hooks"
-            // (`smithy_query(query="doc",shape="UpdateDeploymentGroupOutput",member="hooksNotCleanedUp")`).
-            // The removals above write to the group record that HOLDS each hook,
-            // so a hook this emulator installed is gone from the group it was
-            // installed on and none is ever left behind: the answer carries no data
-            // at all, which is what an update that cleaned everything up reports.
-            hooks_not_cleaned_up: None,
+            // `hooksNotCleanedUp` reports the Auto Scaling groups whose CodeDeploy
+            // lifecycle hooks could NOT be removed — "if the output contains no
+            // data, and the corresponding deployment group contained at least one
+            // Auto Scaling group, CodeDeploy successfully removed all
+            // corresponding Auto Scaling lifecycle event hooks … if the output
+            // contains data, CodeDeploy could not remove some"
+            // (`smithy_query(query="doc",shape="UpdateDeploymentGroupOutput",member="hooksNotCleanedUp")`)
+            // — so the member reports on the removal this update PERFORMED, and an
+            // update that had no managed hook to remove performed none and reports
+            // nothing at all.
+            //
+            // So it is answered exactly when this update took managed hooks off
+            // Auto Scaling groups (`removed_hooks`, read off the group's own
+            // records rather than off the shape of the request), and then as the
+            // EMPTY list: the removals above write to the Auto Scaling group that
+            // HOLDS each hook, so a hook this emulator installed is gone from it
+            // and none is ever left behind.
+            hooks_not_cleaned_up: (!removed_hooks.is_empty()).then(Vec::new),
         })
     }
 }

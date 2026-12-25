@@ -22,12 +22,16 @@
 //!    member, named as the file was imported, holding exactly the bytes the store holds for
 //!    it — and a read set that was not exported leaves nothing there;
 //! 4. each of those objects is stored under the object store's own default full-object
-//!    checksum algorithm, because the write names none of its own.
+//!    checksum algorithm, because the write names none of its own;
+//! 5. a LISTING of the destination reports exactly those objects: one entry per exported
+//!    source file, a `KeyCount` equal to that number of entries, and each entry's `Size`,
+//!    `StorageClass`, `ChecksumAlgorithm` and `ChecksumType` read off the object the export
+//!    really wrote.
 //!
 //! The rows differ along what the rules generalise over: how many files a read set holds,
-//! whether it carries a name, the names the files were imported under, the form of the
-//! destination (a bucket root and a prefix under one), and whether the read sets a job
-//! names are ones the store holds.
+//! whether it carries a name, the names the files were imported under, how many bytes each
+//! file holds, the form of the destination (a bucket root and a prefix under one), and
+//! whether the read sets a job names are ones the store holds.
 
 use std::time::Instant;
 
@@ -927,4 +931,209 @@ async fn an_export_this_service_cannot_carry_out_is_refused_rather_than_answered
         Some(READ_SET_EXPORT_JOB_NOT_FOUND_MESSAGE),
         "expected this service's wording for a job it does not hold, got {body:?}"
     );
+}
+
+/// The checksum type the object store records the digest of a WHOLE object under, which is
+/// what a listing reports for an object written in one call.
+/// Source: `smithy_query(query="shape",shape="ChecksumType")` -> COMPOSITE | FULL_OBJECT.
+const FULL_OBJECT_CHECKSUM_TYPE: &str = "FULL_OBJECT";
+
+/// The storage class an object written without one named is held in, which is what a listing
+/// reports as its `StorageClass`.
+/// Source: the `StorageClass` member of `com.amazonaws.s3#Object` -> `ObjectStorageClass`
+/// ("The class of storage used to store the object").
+const DEFAULT_STORAGE_CLASS: &str = "STANDARD";
+
+/// What ONE `ListObjectsV2` entry says about an object the destination holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListedObject {
+    key: String,
+    /// `Size`: "Size in bytes of the object".
+    size: Option<i64>,
+    storage_class: Option<String>,
+    checksum_algorithms: Vec<String>,
+    checksum_type: Option<String>,
+}
+
+/// Every object `bucket` holds as `ListObjectsV2` reports it, with that page's `KeyCount` —
+/// the number of keys the listing returned.
+async fn listed_objects(emulator: &Emulator, bucket: &str) -> (Option<i32>, Vec<ListedObject>) {
+    let listed = emulator
+        .s3()
+        .list_objects_v2()
+        .bucket(bucket)
+        .send()
+        .await
+        .expect("the object store lists the bucket");
+    let objects = listed
+        .contents()
+        .iter()
+        .map(|object| ListedObject {
+            key: object.key().unwrap_or_default().to_string(),
+            size: object.size(),
+            storage_class: object
+                .storage_class()
+                .map(|class| class.as_str().to_string()),
+            checksum_algorithms: object
+                .checksum_algorithm()
+                .iter()
+                .map(|algorithm| algorithm.as_str().to_string())
+                .collect(),
+            checksum_type: object
+                .checksum_type()
+                .map(|kind| kind.as_str().to_string()),
+        })
+        .collect();
+    (listed.key_count(), objects)
+}
+
+/// A source file of exactly `bytes` bytes, so the rows can differ along how much one
+/// exported file weighs and each listed `Size` is read off that file rather than off a
+/// length every file shares.
+fn payload(bytes: usize) -> Vec<u8> {
+    (0..bytes).map(|index| b"ACGT"[index % 4]).collect()
+}
+
+#[tokio::test]
+async fn a_completed_export_is_one_listed_object_per_exported_file() {
+    /// One row: the destination one job names beneath a bucket of its own, and the read sets
+    /// it exports there.
+    struct Row {
+        case: &'static str,
+        /// The prefix the destination names; empty is the bucket's own root.
+        prefix: &'static str,
+        read_sets: Vec<ReadSetCase>,
+    }
+
+    // The rows differ along the number of read sets one job exports, the number of files
+    // each holds, how many bytes each file holds, and the form of the destination.
+    let rows = [
+        Row {
+            case: "one one-byte file exported to the bucket root",
+            prefix: "",
+            read_sets: vec![ReadSetCase {
+                case: "listed single file",
+                named: true,
+                files: vec![("SOURCE1", payload(1))],
+            }],
+        },
+        Row {
+            case: "a paired-end read set exported under a prefix",
+            prefix: "exported/",
+            read_sets: vec![ReadSetCase {
+                case: "listed paired end",
+                named: false,
+                files: vec![("SOURCE1", payload(102)), ("SOURCE2", payload(7))],
+            }],
+        },
+        Row {
+            case: "two read sets exported under a nested prefix",
+            prefix: "exported/2026/",
+            read_sets: vec![
+                ReadSetCase {
+                    case: "listed first of two",
+                    named: true,
+                    files: vec![("SOURCE1", payload(4096))],
+                },
+                ReadSetCase {
+                    case: "listed second of two",
+                    named: true,
+                    files: vec![("SOURCE1", payload(33)), ("SOURCE2", payload(64))],
+                },
+            ],
+        },
+    ];
+
+    let emulator = emulator_with_buckets().await;
+    let store = create_store(&emulator, "the listed exports").await;
+
+    for (index, row) in rows.iter().enumerate() {
+        // Each row exports into a bucket of its OWN, so the whole listing of that bucket —
+        // and the KeyCount it reports — is what this one job wrote and nothing else.
+        let bucket = format!("omics-export-listing-{index}");
+        emulator
+            .s3()
+            .create_bucket()
+            .bucket(&bucket)
+            .send()
+            .await
+            .expect("the object store takes the bucket");
+        let read_set_ids = import_read_sets(&emulator, &store, &row.read_sets).await;
+
+        let (status, started) = start_export(
+            &emulator,
+            &store,
+            &json!({
+                "destination": format!("s3://{bucket}/{}", row.prefix),
+                "roleArn": ROLE_ARN,
+                "sources": read_set_ids
+                    .iter()
+                    .map(|id| json!({ "readSetId": id }))
+                    .collect::<Vec<_>>(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected 200 from StartReadSetExportJob, got {started:?}",
+            row.case
+        );
+        let job_id = started
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the start reported no id, got {started:?}",
+                    row.case
+                )
+            })
+            .to_string();
+        let settled = settled_job(&emulator, &store, &job_id, row.case).await;
+        assert_eq!(
+            settled.get("status").and_then(Value::as_str),
+            Some("COMPLETED"),
+            "case {:?}: every read set was exported, so the job must be COMPLETED, got \
+             {settled:?}",
+            row.case
+        );
+
+        // What the destination has to hold once that job is COMPLETED: one object per file
+        // of every exported read set, each at the key the export lays it out at, weighing
+        // what that file weighs, in the class and under the full-object checksum an object
+        // written without either named is stored under.
+        let mut expected: Vec<ListedObject> = row
+            .read_sets
+            .iter()
+            .zip(&read_set_ids)
+            .flat_map(|(read_set, read_set_id)| {
+                read_set
+                    .exported(read_set_id)
+                    .into_iter()
+                    .map(|(beneath, content)| ListedObject {
+                        key: format!("{}{beneath}", row.prefix),
+                        size: Some(content.len() as i64),
+                        storage_class: Some(DEFAULT_STORAGE_CLASS.to_string()),
+                        checksum_algorithms: vec![DEFAULT_CHECKSUM_ALGORITHM.to_string()],
+                        checksum_type: Some(FULL_OBJECT_CHECKSUM_TYPE.to_string()),
+                    })
+            })
+            .collect();
+        // A listing walks the bucket in key order, whatever order the export wrote in.
+        expected.sort_by(|left, right| left.key.cmp(&right.key));
+
+        let (key_count, listed) = listed_objects(&emulator, &bucket).await;
+        assert_eq!(
+            listed, expected,
+            "case {:?}: expected the listing to report exactly the objects the completed \
+             export wrote, got {listed:?}",
+            row.case
+        );
+        assert_eq!(
+            key_count,
+            Some(expected.len() as i32),
+            "case {:?}: expected the listing to count the {} exported files, got {key_count:?}",
+            row.case,
+            expected.len()
+        );
+    }
 }

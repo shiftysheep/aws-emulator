@@ -162,12 +162,43 @@ pub(super) fn located(
     let Some(address) = judged_address(request, geo) else {
         return Geolocation::NoAddress;
     };
+    located_address(&address, request, region)
+}
+
+/// Where the address `address` of `request` came from, which is the ONE reading of an
+/// address's location in this crate: the address the request's connection was accepted
+/// from is at the deciding Region's published location, and any other address — one a
+/// client forwarded, naming a host this process knows nothing about — is at none that can
+/// be determined.
+fn located_address(address: &str, request: &InspectedRequest, region: &str) -> Geolocation {
     if address != request.client_ip {
         return Geolocation::Undetermined;
     }
     match location_of_region(region) {
         Some(location) => Geolocation::At(location),
         None => Geolocation::Undetermined,
+    }
+}
+
+/// The country the address the request ORIGINATED from resolves to, as the two-letter ISO
+/// 3166-1 alpha-2 code WAF reports a request's country by, or `None` for an origin this
+/// resolves to no country.
+///
+/// What WAF REPORTS about where a request came from — `HTTPRequest$Country`, "the
+/// two-letter country code for the country that the request originated from", and the
+/// same field of a log record — is where the ORIGIN address is, never the address a client
+/// forwarded: that header is the client's own claim. It is the same reading a
+/// `GeoMatchStatement` over the request origin is evaluated by ([`located_address`]), so
+/// what a report says about a request and what a geo match rule decides about it cannot
+/// differ. An origin address no service stated, and one accepted in a Region whose
+/// location this emulator does not state, resolve to no country.
+pub(super) fn origin_country(request: &InspectedRequest, region: &str) -> Option<&'static str> {
+    if request.client_ip.is_empty() {
+        return None;
+    }
+    match located_address(&request.client_ip, request, region) {
+        Geolocation::At(location) => Some(location.country),
+        Geolocation::NoAddress | Geolocation::Undetermined => None,
     }
 }
 
@@ -239,4 +270,101 @@ pub(super) fn labels_of(
         ));
     }
     labels
+}
+
+#[cfg(test)]
+mod tests {
+    //! The country a report of a request states it came from. What a geo match statement
+    //! does with the same reading is pinned end to end over the wire in
+    //! `tests/all/geo_country_labels.rs`, and what a log record shows in
+    //! `tests/all/log_record_origin_country.rs`.
+
+    use super::*;
+
+    /// One row: the case, the Region the deciding web ACL enforces in, the origin address
+    /// the host service stated, and the country code a report of the request carries.
+    type CountryRow = (&'static str, &'static str, &'static str, Option<&'static str>);
+
+    /// The origin address a request served in process is accepted from
+    /// ([`super::super::IN_PROCESS_CLIENT_IP`]).
+    const ORIGIN: &str = super::super::IN_PROCESS_CLIENT_IP;
+
+    #[test]
+    fn the_origin_country_is_the_alpha_2_code_of_the_location_the_address_resolves_to() {
+        // The rows differ along what the rule generalises over: a Region whose published
+        // location states a subdivision and one that states none, Regions on three
+        // continents, a Region this emulator states no location for, and a request whose
+        // origin address no host service stated. The expected codes are the ones
+        // [`REGION_LOCATIONS`] carries for those Regions.
+        let rows: Vec<CountryRow> = vec![
+            ("a Region in the United States", "us-west-2", ORIGIN, Some("US")),
+            ("a Region in Europe", "eu-west-2", ORIGIN, Some("GB")),
+            (
+                "a Region whose published location states no subdivision",
+                "ap-southeast-1",
+                ORIGIN,
+                Some("SG"),
+            ),
+            ("a Region in South America", "sa-east-1", ORIGIN, Some("BR")),
+            ("the Region named in another case", "EU-CENTRAL-1", ORIGIN, Some("DE")),
+            (
+                "a Region this emulator states no location for",
+                "eu-test-0",
+                ORIGIN,
+                None,
+            ),
+            (
+                "a request no host service stated an origin address for",
+                "us-west-2",
+                "",
+                None,
+            ),
+        ];
+        for (case, region, client_ip, expected) in rows {
+            let request = InspectedRequest {
+                client_ip: client_ip.to_string(),
+                ..InspectedRequest::default()
+            };
+            let got = origin_country(&request, region);
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected the origin country {expected:?}, got {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_a_client_forwarded_resolves_to_no_country_while_the_origin_does() {
+        // The country a report states is the ORIGIN's, so a request CARRYING a forwarded
+        // address still reports the origin's country, while the forwarded address itself
+        // resolves to none ([`located`] with a statement reading that header).
+        let header = "X-Forwarded-For";
+        let request = InspectedRequest {
+            client_ip: ORIGIN.to_string(),
+            headers: vec![(header.to_string(), "203.0.113.7".to_string())],
+            ..InspectedRequest::default()
+        };
+        let region = "us-west-2";
+        let got = origin_country(&request, region);
+        assert_eq!(
+            got,
+            Some("US"),
+            "case a request carrying a forwarded address: expected the origin's country \
+             Some(\"US\"), got {got:?}"
+        );
+        let forwarded = GeoMatchStatement {
+            country_codes: Some(vec!["US".to_string()]),
+            forwarded_ip_config: Some(ForwardedIPConfig {
+                header_name: header.to_string(),
+                fallback_behavior: "NO_MATCH".to_string(),
+            }),
+        };
+        let located = located(&request, region, &forwarded);
+        assert_eq!(
+            located,
+            Geolocation::Undetermined,
+            "case the forwarded address itself: expected it to resolve to no location, got \
+             {located:?}"
+        );
+    }
 }

@@ -68,9 +68,13 @@ const SETTLE_INTERVAL: Duration = Duration::from_millis(50);
 /// The terminal status a deployment that provisioned everything it declared rests in.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
-/// The body a refused request is answered with at the edge: API Gateway's own `WAF_FILTERED`
-/// gateway response carries `{"message":"Forbidden"}`.
-const FORBIDDEN: &str = "Forbidden";
+/// The WHOLE body a refused request is answered with at the edge. A rule action of
+/// `BlockAction` carrying no `CustomResponse` configures no response of WAF's own — that member
+/// is the optional one that "Defines a custom response for the web request"
+/// (`smithy_query(query="shape",shape="BlockAction")`) — so the protected resource's own
+/// service words the refusal, which for an API Gateway stage is the `WAF_FILTERED` gateway
+/// response: its own default document, served whole and with no byte of any kind after it.
+const BLOCKED_DOCUMENT: &str = "{\"message\":\"Forbidden\"}";
 
 /// The path part of the one resource the api serves, and the body its `MOCK` integration
 /// answers — so an answer says whether the request reached the origin at all.
@@ -694,9 +698,9 @@ async fn an_iac_deployed_web_acl_blocks_the_addresses_its_ip_set_lists() {
                 answered.status, answered.text
             );
             assert_eq!(
-                answered.body.get("message").and_then(Value::as_str),
-                Some(FORBIDDEN),
-                "case {case:?}: expected the refusal of {from} to say {FORBIDDEN:?}, got {:?}",
+                answered.text, BLOCKED_DOCUMENT,
+                "case {case:?}: expected the refusal of {from} to be the document \
+                 {BLOCKED_DOCUMENT:?} whole, got {:?}",
                 answered.text
             );
 

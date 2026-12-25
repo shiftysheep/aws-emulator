@@ -235,49 +235,24 @@ pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 /// server-side bound no matter how many creates a caller issues.
 pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 
-/// What this service answers as its `ValidationException` message for a `CreatePromptRouter`
-/// asking for a router of its own under a `promptRouterName` another router of this account
-/// and region already holds.
-///
-/// A message built from THE REQUEST: the fixed text is `Failed to create the resource because
-/// the prompt router with name ` and ` already exists.`, and the ONE variable part is the name
-/// the request asked for, quoted verbatim. No id, no ARN, no instant and no count appears in
-/// it — the sentence reports the name the caller submitted and nothing of the state it
-/// collided with.
-///
-/// RECORDED behaviour, both for the wording and for the CLASS: the name "must be unique within
-/// your Amazon Web Services account in the current region"
-/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-/// and Amazon Bedrock reports a create that asks for a router the name cannot be given to as a
-/// fault of the submitted `promptRouterName` — `ValidationException` (HTTP 400,
-/// `smithy_query(query="operation",operation="CreatePromptRouter")`), the class a client's
-/// "that name is taken, pick another" path matches on. A create that instead re-submits the
-/// router the name already names is the resource-state conflict with it
-/// ([`prompt_router_already_exists_message`]).
-#[must_use]
-pub fn duplicate_prompt_router_message(prompt_router_name: &str) -> String {
-    format!(
-        "Failed to create the resource because the prompt router with name \
-         {prompt_router_name} already exists."
-    )
-}
-
 /// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
-/// that asks for the router another `promptRouterName` of this account and region ALREADY is
-/// — a create re-submitting a router that exists, rather than one asking for a different
-/// router under a name already taken ([`duplicate_prompt_router_message`]).
+/// under a `promptRouterName` another router of this account and region already holds.
 ///
 /// A message built from THE REQUEST and from the STATE it collided with: the fixed text is
 /// `A router named `, ` already exists: ` and a closing `.`, the first variable part is the
 /// name the request asked for, and the second is the id of the router that already holds it
 /// — the resource half of that router's ARN ([`super::prompt_router_id_of`]), so a caller
-/// re-submitting a router it already has is told which one to read or adopt. No instant and
-/// no ARN of this account's own appears in it.
+/// colliding with a router it already has is told which one to read, adopt or delete. No
+/// instant and no ARN of this account's own appears in it.
 ///
-/// RECORDED behaviour: a create whose every other member is the one the holding router was
-/// created with is the resource-state conflict `ConflictException` (HTTP 400) is modelled for
-/// (`smithy_query(query="operation",operation="CreatePromptRouter")`), while a create asking
-/// for a different router under a taken name is reported against the name it submitted.
+/// RECORDED behaviour, both for the wording and for the CLASS: the name "must be unique within
+/// your Amazon Web Services account in the current region"
+/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
+/// and Amazon Bedrock reports a create under a name that is taken as the resource-state
+/// conflict with the router holding it — `ConflictException` (HTTP 400,
+/// `smithy_query(query="operation",operation="CreatePromptRouter")`), documented "Error
+/// occurred because of a conflict while performing an operation" — rather than as a fault of
+/// the submitted name, whatever the rest of the request asks for.
 #[must_use]
 pub fn prompt_router_already_exists_message(prompt_router_name: &str, held_by_id: &str) -> String {
     format!("A router named {prompt_router_name} already exists: {held_by_id}.")
@@ -532,11 +507,12 @@ pub const MAX_MODEL_COPY_JOBS_PER_ACCOUNT: usize = 100;
 /// (`smithy_query(query="shape",shape="EvaluationJobStatus")`). An accepted evaluation job
 /// runs asynchronously, so this is the status it carries from the call that starts it.
 ///
-/// It is a NON-TERMINAL status: the run it names ends, so the clock owes the job its move
-/// to [`EVALUATION_JOB_STATUS_COMPLETED`] after [`EVALUATION_JOB_COMPLETE_AFTER`], the way
-/// an accepted model import job is owed [`IMPORT_JOB_STATUS_COMPLETED`]. `Failed` names a
-/// run that ended without its results; nothing here makes an accepted evaluation fail, so
-/// no call mints it. `Stopping` and `Stopped` are reached by a caller's own
+/// It is a NON-TERMINAL status: the run it names ends, and the job leaves it for the status
+/// that run ended in — at once for a run this emulator performed inside the call that
+/// accepted the job ([`crate::state::EvaluationJobRecord::record_run`]), and after
+/// [`EVALUATION_JOB_COMPLETE_AFTER`] for a job whose run nothing performed, the way an
+/// accepted model import job is owed [`IMPORT_JOB_STATUS_COMPLETED`]. `Failed` names a
+/// run that ended without its results. `Stopping` and `Stopped` are reached by a caller's own
 /// `StopEvaluationJob` (see [`EVALUATION_JOB_STATUS_STOPPING`]) and `Deleting` by
 /// `BatchDeleteEvaluationJob`.
 pub const EVALUATION_JOB_STATUS_IN_PROGRESS: &str = "InProgress";
@@ -565,19 +541,26 @@ pub const EVALUATION_JOB_STATUS_STOPPED: &str = "Stopped";
 /// on, so no handler sleeps.
 pub const EVALUATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 
-/// `EvaluationJobStatus` — the job ran to completion: the terminal status the non-terminal
-/// [`EVALUATION_JOB_STATUS_IN_PROGRESS`] is owed its move to, after
-/// [`EVALUATION_JOB_COMPLETE_AFTER`]. It is also one of the statuses a batch delete accepts
-/// a job in.
+/// `EvaluationJobStatus` — the job ran to completion: the terminal status a job whose run
+/// was performed reports, and one of the statuses a batch delete accepts a job in.
 pub const EVALUATION_JOB_STATUS_COMPLETED: &str = "Completed";
 
-/// How long after `CreateEvaluationJob` an accepted job's non-terminal `status` is owed its
-/// move to [`EVALUATION_JOB_STATUS_COMPLETED`].
+/// How long after `CreateEvaluationJob` an accepted job whose run NOTHING PERFORMED is owed
+/// its move out of [`EVALUATION_JOB_STATUS_IN_PROGRESS`].
+///
+/// The span belongs to the work that is still owed, not to the clock alone: a job whose run
+/// this emulator performed inside the call that accepted it
+/// ([`crate::state::evaluation_run::run_evaluation`]) has nothing left to wait for and is
+/// reported in the status that run ended in from the moment the run was recorded
+/// ([`crate::state::EvaluationJobRecord::record_run`]). What this span covers is the job
+/// whose configuration names work this emulator performs none of — a `human` evaluation,
+/// whose records its own workers rate — where no run decides the status and the move is the
+/// clock's alone.
 ///
 /// CHOSEN, not documented: AWS publishes no duration for running an evaluation (the real
 /// run depends on the dataset, the metrics and the models being evaluated), so this is the
 /// emulator's span, the one [`MODEL_COPY_JOB_COMPLETE_AFTER`] uses for the same kind of
-/// accepted-then-finishes job. It is non-zero, so a caller that reads the job straight
+/// accepted-then-finishes job. It is non-zero, so a caller that reads such a job straight
 /// after creating it still observes the `InProgress` status the real service reports — and
 /// can still stop it; and it is materialised from the stored due instant on the next call
 /// that touches the record rather than waited on, so no handler sleeps.
@@ -1054,15 +1037,47 @@ pub const MAX_CUSTOM_MODELS_PER_ACCOUNT: usize = 100;
 /// model refuses an identifier it cannot resolve to one the same way.
 pub const CUSTOM_MODEL_NOT_FOUND_MESSAGE: &str = "Custom model not found.";
 
-/// The one sentence Amazon Bedrock states for a model identifier it cannot resolve to a
-/// model at all: RECORDED behaviour, and a FIXED sentence — it quotes no part of the
-/// request, so there is nothing of the caller's value in it.
+/// The sentence Amazon Bedrock states for a model identifier it cannot resolve to a
+/// model at all, where the API that read it is not recorded NAMING that identifier
+/// ([`MODEL_IDENTIFIER_NAMING_OPERATIONS`]): RECORDED behaviour, and FIXED text — it quotes
+/// no part of the request, so there is nothing of the caller's value in it.
 ///
 /// Taken from the Bedrock Runtime emulator, which states the same refusal for the same
 /// class on the inference surface, rather than spelled a second time here: one wording for
 /// one sentence.
 pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str =
     ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::INVALID_MODEL_IDENTIFIER_MESSAGE;
+
+/// The OPERATIONS whose refusal of a model identifier this service cannot read NAMES that
+/// identifier, keyed by the operation's own name.
+///
+/// Amazon Bedrock states this refusal PER API, exactly as it states a rejected pagination
+/// token per API ([`super::pagination_tokens`]): the surface that reads the member decides
+/// whether the sentence carries the value the caller sent, so the wording cannot be
+/// normalised across them and an operation whose own API is not recorded naming the
+/// identifier states the fixed sentence. Keyed by `Operation::NAME`, so an entry reaches
+/// exactly the surface it was recorded from.
+const MODEL_IDENTIFIER_NAMING_OPERATIONS: &[&str] = &["CreateEvaluationJob"];
+
+/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`] with the identifier the request carried NAMED in it:
+/// the same sentence, with the value standing between the member the refusal is about and
+/// what it says about it.
+#[must_use]
+pub fn named_invalid_model_identifier_message(identifier: &str) -> String {
+    format!("The provided model identifier {identifier} is invalid.")
+}
+
+/// The sentence `operation` states for a value it could not read as a model: the one naming
+/// the identifier for an API recorded naming it
+/// ([`MODEL_IDENTIFIER_NAMING_OPERATIONS`]), and the fixed
+/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`] for every other.
+#[must_use]
+pub fn invalid_model_identifier_message(operation: &str, identifier: &str) -> String {
+    if MODEL_IDENTIFIER_NAMING_OPERATIONS.contains(&operation) {
+        return named_invalid_model_identifier_message(identifier);
+    }
+    INVALID_MODEL_IDENTIFIER_MESSAGE.to_string()
+}
 
 /// How a value submitted to a member that IDENTIFIES a model — a `ModelIdentifier`, an
 /// `ImportedModelIdentifier`, a `baseModelIdentifier`, a `modelId` — and which this
@@ -1080,7 +1095,8 @@ pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str =
 ///   that resource type's own not-found sentence;
 /// * every other spelling the member admits is a value this service cannot read as the
 ///   model the operation addresses, which is an INPUT fault: `ValidationException` (400)
-///   carrying the fixed [`INVALID_MODEL_IDENTIFIER_MESSAGE`].
+///   carrying [`INVALID_MODEL_IDENTIFIER_MESSAGE`], or the sentence NAMING the identifier on
+///   the surfaces recorded naming it ([`invalid_model_identifier_message`]).
 ///
 /// Keeping them apart is what lets a caller act on the answer: 400 says "fix the request",
 /// where 404 is routinely retried as eventual consistency. It is the same split the
@@ -1130,6 +1146,18 @@ impl UnresolvedModel {
             ) => prompt_router_not_found_message(identifier),
             Self::MissingResource(resource_type) => resource_type_not_found_message(resource_type),
             Self::UnreadableIdentifier => INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
+        }
+    }
+
+    /// [`Self::message`], as the API `operation` answers states it: an unreadable identifier
+    /// is reported by a sentence NAMING that identifier on the surfaces recorded naming it
+    /// ([`invalid_model_identifier_message`]), and the resource a missing ARN reports absent
+    /// is the same resource whichever surface read it.
+    #[must_use]
+    pub fn message_stated_by(self, operation: &str, identifier: &str) -> String {
+        match self {
+            Self::UnreadableIdentifier => invalid_model_identifier_message(operation, identifier),
+            missing => missing.message(identifier),
         }
     }
 }
@@ -1396,6 +1424,34 @@ pub const PROJECT_DATA_RETENTION_MODE_INHERIT: &str = "inherit";
 /// identifier, no account and no region — so every operation that resolves a project
 /// identifier answers with this one value rather than wording the miss itself.
 pub const PROJECT_NOT_FOUND: &str = "The requested project was not found.";
+
+/// What an operation SCOPED to a project answers as its `ValidationException` message when
+/// the project the scope resolved to is not [`PROJECT_STATUS_ACTIVE`].
+///
+/// Every member that carries such a scope states the rule — "A project that doesn't exist or
+/// is archived causes a `ValidationException`"
+/// (`smithy_query(query="doc",shape="GetFoundationModelRequest",member="projectIdentifier")`,
+/// and the same sentence on `ListFoundationModelsRequest`, `GetInferenceProfileRequest` and
+/// `ListInferenceProfilesRequest`) — because the scope decides what the call may report and an
+/// archived project "rejects new inference requests and mutations"
+/// (`smithy_query(query="shape",shape="ProjectStatus")`).
+///
+/// RECORDED behaviour: Amazon Bedrock reports the STATE of the project it resolved and
+/// nothing of the request — a FIXED sentence carrying no identifier, account or region —
+/// worded as the sibling of [`PROJECT_NOT_FOUND`], so the two halves of one member's rule read
+/// as one pair of sentences.
+pub const PROJECT_NOT_ACTIVE: &str = "The requested project is not active.";
+
+/// What a tag MUTATION naming a project that has been archived is refused with.
+///
+/// An `archived` project "rejects new inference requests and mutations"
+/// (`smithy_query(query="shape",shape="ProjectStatus")`) and its "stored data remains
+/// readable", so its tag set stops being writable while it stays readable — the same split
+/// [`ARCHIVED_PROJECT_NOT_UPDATABLE`] draws for the project's own members.
+///
+/// RECORDED behaviour: Amazon Bedrock words it around the thing the call would have changed
+/// and carries nothing of the request — no key, no ARN, no account.
+pub const ARCHIVED_PROJECT_TAGS_NOT_MUTABLE: &str = "cannot modify tags of an archived project";
 
 /// What `UpdateProject` answers as its `ValidationException` message when the request sets
 /// `dataRetention` BESIDE `name`.

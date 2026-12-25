@@ -90,27 +90,23 @@ pub const AGENT_RESERVED_MEMORY_VARIABLE: &str = "ECS_RESERVED_MEMORY";
 /// as the real service reports it until the connection it holds times out.
 pub const AGENT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The ports the agent reports as already in use on the instance it registers.
+/// The ports the agent reports as already in use on the instance it registers, in the order
+/// its own configuration lists them.
 ///
 /// `PortMapping$hostPort` names them: "the default reserved ports are 22 for SSH, the Docker
 /// ports 2375 and 2376, and the Amazon ECS container agent ports 51678-51680" — the agent's
 /// own `ECS_RESERVED_PORTS` default, which is why a mapping may not name one of them (such a
-/// port is not free on any host the agent registered).
-const AGENT_RESERVED_PORTS: [&str; 6] = ["22", "2375", "2376", "51678", "51679", "51680"];
+/// port is not free on any host the agent registered). The set is the agent's: SSH, the Docker
+/// daemon's two ports, and the two ports the agent itself listens on out of the range above —
+/// reported in the order the agent's configuration holds them, which is the order the
+/// registration carries them in.
+const AGENT_RESERVED_PORTS: [&str; 5] = ["22", "2376", "2375", "51678", "51679"];
 
-/// The `Resource$name` of the CPU an instance offers, as the agent reports it.
-const RESOURCE_CPU: &str = "CPU";
-
-/// The `Resource$name` of the memory an instance offers.
-const RESOURCE_MEMORY: &str = "MEMORY";
-
-/// `Resource$type` for a resource measured as a whole number ("Valid values: INTEGER,
-/// DOUBLE, LONG, or STRINGSET").
-const RESOURCE_TYPE_INTEGER: &str = "INTEGER";
-
-/// `Resource$type` for a resource that is a set of strings, which is how the ports are
-/// reported.
-const RESOURCE_TYPE_STRING_SET: &str = "STRINGSET";
+/// The UDP ports it reports in use: none. The agent reserves its own ports over TCP, so the
+/// resource it registers for the other protocol is an EMPTY set rather than no resource at all
+/// — an agent reports both port resources it has ("the name of the resource, such as `CPU`,
+/// `MEMORY`, `PORTS`, `PORTS_UDP`").
+const AGENT_RESERVED_UDP_PORTS: [&str; 0] = [];
 
 /// The CPU units one vCPU is: Amazon ECS expresses CPU in units of which "1024 CPU units
 /// is the equivalent of 1 vCPU" (`TaskDefinition$cpu`).
@@ -156,6 +152,11 @@ struct AgentRegistration {
     registered_at: SystemTime,
     /// `totalResources`, as the agent reports them for this instance type.
     resources: Vec<Resource>,
+    /// What the agent reports about ITSELF and the Docker daemon beside it: the release the
+    /// image this machine booted ships ([`super::published_agent_catalog`]). `None` where
+    /// nothing is published about the agent of such a host, which leaves the instance with no
+    /// version recorded at all.
+    version_info: Option<VersionInfo>,
     /// The built-in attributes the agent reports about the instance it runs on.
     attributes: Vec<Attribute>,
 }
@@ -341,6 +342,12 @@ fn read_launched_capacity(
 ) -> (Vec<AgentRegistration>, DepartedInstances) {
     let mut registrations = Vec::new();
     let mut departed = DepartedInstances::new();
+    // What the agent on a host reports about itself is published about the IMAGE that host
+    // booted, so the publication is read ONCE for the whole pass, under the lock this store is
+    // already read under ([`super::published_agent_catalog`]).
+    let agents = published_agent_catalog(
+        &store.public_ssm_parameter_values(::engine::emulator_account_id()),
+    );
     for instance in store.instances.values() {
         match reached_state(instance) {
             ReachedState::Running => {
@@ -379,6 +386,7 @@ fn read_launched_capacity(
                     registered_at,
                     resources: reported_resources(store, instance),
                     attributes: reported_attributes(instance),
+                    version_info: agents.reported_version_info(instance.image_id.as_deref()),
                 });
             }
             ReachedState::Stopped => {
@@ -681,7 +689,8 @@ fn assigned_value(line: &str, variable: &str) -> Option<String> {
 /// expressed in the units Amazon ECS counts it in ([`CPU_UNITS_PER_VCPU`]) and the memory LESS
 /// what the agent's own configuration withholds from the pool ([`reserved_memory_mib`]), since
 /// memory the agent removed from that pool was never available to a task; the ports are
-/// the ones the agent itself holds ([`AGENT_RESERVED_PORTS`]). An instance type Amazon EC2
+/// the ones the agent itself holds ([`AGENT_RESERVED_PORTS`], and the empty UDP set beside
+/// them). An instance type Amazon EC2
 /// publishes no facts for contributes neither number: what it offers is not known, so none
 /// is reported.
 fn reported_resources(
@@ -712,6 +721,17 @@ fn reported_resources(
         r#type: Some(RESOURCE_TYPE_STRING_SET.to_string()),
         string_set_value: Some(
             AGENT_RESERVED_PORTS
+                .iter()
+                .map(|port| (*port).to_string())
+                .collect(),
+        ),
+        ..Resource::default()
+    });
+    resources.push(Resource {
+        name: Some(RESOURCE_PORTS_UDP.to_string()),
+        r#type: Some(RESOURCE_TYPE_STRING_SET.to_string()),
+        string_set_value: Some(
+            AGENT_RESERVED_UDP_PORTS
                 .iter()
                 .map(|port| (*port).to_string())
                 .collect(),
@@ -943,7 +963,7 @@ fn register_one(
         }
         return;
     }
-    if store.container_instances.len() >= MAX_CONTAINER_INSTANCES {
+    if !store.room_for_one_more_container_instance() {
         return;
     }
     let instance_id = store.next_container_instance_id();
@@ -965,10 +985,10 @@ fn register_one(
         status_reason: None,
         // The agent is what registered, so it is connected.
         agent_connected: true,
-        version_info: Some(VersionInfo {
-            agent_version: Some(LATEST_CONTAINER_AGENT_VERSION.to_string()),
-            ..VersionInfo::default()
-        }),
+        // What the agent on this machine reports about itself and the daemon beside it: the
+        // release the image it booted ships, which is published about that image rather than
+        // written into this service ([`super::container_agent_versions`]).
+        version_info: registration.version_info.clone(),
         // "If an update wasn't ever requested, this value is NULL."
         agent_update_status: None,
         agent_update_due_at: None,

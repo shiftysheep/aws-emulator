@@ -11,10 +11,14 @@
 //! the `s3://` URI of.** A request that names a dashboard the account does not hold, a sheet
 //! the dashboard does not present, no anonymous user to generate the snapshot for, or a job
 //! id another job of that dashboard still holds, is refused and records nothing. A refusal
-//! classes the condition it refuses: a resource the request names and the service cannot find
-//! — a dashboard, or a sheet of it — is a 404 `ResourceNotFoundException`, and the sheet
-//! refusal states only the sheet id the request carried. A read of a snapshot job the
-//! dashboard holds none of states a fixed sentence about the requested job.
+//! classes the condition it refuses: a body that does not hold together is judged BEFORE
+//! anything the path addresses is looked up, so it is a 400 `InvalidParameterValueException`
+//! even where the dashboard the path names does not exist; a resource the request names and
+//! the service cannot find — a dashboard, or a sheet of it — is a 404
+//! `ResourceNotFoundException`, and the sheet refusal states only the sheet id the request
+//! carried. Because a job is addressed UNDER the dashboard it snapshots, the path's dashboard
+//! label is resolved first: a call under a dashboard the account does not hold names the
+//! DASHBOARD as missing, and only a call whose dashboard resolves names the job.
 //!
 //! The rows vary what the rule generalises over: the format each file is in (every value of
 //! the model's `SnapshotFileFormatType`), how many file groups the request names, how many
@@ -838,6 +842,11 @@ const NO_ANONYMOUS_USER_MESSAGE: &str =
 /// fixed text naming neither the job id nor its ARN.
 const JOB_NOT_FOUND_MESSAGE: &str = "Requested dashboard snapshot job could not be found.";
 
+/// The one sentence a snapshot-job call whose `DashboardId` the account holds no dashboard
+/// under is refused with, whatever job id the path carries and whichever call it is: fixed
+/// text naming neither the dashboard id nor its ARN.
+const DASHBOARD_NOT_FOUND_MESSAGE: &str = "Dashboard does not exist.";
+
 /// One row of the refusal table: the request a start is refused for, and what it is refused
 /// with.
 struct Refusal {
@@ -874,7 +883,60 @@ fn refusal_rows() -> Vec<Refusal> {
             dashboard_exists: false,
             status: 404,
             code: "ResourceNotFoundException",
-            message: None,
+            message: Some(DASHBOARD_NOT_FOUND_MESSAGE.to_string()),
+        },
+        Refusal {
+            case: "a one-character dashboard id the account does not hold",
+            // `ShortRestrictiveResourceId` admits `^[\w\-]+$` of length 1..512
+            // (smithy_query shape StartDashboardSnapshotJobInput, member DashboardId): the
+            // sentence is the same whatever id inside it the path carries.
+            dashboard_id: "7",
+            job_id: "one-character-dashboard-job",
+            user_configuration: Some(anonymous_user_configuration()),
+            file_groups: vec![file_group("EXCEL", &[(FIRST_SHEET, "ALL_VISUALS")])],
+            dashboard_exists: false,
+            status: 404,
+            code: "ResourceNotFoundException",
+            message: Some(DASHBOARD_NOT_FOUND_MESSAGE.to_string()),
+        },
+        // The body is judged before the path is resolved: each of these names a dashboard
+        // the account does not hold AND a user configuration naming no anonymous user, and
+        // is refused for the body, not for the dashboard.
+        Refusal {
+            case: "an absent dashboard and no user configuration at all",
+            dashboard_id: "absent-no-user-dashboard",
+            job_id: "absent-no-user-job",
+            user_configuration: None,
+            file_groups: vec![file_group("PDF", &[(FIRST_SHEET, "ALL_VISUALS")])],
+            dashboard_exists: false,
+            status: 400,
+            code: "InvalidParameterValueException",
+            message: Some(NO_ANONYMOUS_USER_MESSAGE.to_string()),
+        },
+        Refusal {
+            case: "an absent dashboard and a user configuration naming no anonymous user",
+            dashboard_id: "absent-empty-user-dashboard",
+            job_id: "absent-empty-user-job",
+            user_configuration: Some(json!({})),
+            file_groups: vec![file_group("CSV", &[(SECOND_SHEET, "ALL_VISUALS")])],
+            dashboard_exists: false,
+            status: 400,
+            code: "InvalidParameterValueException",
+            message: Some(NO_ANONYMOUS_USER_MESSAGE.to_string()),
+        },
+        Refusal {
+            case: "an absent dashboard and a sheet no dashboard presents",
+            // The body holds together, so there is nothing to refuse it for: the path is
+            // resolved next, and the dashboard it addresses is what is missing — the sheet
+            // selection is only judged against the dashboard the path found.
+            dashboard_id: "absent-sheet-dashboard",
+            job_id: "absent-sheet-job",
+            user_configuration: Some(anonymous_user_configuration()),
+            file_groups: vec![file_group("PDF", &[("appendix", "ALL_VISUALS")])],
+            dashboard_exists: false,
+            status: 404,
+            code: "ResourceNotFoundException",
+            message: Some(DASHBOARD_NOT_FOUND_MESSAGE.to_string()),
         },
         Refusal {
             case: "no user configuration at all",
@@ -1028,7 +1090,13 @@ async fn a_start_outside_the_rule_is_refused_and_records_nothing() {
         }
 
         // The refusal recorded nothing: the job the refused start named does not exist, and
-        // a read of it states the one sentence a read of an absent job is refused with.
+        // a read of it is refused too — naming the dashboard where the path cannot resolve
+        // one, and the job where it can.
+        let expected_miss = if row.dashboard_exists {
+            JOB_NOT_FOUND_MESSAGE
+        } else {
+            DASHBOARD_NOT_FOUND_MESSAGE
+        };
         let (status, missing) = harness
             .describe_snapshot_job(ACCOUNT, row.dashboard_id, row.job_id)
             .await;
@@ -1038,8 +1106,8 @@ async fn a_start_outside_the_rule_is_refused_and_records_nothing() {
         );
         assert_eq!(
             missing["Message"].as_str(),
-            Some(JOB_NOT_FOUND_MESSAGE),
-            "case {case:?}: expected the message {JOB_NOT_FOUND_MESSAGE:?}, got {missing}"
+            Some(expected_miss),
+            "case {case:?}: expected the message {expected_miss:?}, got {missing}"
         );
     }
 }
@@ -1084,6 +1152,94 @@ async fn a_read_of_a_snapshot_job_that_does_not_exist_states_the_job_is_not_foun
             );
         }
     }
+}
+
+/// Every call of the snapshot-job surface resolves the `DashboardId` its path carries before
+/// the `SnapshotJobId` under it: where the account holds no dashboard of that id, the
+/// DASHBOARD is the resource the refusal names, whatever job id follows it and whichever of
+/// the three calls made it.
+#[tokio::test]
+async fn a_snapshot_job_call_under_an_absent_dashboard_names_the_dashboard() {
+    let harness = Harness::new();
+    // A dashboard of the same id under ANOTHER account: an id this account does not hold,
+    // even though the service holds a dashboard under it.
+    harness
+        .create_dashboard("the other account's dashboard", OTHER_ACCOUNT, "shared-id-dashboard")
+        .await;
+
+    // The rows vary what the rule generalises over: the dashboard id the path carries and its
+    // form, the job id under it, and whether any account holds a dashboard of that id.
+    let rows: [(&str, &str, &str); 4] = [
+        ("a dashboard id nothing holds", "no-such-dashboard", "any-job"),
+        // `ShortRestrictiveResourceId` admits `^[\w\-]+$` of length 1..512 (smithy_query
+        // shape DescribeDashboardSnapshotJobInput, members DashboardId and SnapshotJobId).
+        ("a one-character dashboard id", "d", "j"),
+        ("a dashboard id of word characters", "Q4_dash-7", "Q4_export-7"),
+        (
+            "a dashboard id only another account holds",
+            "shared-id-dashboard",
+            "other-account-job",
+        ),
+    ];
+    for (case, dashboard_id, job_id) in rows {
+        let start = json!({
+            "SnapshotJobId": job_id,
+            "UserConfiguration": anonymous_user_configuration(),
+            "SnapshotConfiguration": {
+                "FileGroups": [file_group("PDF", &[(FIRST_SHEET, "ALL_VISUALS")])],
+            },
+        });
+        for (call, (status, refusal)) in [
+            (
+                "starting the job",
+                harness.start_snapshot_job(ACCOUNT, dashboard_id, start).await,
+            ),
+            (
+                "reading the job",
+                harness.describe_snapshot_job(ACCOUNT, dashboard_id, job_id).await,
+            ),
+            (
+                "reading its result",
+                harness.describe_snapshot_job_result(ACCOUNT, dashboard_id, job_id).await,
+            ),
+        ] {
+            assert_eq!(
+                status, 404,
+                "case {case:?}: {call} expected 404, got {status} with {refusal}"
+            );
+            assert_eq!(
+                error_code(&refusal),
+                "ResourceNotFoundException",
+                "case {case:?}: {call} expected the not-found refusal, got {refusal}"
+            );
+            assert_eq!(
+                refusal["Message"].as_str(),
+                Some(DASHBOARD_NOT_FOUND_MESSAGE),
+                "case {case:?}: {call} expected the message {DASHBOARD_NOT_FOUND_MESSAGE:?}, got \
+                 {refusal}"
+            );
+        }
+    }
+
+    // The same id under the account that DOES hold it resolves, so the job under it is what
+    // a read then reports missing: the parent is resolved first, not instead.
+    harness
+        .create_dashboard("the account's own dashboard", ACCOUNT, "shared-id-dashboard")
+        .await;
+    let (status, refusal) = harness
+        .describe_snapshot_job(ACCOUNT, "shared-id-dashboard", "other-account-job")
+        .await;
+    assert_eq!(
+        status, 404,
+        "case \"a dashboard the account holds and a job it does not\": expected 404, got \
+         {status} with {refusal}"
+    );
+    assert_eq!(
+        refusal["Message"].as_str(),
+        Some(JOB_NOT_FOUND_MESSAGE),
+        "case \"a dashboard the account holds and a job it does not\": expected the message \
+         {JOB_NOT_FOUND_MESSAGE:?}, got {refusal}"
+    );
 }
 
 #[tokio::test]

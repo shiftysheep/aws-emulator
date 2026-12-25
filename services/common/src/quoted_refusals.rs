@@ -117,7 +117,38 @@ enum Collect {
         /// The largest single value one clause quotes, the ceiling the SERVICE states.
         max_echo: usize,
     },
+    /// The mode that states the WHOLE refusal itself, because its clauses need the
+    /// COLLECTIONS the request carried
+    /// ([`QuotedRefusals::over_grouping_elements_quoting_up_to`]).
+    ///
+    /// Held as the values the walk needs plus the service's own statement of a refusal,
+    /// rather than as a body compiled per operation, for the reason [`Collect`] states.
+    GroupingElements {
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        /// The largest single value one clause quotes, the ceiling the SERVICE states.
+        max_echo: usize,
+        /// How the service states the refusal, asked with the collection each member
+        /// carried ([`StatedGroupedRefusal`]).
+        state: StatedGroupedRefusal,
+    },
 }
+
+/// How a service states a whole constraint refusal whose clauses need the collections the
+/// request carried.
+///
+/// The second argument answers, for the member path a clause is stated at, the collection
+/// that member held, rendered as a clause quotes one
+/// ([`crate::validation::submitted_lists`]) — the one value no violation carries, because a
+/// constraint broken by one ELEMENT of a list is reported at that element while AWS reports
+/// it at the list and quotes the whole of it. `None` from it leaves the clause without that
+/// value, which is the fail-safe direction.
+///
+/// A plain function pointer, so one service states one refusal however many operations it
+/// wraps: a body per operation is what the test binary linking every service cannot afford
+/// (the reason [`Collect`] holds its modes as values).
+pub type StatedGroupedRefusal =
+    fn(&Refusal, &dyn Fn(&str) -> Option<String>) -> Option<smithy_server_runtime::Refused>;
 
 impl Collect {
     /// The violations this mode finds in `req`. ONE body for every operation of every
@@ -149,7 +180,41 @@ impl Collect {
                 crate::validation_message::quoting_the_whole_submitted_value(violation, &echo)
             })
             .collect(),
+            // The mode that STATES its own refusal is read through
+            // [`Self::stated_violations`], which hands back the collections its clauses need
+            // beside these violations; asked for the violations alone it answers the same
+            // ones, restored by the same two shared rules.
+            Self::GroupingElements {
+                read,
+                schema,
+                max_echo,
+                state: _,
+            } => restored_values_and_collections(Self::grouping_walk(
+                *read, schema, protocol, req, *max_echo,
+            ).0),
         }
+    }
+
+    /// The violations of one request paired with the COLLECTIONS a clause may quote, keyed by
+    /// the member path it is stated at — the one read of the request the grouping mode's
+    /// clauses are built from.
+    fn grouping_walk(
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+        req: &RtRequest,
+        max_echo: usize,
+    ) -> (
+        Vec<(Violation, crate::validation::SubmittedEcho)>,
+        std::collections::HashMap<String, String>,
+    ) {
+        crate::validation::violations_echoed_with_collections(
+            read,
+            schema,
+            protocol,
+            req,
+            crate::validation::Echoes::MappedRenderingsQuotingUpTo(max_echo),
+        )
     }
 }
 
@@ -430,11 +495,75 @@ impl QuotedRefusals {
         }
     }
 
+    /// [`Self::over_restoring_elided_values_and_collections_quoting_up_to`] for a service
+    /// whose clause about a constraint ONE ELEMENT of a list broke is stated AT THE LIST,
+    /// quoting the whole collection that member held.
+    ///
+    /// The one class of clause no wording seam can state: the framework's walk reports such a
+    /// constraint at the element (`<list>.<position>.member`) with the one requirement that
+    /// failed, while AWS reports it at the list member, quotes the collection the request
+    /// carried and nests every requirement the ELEMENT shape declares. The collection is the
+    /// value no violation carries and only the request can answer, and
+    /// [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is
+    /// handed the violations alone — so this mode asks the SERVICE to state the whole refusal
+    /// ([`StatedGroupedRefusal`], which the service builds out of the shared grouping
+    /// [`crate::validation_message::aws_validation_refusal_over_elements_quoting`] and its
+    /// siblings) and hands it those collections.
+    ///
+    /// Everything else is
+    /// [`Self::over_restoring_elided_values_and_collections_quoting_up_to`]'s: ONE collecting
+    /// walk of the request, the same two restoring rules applied to every violation in turn,
+    /// the same ceiling on the value one clause quotes, and the framework's own refusal
+    /// channel and status. A service whose statement answers `None` keeps the framework's own
+    /// rendering, which is the fail-safe direction.
+    ///
+    /// The ceiling is named FIRST, so a caller spells it and leaves the operation it is
+    /// collected against to be named after it.
+    pub fn over_grouping_elements_quoting_up_to<const MAX_ECHO: usize, S: Operation>(
+        operation: Box<dyn ErasedOperation>,
+        state: StatedGroupedRefusal,
+    ) -> Self {
+        Self {
+            operation,
+            collect: Collect::GroupingElements {
+                read: crate::validation::read_of::<S>(),
+                schema: <S as Operation>::INPUT_SCHEMA,
+                max_echo: MAX_ECHO,
+                state,
+            },
+        }
+    }
+
     /// How this service refuses `req`, with each clause quoting the value the request
     /// carried — or `None` when `req` breaks no modelled constraint, which leaves it to
     /// the wrapped operation.
     fn refusal(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
         let definition = svc.definition();
+        // The mode that STATES its own refusal needs the collections the request carried
+        // beside the violations, so it reads the request through its own one walk and words
+        // the answer itself; every other mode is worded by the service's refusal seam.
+        if let Collect::GroupingElements {
+            read,
+            schema,
+            max_echo,
+            state,
+        } = &self.collect
+        {
+            let (refusing, collections) =
+                Collect::grouping_walk(*read, schema, definition.protocol(), req, *max_echo);
+            if refusing.is_empty() {
+                return None;
+            }
+            let violations = restored_values_and_collections(refusing);
+            let chosen = state(&Refusal::Invalid(violations.clone()), &|member| {
+                collections.get(member).cloned()
+            });
+            return Some(definition.refusal_response(
+                ProtocolError::Invalid(violations),
+                chosen,
+                req,
+            ));
+        }
         let violations = self.collect.violations(definition.protocol(), req);
         if violations.is_empty() {
             return None;
@@ -537,7 +666,15 @@ fn restoring_elided_values_and_declared_collections_rendering_up_to<
 ///
 /// One body for every mode that restores both, so the ceiling a mode states cannot come with a
 /// second spelling of the restoring itself.
-fn restored_values_and_collections(
+///
+/// `pub` for the same reason [`restored_keeping_withheld`] is: a service whose refusal ALSO
+/// groups a constraint broken by a collection's elements at the collection member cannot be
+/// served by a mode of this wrapper — the grouping needs the operation's input schema and the
+/// lists the request carried, neither of which reaches
+/// [`Service::override_refusal`] — so it wraps its own operations and
+/// applies the two restoring rules through THIS step rather than through a second spelling of
+/// them.
+pub fn restored_values_and_collections(
     refusing: Vec<(Violation, crate::validation::SubmittedEcho)>,
 ) -> Vec<Violation> {
     refusing

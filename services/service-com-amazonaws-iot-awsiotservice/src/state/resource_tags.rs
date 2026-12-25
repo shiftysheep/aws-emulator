@@ -89,6 +89,8 @@ const TOPIC_RULE_TYPE: &str = "rule";
 /// The resource-type token of a scheduled audit's ARN, as
 /// [`super::scheduled_audit_arn`] mints it.
 const SCHEDULED_AUDIT_TYPE: &str = "scheduledaudit";
+/// The resource-type token of a job template's ARN, as [`super::job_template_arn`] mints it.
+const JOB_TEMPLATE_TYPE: &str = "jobtemplate";
 
 /// Which resource of this account a `resourceArn` names, for the operations that address
 /// a resource by ARN alone.
@@ -134,6 +136,9 @@ pub enum TaggedResource {
     TopicRule(String),
     /// `scheduledaudit/<scheduledAuditName>`: a Device Defender scheduled audit.
     ScheduledAudit(String),
+    /// `jobtemplate/<jobTemplateId>`: a job template, whose own create takes the tag set
+    /// this plane then reads and writes (`CreateJobTemplate$tags`).
+    JobTemplate(String),
 }
 
 /// Which resource `resource_arn` names, or the sentence a request naming no resource of
@@ -207,6 +212,7 @@ pub fn parse_tagged_resource(resource_arn: &str) -> Result<TaggedResource, Strin
         }
         TOPIC_RULE_TYPE => Ok(TaggedResource::TopicRule(identifier.to_string())),
         SCHEDULED_AUDIT_TYPE => Ok(TaggedResource::ScheduledAudit(identifier.to_string())),
+        JOB_TEMPLATE_TYPE => Ok(TaggedResource::JobTemplate(identifier.to_string())),
         _ => Err(untaggable()),
     }
 }
@@ -337,6 +343,10 @@ impl TaggedResource {
                 .scheduled_audits
                 .get_mut(name)
                 .map(|scheduled_audit| ResourceTagSet::Optional(&mut scheduled_audit.tags)),
+            Self::JobTemplate(id) => store
+                .job_templates
+                .get_mut(id)
+                .map(|template| ResourceTagSet::Optional(&mut template.tags)),
         }
     }
 
@@ -375,6 +385,7 @@ impl TaggedResource {
             Self::CertificateProvider(name) => super::missing_certificate_provider_message(name),
             Self::TopicRule(name) => missing_topic_rule_message(name),
             Self::ScheduledAudit(name) => super::missing_scheduled_audit_message(name),
+            Self::JobTemplate(id) => super::missing_job_template_message(id),
         }
     }
 }
@@ -562,6 +573,10 @@ mod tests {
             (
                 crate::state::scheduled_audit_arn(region, "nightly"),
                 TaggedResource::ScheduledAudit("nightly".to_string()),
+            ),
+            (
+                crate::state::job_template_arn(region, "rollout"),
+                TaggedResource::JobTemplate("rollout".to_string()),
             ),
         ];
         for (arn, expected) in cases {

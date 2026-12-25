@@ -207,6 +207,8 @@ impl Row {
             description: format!("{} applies to {}.", self.cve, self.package_name),
             published: "2024-01-01T00:00:00Z".to_string(),
             modified: "2024-01-02T00:00:00Z".to_string(),
+            // The fixture's vendor publishes no advisory of its own for it.
+            vendor_advisory: None,
         });
         let index = build_index(&state.vulnerability_db);
         state.index = index;

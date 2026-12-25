@@ -22,10 +22,10 @@
 //! `CancelMessageMoveTask` stops the task there: what it has not moved never left the
 //! source queue, and what it has moved stays the destination's.
 //!
-//! Two documented shapes this store cannot answer faithfully are refused rather than
-//! guessed: a blank `DestinationArn` for a dead-letter queue with several source queues
-//! (nothing here records which queue each message came from), and a `SourceArn` that is
-//! not a queue ARN at all.
+//! A blank `DestinationArn` returns each message to the queue the redrive that dead-lettered
+//! it took it out of, which the message itself records: with one source queue that is one
+//! queue for the whole task, and with several it is resolved per message. One documented
+//! shape is still refused rather than guessed: a `SourceArn` that is not a queue ARN at all.
 //!
 //! ## The permissions a move needs
 //!
@@ -214,12 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // Both ARNs are classified BEFORE the store is reached: a value that is not written
-        // as an ARN at all is a fault in that parameter's VALUE, refused with the format an
-        // ARN has (`sqs::arn_format_message`), while a well-formed ARN of another account,
-        // another service or ANOTHER REGION names a resource that simply does not exist here
-        // — a task moves messages between two queues of the region the call addressed, so an
-        // ARN of another region names no queue this call can reach.
+        // Both ARNs are classified BEFORE the store is reached: a value that is not WRITTEN as
+        // an Amazon SQS queue ARN is a fault in that parameter's VALUE, refused with the
+        // format an ARN has (`sqs::arn_format_message`), while a value that IS written as one
+        // names a resource — and one of another account or ANOTHER REGION names a resource
+        // that simply does not exist here, since a task moves messages between two queues of
+        // the region the call addressed. An ARN carrying no region names no region of its
+        // own, so it is read in the region the call addressed like every other request-borne
+        // reference.
         let region = sqs::request_region(ctx.parts());
         let source_name = match sqs::parse_queue_arn(&input.source_arn, &region) {
             sqs::QueueArn::OfThisRegion(name) => name.to_string(),
@@ -238,11 +240,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ARN of the queue that receives the moved messages. ... If this field is
         // left blank, the messages will be redriven back to their respective original
         // source queues."
-        let named_destination = match input
+        let specified_destination_arn = input
             .destination_arn
             .as_deref()
             .map(str::trim)
-            .filter(|arn| !arn.is_empty())
+            .filter(|arn| !arn.is_empty());
+        let named_destination = match specified_destination_arn
             .map(|arn| sqs::parse_queue_arn(arn, &region))
         {
             Some(sqs::QueueArn::OfThisRegion(name)) => Some(name.to_string()),
@@ -329,75 +332,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // With no destination named, the messages go back to the queue that drives its
-        // messages here. This store records no per-message origin, so the respective
-        // original source queue is determined exactly when the dead-letter queue has a
-        // single source queue; with several of them the task cannot say which queue a
-        // given message came from, so the call is refused rather than guessing one.
-        // Whether the request SPECIFIED the destination is part of the task's record: a
-        // reader reports `DestinationArn` for a task whose request named one and NULL for
-        // one that left the field blank, whichever queue this call resolved the messages
-        // back to.
-        let destination_specified = named_destination.is_some();
-        let destination_name = match named_destination {
-            Some(name) if state.holds_queue(&region, &name) => name,
+        // With no destination named, the messages go back where they came from: "if this
+        // field is left blank, the messages will be redriven back to their respective
+        // original source queues", and the source of a message is the queue the redrive that
+        // dead-lettered it took it out of, recorded on the message itself. A dead-letter
+        // queue with a single source queue resolves to that one queue for the whole task,
+        // which is the same answer per message; one shared by several source queues resolves
+        // the destination per message, so the task is accepted and each message is returned
+        // to its own source.
+        // The `DestinationArn` the request SPECIFIED is part of the task's record: a reader
+        // reports it for a task whose request named one and NULL for one that left the field
+        // blank, whichever queue this call resolved the messages back to.
+        let destination = match named_destination {
+            Some(name) if state.holds_queue(&region, &name) => sqs::MoveDestination::Queue(name),
             Some(_) => {
                 return Err(StartMessageMoveTaskErrorModeled::ResourceNotFoundException(
                     sqs::resource_not_found("DestinationArn"),
                 )
                 .into())
             }
-            None if dead_letter_sources.len() == 1 => dead_letter_sources[0].clone(),
-            None => {
-                return Err(StartMessageMoveTaskErrorModeled::UnsupportedOperation(
-                    UnsupportedOperation {
-                        message: Some(format!(
-                            "The source queue is the dead-letter queue of {} queues, so the \
-                             original source queue of each message is not determined: name the \
-                             queue to move the messages to in DestinationArn.",
-                            dead_letter_sources.len()
-                        )),
-                    },
-                )
-                .into())
+            None if dead_letter_sources.len() == 1 => {
+                sqs::MoveDestination::Queue(dead_letter_sources[0].clone())
             }
+            None => sqs::MoveDestination::EachMessageSource,
         };
         // The pair the task would run over has to be two queues, whether the request named
         // the destination or left it to the queue that drives its messages here: a queue
         // whose own `RedrivePolicy` names itself is its own dead-letter source, so the
         // blank-destination form can resolve to the source queue too, and moving a queue's
         // messages onto itself is the same degenerate move.
-        if destination_name == source_name {
+        if destination.queue_name() == Some(source_name.as_str()) {
             return Err(Scaffolded::invalid_parameter_value(
                 sqs::SAME_SOURCE_AND_DESTINATION,
             ));
         }
+        // Which queues this task delivers into: the one it resolved, or every queue that
+        // drives its messages to this dead-letter queue, since each of them is a queue a
+        // message of this task can go back to.
+        let destination_names: Vec<String> = match destination.queue_name() {
+            Some(name) => vec![name.to_string()],
+            None => dead_letter_sources.clone(),
+        };
         // The destination-queue leg of the same composite grant: the task delivers the
         // source queue's messages into the destination queue, so a caller that may not send
         // to that queue may not start the task — decided against the DESTINATION queue's own
         // policy and the caller's identity-based policies, with the refusal naming that
         // queue's ARN, so the caller is told which side it lacked. Whichever way the
         // destination was resolved, it is the queue the messages are written to, so the
-        // blank-destination form is charged the same way.
-        let (destination_arn, destination_policy) = {
-            let destination = state.queue(&region, &destination_name).ok_or_else(|| {
-                StartMessageMoveTaskErrorModeled::ResourceNotFoundException(
-                    sqs::resource_not_found("DestinationArn"),
+        // blank-destination form is charged the same way — once per queue it can deliver to.
+        for destination_name in &destination_names {
+            let (destination_arn, destination_policy) = {
+                let destination = state.queue(&region, destination_name).ok_or_else(|| {
+                    StartMessageMoveTaskErrorModeled::ResourceNotFoundException(
+                        sqs::resource_not_found("DestinationArn"),
+                    )
+                })?;
+                (
+                    destination.arn.clone(),
+                    sqs::stored_policy_principals::policy_in_force(&*self.engine, destination),
                 )
-            })?;
-            (
-                destination.arn.clone(),
-                sqs::stored_policy_principals::policy_in_force(&*self.engine, destination),
-            )
-        };
-        if let Some(denied) = sqs::authorization::denied_under_all(
-            &*self.engine,
-            ctx,
-            sqs::authorization::MESSAGE_MOVE_DESTINATION_ACTIONS,
-            &destination_arn,
-            destination_policy.as_deref(),
-        ) {
-            return Err(denied);
+            };
+            if let Some(denied) = sqs::authorization::denied_under_all(
+                &*self.engine,
+                ctx,
+                sqs::authorization::MESSAGE_MOVE_DESTINATION_ACTIONS,
+                &destination_arn,
+                destination_policy.as_deref(),
+            ) {
+                return Err(denied);
+            }
         }
         // A move hands the source queue's messages to the destination queue as they are, so
         // the two have to be the same KIND of queue: a FIFO queue's messages carry the group
@@ -407,10 +410,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let source_is_fifo = state
             .queue(&region, &source_name)
             .is_some_and(sqs::Queue::is_fifo);
-        let destination_is_fifo = state
-            .queue(&region, &destination_name)
-            .is_some_and(sqs::Queue::is_fifo);
-        if source_is_fifo != destination_is_fifo {
+        if destination_names.iter().any(|destination_name| {
+            state
+                .queue(&region, destination_name)
+                .is_some_and(sqs::Queue::is_fifo)
+                != source_is_fifo
+        }) {
             return Err(Scaffolded::invalid_parameter_value(
                 sqs::SAME_QUEUE_TYPE_REQUIRED,
             ));
@@ -451,14 +456,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is measured without the bytes already accounted for in the source queue; the
         // destination queue's own bounds still apply to what it is handed. A destination
         // that could not take the backlog at all is refused here rather than leaving a task
-        // that can never drain its source.
+        // that can never drain its source — judged over the queue the whole backlog would go
+        // to, which is the one a task delivering every message to one queue names; a task
+        // returning each message to its own source splits that backlog over the queues the
+        // messages name, so what each of them may hold is judged per message as the task
+        // places it.
         let store_bytes = state.retained_message_bytes().saturating_sub(sized_bytes);
-        let destination = state.queue(&region, &destination_name).ok_or_else(|| {
-            StartMessageMoveTaskErrorModeled::ResourceNotFoundException(sqs::resource_not_found(
-                "DestinationArn",
-            ))
-        })?;
-        if let Some(reason) = destination.batch_rejection(sized_count, sized_bytes, store_bytes) {
+        let refused_backlog = destination
+            .queue_name()
+            .and_then(|name| state.queue(&region, name))
+            .and_then(|destination| {
+                destination.batch_rejection(sized_count, sized_bytes, store_bytes)
+            });
+        if let Some(reason) = refused_backlog {
             return Err(StartMessageMoveTaskErrorModeled::UnsupportedOperation(
                 UnsupportedOperation {
                     message: Some(reason),
@@ -477,8 +487,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             task_handle: sqs::message_move_task_handle(&sqs::new_identifier(), &queue_arn),
             region: region.clone(),
             source_queue_name: source_name.clone(),
-            destination_queue_name: destination_name.clone(),
-            destination_specified,
+            source_arn: input.source_arn.clone(),
+            destination,
+            specified_destination_arn: specified_destination_arn.map(str::to_string),
             max_number_of_messages_per_second: input.max_number_of_messages_per_second,
             started_at: now,
             sized_count: u64::try_from(sized_count).unwrap_or(u64::MAX),
@@ -497,7 +508,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operation = "StartMessageMoveTask",
             akid = %akid,
             source_queue = %source_name,
-            destination_queue = %destination_name,
+            destination_queues = %destination_names.join(","),
             task_handle = %task_handle,
             message_count = sized_count,
             outcome = "started",

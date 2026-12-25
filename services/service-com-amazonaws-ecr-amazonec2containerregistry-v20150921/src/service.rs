@@ -280,8 +280,8 @@ fn stated(parameter: &str, constraint: &str) -> String {
 }
 
 /// The values whose SIZE CEILING — the most of them one call may carry — ECR polices in its
-/// OWN code, as (the member the request carries the value in, the name ECR PUBLISHES for that
-/// value).
+/// OWN code, as (the member the request carries the value in, the ceiling the model declares
+/// for that value, the name ECR PUBLISHES for it).
 ///
 /// A ceiling is a limit on the CALL rather than on the well-formedness of one value: how many
 /// names a read may batch over, how long a policy document may run to. ECR checks it itself,
@@ -290,24 +290,35 @@ fn stated(parameter: &str, constraint: &str) -> String {
 /// names, the policy document) and not the member the request spells, and states the
 /// requirement as a sentence of its own, with no `Member` in front of it.
 ///
-/// Keyed on the MEMBER carrying the value, so the ceiling of one value class reads alike on
-/// every operation that carries it: both reads taking a list of repository names
-/// (`DescribeRepositories`, `BatchGetRepositoryScanningConfiguration`) and both writers taking
-/// a policy document (`SetRepositoryPolicy`, `PutRegistryPolicy`) state the one clause, each
-/// over its own modelled maximum. The published names are [`crate::state`]'s, beside the
-/// labels this service's handlers state a refused parameter under, so the emptiness of a batch
-/// read's list (`empty_batch_list`), a document a handler will not parse and a ceiling the
-/// boundary catches all name the same value the same way.
+/// Keyed on the VALUE CLASS, which is the member carrying the value TOGETHER WITH the maximum
+/// the model declares for it: those two are everything the model-driven walk hands over about
+/// the value, and the maximum is what tells one class from another where two operations spell
+/// different classes under the same member name. So a policy document reads alike on both
+/// writers that carry one (`SetRepositoryPolicy`, `PutRegistryPolicy` — `RepositoryPolicyText`
+/// and `RegistryPolicyText`, the same 10240), while the two reads batching over a list of
+/// repository names carry DIFFERENT classes: `DescribeRepositories` takes the 100-name list
+/// ECR publishes, and `BatchGetRepositoryScanningConfiguration` takes a list of its own
+/// (`ScanningConfigurationRepositoryNameList`, 25) whose ceiling ECR publishes no name for —
+/// and whose recorded refusal is the walk's, stating the modelled maximum about the `Member`
+/// at the wire member `repositoryNames`. The published names are [`crate::state`]'s, beside
+/// the labels this service's handlers state a refused parameter under, so the emptiness of a
+/// batch read's list (`empty_batch_list`), a document a handler will not parse and a ceiling
+/// the boundary catches all name the same value the same way.
 ///
 /// A value class absent from this table keeps the model-driven walk's clause: what ECR
 /// publishes such a value as is not something the model states, so it is recorded here class
-/// by class rather than derived from a member's name or its target shape.
-const SIZE_CEILINGS_ECR_POLICES_ITSELF: [(&str, &str); 2] = [
+/// by class rather than derived from a member's name or its target shape. The maximums are the
+/// model's (`smithy_query(query="operation", operation="DescribeRepositories")`:
+/// `repositoryNames` targets `RepositoryNameList`, `@length(min: 1, max: 100)`;
+/// `operation="SetRepositoryPolicy"`: `policyText` targets `RepositoryPolicyText`,
+/// `@length(min: 0, max: 10240)`).
+const SIZE_CEILINGS_ECR_POLICES_ITSELF: [(&str, i64, &str); 2] = [
     (
         "repositoryNames",
+        100,
         crate::state::REPOSITORY_NAME_LIST_PARAMETER,
     ),
-    ("policyText", crate::state::POLICY_TEXT_PARAMETER),
+    ("policyText", 10240, crate::state::POLICY_TEXT_PARAMETER),
 ];
 
 /// The clause's two halves for a violation of a size CEILING ECR polices itself: the name ECR
@@ -320,17 +331,18 @@ const SIZE_CEILINGS_ECR_POLICES_ITSELF: [(&str, &str); 2] = [
 /// own wording against the member the request spells, which is what a read stating its own
 /// emptiness requirement answers instead (`empty_batch_list`).
 ///
-/// `None` for every other violation — another constraint on one of these members, and every
+/// `None` for every other violation — a maximum the model declares for another value class
+/// spelled under one of these members, another constraint on one of these members, and every
 /// constraint on every other member, nested occurrences included — each of which keeps its own
 /// clause.
 fn size_ceiling_clause(path: &str, kind: &ViolationKind) -> Option<(&'static str, String)> {
-    if !matches!(kind, ViolationKind::MaxLength(_)) {
+    let &ViolationKind::MaxLength(max) = kind else {
         return None;
-    }
+    };
     let published = SIZE_CEILINGS_ECR_POLICES_ITSELF
         .iter()
-        .find(|(member, _)| *member == path)
-        .map(|(_, published)| *published)?;
+        .find(|(member, ceiling, _)| *member == path && *ceiling == max)
+        .map(|(_, _, published)| *published)?;
     let requirement = requirement_stated_about(ECRS_OWN_SUBJECT, kind)?;
     Some((published, as_a_sentence(&requirement)))
 }

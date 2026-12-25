@@ -487,7 +487,7 @@ async fn the_published_fingerprint_is_the_imported_keys_alone() {
 
 /// RULE: the rule is the key pair's PROVENANCE and not the suite's key material,
 /// so a real `ssh-rsa` public key this service minted itself — reported by
-/// `CreateKeyPair` as its OpenSSH line — is published, once IMPORTED, with the
+/// `CreateKeyPair` as the key's base64 — is published, once IMPORTED, with the
 /// MD5 of that key's DER public half too.
 #[tokio::test]
 async fn a_minted_key_imported_back_publishes_the_imported_rule() {
@@ -507,8 +507,9 @@ async fn a_minted_key_imported_back_publishes_the_imported_rule() {
         .unwrap_or_else(|| panic!("case {case}: expected publicKeyBase64, got {created:?}"));
 
     // The key is read back with the crate that implements the OpenSSH formats,
+    // under the algorithm label a consumer puts in front of the reported base64,
     // so the DER below is built from the key the value really carries.
-    let key = ::ssh_key::PublicKey::from_openssh(reported)
+    let key = ::ssh_key::PublicKey::from_openssh(&format!("{SSH_RSA} {reported}"))
         .unwrap_or_else(|error| panic!("case {case}: expected an SSH public key: {error}"));
     let rsa = key
         .key_data()

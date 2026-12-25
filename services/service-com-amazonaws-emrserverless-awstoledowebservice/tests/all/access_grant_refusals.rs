@@ -14,8 +14,11 @@
 //! in `__type` and in the `x-amzn-errortype` identity a client branches on — carrying the fixed
 //! sentence for that identifier's class and no part of the request, while a `jobRunId` of that
 //! FORM that resolves to nothing is answered as the RUN that is not there (HTTP 404
-//! `ResourceNotFoundException`), the same refusal the operations that REPORT a run or act on it
-//! answer that condition with. A `sessionId` is input validation however it fails to resolve.
+//! `ResourceNotFoundException`, the class's sentence with no terminating period), the same
+//! refusal the operations that REPORT a run or act on it answer that condition with: minting a
+//! grant for a run still addresses that run by an id this service could have issued. A
+//! `sessionId` is input validation however it fails to resolve — that path's recorded sentence
+//! names the INPUT MEMBER rather than the resource class.
 //! The report of a job run still echoes a MALFORMED id, so both classes are asserted side by
 //! side here.
 //!
@@ -155,11 +158,12 @@ async fn assert_refused(router: &MultiServiceRouter, refusal: &Refusal, submitte
     }
 }
 
-/// The rule, over the table of unresolvable identifiers: an access-grant read refuses one
-/// as a 400 `ValidationException`, while the reports of the same resources keep their 404
-/// `ResourceNotFoundException`.
+/// The rule, over the table of identifiers of no form this service's ids take: an access-grant
+/// read refuses one as a 400 `ValidationException` stating the identifier class's own sentence,
+/// while a `jobRunId` of that FORM naming no run is the run that is not there (404), the class
+/// the reports of a run state for the same condition.
 #[tokio::test]
-async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation() {
+async fn an_access_grant_read_refuses_a_target_of_no_id_form_as_input_validation() {
     let router = emulator();
 
     // One application with a job run, and one that serves a session, so each row below
@@ -242,10 +246,9 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 message: SESSION_ID_INVALID.to_string(),
             },
             // The other side of the rule: the REPORT of a job run echoes an identifier of
-            // no form this service's ids take and states the run's own not-found class for a
-            // reference it cannot resolve, while the GRANT path resolves the run the route's
-            // two labels name together and refuses every unresolvable reference as input
-            // validation.
+            // no form this service's ids take, where the GRANT path states the identifier
+            // class's own sentence; a reference of this service's id FORM that resolves to
+            // nothing is the run that is not there on both.
             Refusal {
                 case: format!("GetJobRun(malformed job run {unknown})"),
                 method: "GET",
@@ -258,9 +261,9 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 case: format!("GetDashboardForJobRun(unknown application {unknown})"),
                 method: "GET",
                 uri: format!("/applications/{unknown}/jobruns/{job_run_id}/dashboard"),
-                status: 400,
-                shape: "ValidationException",
-                message: JOB_RUN_ID_INVALID.to_string(),
+                status: 404,
+                shape: "ResourceNotFoundException",
+                message: JOB_RUN_NOT_FOUND.to_string(),
             },
             Refusal {
                 case: format!("GetJobRun(unknown application {unknown})"),
@@ -276,15 +279,15 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
         }
     }
 
-    // An id that IS of this service's form and names no run: the grant path refuses it as
-    // input validation, the REPORT of the same run states the run's own not-found class.
+    // An id that IS of this service's form and names no run: the grant path and the REPORT of
+    // the same run both state the run's own not-found class.
     for (case, uri, status, shape, message) in [
         (
             "GetDashboardForJobRun(absent run of this service's id form)",
             format!("/applications/{job_application}/jobruns/{ABSENT_RUN_OF_ID_FORM}/dashboard"),
-            400,
-            "ValidationException",
-            JOB_RUN_ID_INVALID,
+            404,
+            "ResourceNotFoundException",
+            JOB_RUN_NOT_FOUND,
         ),
         (
             "GetJobRun(absent run of this service's id form)",
@@ -334,6 +337,137 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
     );
 }
 
+/// Job-run ids that ARE of the form this service writes its own ids to (the 16 characters of
+/// `^[0-9a-z]+$` that `StartJobRun` answers with) and name no run: the rows differ along the
+/// characters they use — digits, the hex letters, the whole lowercase alphabet, and the two
+/// extremes of the alphabet.
+fn absent_ids_of_id_form() -> Vec<String> {
+    vec![
+        "0000000000000099".to_string(),
+        "ffffffffffffffff".to_string(),
+        "abcdefghij123456".to_string(),
+        "9z9z9z9z9z9z9z9z".to_string(),
+    ]
+}
+
+/// RULE: a job-run reference of the FORM this service's ids take that resolves to no stored
+/// run is the RUN THAT IS NOT THERE on the dashboard grant read too — HTTP 404 on the modelled
+/// `ResourceNotFoundException`, carrying the job-run class's fixed sentence with no terminating
+/// period — whichever half of the route's pair failed to resolve, while only a reference of no
+/// such form is the request's own fault (HTTP 400 `ValidationException`).
+///
+/// The rows differ along the characters of the absent id and along WHICH half of the pair does
+/// not resolve: an absent run under a real application, an absent run under an application that
+/// does not exist, a real run under an application that does not exist, and a real run of
+/// ANOTHER application.
+#[tokio::test]
+async fn the_dashboard_grant_read_answers_an_absent_run_of_this_id_form_as_not_found() {
+    let router = emulator();
+    let owner = started_application(&router, "tok-grant-absent-owner").await;
+    let other = started_application(&router, "tok-grant-absent-other").await;
+    let submitted = start_job_run(&router, &owner, minimal_job_run("tok-grant-absent-run")).await;
+    assert_eq!(
+        submitted.status, 200,
+        "StartJobRun expected 200, got {} with {:?}",
+        submitted.status, submitted.body
+    );
+    let job_run_id = submitted
+        .at("/jobRunId")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    for absent in absent_ids_of_id_form() {
+        assert_ne!(
+            absent, job_run_id,
+            "case {absent:?}: a row here must name no run of this application"
+        );
+        rows.push((
+            format!("the owner, absent run {absent}"),
+            owner.clone(),
+            absent.clone(),
+        ));
+        rows.push((
+            format!("no such application, absent run {absent}"),
+            absent.clone(),
+            absent.clone(),
+        ));
+        rows.push((
+            format!("application {absent} that names nothing, a stored run"),
+            absent.clone(),
+            job_run_id.clone(),
+        ));
+    }
+    rows.push((
+        "another application's run".to_string(),
+        other.clone(),
+        job_run_id.clone(),
+    ));
+
+    for (case, application, run) in &rows {
+        let answer = get_dashboard(&router, application, run, "").await;
+        assert_eq!(
+            answer.status, 404,
+            "case {case:?}: expected 404, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException in __type, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.resolved_error_shape(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected the ResourceNotFoundException identity, got {:?}",
+            answer.error_type
+        );
+        assert_eq!(
+            answer.at("/message").as_str().unwrap_or_default(),
+            JOB_RUN_NOT_FOUND,
+            "case {case:?}: expected the job-run class sentence with no trailing period, got {:?}",
+            answer.body
+        );
+        assert!(
+            !answer.body.to_string().contains(run.as_str()),
+            "case {case:?}: the refusal echoes no identifier, got {:?}",
+            answer.body
+        );
+    }
+
+    // The other side of the rule, so the 404 above is the run that is absent and not the
+    // route: a reference of NO form this service's ids take is still the request's own fault,
+    // and the run that DOES resolve is still served a grant.
+    for malformed in unresolvable_ids() {
+        let answer = get_dashboard(&router, &owner, &malformed, "").await;
+        assert_eq!(
+            answer.status, 400,
+            "case {malformed:?}: expected 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {malformed:?}: expected ValidationException in __type, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.at("/message").as_str().unwrap_or_default(),
+            JOB_RUN_ID_INVALID,
+            "case {malformed:?}: expected the identifier class's sentence, got {:?}",
+            answer.body
+        );
+    }
+    let served = get_dashboard(&router, &owner, &job_run_id, "").await;
+    assert_eq!(
+        served.status, 200,
+        "the stored run expected 200, got {} with {:?}",
+        served.status, served.body
+    );
+}
+
 /// The grant reads change nothing a later caller sees when they refuse: a refused call
 /// leaves the resources that DO exist exactly as they were.
 #[tokio::test]
@@ -373,11 +507,11 @@ async fn a_refused_access_grant_read_leaves_the_stored_resources_alone() {
         );
     }
     // The same for an id of this service's own form that names no run, which the grant path
-    // answers as input validation too: neither refusal writes anything.
+    // answers as the run that is not there: neither refusal writes anything.
     let absent = get_dashboard(&router, &application_id, ABSENT_RUN_OF_ID_FORM, "").await;
     assert_eq!(
-        absent.status, 400,
-        "case {ABSENT_RUN_OF_ID_FORM:?}: expected 400, got {} with {:?}",
+        absent.status, 404,
+        "case {ABSENT_RUN_OF_ID_FORM:?}: expected 404, got {} with {:?}",
         absent.status, absent.body
     );
     let after = get_job_run(&router, &application_id, &job_run_id).await;

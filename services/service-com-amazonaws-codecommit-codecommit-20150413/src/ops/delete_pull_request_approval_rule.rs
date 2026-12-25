@@ -3,7 +3,10 @@
 //! @op DeletePullRequestApprovalRule
 //! Implemented: removes an approval rule that was created ON the stored pull request
 //! and answers its `approvalRuleId`, and refuses to remove one an approval rule
-//! template applied, which stays attached.
+//! template applied, which stays attached. A name the pull request holds no rule under
+//! is answered with an EMPTY 200 carrying no `approvalRuleId` at all, which is what
+//! makes the delete idempotent (see
+//! [`crate::ops::types::DeletePullRequestApprovalRuleOutput`]).
 //!
 //! ## Shape of an operation
 //!
@@ -163,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "DeletePullRequestApprovalRule";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_PULL_REQUEST_APPROVAL_RULE_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_PULL_REQUEST_APPROVAL_RULE_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETED_APPROVAL_RULE_RECORD_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -245,10 +248,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "If the approval rule was deleted in an earlier API call, the response
             // is 200 OK without content": a name this pull request holds no rule
             // under is the state a delete leaves behind, so the call answers success
-            // with no rule id rather than a refusal this operation models no error
-            // for.
+            // with NO rule id at all — the member is absent rather than a value that
+            // identifies no rule — rather than a refusal this operation models no
+            // error for.
             return Ok(DeletePullRequestApprovalRuleOutput {
-                approval_rule_id: String::new(),
+                record: DeletedApprovalRuleRecord {},
+                approval_rule_id: None,
             });
         };
 
@@ -292,6 +297,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let published = store.pull_request_changes(pull_request_id, 1);
         drop(store);
         crate::state::pull_request_events::publish_all_detached(published, ctx.callback());
-        Ok(DeletePullRequestApprovalRuleOutput { approval_rule_id })
+        Ok(DeletePullRequestApprovalRuleOutput {
+            record: DeletedApprovalRuleRecord {},
+            approval_rule_id: Some(approval_rule_id),
+        })
     }
 }

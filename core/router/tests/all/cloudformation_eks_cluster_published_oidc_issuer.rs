@@ -3,13 +3,18 @@
 //! The OIDC issuer URL a CloudFormation stack's `AWS::EKS::Cluster` publishes, and what
 //! happens to it when the stack CHANGES that cluster in place.
 //!
-//! RULE under test: **a URL this emulator publishes for a caller to FETCH names an address
-//! this emulator is served at** — so a cluster's `Cluster$identity.oidc.issuer`, which a
-//! relying party dials for `<issuer>/.well-known/openid-configuration` and the key set that
-//! document points at, carries the host and port this process answers on and never a host
-//! only AWS answers on — **and it keeps that value for the resource's whole life**, because
-//! the issuer is minted once, when the cluster is created, and a change applied to the
-//! cluster IN PLACE neither re-mints nor invalidates it.
+//! RULE under test: **a URL this emulator publishes for a caller to FETCH leads back to this
+//! emulator** — so a cluster's `Cluster$identity.oidc.issuer`, which a relying party RESOLVES
+//! and then dials for `<issuer>/.well-known/openid-configuration` and the key set that
+//! document points at, carries the ADDRESS this process answers on AS REACHED: the host with
+//! no label composed in front of it (a resolver answers the names a zone reserves and an
+//! address literal, never a label prepended to one) and the port that address answers on
+//! beside it (the listener answers only there), and never a host only AWS answers on — **and
+//! it keeps that value for the resource's whole
+//! life**,
+//! because the issuer is minted once, when the cluster is created, and a change applied to the
+//! cluster IN PLACE neither re-mints nor invalidates it. The documents under it are served by
+//! PATH, so each resolves wherever the issuer's host points.
 //!
 //! Two crates have to agree for that to hold, which is why the suite lives here: the cluster
 //! is created and changed by CloudFormation's own in-process calls — whose requests address
@@ -359,11 +364,33 @@ async fn published_issuer(router: &MultiServiceRouter, case: &str, body: &str) -
     (issuer, cluster)
 }
 
-/// Hold the published issuer to the rule: it names the address this emulator is SERVED at,
-/// under the `/id/<32 hex characters>` path Amazon EKS publishes a cluster's issuer at, and
-/// it is not a host only AWS answers on.
+/// Hold the published issuer to the rule: its AUTHORITY is the address this emulator is
+/// SERVED at, as reached — the host with no label composed in front of it, since a relying
+/// party RESOLVES that host before it dials it, and the PORT it answers on beside it, since
+/// the listener answers only there — followed by the `/id/<32 hex characters>` path, and it
+/// is not a host only AWS answers on.
+///
+/// A bracketed IPv6 literal is no name a client can dial a NAME at, so such an address is
+/// published as the zone RFC 6761 reserves for the loopback interface, which every
+/// resolver answers with the interface this process is reached on.
 fn assert_issuer_is_served_here(case: &str, issuer: &str, served_base: &str) {
-    let prefix = format!("{served_base}/id/");
+    let authority = served_base.trim_start_matches("https://").trim_end_matches('/');
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((head, port)) if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) => {
+            (head, Some(port))
+        }
+        _ => (authority, None),
+    };
+    let published_host = if host.starts_with('[') {
+        "localhost"
+    } else {
+        host
+    };
+    let published = match port {
+        Some(port) => format!("{published_host}:{port}"),
+        None => published_host.to_string(),
+    };
+    let prefix = format!("https://{published}/id/");
     assert!(
         issuer.starts_with(&prefix),
         "case {case:?}: expected the issuer published under {prefix}…, got {issuer:?}"

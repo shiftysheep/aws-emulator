@@ -282,6 +282,21 @@ fn deny_reads(bucket: &str) -> String {
     .to_string()
 }
 
+/// `value`'s digits grouped in threes by commas, which is how a size refusal writes the byte
+/// count it reports. Spelled out here rather than taken from the code under test, so a changed
+/// rendering fails the assertions below.
+fn grouped(value: usize) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 /// The error code and message a refusal carries.
 fn refusal(body: &Value) -> (String, String) {
     (
@@ -366,7 +381,22 @@ async fn a_configured_object_must_be_served_and_within_the_ceiling_it_is_loaded_
         .await;
 
     let not_found = |key: &str| format!("S3 object not found - bucket: {BUCKET}, key: {key}");
-    let too_large = |key: &str| format!("S3 object too large - bucket: {BUCKET}, key: {key}");
+    // Each ceiling states its OWN limit and the size the store reported, so the refusal of an
+    // extension archive and the refusal of a policy file cannot read alike.
+    let extension_too_large = |key: &str, bytes: usize| {
+        format!(
+            "File size exceeds 10 MB limit for bucket: {BUCKET}, key: {key}. Current size: {} \
+             bytes",
+            grouped(bytes)
+        )
+    };
+    let policy_too_large = |key: &str, bytes: usize| {
+        format!(
+            "Policy file size exceeds 5MB limit for bucket: {BUCKET}, key: {key}. Current size: \
+             {} bytes",
+            grouped(bytes)
+        )
+    };
     let extension_member = "extensions.1.member.location.s3";
     let policy_member = "enterprisePolicies.1.member.location.s3";
 
@@ -417,7 +447,7 @@ async fn a_configured_object_must_be_served_and_within_the_ceiling_it_is_loaded_
             "a policy file one byte past it",
             with_policy(location(BUCKET, "sized/policy-ceiling-plus-one", None)),
             Expected::Refused {
-                message: too_large("sized/policy-ceiling-plus-one"),
+                message: policy_too_large("sized/policy-ceiling-plus-one", POLICY_CEILING + 1),
                 member: policy_member.to_string(),
             },
         ),
@@ -435,7 +465,10 @@ async fn a_configured_object_must_be_served_and_within_the_ceiling_it_is_loaded_
             "an extension one byte past it",
             with_extension(location(BUCKET, "sized/extension-ceiling-plus-one", None)),
             Expected::Refused {
-                message: too_large("sized/extension-ceiling-plus-one"),
+                message: extension_too_large(
+                    "sized/extension-ceiling-plus-one",
+                    EXTENSION_CEILING + 1,
+                ),
                 member: extension_member.to_string(),
             },
         ),
@@ -513,7 +546,11 @@ async fn a_pinned_version_is_the_version_the_start_is_checked_against() {
         .await
         .expect("a versioned write reports the version it stored");
 
-    let too_large = format!("S3 object too large - bucket: {VERSIONED_BUCKET}, key: {key}");
+    let too_large = format!(
+        "Policy file size exceeds 5MB limit for bucket: {VERSIONED_BUCKET}, key: {key}. Current \
+         size: {} bytes",
+        grouped(POLICY_CEILING + 1)
+    );
     let not_found = format!("S3 object not found - bucket: {VERSIONED_BUCKET}, key: {key}");
 
     // (case, the version the location pins, what the start must answer)
@@ -589,7 +626,12 @@ async fn a_read_the_object_store_withholds_refuses_the_start() {
     emulator
         .given_object(BUCKET, "guarded/recommended.json", b"{}")
         .await;
-    let denied = |key: &str| format!("Access denied to S3 object - bucket: {BUCKET}, key: {key}");
+    let denied = |key: &str| {
+        format!(
+            "Access denied to S3 object - bucket: {BUCKET}, key: {key}. Verify that the caller \
+             has permission to access this bucket and is the bucket owner."
+        )
+    };
 
     // With the bucket's own policy denying the read, neither member resolves.
     emulator

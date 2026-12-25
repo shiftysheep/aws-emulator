@@ -22,7 +22,7 @@
 //! | proper-noun span | a run of adjacent capitalised, non-function words | this service's entity recogniser's typing of the name, else `ORGANIZATION` for a legal-entity suffix, `DATE` for a calendar name, else `OTHER` |
 //! | honorific + name | `Dr`, `Ms`, … before a capitalised span | `PERSONAL_TITLE` for the honorific, `PERSON` for the span |
 //! | pronoun | a member of English's closed pronoun class | its group's type, `PERSON` for a personal pronoun |
-//! | determiner-headed noun phrase | a determiner followed by content words | this service's entity recogniser's typing of the head, else the class the head noun itself denotes ([`COMMON_NOUN_TYPES`]), else `OTHER` |
+//! | determiner-headed noun phrase | a determiner followed by content words, reported over the NOMINAL the phrase's head closes | this service's entity recogniser's typing of the head, else the class the head noun itself denotes ([`COMMON_NOUN_TYPES`]), else `OTHER` |
 //! | numeral | a token made of digits (and `.`/`,`) | `QUANTITY` |
 //!
 //! A mention is a WHOLE named mention: the recogniser answers which CHARACTERS it
@@ -970,8 +970,8 @@ fn placed_entity(entities: &[Recognition], start: usize, end: usize) -> Option<R
         .map(|(_, span, entity_type, confidence)| (span, entity_type, confidence))
 }
 
-/// The head of the noun phrase starting at `from`, and the index just past the
-/// phrase.
+/// The head of the noun phrase starting at `from`, the index just past the phrase, and
+/// the offset at which the NOMINAL the head closes opens.
 ///
 /// The phrase runs over the words this service's part-of-speech tagger reads as
 /// standing inside a noun phrase (`crate::ops::detect_syntax::NOUN_PHRASE_MODIFIER_TAGS`
@@ -981,14 +981,23 @@ fn placed_entity(entities: &[Recognition], start: usize, end: usize) -> Option<R
 /// noun of that run, as an English noun phrase is head-final: `a natural language
 /// processing service` is a mention of the SERVICE, and the nouns modifying it inside
 /// the compound are not mentions of their own.
+///
+/// The nominal is the run of NOUNS the head closes — the compound that NAMES the thing
+/// (`customer service`, `flight crew`), which the head alone does not. It opens at the
+/// first noun of that unbroken run, so a word of another class inside the phrase (the
+/// determiner that opens it, an adjective or a numeral describing what is named) stands
+/// outside the nominal and a noun in front of such a word is a modifier of a phrase this
+/// run does not reach.
 fn noun_phrase_head<'a>(
     words: &[Word<'a>],
     tags: &HashMap<usize, &'static str>,
     from: usize,
-) -> Option<(usize, Word<'a>)> {
+) -> Option<(usize, Word<'a>, usize)> {
     let sentence = words.get(from)?.sentence;
     let mut end = from;
-    let mut head: Option<(usize, Word<'a>)> = None;
+    let mut head: Option<(usize, Word<'a>, usize)> = None;
+    // Where the run of nouns being read opens, while that run is unbroken.
+    let mut nominal: Option<usize> = None;
     while end - from < MAX_NOUN_PHRASE_WORDS {
         let Some(candidate) = words.get(end) else { break };
         let tag = tags.get(&candidate.start).copied().unwrap_or_default();
@@ -1002,7 +1011,11 @@ fn noun_phrase_head<'a>(
         }
         end += 1;
         if crate::ops::detect_syntax::NOUN_PHRASE_HEAD_TAGS.contains(&tag) {
-            head = Some((end, *candidate));
+            let opens = nominal.unwrap_or(candidate.start);
+            nominal = Some(opens);
+            head = Some((end, *candidate, opens));
+        } else {
+            nominal = None;
         }
     }
     head
@@ -1197,8 +1210,19 @@ impl Mention {
     }
 }
 
-/// The mention a noun phrase's HEAD is reported as: what the head denotes, typed and
-/// scored from the evidence that reached those characters.
+/// The mention a noun phrase's NOMINAL is reported as: what the head denotes, over the
+/// characters that name it, typed and scored from the evidence that reached them.
+///
+/// The reported span is the nominal rather than its head alone: `Text` is "the text in
+/// the document that identifies the entity", and what identifies one written as a noun
+/// compound is the whole compound — `customer service` names a different thing from
+/// every other `service` the document could write about. English builds that compound
+/// head-final, so the span runs from the first noun of the run to the end of the head,
+/// and the determiner and the modifiers of other classes inside the phrase, which
+/// describe what is named rather than name it, stay outside it.
+///
+/// The head still answers WHAT KIND of thing the compound names: a compound denotes what
+/// its head denotes (`flight crew` is a crew), so the type is read off the head word.
 ///
 /// The type is what this service's entity recogniser placed over them, where it placed a
 /// recognition that NAMES a class — it read the whole document, so its answer about those
@@ -1216,17 +1240,29 @@ fn head_noun_mention(
     document: &Characters,
     entities: &[Recognition],
     head: &Word<'_>,
+    begin: usize,
 ) -> Mention {
-    let recognised = placed_entity(entities, head.start, head.end);
+    // The nominal opens at or before the head word, because `noun_phrase_head` reads the
+    // run of nouns that head CLOSES. The clamp states that contract rather than trusting
+    // it: were it ever broken the span would still be well-formed.
+    debug_assert!(
+        begin <= head.start,
+        "a nominal opens at or before the head that closes it"
+    );
+    let begin = begin.min(head.start);
+    let mentioned = &text[begin..head.end];
+    let recognised = placed_entity(entities, begin, head.end);
     let recognised_type = recognised
         .as_ref()
         .map(|(_, entity_type, _)| *entity_type)
         .filter(|entity_type| *entity_type != "OTHER");
     let entity_type = recognised_type.unwrap_or_else(|| common_noun_type(head.text));
+    // The confidence is read off the characters the response REPORTS, so a compound and
+    // a bare head are not tallied as if the document had written the same mention.
     let tallied = if entity_type == "OTHER" {
-        phrase_head_confidence(document, head.text)
+        phrase_head_confidence(document, mentioned)
     } else {
-        classified_head_confidence(document, head.text)
+        classified_head_confidence(document, mentioned)
     };
     // The recognition reached these characters, so what it answered about them is the
     // confidence that they name something; the tally above answers a head it did not
@@ -1236,7 +1272,7 @@ fn head_noun_mention(
         .map_or(tallied, |(_, _, confidence)| *confidence);
     let mut mention = Mention::new(
         text,
-        head.start,
+        begin,
         head.end,
         Kind::CommonNoun,
         entity_type,
@@ -1343,8 +1379,8 @@ fn place_mentions(
             ));
             index += 1;
             if POSSESSIVE_PRONOUNS.contains(&lower.as_str()) {
-                if let Some((next, head)) = noun_phrase_head(words, tags, index) {
-                    found.push(head_noun_mention(text, document, entities, &head));
+                if let Some((next, head, nominal)) = noun_phrase_head(words, tags, index) {
+                    found.push(head_noun_mention(text, document, entities, &head, nominal));
                     index = next;
                 }
             }
@@ -1451,7 +1487,7 @@ fn place_mentions(
         // directed at them and they are no target. The phrase is still consumed, so no
         // word inside it opens a mention of its own.
         if DETERMINERS.contains(&lower.as_str()) {
-            if let Some((next, head)) = noun_phrase_head(words, tags, index + 1) {
+            if let Some((next, head, nominal)) = noun_phrase_head(words, tags, index + 1) {
                 let predicative = index
                     .checked_sub(1)
                     .and_then(|before| words.get(before))
@@ -1461,7 +1497,7 @@ fn place_mentions(
                                 .contains(&before.text.to_lowercase().as_str())
                     });
                 if !predicative {
-                    found.push(head_noun_mention(text, document, entities, &head));
+                    found.push(head_noun_mention(text, document, entities, &head, nominal));
                 }
                 index = next;
                 continue;

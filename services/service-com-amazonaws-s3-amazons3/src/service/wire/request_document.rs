@@ -240,22 +240,17 @@ pub const XML_VERBATIM_IDENTIFIER_DOCUMENT_ELEMENTS: &[&str] = &["ID"];
 /// carries.
 pub const XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS: &[&str] = &["Key", "ID"];
 
-/// The XML character reference for each whitespace character an element's text may begin or end
-/// with — the form that states that character where the codec's trim cannot take it away, and
-/// which the codec then decodes back to the character itself.
-///
-/// XML 1.0's own whitespace (§2.3 `S`): space, tab, carriage return and line feed.
-pub(super) const XML_WHITESPACE_REFERENCES: [(char, &str); 4] = [
-    (' ', "&#32;"),
-    ('\t', "&#9;"),
-    ('\r', "&#13;"),
-    ('\n', "&#10;"),
-];
+/// The ONE restatement of a text value's ends as the XML character references that state the
+/// same characters: the workspace's own
+/// ([`::service_common::xml_verbatim_text::end_whitespace_as_references`], whose
+/// `XML_WHITESPACE_REFERENCES` names them), reached from here so every service that keeps a
+/// value's bytes verbatim states that whitespace the same way.
+pub(super) use ::service_common::xml_verbatim_text::end_whitespace_as_references;
 
 /// `document` with the leading and trailing whitespace of every element whose text is kept
 /// verbatim re-spelled as the character references that state it
-/// ([`XML_WHITESPACE_REFERENCES`]), or `None` when no such element's text has any (in which case
-/// nothing is rewritten and the original bytes are used).
+/// ([`end_whitespace_as_references`]), or `None` when no such element's text has any (in which
+/// case nothing is rewritten and the original bytes are used).
 ///
 /// Only the whitespace AT THE ENDS is re-spelled, and only inside an element of
 /// [`XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS`]: the text between those ends is written back
@@ -270,96 +265,13 @@ pub(super) fn verbatim_text_folded(document: &[u8]) -> Option<Vec<u8>> {
     )
 }
 
-/// `raw` with the whitespace it begins and ends with written as character references, or `None`
-/// when it begins and ends with none (and so states itself already), and for text the ends of
-/// which are not the whole of it and whose middle is not UTF-8 — which no re-spelling can
-/// state, and which the framework's own parser is left to refuse.
-///
-/// Read as BYTES: every character folded is ASCII ([`XML_WHITESPACE_REFERENCES`]), so the ends
-/// are found without decoding, and the middle travels through unchanged.
-pub(super) fn end_whitespace_as_references(raw: &[u8]) -> Option<String> {
-    let is_xml_whitespace =
-        |byte: u8| XML_WHITESPACE_REFERENCES.iter().any(|(ws, _)| *ws as u32 == u32::from(byte));
-    let reference = |byte: u8| {
-        XML_WHITESPACE_REFERENCES
-            .iter()
-            .find(|(ws, _)| *ws as u32 == u32::from(byte))
-            .map(|(_, reference)| *reference)
-            .unwrap_or_default()
-    };
-    let leading = raw.iter().take_while(|byte| is_xml_whitespace(**byte)).count();
-    let trailing = raw[leading..]
-        .iter()
-        .rev()
-        .take_while(|byte| is_xml_whitespace(**byte))
-        .count();
-    if leading == 0 && trailing == 0 {
-        return None;
-    }
-    // The middle is what the ends leave: for text that is whitespace all the way through there
-    // is none, and every character of it is stated once.
-    let middle = ::std::str::from_utf8(&raw[leading..raw.len() - trailing]).ok()?;
-    let mut stated: String = raw[..leading].iter().map(|byte| reference(*byte)).collect();
-    stated.push_str(middle);
-    stated.extend(raw[raw.len() - trailing..].iter().map(|byte| reference(*byte)));
-    Some(stated)
-}
-
 /// `document` with the TEXT of every element named in `catalog` replaced by what `folded`
-/// states it as, or `None` when `folded` states none of them differently (in which case nothing
-/// is rewritten and the original bytes are used).
-///
-/// The ONE walk both text folds of this module are written over, so the two cannot drift apart
-/// in how they read a document: an element is matched by NAME, which is what the codec matches
-/// it by too, its text is handed to `folded` as the BYTES it arrived as, and what comes back is
-/// written as pre-escaped character data — so a value is decoded exactly once, the way
-/// [`attributes_as_elements`] hands on an attribute's. Everything else — every other element,
-/// every attribute, every comment — is written back exactly as it arrived.
-pub(super) fn fold_element_text(
-    document: &[u8],
-    catalog: &[&str],
-    folded: &dyn Fn(&[u8]) -> Option<String>,
-) -> Option<Vec<u8>> {
-    let mut reader = Reader::from_reader(document);
-    reader.config_mut().trim_text(false);
-    let mut writer = Writer::new(Vec::new());
-    let mut changed = false;
-    // Whether the element whose text is being read is one of the catalog's.
-    let mut in_catalog = false;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(start)) => {
-                in_catalog = catalog
-                    .iter()
-                    .any(|element| element.as_bytes() == start.name().as_ref());
-                writer.write_event(Event::Start(start)).ok()?;
-            }
-            Ok(Event::Text(text)) if in_catalog => match folded(text.as_ref()) {
-                Some(stated) => {
-                    changed = true;
-                    writer
-                        .write_event(Event::Text(BytesText::from_escaped(stated)))
-                        .ok()?;
-                }
-                None => {
-                    writer.write_event(Event::Text(text)).ok()?;
-                }
-            },
-            Ok(Event::End(end)) => {
-                in_catalog = false;
-                writer.write_event(Event::End(end)).ok()?;
-            }
-            Ok(other) => {
-                writer.write_event(other).ok()?;
-            }
-            // A document the XML reader cannot walk is left for the framework's own
-            // parser to refuse, so the refusal a client sees is the framework's.
-            Err(_) => return None,
-        }
-    }
-    changed.then(|| writer.into_inner())
-}
+/// states it as, or `None` when `folded` states none of them differently: the workspace's own
+/// ONE walk of such a fold ([`::service_common::xml_verbatim_text::fold_element_text`]),
+/// reached from here so every fold of this module and every other service's read a document
+/// the same way — an element matched by NAME, as the codec matches it, with every attribute,
+/// comment and CDATA section written back exactly as it arrived.
+pub(super) use ::service_common::xml_verbatim_text::fold_element_text;
 
 /// `start` under the element name `name`, carrying its attributes verbatim —
 /// `push_attribute` copies an `Attribute`'s raw value unchanged, so nothing is re-escaped.
@@ -393,28 +305,53 @@ pub const XML_BOOLEAN_DOCUMENT_ELEMENTS: &[&str] = &[
     "RestrictPublicBuckets",
 ];
 
-/// `document` with every boolean element spelled the numeric way re-spelled as the WORD that
-/// spelling states, or `None` when none of them is spelled that way (in which case nothing is
-/// rewritten and the original bytes are used).
+/// The boolean elements whose text S3 reads in ANY CASE — a subset of
+/// [`XML_BOOLEAN_DOCUMENT_ELEMENTS`].
 ///
-/// The framework's codec reads the two words alone, while the published space a request
-/// document states a boolean in carries the numeric spelling of each as well
-/// (`crate::state::document_boolean`), so each is folded onto the word it states before the
-/// codec reads the document, which leaves the VALUE the client stated unchanged.
+/// Recorded behaviour, element by element: `SSEKMSEncryption$BucketKeyEnabled` publishes its two
+/// values ("Valid Values: `true` | `false`") and S3 applies the setting a re-encryption spells
+/// `TRUE`, where the same spelling in an inventory configuration's `IsEnabled` is a document that
+/// did not validate (`tests/all/inventory_probe.rs` holds that one). So the fold is case-blind
+/// for the elements named here and exact for every other, and no element is read one way in one
+/// document and another way in another.
+pub const XML_CASED_BOOLEAN_DOCUMENT_ELEMENTS: &[&str] = &["BucketKeyEnabled"];
+
+/// `document` with every boolean element spelled the numeric way — and every CASED spelling of
+/// one the elements that take it ([`XML_CASED_BOOLEAN_DOCUMENT_ELEMENTS`]) — re-spelled as the
+/// WORD that spelling states, or `None` when none of them is spelled that way (in which case
+/// nothing is rewritten and the original bytes are used).
+///
+/// The framework's codec reads the two words alone and in lower case, while the published space a
+/// request document states a boolean in carries the numeric spelling of each as well
+/// (`crate::state::document_boolean`), so each is folded onto the word it states before the codec
+/// reads the document, which leaves the VALUE the client stated unchanged.
 ///
 /// Only the TEXT of an element the model declares a boolean changes
 /// ([`XML_BOOLEAN_DOCUMENT_ELEMENTS`]), and only when that text states a boolean at all: text
 /// in no spelling of one is left exactly as it arrived, every other element, every attribute
 /// and every other value with it.
 pub(super) fn document_booleans_folded(document: &[u8]) -> Option<Vec<u8>> {
-    fold_element_text(document, XML_BOOLEAN_DOCUMENT_ELEMENTS, &|raw| {
+    let spelled = fold_element_text(document, XML_BOOLEAN_DOCUMENT_ELEMENTS, &|raw| {
         let spelled = ::std::str::from_utf8(raw).ok()?;
         let word = match crate::state::document_boolean(spelled)? {
             true => crate::state::DOCUMENT_BOOLEAN_TRUE,
             false => crate::state::DOCUMENT_BOOLEAN_FALSE,
         };
         (word != spelled).then(|| word.to_string())
-    })
+    });
+    let cased = fold_element_text(
+        spelled.as_deref().unwrap_or(document),
+        XML_CASED_BOOLEAN_DOCUMENT_ELEMENTS,
+        &|raw| {
+            let spelled = ::std::str::from_utf8(raw).ok()?;
+            let word = match crate::state::document_boolean_in_any_case(spelled)? {
+                true => crate::state::DOCUMENT_BOOLEAN_TRUE,
+                false => crate::state::DOCUMENT_BOOLEAN_FALSE,
+            };
+            (word != spelled).then(|| word.to_string())
+        },
+    );
+    cased.or(spelled)
 }
 
 /// Every ELEMENT a request document of this service binds a TIMESTAMP member from — under the

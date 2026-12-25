@@ -741,7 +741,7 @@ async fn an_update_appsync_cannot_run_is_refused_and_changes_nothing() {
                 "dataSourceName": DATA_SOURCE,
                 "code": "export function request(ctx) { return {}; }",
             }),
-            "Invalid runtime given. A runtime is required when code is specified.",
+            "Runtime must be supplied.",
         ),
         (
             "an update carrying an empty request template",
@@ -776,7 +776,10 @@ async fn an_update_appsync_cannot_run_is_refused_and_changes_nothing() {
         &api_id,
         TYPES[1],
         field,
-        json!({"dataSourceName": DATA_SOURCE}),
+        json!({
+            "dataSourceName": DATA_SOURCE,
+            "requestMappingTemplate": "{\"version\": \"2018-05-29\"}",
+        }),
     )
     .await;
     assert_eq!(

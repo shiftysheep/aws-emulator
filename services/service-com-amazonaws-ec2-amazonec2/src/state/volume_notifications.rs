@@ -21,6 +21,15 @@
 //! REFUSED performed no delete and publishes nothing: the event is the outcome of a delete,
 //! not of a call.
 //!
+//! A MODIFICATION is published the same way ([`VolumeNotification::of_modification`]): a
+//! `ModifyVolume` EC2 accepted changes the volume's configuration, and the modification it
+//! started works through its own states afterwards — so the event reports that work with
+//! [`MODIFY_VOLUME_EVENT`] and, as its `result`, the state the modification has reached when
+//! the event falls due ([`crate::state::VolumeModificationRecord::state_at`]), under the
+//! `request-id` of the call that asked for it. A consumer therefore tracks a volume's
+//! modification through events, instead of polling `DescribeVolumesModifications`, and a call
+//! the service REFUSED started no modification and publishes nothing.
+//!
 //! A create that CANNOT produce a volume is both of those outcomes: the create is reported
 //! [`VOLUME_CREATE_FAILED`], and the volume the service answered with is then taken back,
 //! which is a volume leaving the account and so is published as that same call's
@@ -49,10 +58,10 @@
 //! * the event's `time` is the instant the outcome falls DUE
 //!   ([`crate::state::VolumeRecord::available_at`]), not the instant the publication was
 //!   made, so a consumer reads when the volume settled.
-//! * `request-id` identifies the call the outcome belongs to, in the form most AWS services
-//!   report one and minted by the ONE mint this tree has for it
-//!   (`service_common::query_error_envelope::new_request_id`), so two outcomes are told apart
-//!   by it.
+//! * `request-id` identifies the call the outcome belongs to: the id the CALLER's own answer
+//!   reports for that call, read through the ONE reading of it this service has
+//!   ([`answering_call_request_id`]), so a consumer pairs the event with the response it holds
+//!   and two outcomes are told apart by it.
 //!
 //! EventBridge is reached the way every emulated service reaches another: the AWS SDK over
 //! the framework's in-process callback, through the ONE client construction
@@ -66,7 +75,10 @@ use ::std::time::{Duration, Instant};
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
-use super::{VolumeKeyRefusal, VolumeRecord, VOLUME_STATE_AVAILABLE, epoch_millis_in};
+use super::{
+    VolumeKeyRefusal, VolumeModificationRecord, VolumeRecord, VOLUME_STATE_AVAILABLE,
+    epoch_millis_in,
+};
 
 /// The `source` of every event this service publishes.
 ///
@@ -92,6 +104,29 @@ pub const CREATE_VOLUME_EVENT: &str = "createVolume";
 /// The `event` member of a notification about a volume DELETE, spelled as the API action it
 /// names the same way [`CREATE_VOLUME_EVENT`] is.
 pub const DELETE_VOLUME_EVENT: &str = "deleteVolume";
+
+/// The `event` member of a notification about a volume MODIFICATION, spelled as the API
+/// action it names the same way the two above are.
+pub const MODIFY_VOLUME_EVENT: &str = "modifyVolume";
+
+/// The id the event of a call names that CALL by: the id the caller's own answer reports.
+///
+/// An event this service publishes is the outcome of one call, and a consumer pairs the two by
+/// that id — the one the SDK hands the caller as the request id of the call it made — so the
+/// event states the id the answer states rather than a second id of its own. The serving front
+/// door decides it before the call is read and reports it on the answer
+/// (`crate::service::answered_request_id`), so a builder running inside a served call reads it
+/// here; one running outside any such call (a test of this module alone) is given a fresh id
+/// of the same form, nothing having been answered for it to name.
+///
+/// The ONE reading of that id for every event this service publishes — a volume's outcome, a
+/// snapshot's, a multi-volume set's completion and an AMI's state move — so no two classes of
+/// event name one call differently.
+#[must_use]
+pub fn answering_call_request_id() -> String {
+    ::service_common::query_error_envelope::served_request_id()
+        .unwrap_or_else(::service_common::query_error_envelope::new_request_id)
+}
 
 /// The `result` of a delete that took the volume out of the account's volumes.
 ///
@@ -136,7 +171,7 @@ pub struct VolumeNotification {
     pub at_millis: i64,
     /// How long the clock still owes before that instant.
     pub due_in: Duration,
-    /// The call this is the outcome of ([`CREATE_VOLUME_EVENT`]).
+    /// The call this is the outcome of ([`CREATE_VOLUME_EVENT`] and the two beside it).
     pub event: &'static str,
     /// The outcome itself.
     pub result: String,
@@ -144,9 +179,8 @@ pub struct VolumeNotification {
     pub cause: String,
     /// The id of the call this is the outcome of.
     ///
-    /// The id the ANSWER to that call carries is written by the response renderer after the
-    /// handler has returned (`vendor/smithy-schema-server`'s ec2Query renderer), which no
-    /// handler can reach, so the event names the call with an id of its own in the same form.
+    /// The id the ANSWER to that call reports, so an event and the response the caller holds
+    /// name one call ([`answering_call_request_id`]).
     pub request_id: String,
     /// The withdrawal this outcome is followed by: what the service did about a create that
     /// could not produce its volume, published after this outcome and under the same
@@ -189,7 +223,7 @@ impl VolumeNotification {
             event: CREATE_VOLUME_EVENT,
             result,
             cause,
-            request_id: ::service_common::query_error_envelope::new_request_id(),
+            request_id: answering_call_request_id(),
             withdrawal: None,
         };
         if refusal.is_none() {
@@ -218,6 +252,38 @@ impl VolumeNotification {
         }
     }
 
+    /// The notification for the modification `record` a `ModifyVolume` has just started on the
+    /// volume `volume_arn` names, as of `now`.
+    ///
+    /// The modification's change is applied when the call is answered and the modification
+    /// itself then works through its states, so the event falls due at the instant the
+    /// modification leaves `modifying` ([`VolumeModificationRecord::optimizing_at`]) — what the
+    /// call set in motion, published once it is a fact. The `result` is read off the record at
+    /// that instant ([`VolumeModificationRecord::state_at`]), so the state the event reports is
+    /// the one `DescribeVolumesModifications` reports for the same modification, and nothing
+    /// about it has failed, so it carries no cause.
+    #[must_use]
+    pub fn of_modification(
+        record: &VolumeModificationRecord,
+        now: Instant,
+        region: &str,
+        volume_arn: &str,
+    ) -> Self {
+        let due_in = record.optimizing_at.saturating_duration_since(now);
+        Self {
+            region: region.to_string(),
+            volume_arn: volume_arn.to_string(),
+            key_arn: None,
+            at_millis: epoch_millis_in(due_in),
+            due_in,
+            event: MODIFY_VOLUME_EVENT,
+            result: record.state_at(record.optimizing_at).to_string(),
+            cause: String::new(),
+            request_id: answering_call_request_id(),
+            withdrawal: None,
+        }
+    }
+
     /// The notification for the volume `record` a delete has just taken out of the account's
     /// volumes.
     ///
@@ -237,7 +303,7 @@ impl VolumeNotification {
             event: DELETE_VOLUME_EVENT,
             result: VOLUME_DELETED.to_string(),
             cause: String::new(),
-            request_id: ::service_common::query_error_envelope::new_request_id(),
+            request_id: answering_call_request_id(),
             withdrawal: None,
         }
     }

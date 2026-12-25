@@ -87,13 +87,18 @@
 //! "Only certain Amazon Web Services operations return an encoded message"
 //! (`sts:DecodeAuthorizationMessage`), so the refusals of the operations that do
 //! ([`ENCODED_AUTHORIZATION_MESSAGE_OPERATIONS`]) close with an encoded authorization
-//! failure message ([`refusal_message`]) and every other refusal states its decision in its
-//! own sentence alone. The blob names the decision taken HERE — whether a `Deny` said so
-//! explicitly, the principal, the requested action, the resource it was judged on, the
-//! condition keys it was taken over and the statements it rested on — recorded in the
-//! registry `sts:DecodeAuthorizationMessage` decodes one from
+//! failure message ([`refusal_message`]). The blob names the decision taken HERE — whether a
+//! `Deny` said so explicitly, the principal, the requested action, the resource it was
+//! judged on, the condition keys it was taken over and the statements it rested on —
+//! recorded in the registry `sts:DecodeAuthorizationMessage` decodes one from
 //! ([`super::authorization_diagnostics`]), so what the caller decodes is this decision
 //! rather than a document written to look like one.
+//!
+//! Every OTHER refusal closes with the POINTER at the record of that same decision
+//! ([`super::authorization_details`]): the console address the detail can be read at and the
+//! API to read it from, naming the authorization id the record is filed under. Both hand the
+//! caller the detail of one decision, which is why a refusal carries the one or the other and
+//! never both.
 //!
 //! A request of such an action that addresses no resource this gate could read an ARN for
 //! (a create that names nothing existing, a value of a kind the ARN reading does not carry)
@@ -135,6 +140,7 @@ use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_sto
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
+use super::authorization_details::{self, Decided};
 use super::authorization_diagnostics as diagnostics;
 
 /// This service's IAM action prefix: an action is `ec2:<OperationName>` ("Actions defined
@@ -271,13 +277,18 @@ pub struct Denied {
     diagnosed: Box<Diagnosis>,
 }
 
-/// What the refusal's encoded authorization failure message is built from, beside the
-/// sentence the refusal states.
+/// What the refusal's DIAGNOSTIC is built from, beside the sentence the refusal states: the
+/// encoded authorization failure message of the operations that hand one over, and the record
+/// of the decision every other refusal points at ([`super::authorization_details`]).
 #[derive(Debug, Clone)]
 struct Diagnosis {
     /// The unique id of the principal — the `AssumedRoleId` of a role session — which is
     /// what identifies it in the decision the encoded message carries.
     principal_id: String,
+    /// The IAM identity whose documents the decision was taken over: the ROLE behind an
+    /// assumed-role session, the user that owns a long-term key, and the principal itself
+    /// for a caller the identity store holds no documents for.
+    identity: String,
     /// The resource the decision was TAKEN on, which is every resource
     /// ([`EVERY_RESOURCE`]) where there was none to name.
     judged: String,
@@ -285,6 +296,13 @@ struct Diagnosis {
     decided_by: DecidedBy,
     /// The condition keys the decision was taken over, one entry per key.
     conditions: Vec<(String, Vec<String>)>,
+    /// The condition context the decision was taken in, as the gate assembled it — the
+    /// `(key, value)` pairs the record of the decision reports.
+    context: Vec<(String, String)>,
+    /// The ARN of the permissions boundary in force on that identity, where one was read.
+    boundary: Option<String>,
+    /// How many session policy documents scoped the credential the request was signed with.
+    session_policies: usize,
     /// The statements the decision rested on, as the decoded message reports each.
     matched: Vec<sts_store::MatchedStatement>,
 }
@@ -358,25 +376,62 @@ impl Denied {
             matched_statements: self.diagnosed.matched.clone(),
         })
     }
+
+    /// The decision this refusal was reached by, as the RECORD of it is built from
+    /// ([`super::authorization_details`]): the principal it was taken about, the identity
+    /// whose documents were read, the action, the resource it was taken on, the context it
+    /// was taken in, whether a statement about the request said `Deny`, and the documents
+    /// that capped the grant.
+    #[must_use]
+    fn decided(&self) -> Decided<'_> {
+        Decided {
+            principal: &self.principal,
+            identity: &self.diagnosed.identity,
+            action: &self.action,
+            resource: &self.diagnosed.judged,
+            context: &self.diagnosed.context,
+            // "Whether the request was denied due to an explicit deny or due to the absence
+            // of an explicit allow": the one reading of the document that reached it, as the
+            // encoded message reports it too.
+            explicit_deny: self.diagnosed.decided_by != DecidedBy::NoAllow,
+            boundary: self.diagnosed.boundary.as_deref(),
+            session_policies: self.diagnosed.session_policies,
+        }
+    }
 }
 
-/// The message EC2 answers `refusal` with: its sentence, closed by the encoded
-/// authorization failure message when the refusal carries one
-/// ([`Denied::encoded_message_decision`]).
+/// The message EC2 answers `refusal` with: its sentence, closed by the DETAIL of the decision
+/// the gate took — the encoded authorization failure message for the operations whose
+/// refusals hand one over ([`Denied::encoded_message_decision`]), and the pointer at the
+/// record of that decision for every other refusal ([`super::authorization_details`]).
 ///
 /// The blob is minted into the registry `sts:DecodeAuthorizationMessage` decodes one from,
 /// so the caller that captures it off this sentence decodes the very decision this gate
 /// took. An engine carrying no STS store holds no such registry, and the sentence then
 /// stands alone rather than naming a blob nothing could decode.
+///
+/// The pointer names an authorization id the record of this decision is filed under, so the
+/// caller that follows it reads the decision back through the API the message names; an
+/// engine carrying no identity store files no record, and the sentence then stands alone
+/// rather than handing out an id nothing could resolve. `console_region` is the Region the
+/// refused request was decided in, whose console shows that detail.
 #[must_use]
 pub fn refusal_message<Eng: Send + Sync + 'static>(
     engine: &Eng,
     operation: &str,
+    console_region: &str,
     refusal: &Denied,
 ) -> String {
     let message = refusal.message();
     let Some(decision) = refusal.encoded_message_decision(operation) else {
-        return message;
+        let Some(pointer) = authorization_details::pointer_at_the_detail(
+            engine,
+            console_region,
+            &refusal.decided(),
+        ) else {
+            return message;
+        };
+        return authorization_details::closed_by(&message, &pointer);
     };
     let Some(sts) = sts_store::service_state(engine) else {
         return message;
@@ -698,11 +753,19 @@ struct Caller {
     /// Every spelling of the principal: the session ARN STS reports, and the ARN of the
     /// IAM role behind an assumed-role session.
     principals: Vec<String>,
+    /// The IAM identity whose documents were READ: the ROLE behind an assumed-role session,
+    /// the user that owns the long-term key a request presented, and the principal itself for
+    /// a caller this store holds no documents for — which is the identity the record of a
+    /// refused decision names ([`super::authorization_details`]).
+    identity: String,
     /// The identity-based policy documents in force on the principal.
     documents: Vec<String>,
     /// The permissions boundary in force on the principal, when it carries one whose
     /// document this emulator holds.
     boundary: Option<String>,
+    /// The ARN of the managed policy that boundary IS, read beside its document so the record
+    /// of a refused decision names the ceiling the decision was taken against.
+    boundary_arn: Option<String>,
     /// The session policy documents the mint of this request's credential scoped it with,
     /// as they read at the instant of this request. Empty for a credential no mint scoped —
     /// every long-term access key, and every session minted without session policies —
@@ -792,9 +855,13 @@ impl Caller {
             reason: reason.to_string(),
             diagnosed: Box::new(Diagnosis {
                 principal_id: self.user_id.clone(),
+                identity: self.identity.clone(),
                 judged: judged.to_string(),
                 decided_by,
                 conditions: diagnostics::folded_conditions(asked.conditions),
+                context: asked.conditions.to_vec(),
+                boundary: self.boundary_arn.clone(),
+                session_policies: self.scope.documents.len(),
                 matched: self.statements_behind(decided_by, request),
             }),
         }
@@ -828,13 +895,18 @@ impl Caller {
         store: &::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
         identity_arn: &str,
     ) {
+        self.identity = identity_arn.to_string();
         if let Some(policies) = store.principal_policies(identity_arn) {
             self.documents = policies.documents;
             // An attachment the collection resolved no document for is an entry of AWS's
             // own catalog this emulator does not carry: a grant it cannot read.
             self.unreadable_attachment = !policies.uncarried.is_empty();
         }
-        self.boundary = store.permissions_boundary_document(identity_arn);
+        // The ceiling in force, beside the ARN of the policy it IS: one record, so the
+        // decision and the record filed for it read the same boundary.
+        let in_force = store.permissions_boundary_in_force(identity_arn);
+        self.boundary_arn = in_force.as_ref().map(|(arn, _)| arn.clone());
+        self.boundary = in_force.map(|(_, document)| document);
         self.read_tags_of(store, identity_arn);
     }
 
@@ -929,6 +1001,9 @@ fn caller<Eng: Send + Sync + 'static>(
     let mut caller = Caller {
         account_credential: identity.arn == sts_store::ambient_identity().arn,
         principals: vec![identity.arn.clone()],
+        // The identity whose documents are read is the principal itself until one is
+        // resolved behind it below — the role of a session, the user that owns a key.
+        identity: identity.arn.clone(),
         arn: identity.arn,
         user_id: identity.user_id,
         // WHICH CLASS of credential signed this request, read through STS's one answer for
@@ -968,6 +1043,7 @@ fn caller<Eng: Send + Sync + 'static>(
             caller.arn = user.arn.clone();
             caller.user_id = user.user_id.clone();
             caller.principals = vec![user.arn.clone()];
+            caller.identity = user.arn.clone();
         }
     }
     if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(&caller.arn)
@@ -1017,9 +1093,13 @@ mod tests {
             reason: reason.to_string(),
             diagnosed: Box::new(Diagnosis {
                 principal_id: "AROAEXAMPLEROLEID0001:session-1".to_string(),
+                identity: principal.to_string(),
                 judged: resource.unwrap_or(EVERY_RESOURCE).to_string(),
                 decided_by,
                 conditions: Vec::new(),
+                context: Vec::new(),
+                boundary: None,
+                session_policies: 0,
                 matched: Vec::new(),
             }),
         }

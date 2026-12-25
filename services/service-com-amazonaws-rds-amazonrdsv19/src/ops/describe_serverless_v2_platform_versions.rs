@@ -21,14 +21,22 @@
 //! "the description of the serverless platform" and a platform release is published by its
 //! limits, not by a restatement of its own version number.
 //!
-//! The platform is the service-managed infrastructure Aurora Serverless v2 capacity runs
-//! on, which is why `DBCluster$ServerlessV2PlatformVersion` reports "the version of the
-//! Aurora Serverless V2 platform used by the DB cluster" rather than anything a request
-//! names. It sits UNDER the database engine, so each Aurora engine of this front door
-//! publishes the same platform versions, and the one marked `IsDefault` here is the one a
-//! new cluster of that engine runs on — the same version the cluster envelope reports
+//! The platform is the service-managed infrastructure serverless capacity runs on, which is
+//! why `DBCluster$ServerlessV2PlatformVersion` reports "the version of the Aurora Serverless
+//! V2 platform used by the DB cluster" rather than anything a request names. It sits UNDER
+//! the database engine, so EVERY cluster engine of this front door whose versions publish a
+//! serverless capacity window — the two Aurora engines and the graph engine this door's
+//! sibling control plane serves ([`PLATFORM_ENGINES`]) — publishes the same platform
+//! versions, and the one marked `IsDefault` here is the one a new cluster of that engine runs
+//! on — the same version the cluster envelope reports
 //! ([`crate::state::DEFAULT_SERVERLESS_V2_PLATFORM_VERSION`]), so the two reports cannot
 //! disagree about which platform version a new DB cluster gets.
+//!
+//! What DOES differ per engine is the capacity window a platform version publishes for it,
+//! which is the difference `ServerlessV2FeaturesSupport` exists to report: an engine whose
+//! releases publish one window whatever the platform carries that window on every platform
+//! version of its own ([`PublishedCapacity`]), read from that engine's own engine-version
+//! catalogue entry so the two reports cannot disagree about it.
 //!
 //! ## Shape of an operation
 //!
@@ -319,8 +327,11 @@ const STATUS_DISABLED: &str = "disabled";
 
 /// One Aurora Serverless v2 platform version of one engine.
 struct PlatformVersion {
-    /// The engine the entry is published for, one of [`SERVERLESS_V2_ENGINES`].
+    /// The engine the entry is published for, one of [`PLATFORM_ENGINES`].
     engine: &'static str,
+    /// How this engine's capacity units are named in the entry's description; see
+    /// [`AURORA_CAPACITY_UNIT`].
+    capacity_unit: &'static str,
     /// `ServerlessV2PlatformVersion`: the platform version, a whole number written as a
     /// string ("Example: 3").
     version: &'static str,
@@ -365,9 +376,10 @@ impl PlatformVersion {
     /// version it is measured against. A release that moved no published limit and claimed no
     /// improvement is described by its ceiling alone.
     fn description(&self) -> String {
-        let ceiling = whole_acus(self.max_capacity);
+        let ceiling = whole_units(self.max_capacity);
+        let unit = self.capacity_unit;
         let mut described = format!(
-            "Version {} offering scaling up to {ceiling} ACUs",
+            "Version {} offering scaling up to {ceiling} {unit}",
             self.version
         );
         if let Some((percent, previous)) = self.improvement_published() {
@@ -394,20 +406,104 @@ impl PlatformVersion {
     }
 }
 
-/// A published capacity bound as the whole number of Aurora Capacity Units a platform
-/// description names it by.
+/// A published capacity bound as the whole number of capacity units a platform description
+/// names it by.
 ///
-/// Every ceiling this catalogue publishes is a whole number of ACUs — the published limits are
-/// `128`, `256` and the raised [`RAISED_MAX_CAPACITY`] — so the description carries no
-/// fractional part, unlike the capacity MEMBER, which is a double and reports the half-step
+/// Every ceiling this catalogue publishes is a whole number of capacity units — the published
+/// limits are `128`, `256` and the raised [`RAISED_MAX_CAPACITY`] — so the description carries
+/// no fractional part, unlike the capacity MEMBER, which is a double and reports the half-step
 /// increments capacity is configured in.
-fn whole_acus(capacity: f64) -> String {
+fn whole_units(capacity: f64) -> String {
     format!("{capacity:.0}")
 }
 
-/// The engines that run on the Aurora Serverless v2 platform, as this operation's `Engine`
-/// member publishes them ("Valid Values: aurora-mysql, aurora-postgresql").
-const SERVERLESS_V2_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
+/// How the capacity units of an engine's serverless form are named where a published
+/// description states a capacity: Aurora Capacity Units, for the engines whose capacity this
+/// operation's own documentation measures in them ("the maximum capacity for an Aurora
+/// Serverless v2 cluster might be `256` or `128`").
+const AURORA_CAPACITY_UNIT: &str = "ACUs";
+
+/// The capacity units the GRAPH engine's serverless form is measured in, as its own control
+/// plane publishes them: "the minimum number of Neptune capacity units (NCUs) for a DB
+/// instance in a Neptune Serverless cluster"
+/// (`smithy_query(query="shape",shape="ServerlessV2ScalingConfiguration",
+/// model_path="services/service-com-amazonaws-neptune-amazonrdsv19/smithy-model/com-amazonaws-neptune-amazonrdsv19.json")`).
+const NEPTUNE_CAPACITY_UNIT: &str = "NCUs";
+
+/// Where the capacity window a platform version publishes for one engine comes from.
+///
+/// `ServerlessV2FeaturesSupport` reports "any Aurora Serverless v2 properties or limits that
+/// differ between Aurora engine versions and platform versions", so the window is published
+/// per (engine, platform version) pair rather than once: a platform RELEASE that raised a
+/// published limit reports the raised figure, and an engine whose serverless form publishes
+/// one window whatever the platform reports that one window on each of them.
+#[derive(Clone, Copy)]
+enum PublishedCapacity {
+    /// The window of the platform RELEASE itself ([`PlatformGeneration`]): the Aurora engines,
+    /// whose published floor and ceiling moved from one platform release to the next.
+    PerRelease,
+    /// The window the ENGINE's own versions publish, carried unchanged on every platform
+    /// version of that engine: an engine whose releases publish one serverless capacity range
+    /// ([`engine_version_capacity`]) has no per-platform difference to report, and a window
+    /// no cluster of the engine can be configured in would contradict both that report and
+    /// the gate a scaling configuration is held to
+    /// ([`crate::state::check_serverless_v2_scaling`]).
+    PerEngineVersion,
+}
+
+/// One cluster ENGINE of this front door that runs on the serverless platform.
+struct PlatformEngine {
+    /// `ServerlessV2PlatformVersionInfo$Engine`.
+    engine: &'static str,
+    /// How a description of a platform version of this engine names its capacity units; see
+    /// [`AURORA_CAPACITY_UNIT`].
+    capacity_unit: &'static str,
+    /// Where the capacity window this engine's platform versions publish comes from.
+    capacity: PublishedCapacity,
+}
+
+/// The cluster engines whose platform versions this report publishes: the two Aurora engines
+/// this operation's `Engine` member names ("Valid Values: aurora-mysql,
+/// aurora-postgresql") and the GRAPH engine, whose own control plane — another view of this
+/// one front door (`src/service.rs`) — publishes the same report and whose serverless
+/// clusters this door creates, scales and reports a platform version for.
+///
+/// An engine runs on the platform exactly where its engine versions publish a serverless
+/// capacity window: the window is what a cluster of it is configured in, so an engine that
+/// publishes none runs no serverless capacity at all and this catalogue carries no platform
+/// version for it ([`catalogue`]).
+const PLATFORM_ENGINES: &[PlatformEngine] = &[
+    PlatformEngine {
+        engine: "aurora-mysql",
+        capacity_unit: AURORA_CAPACITY_UNIT,
+        capacity: PublishedCapacity::PerRelease,
+    },
+    PlatformEngine {
+        engine: "aurora-postgresql",
+        capacity_unit: AURORA_CAPACITY_UNIT,
+        capacity: PublishedCapacity::PerRelease,
+    },
+    PlatformEngine {
+        engine: crate::state::NEPTUNE_ENGINE,
+        capacity_unit: NEPTUNE_CAPACITY_UNIT,
+        capacity: PublishedCapacity::PerEngineVersion,
+    },
+];
+
+/// The serverless capacity window `engine` itself publishes: the one its DEFAULT engine
+/// version reports in `ServerlessV2FeaturesSupport`
+/// (`crate::ops::describe_db_engine_versions`), and `None` for an engine whose versions
+/// publish none at all.
+///
+/// Read from that catalogue rather than written here so the engine-version report, this
+/// platform report and the gate a scaling configuration is held to cannot disagree about the
+/// window a cluster of the engine scales in.
+fn engine_version_capacity(engine: &str) -> Option<(f64, f64)> {
+    crate::ops::describe_db_engine_versions::resolve_version(engine, None)
+        .ok()
+        .flatten()
+        .and_then(|version| version.profile.serverless_v2_capacity)
+}
 
 /// The platform versions this service publishes, grouped by engine and NEWEST version first —
 /// the order this report serves them in, and the order its `Marker` walks.
@@ -420,23 +516,33 @@ const SERVERLESS_V2_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
 /// being written backwards.
 ///
 /// The platform sits under the database engine rather than inside it, so every engine that
-/// runs Aurora Serverless v2 publishes the same platform versions
-/// ([`SERVERLESS_V2_ENGINES`] by [`PLATFORM_GENERATIONS`]) and the same default.
+/// runs on it publishes the same platform versions ([`PLATFORM_ENGINES`] by
+/// [`PLATFORM_GENERATIONS`]) and the same default; only the capacity WINDOW each version
+/// publishes is the engine's own ([`PublishedCapacity`]). An engine whose versions publish no
+/// serverless capacity window at all runs no serverless capacity, so it is carried here with
+/// no platform version rather than with a window nothing can be configured in.
 fn catalogue() -> Vec<PlatformVersion> {
-    SERVERLESS_V2_ENGINES
+    PLATFORM_ENGINES
         .iter()
-        .flat_map(|engine| {
-            PLATFORM_GENERATIONS
-                .iter()
-                .rev()
-                .map(move |generation| PlatformVersion {
-                    engine,
+        .flat_map(|published| {
+            let engine_window = engine_version_capacity(published.engine);
+            PLATFORM_GENERATIONS.iter().rev().filter_map(move |generation| {
+                let (min_capacity, max_capacity) = match published.capacity {
+                    PublishedCapacity::PerRelease => {
+                        (generation.min_capacity, generation.max_capacity)
+                    }
+                    PublishedCapacity::PerEngineVersion => engine_window?,
+                };
+                Some(PlatformVersion {
+                    engine: published.engine,
+                    capacity_unit: published.capacity_unit,
                     version: generation.version,
-                    min_capacity: generation.min_capacity,
-                    max_capacity: generation.max_capacity,
+                    min_capacity,
+                    max_capacity,
                     in_use: generation.in_use,
                     improvement_percent: generation.improvement_percent,
                 })
+            })
         })
         .collect()
 }

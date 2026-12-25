@@ -4110,6 +4110,12 @@ pub const INVALID_VPC_ENDPOINT_ID: &str = "Invalid VPC endpoint ID specified.";
 /// id". A source this service could READ as an endpoint id but not RESOLVE names a resource
 /// the caller can go and look for, so the refusal quotes it back; one that is no identifier
 /// at all is refused with [`INVALID_VPC_ENDPOINT_ID`] instead.
+///
+/// It is the sentence for EVERY member of this service that names a VPC endpoint id and
+/// resolves it against the account's endpoints — the `accessAssociationSource` of a domain name
+/// access association and the `endpointConfiguration.vpcEndpointIds` of a REST API
+/// ([`vpc_endpoints::resolve_rest_api_vpc_endpoints`]) — so one identifier that names no
+/// endpoint is refused with one wording whichever member carried it.
 pub fn invalid_access_association_source(access_association_source: &str) -> String {
     format!("{access_association_source} is not a valid VPC endpoint id")
 }
@@ -4824,6 +4830,18 @@ pub use base_path_mapping_write::*;
 /// reaches each name as `crate::state::…`.
 mod serving_emulator;
 pub use serving_emulator::*;
+
+/// WHICH endpoint configuration of a REST API may name VPC ENDPOINT IDS, and the sentence one
+/// that names them without being private is refused with; re-exported whole, so a handler
+/// still reaches each name as `crate::state::…`.
+mod private_api_vpc_endpoints;
+pub use private_api_vpc_endpoints::*;
+
+/// WHICH `execute-api` names of this account's APIs exist in PUBLIC DNS — a private API's own
+/// endpoint host is a name that does not exist outside the VPC its interface endpoints sit in;
+/// re-exported whole, so a reader still reaches each name as `crate::state::…`.
+mod execute_api_published_names;
+pub use execute_api_published_names::*;
 
 /// The references other records hold on ONE stage, and their reclamation when that stage is
 /// removed; re-exported whole, so a handler still reaches each name as `crate::state::…`.

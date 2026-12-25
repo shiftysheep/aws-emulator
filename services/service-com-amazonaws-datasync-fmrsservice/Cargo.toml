@@ -21,8 +21,13 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Encodes/decodes ListTasks' opaque NextToken cursor.
+# Encodes/decodes ListTasks' opaque NextToken cursor, and renders the digest below as the
+# hexadecimal an entity tag is written in.
 hex = { workspace = true }
+# The digest of an entry's BYTES a transfer compares the two sides of a transfer by: the
+# same digest an object store derives a single write's entity tag from, so a file of a file
+# system and an object of a bucket are comparable at all (`state::transfer::file_systems`).
+md-5 = "0.10"
 # The tree's shared readings this service needs: the one in-process Amazon S3 client a
 # task execution moves objects through, the one question put to IAM about what a
 # location's bucket access role allows, and the one ARN parse.
@@ -46,6 +51,25 @@ uuid = { version = "1", features = ["v5"] }
 # the generated client is needed — the emulator supplies the transport, so the SDK's own
 # HTTPS stack and runtime are left out.
 aws-sdk-efs = { version = "1", default-features = false }
+# The AWS SDK for Amazon FSx, driven over the same in-process callback: the file system an
+# Amazon FSx location references is a resource of THAT service, so the create resolves it
+# with `DescribeFileSystems` before it stores the location (`state::fsx_file_system`). Only
+# the generated client is needed — the emulator supplies the transport, so the SDK's own
+# HTTPS stack and runtime are left out.
+aws-sdk-fsx = { version = "1", default-features = false }
+# The two services that OWN the file systems a transfer location can name, reached through
+# their own stores over the one shared engine: a task execution whose source or destination
+# is an Amazon EFS or an Amazon FSx location reads and writes the FILES of that file system
+# (`state::transfer::file_systems`), which are the owning service's state and not this
+# one's, exactly as the objects it moves are Amazon S3's.
+service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
+service-com-amazonaws-fsx-awssimbaapiservice-v20180301 = { workspace = true }
+# The AWS SDK for Amazon EC2, driven over the same in-process callback: the network
+# interfaces DataSync creates for a task whose locations it reaches through the account's own
+# network are EC2's resources, so they are created and removed there
+# (`state::network_interfaces`). Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-ec2 = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -71,12 +95,19 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 aws-sdk-iam = { version = "1", default-features = false }
 # The file system an Amazon EFS location references is a resource of Amazon EFS, so the
 # suite that drives the create's file-system resolution mounts that service beside this one
-# on ONE engine: every file system a case names is one Amazon EFS really minted.
-service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
+# on ONE engine: every file system a case names is one Amazon EFS really minted. The crate
+# is a runtime dependency above — a transfer reads and writes its file systems' files — so
+# it is not repeated here.
 # Applies the `@pattern` the model states for a reported `SecretArn` to the value a
 # location read answers with, so the suite asserts the modelled constraint itself rather
 # than a hand-written copy of it.
 regex = "1.13"
+# The file system an Amazon FSx location references is a resource of Amazon FSx, and a file
+# system is placed in subnets Amazon EC2 owns, so the suites that drive the create's
+# file-system resolution and a transfer through such a location mount those two services
+# beside this one on ONE engine: every file system a case names is one Amazon FSx really
+# minted, in a subnet EC2 really reports. (Amazon FSx itself is a runtime dependency above.)
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

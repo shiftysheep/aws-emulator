@@ -7,12 +7,13 @@
 //! The rule under test: `ListRuleTypes` reports the published catalog as the catalog holds
 //! it — every rule provider the service publishes, in the catalog's own order, each entry
 //! carrying its OWN detail: the artifact counts that provider reads, the deep-link
-//! templates it publishes (and none at all for a provider that publishes none), and its own
-//! configuration parameter names, flags and description text. A published template is
-//! reported as the catalog stores it: `{Console}`, `{Region}` and `{Config:<property>}` are
-//! the template's own substitution references, and a catalog read resolves none of them,
-//! because the reader of a catalog has no one rule to resolve them against — so the same
-//! page comes back whichever Region the call is signed for and whichever filter it carries.
+//! templates it publishes (and an empty `settings` for a provider that publishes none), and
+//! its own configuration parameter names, flags and description text. A published template
+//! is reported as the catalog stores it: `{Console}`, `{Region}`, `{Config:<property>}` and
+//! `{ExternalExecutionId}` are the template's own substitution references, and a catalog
+//! read resolves none of them, because the reader of a catalog has no one rule to resolve
+//! them against — so the same page comes back whichever Region the call is signed for and
+//! whichever filter it carries.
 //!
 //! Every row is written out HERE rather than read back from the crate, so the listing is
 //! checked against an independent statement of the catalog rather than against itself, and
@@ -68,9 +69,9 @@ const fn optional(name: &'static str, description: &'static str) -> PublishedPro
 /// it, and the ones the pipeline plane decides itself follow.
 ///
 /// The rows differ along everything the rule generalises over: how many artifacts the rule
-/// reads (none, up to five, at least one), how many deep links it publishes (two, one,
-/// none), and how many parameters it documents (none, two, three) — so no row's detail can
-/// be mistaken for the catalog's.
+/// reads (none, up to five, at least one, up to ten), how many deep links it publishes (two
+/// or none) and how many parameters it documents (none, two, three, eight) — so no row's
+/// detail can be mistaken for the catalog's.
 const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
     PublishedRuleType {
         provider: "LambdaInvoke",
@@ -90,41 +91,36 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
         provider: "CodeBuild",
         input_artifacts: (1, 5),
         entity_url_template: Some(
-            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}?region={Region}",
+            "{Console}/codebuild/home?region={Region}#/projects/{Config:ProjectName}/view",
         ),
         execution_url_template: Some(
-            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}/history?region={Region}",
+            "{Console}/codebuild/home?region={Region}#/builds/{ExternalExecutionId}/view/new",
         ),
         properties: &[
             required("ProjectName", "Project Name"),
             optional("EnvironmentVariables", "Environment Variables"),
+            optional("EnvironmentExportedVariables", "Environment Exported Variables"),
+            optional("BuildspecOverride", "Buildspec Override"),
+            optional("PrimarySource", "Primary Source"),
+            optional("BatchEnabled", "Batch Enabled"),
+            optional("CombineArtifacts", "Combine Artifacts"),
+            optional("ServiceRoleArnOverride", "Service Role Arn Override"),
         ],
     },
     PublishedRuleType {
         provider: "CloudWatchAlarm",
         input_artifacts: (0, 0),
-        entity_url_template: Some(
-            "{Console}/cloudwatch/home?region={Region}#alarmsV2:alarm/{Config:AlarmName}",
-        ),
+        entity_url_template: None,
         execution_url_template: None,
         properties: &[
-            required(
-                "AlarmName",
-                "The name of the CloudWatch alarm the rule reads the state of",
-            ),
-            optional(
-                "WaitTime",
-                "How long, in minutes, the rule waits for the alarm before it reports its state",
-            ),
-            optional(
-                "TreatMissingData",
-                "How the rule treats an alarm that reports no data for the wait",
-            ),
+            required("AlarmName", "Alarm Name"),
+            optional("WaitTime", "Wait Time"),
+            optional("TreatMissingData", "Treat Missing Data"),
         ],
     },
     PublishedRuleType {
         provider: "Commands",
-        input_artifacts: (0, 5),
+        input_artifacts: (0, 10),
         entity_url_template: None,
         execution_url_template: None,
         properties: &[],
@@ -135,11 +131,8 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
         entity_url_template: None,
         execution_url_template: None,
         properties: &[
-            required(
-                "Cron",
-                "The cron expression stating the window the stage may be entered in",
-            ),
-            optional("TimeZone", "The time zone the rule reads the cron expression in"),
+            required("Cron", "Cron"),
+            optional("TimeZone", "Time Zone"),
         ],
     },
     PublishedRuleType {
@@ -148,12 +141,9 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
         entity_url_template: None,
         execution_url_template: None,
         properties: &[
-            required("Variable", "The variable the rule checks"),
-            required("Value", "The value the variable is checked against"),
-            optional(
-                "Operator",
-                "The comparison the rule applies between the variable and the value",
-            ),
+            required("Variable", "Variable"),
+            required("Value", "Value"),
+            optional("Operator", "Operator"),
         ],
     },
 ];
@@ -222,31 +212,21 @@ async fn every_published_rule_type_reports_its_own_catalog_detail() {
             "case {case:?}: unexpected inputArtifactDetails, got {entry}"
         );
 
-        // `settings` carries exactly the links this provider publishes — and is absent
-        // altogether for one that publishes none, rather than reported as an empty
-        // structure claiming links the catalog does not hold.
-        match (case.entity_url_template, case.execution_url_template) {
-            (None, None) => assert_eq!(
-                entry.get("settings"),
-                None,
-                "case {case:?}: a provider that publishes no deep link reports no settings, \
-                 got {entry}"
-            ),
-            (entity, execution) => {
-                let mut expected = serde_json::Map::new();
-                if let Some(template) = entity {
-                    expected.insert("entityUrlTemplate".to_string(), json!(template));
-                }
-                if let Some(template) = execution {
-                    expected.insert("executionUrlTemplate".to_string(), json!(template));
-                }
-                assert_eq!(
-                    entry["settings"],
-                    Value::Object(expected),
-                    "case {case:?}: unexpected settings, got {entry}"
-                );
-            }
+        // `settings` carries exactly the links this provider publishes — and is reported
+        // by every entry, so a provider that publishes none reports an empty structure
+        // rather than no member at all.
+        let mut expected = serde_json::Map::new();
+        if let Some(template) = case.entity_url_template {
+            expected.insert("entityUrlTemplate".to_string(), json!(template));
         }
+        if let Some(template) = case.execution_url_template {
+            expected.insert("executionUrlTemplate".to_string(), json!(template));
+        }
+        assert_eq!(
+            entry["settings"],
+            Value::Object(expected),
+            "case {case:?}: unexpected settings, got {entry}"
+        );
 
         let properties = reported_properties(entry);
         assert_eq!(

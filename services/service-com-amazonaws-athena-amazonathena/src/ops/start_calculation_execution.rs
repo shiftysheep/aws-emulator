@@ -32,19 +32,17 @@
 //! run against the account's Data Catalog ([`crate::state::calculation_session_sql`]) — and
 //! what that run produced is recorded on the calculation and saved as objects under the
 //! session's working directory ([`crate::state::calculation_result_objects`]), which is what a
-//! later read reports as the calculation's result. The run is performed by THIS CALL, which is
-//! what makes the outcome of a calculation the work of the request that owes it rather than of
-//! anything of this process outliving that call — the same way the engine run of a submitted
-//! query is performed ([`crate::ops::start_query_execution`]) — and the call is bounded by the
-//! span every bound this emulator holds one run to comes to together
-//! (`CALCULATION_CALL_CEILING`). What a CLIENT observes is still a submission answered with the
-//! state it created the calculation in and a calculation that settles afterwards: the states
-//! from there are owed by the clock ([`crate::state::CalculationRecord::state_at`], whose
-//! completion span is never shorter than the span owed from the submission), so a caller
-//! reading straight back sees the calculation still running, and the session the calculation
-//! was submitted into is left in the state it was in. A run this emulator's own bounds cut
-//! short records nothing — nothing is known about what the code block came to — and such a
-//! calculation is running only while a run of it could still report
+//! later read reports as the calculation's result. The run is carried out by a TASK this
+//! submission starts and does NOT wait for ([`crate::state::run_submitted_calculation`]):
+//! Athena answers a submission with the calculation it created, and a client learns where the
+//! run got to by polling `GetCalculationExecutionStatus` or by asking the SESSION, which
+//! reports BUSY exactly while a calculation of it has not reached a terminal state. So a caller
+//! that submits a long cell is answered at once and can stop it, and the states the calculation
+//! walks from there are owed by the clock ([`crate::state::CalculationRecord::state_at`], whose
+//! completion span is never shorter than the span owed from the submission), while the session
+//! the calculation was submitted into is PROCESSING it until it settles. A run this emulator's
+//! own bounds cut short records nothing — nothing is known about what the code block came to —
+//! and such a calculation is running only while a run of it could still report
 //! ([`crate::state::CALCULATION_RUN_REPORT_CEILING`]).
 //!
 //! The code to run travels under the current `CodeBlock` member or under the deprecated
@@ -273,6 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             working_directory,
             execution_role,
             log_delivery,
+            s3_log_delivery,
         ) = {
             let mut store = state.lock();
 
@@ -373,6 +372,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // of it writes into the group its session is bound to whatever the workgroup
             // configures now.
             let log_delivery = crate::state::session_log_delivery(session);
+            // And WHERE it is published as objects: the Amazon S3 location that same
+            // configuration names, read off the session's own record too
+            // (`crate::state::session_s3_logs`).
+            let s3_log_delivery = crate::state::session_s3_log_delivery(session);
 
             // Athena hands back a calculation that has been created, and the states it walks
             // from there are owed by the clock
@@ -387,10 +390,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.notebook_id = notebook_id;
             record.description = input.description;
             let calculation_execution_id = record.id.clone();
-            // What the submission ANSWERS is the state it created the calculation in, read off
-            // the record at the instant it was submitted: the code block is run before this
-            // call answers, so the clock may already have moved the calculation on, and what
-            // this call reports is what it did.
+            // What the submission ANSWERS is the state it CREATED the calculation in, read off
+            // the record at the instant it was submitted rather than at the instant the answer
+            // is serialized — so the value is "CREATED - The calculation has been created and
+            // is ready to run" whenever the run's own task is scheduled, and the states from
+            // there are the clock's for a client to read.
             let state_reached = record.state_at(record.submitted_at).to_string();
             store
                 .calculations
@@ -411,38 +415,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 working_directory,
                 execution_role,
                 log_delivery,
+                s3_log_delivery,
             )
         };
 
-        // The calculation RUNS, and the run is performed by THIS CALL: the work a submission
-        // owes is done by the request that owes it, exactly as the engine run of a submitted
-        // query is ([`crate::ops::start_query_execution`]), and what the run answered is
-        // recorded before this call is answered — so the outcome of a calculation does not
-        // depend on anything of this process outliving the request. What a CLIENT observes is
-        // unchanged: the submission still answers the state it CREATED the calculation in, and
-        // the states from there are the clock's ([`crate::state::CalculationRecord::state_at`],
-        // whose completion span is never shorter than the span owed from the submission), so a
-        // caller polling `GetCalculationExecutionStatus` still finds the calculation in flight
-        // before it settles.
-        //
-        // The code block is the REQUEST's own, so every bound it is held to is this emulator's
-        // and none of them is reachable from the code — and they are named here, where that
-        // code reaches the engine:
-        //
-        // * it is evaluated by the contained interpreter this workspace embeds, whose native
-        //   surface registers no host filesystem, socket, process, native-library or
-        //   environment module at all, so the code reaches nothing of this host
-        //   (`crate::state::calculation_engine`, and the engine it names);
-        // * the RUN is bounded by the engine: a wall clock of its own
-        //   (`CALCULATION_RUN_CEILING`), a step budget, a memory ceiling, a recursion limit and
-        //   an output cap (`calculation_budget`), plus the HOST time one run may take, read
-        //   from this host's clock at every traced event and by the engine's own watch over the
-        //   run (`CALCULATION_HOST_CEILING`);
-        // * how many runs this process performs at once is bounded
-        //   (`MAX_CONCURRENT_CALCULATION_RUNS`), each permit held by the run's own thread;
-        // * and the CALL itself is bounded: it waits at most `CALCULATION_CALL_CEILING` for
-        //   the run, after which the calculation reports the failure of a run nothing answered
-        //   for, so no submission is held past that span whatever the code block does.
+        // The calculation RUNS, and this submission does NOT wait for it: "Submits
+        // calculations for execution within a session" is answered with the calculation it
+        // created — "CREATED - The calculation has been created and is ready to run" — and a
+        // client learns where the run got to by polling `GetCalculationExecutionStatus` or by
+        // asking the SESSION, which reports BUSY exactly while a calculation of it has not
+        // reached a terminal state (`crate::state::session_state_at`). A call that waited for
+        // the code block to finish would answer with the state the calculation ENDED in, leave
+        // no instant at which the session is processing anything, and hold the caller for as
+        // long as the cell ran. So the run is carried out by a TASK of this process against
+        // this same shared store (`crate::state::run_submitted_calculation`), which is where
+        // every bound the run is held to is named, and the states a calculation walks from
+        // here are the clock's ([`crate::state::CalculationRecord::state_at`]).
         //
         // What the run reaches of the rest of this emulator is the seam built here, where this
         // request's own context is: the engine the statements the cell submits are planned and
@@ -467,67 +455,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )))
             });
-        let run_id = calculation_execution_id.clone();
-        let held = state.clone();
-        // WHERE the notifications the objects this calculation saves owe are published: this
-        // request's own callback, address and chain.
-        let publication = crate::state::query_results::Publication::of_request(ctx);
-        // The in-process transport the cell's own output is delivered to CloudWatch Logs over,
-        // and the Region that write is made in, both this request's own.
-        let logs_callback = ctx.callback().clone();
-        let logs_region = region.clone();
-        let run = ::tokio::time::timeout(
-            crate::state::calculation_engine::CALCULATION_CALL_CEILING,
-            crate::state::calculation_engine::run(code_block, run_id.clone(), access),
-        )
-        .await
-        .unwrap_or_else(|_| crate::state::calculation_engine::not_answered());
-        // A run a BOUND of this emulator cut short, or one nothing answered for, says nothing
-        // about what the code block came to, so NO outcome is recorded for it and no object is
-        // saved under the session's working directory: nothing claims a result for work that
-        // produced none. Such a calculation is RUNNING for as long as a run of it could still
-        // report and FAILED from then on ([`crate::state::CalculationRecord::state_at`]) — a
-        // state the model documents as the calculation "is running" is not one a calculation
-        // nothing is running for rests in.
-        if !run.stopped {
-            // What the run produced is first RECORDED on the calculation and then SAVED under
-            // the session's working directory, in that order — so the objects a read of a
-            // completed calculation names are already there when it first reports a terminal
-            // state, which is the order a client polling for one depends on.
-            let (objects, outcome) = crate::state::calculation_result_objects(
-                working_directory.as_deref(),
-                &session_id,
-                &run_id,
-                &run,
-            );
-            if let Some(record) = held.lock().calculations.calculation_mut(&run_id) {
-                record.report(outcome, ::std::time::SystemTime::now());
-            }
-            // The objects are stored under the destination bucket's own default encryption, as
-            // a write that asks for none is, which is the one rule the object store applies to
-            // every write another service makes into a bucket.
-            let recorded = crate::state::query_results::write(&*engine, objects, &None);
-            // And each one is an object CREATED in its bucket, so the bucket's own event
-            // notification configuration is notified of it — the same deliveries an object a
-            // client wrote itself owes.
-            publication.publish(&*engine, &recorded);
-            // What the cell WROTE is also the output of the session's Spark driver, so it is
-            // delivered to the driver's own log streams in the group the session was started
-            // with: its standard output to that stream and its standard error to the other,
-            // line for line (`crate::state::session_logs`). A cell that printed nothing leaves
-            // no event, and one that raised leaves its own traceback where a client debugging
-            // the session reads it.
-            if let Some(delivery) = log_delivery {
-                crate::state::deliver_driver_output(
-                    &logs_callback,
-                    &logs_region,
-                    &delivery,
-                    &crate::state::log_lines(&run.stdout),
-                    &crate::state::log_lines(&run.stderr),
-                )
-                .await;
-            }
-        }
+        // Everything the run needs is read off THIS request while it is being served and moved
+        // into the task, so nothing of the request is borrowed past the answer: where the
+        // notifications the objects this calculation saves owe are published (this request's
+        // own callback, address and chain), and the in-process transport the cell's own output
+        // is delivered to CloudWatch Logs over beside the Region that write is made in.
+        ::tokio::spawn(crate::state::run_submitted_calculation(
+            engine,
+            state.clone(),
+            crate::state::SubmittedCalculation {
+                calculation_execution_id: calculation_execution_id.clone(),
+                session_id,
+                code_block,
+                working_directory,
+                access,
+                publication: crate::state::query_results::Publication::of_request(ctx),
+                log_delivery,
+                s3_log_delivery,
+                logs_callback: ctx.callback().clone(),
+                logs_region: region,
+            },
+        ));
 
         Ok(StartCalculationExecutionOutput {
             calculation_execution_id: Some(calculation_execution_id),

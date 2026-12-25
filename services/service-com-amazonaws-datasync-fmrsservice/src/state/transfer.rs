@@ -18,6 +18,12 @@
 //! reaches nothing outside this process — through the one shared construction of each
 //! hop ([`service_common::s3_client`], [`service_common::iam_role`]).
 //!
+//! A location whose data is the FILES of a file system — an Amazon EFS or an Amazon FSx
+//! location — is grounded the same way, in the file system the service that owns it holds
+//! (the `file_systems` module beside this one): a transfer enumerates and writes the entries
+//! under the directory that location is mounted at, so what an execution reports having
+//! moved is what that file system then holds.
+//!
 //! Nothing here sleeps or runs in the background. A phase's work runs when the clock has
 //! already made that phase due (its span is behind the execution), which is the one
 //! write a reporting operation is allowed to materialise: the same work was owed at the
@@ -32,15 +38,18 @@
 //! next pass, and two passes that run one phase at once reach the same record.
 //!
 //! What the object store or IAM did not ANSWER establishes nothing: a location whose bucket
-//! this emulator holds nothing under, and a role its IAM holds no record of, leave the
-//! execution transferring nothing rather than failing it, because neither is evidence
-//! about the transfer.
+//! this emulator holds nothing under, a role its IAM holds no record of, and a file system
+//! whose owner reports none, leave the execution transferring nothing rather than failing
+//! it, because none of them is evidence about the transfer.
+
+mod file_systems;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
+use self::file_systems::FileSystemEndpoint;
 use super::{
     ComAmazonawsDatasyncFmrsserviceState, ExecutionCounters, PhaseStatus, DEFAULT_REGION,
 };
@@ -160,7 +169,18 @@ pub async fn advance_transfers<Eng: Send + Sync + 'static>(
             store.advance_clock(now);
             store.next_due_phase(now)
         };
-        let Some(due) = next else { break };
+        let Some(mut due) = next else { break };
+        // The file system behind a side that is one is mounted with this service's own store
+        // no longer locked: the owning service answers for its files, and a side nothing was
+        // mounted at holds no entries.
+        for endpoint in [due.source.as_mut(), due.destination.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            if let Endpoint::FileSystem(file_system) = endpoint {
+                file_system.mount(engine);
+            }
+        }
         let outcome = run_phase(callback, &due).await;
         let mut store = state.lock();
         store.record_phase(&due, outcome);
@@ -302,6 +322,28 @@ pub struct S3Endpoint {
     pub storage_class: String,
 }
 
+/// One side of a transfer, as a phase addresses it: what that side IS, with everything its
+/// reads and writes need read out of the store under one lock.
+#[derive(Debug, Clone)]
+pub enum Endpoint {
+    /// An Amazon S3 location: a bucket of this emulator's own object store.
+    S3(S3Endpoint),
+    /// A location whose data is the files of a file system this emulator holds (the
+    /// `file_systems` module).
+    FileSystem(FileSystemEndpoint),
+}
+
+impl Endpoint {
+    /// The Amazon S3 side, when that is what this side is — for the steps that are about a
+    /// bucket and about nothing else (the bucket access role a location names).
+    fn as_s3(&self) -> Option<&S3Endpoint> {
+        match self {
+            Self::S3(s3) => Some(s3),
+            Self::FileSystem(_) => None,
+        }
+    }
+}
+
 /// One phase of one execution that is due to run, with everything its work needs read
 /// out of the store under one lock.
 #[derive(Debug)]
@@ -317,8 +359,8 @@ pub struct DuePhase {
     task_mode: String,
     includes: Vec<FilterRule>,
     excludes: Vec<FilterRule>,
-    source: Option<S3Endpoint>,
-    destination: Option<S3Endpoint>,
+    source: Option<Endpoint>,
+    destination: Option<Endpoint>,
     /// The counters the phases before this one established.
     counters: ExecutionCounters,
 }
@@ -405,8 +447,9 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             task_mode: execution.task_mode.clone(),
             includes: execution.includes.clone(),
             excludes: execution.excludes.clone(),
-            source: task.and_then(|task| self.s3_endpoint(&task.source_location_arn)),
-            destination: task.and_then(|task| self.s3_endpoint(&task.destination_location_arn)),
+            source: task.and_then(|task| self.transfer_endpoint(&task.source_location_arn)),
+            destination: task
+                .and_then(|task| self.transfer_endpoint(&task.destination_location_arn)),
             counters: execution.counters,
         })
     }
@@ -428,6 +471,21 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             if outcome.halts {
                 execution.progress.halted_phase = Some(due.phase);
             }
+        }
+    }
+
+    /// The side of a transfer the location `location_arn` names, when it names a location
+    /// this emulator can read and write: an Amazon S3 bucket of its own object store, or a
+    /// file system a service of this emulator holds.
+    ///
+    /// `None` for a location this service no longer holds and for a kind whose data lives
+    /// outside this emulator (an agent-mounted file server, a third-party object store):
+    /// such a side has nothing here to enumerate or to write.
+    fn transfer_endpoint(&self, location_arn: &str) -> Option<Endpoint> {
+        let location = self.locations.get(location_arn)?;
+        match location.config {
+            super::LocationConfig::S3(_) => self.s3_endpoint(location_arn).map(Endpoint::S3),
+            _ => file_systems::file_system_endpoint(location).map(Endpoint::FileSystem),
         }
     }
 
@@ -454,17 +512,19 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     }
 }
 
-/// One object a phase found on one side of the transfer.
+/// One entry a phase found on one side of the transfer.
 #[derive(Debug, Clone)]
 struct ListedObject {
-    /// The key relative to the location's own prefix — what the two sides are matched
-    /// on, since each side keeps its objects under its own subdirectory.
+    /// The entry's path relative to the location's own subdirectory — what the two sides
+    /// are matched on, since each side keeps its entries under its own.
     relative_key: String,
-    /// The object's key in its bucket.
+    /// The entry's own address on the side holding it: an object's key in its bucket, or a
+    /// file's path in its file system.
     key: String,
     size: i64,
-    /// The entity tag the object store derived from the object's bytes, so comparing it
-    /// compares CONTENT rather than metadata.
+    /// A digest of the entry's BYTES — the entity tag an object store derived from them,
+    /// and the same digest over a file's contents — so comparing it compares CONTENT rather
+    /// than metadata.
     etag: String,
     /// When the side holding it reports it was last modified, as the value a transfer
     /// carries across in the destination object's [`LAST_MODIFIED_METADATA_KEY`] entry —
@@ -493,16 +553,19 @@ async fn run_phase(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome 
 
 /// `PREPARING`: resolve the two locations and size up the work.
 ///
-/// DataSync acts under each location's bucket access role, so a role this account's IAM
-/// withholds the bucket listing from fails this step and the transfer never starts.
-/// Otherwise the step reports what it expects to move: the objects the task's filters
+/// DataSync acts under an Amazon S3 location's bucket access role, so a role this account's
+/// IAM withholds the bucket listing from fails this step and the transfer never starts. A
+/// side that is a file system names no such role — it is reached through the file system
+/// itself — so there is nothing to resolve for it here.
+/// Otherwise the step reports what it expects to move: the entries the task's filters
 /// admit and its `TransferMode` selects, less the ones its `OverwriteMode` will leave
-/// alone, and the destination objects a task configured to remove them will delete.
+/// alone, and the destination entries a task configured to remove them will delete.
 async fn prepare(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
     let mut counters = due.counters;
     for endpoint in [due.source.as_ref(), due.destination.as_ref()]
         .into_iter()
         .flatten()
+        .filter_map(Endpoint::as_s3)
     {
         if bucket_listing_withheld(
             callback,
@@ -548,9 +611,9 @@ async fn prepare(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
 
 /// `TRANSFERRING`: move the objects the task selects into the destination.
 ///
-/// A transfer READS each selected object off the source side and WRITES it into the
+/// A transfer READS each selected entry off the source side and WRITES it into the
 /// destination — it is not an object-store copy of the source's record — so the
-/// destination object is a write of its own: it carries the destination bucket's
+/// destination entry is a write of its own: an object carries the destination bucket's
 /// encryption, its own modification time and the checksum the object store computes for a
 /// write that names no algorithm, never the source object's integrity record. What it
 /// carries ACROSS is what a transfer moves, "the data (including metadata)"
@@ -560,13 +623,18 @@ async fn prepare(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
 /// the number of bytes that moved. An admitted file this transfer did not have to move —
 /// one the destination already holds identically, or one the task's `OverwriteMode`
 /// protects — is counted as skipped and not written, and a task configured not to preserve
-/// deleted files deletes the destination objects its source no longer holds.
+/// deleted files deletes the destination entries its source no longer holds.
 ///
 /// Each destination object is written in the storage class its LOCATION asks for
 /// ([`destination_storage_class`]). A source object the object store will not serve
 /// because of the class IT sits in is one the transfer could not move at all: those are
 /// the errors this phase reports ([`PARTIAL_TRANSFER_ERROR_CODE`]), with the rest of the
 /// work done and counted.
+///
+/// A side that is a FILE SYSTEM is read and written as files under the directory its
+/// location is mounted at ([`read_source`], [`write_destination`]), so the same selection,
+/// counting and deletion rules carry a transfer in either direction between a file system
+/// and an object store, and between two file systems.
 async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
     let mut counters = due.counters;
     let (source, destination) = listings(callback, due).await;
@@ -591,65 +659,18 @@ async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
 
     let client = ::service_common::s3_client::s3_client(callback, &due.region);
     for object in &writable {
-        let read = match source_object(&client, due, source_endpoint, object).await {
+        let read = match read_source(&client, due, source_endpoint, object).await {
             Ok(read) => read,
             Err(SourceUnreadable::Archived) => {
                 unreadable += 1;
                 continue;
             }
-            // An object the source would not answer about is one this transfer did not
+            // An entry the source would not answer about is one this transfer did not
             // move, and nothing here reports bytes it did not move.
             Err(SourceUnreadable::NoAnswer) => continue,
         };
-        let SourceObject {
-            body,
-            content_type,
-            user_metadata,
-            tags,
-        } = read;
-        let key = format!("{}{}", destination_endpoint.prefix, object.relative_key);
-        let moved = i64::try_from(body.len()).unwrap_or(i64::MAX);
-        // The media type this write DECLARES: the source object's where the task preserves
-        // object metadata, and none at all where it ignores it — a write that declares none
-        // leaves the object store to record its own default for the destination object.
-        let declared_content_type =
-            preserves_object_metadata(due).then_some(content_type).flatten();
-        let metadata = destination_metadata(due, object, &user_metadata);
-        let declares_a_content_type = declared_content_type.is_some();
-        // The one request that moves the object: a WRITE of the bytes this transfer read,
-        // stating in full the metadata it carries across — the content type and the user
-        // metadata where the task preserves object metadata, the last-modified entry
-        // whatever it says, and the tag set only where the task preserves object tags —
-        // into the storage class the destination location asks its objects to use.
-        let written = client
-            .put_object()
-            .bucket(&destination_endpoint.bucket)
-            .key(&key)
-            .body(::aws_sdk_s3::primitives::ByteStream::from(body))
-            .set_content_type(declared_content_type)
-            .set_metadata(Some(metadata))
-            .set_tagging(tagging_header(&tags))
-            .set_storage_class(
-                destination_storage_class(&destination_endpoint.storage_class, moved)
-                    .map(::aws_sdk_s3::types::StorageClass::from),
-            )
-            .customize()
-            // The transport would otherwise declare a media type of its own for the bytes
-            // of any write carrying a payload, so a write that declares NONE has to send
-            // no `Content-Type` at all for the object store to record its own default.
-            .mutate_request(move |request| {
-                if !declares_a_content_type {
-                    request.headers_mut().remove("content-type");
-                }
-            })
-            .send()
-            .await;
-        if let Err(error) = written {
-            ::tracing::debug!(
-                error = ?error,
-                bucket = %destination_endpoint.bucket,
-                "a transfer could not write an object to the destination location"
-            );
+        let moved = i64::try_from(read.body.len()).unwrap_or(i64::MAX);
+        if !write_destination(&client, due, destination_endpoint, object, read).await {
             continue;
         }
         files_transferred += 1;
@@ -658,13 +679,7 @@ async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
     }
 
     for object in deletable(due, &source, &destination) {
-        let removed = client
-            .delete_object()
-            .bucket(&destination_endpoint.bucket)
-            .key(&object.key)
-            .send()
-            .await;
-        if removed.is_ok() {
+        if delete_destination(&client, destination_endpoint, object).await {
             files_deleted += 1;
         }
     }
@@ -753,16 +768,76 @@ async fn listings(callback: &EmbeddedEmulator, due: &DuePhase) -> (Listing, List
     (source, destination)
 }
 
+/// The entries one side of the transfer holds under its own subdirectory, whatever kind of
+/// storage that side is: the objects under an Amazon S3 location's key prefix, or the files
+/// under the directory a file-system location is mounted at.
+async fn list_location(callback: &EmbeddedEmulator, region: &str, endpoint: &Endpoint) -> Listing {
+    match endpoint {
+        Endpoint::S3(s3) => list_bucket(callback, region, s3).await,
+        Endpoint::FileSystem(file_system) => file_system.listing(),
+    }
+}
+
+/// ONE entry read off the source side: the bytes the transfer moves and the metadata it
+/// carries with them, from whichever kind of storage that side is.
+async fn read_source(
+    client: &::aws_sdk_s3::Client,
+    due: &DuePhase,
+    endpoint: &Endpoint,
+    object: &ListedObject,
+) -> Result<SourceObject, SourceUnreadable> {
+    match endpoint {
+        Endpoint::S3(s3) => source_object(client, due, s3, object).await,
+        Endpoint::FileSystem(file_system) => file_system.read(object),
+    }
+}
+
+/// Write ONE entry into the destination side, under that side's own subdirectory, and
+/// answer whether the destination took the write — the one write that MOVES the entry.
+///
+/// An object store takes the metadata a transfer carries across with the bytes
+/// ([`destination_object`]); a file system holds a file, so what lands there is the bytes
+/// the transfer read, in the directory structure the entry's own path names.
+async fn write_destination(
+    client: &::aws_sdk_s3::Client,
+    due: &DuePhase,
+    endpoint: &Endpoint,
+    object: &ListedObject,
+    read: SourceObject,
+) -> bool {
+    match endpoint {
+        Endpoint::S3(s3) => destination_object(client, due, s3, object, read).await,
+        Endpoint::FileSystem(file_system) => {
+            file_system.write(&object.relative_key, &read.body)
+        }
+    }
+}
+
+/// Remove ONE entry from the destination side, and answer whether it is gone — what a task
+/// that does not preserve deleted files does to an entry its source no longer holds.
+async fn delete_destination(
+    client: &::aws_sdk_s3::Client,
+    endpoint: &Endpoint,
+    object: &ListedObject,
+) -> bool {
+    match endpoint {
+        Endpoint::S3(s3) => client
+            .delete_object()
+            .bucket(&s3.bucket)
+            .key(&object.key)
+            .send()
+            .await
+            .is_ok(),
+        Endpoint::FileSystem(file_system) => file_system.remove(object),
+    }
+}
+
 /// The objects one side of the transfer holds under its own prefix.
 ///
 /// An answer the object store did not give establishes nothing, so a bucket it holds
 /// nothing under — a location whose bucket was provisioned out of band, or never existed
 /// — reads as a side holding no objects rather than as a failure of the transfer.
-async fn list_location(
-    callback: &EmbeddedEmulator,
-    region: &str,
-    endpoint: &S3Endpoint,
-) -> Listing {
+async fn list_bucket(callback: &EmbeddedEmulator, region: &str, endpoint: &S3Endpoint) -> Listing {
     let client = ::service_common::s3_client::s3_client(callback, region);
     let mut found = Listing::new();
     let mut continuation: Option<String> = None;
@@ -922,6 +997,71 @@ async fn source_object(
         user_metadata,
         tags,
     })
+}
+
+/// Write ONE entry into an Amazon S3 destination location, and answer whether the object
+/// store took the write.
+///
+/// The one request that moves the entry: a WRITE of the bytes this transfer read, stating
+/// in full the metadata it carries across — the content type and the user metadata where
+/// the task preserves object metadata, the last-modified entry whatever it says, and the
+/// tag set only where the task preserves object tags — into the storage class the
+/// destination location asks its objects to use.
+async fn destination_object(
+    client: &::aws_sdk_s3::Client,
+    due: &DuePhase,
+    endpoint: &S3Endpoint,
+    object: &ListedObject,
+    read: SourceObject,
+) -> bool {
+    let SourceObject {
+        body,
+        content_type,
+        user_metadata,
+        tags,
+    } = read;
+    let key = format!("{}{}", endpoint.prefix, object.relative_key);
+    let moved = i64::try_from(body.len()).unwrap_or(i64::MAX);
+    // The media type this write DECLARES: the source object's where the task preserves
+    // object metadata, and none at all where it ignores it — a write that declares none
+    // leaves the object store to record its own default for the destination object.
+    let declared_content_type = preserves_object_metadata(due)
+        .then_some(content_type)
+        .flatten();
+    let metadata = destination_metadata(due, object, &user_metadata);
+    let declares_a_content_type = declared_content_type.is_some();
+    let written = client
+        .put_object()
+        .bucket(&endpoint.bucket)
+        .key(&key)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(body))
+        .set_content_type(declared_content_type)
+        .set_metadata(Some(metadata))
+        .set_tagging(tagging_header(&tags))
+        .set_storage_class(
+            destination_storage_class(&endpoint.storage_class, moved)
+                .map(::aws_sdk_s3::types::StorageClass::from),
+        )
+        .customize()
+        // The transport would otherwise declare a media type of its own for the bytes
+        // of any write carrying a payload, so a write that declares NONE has to send
+        // no `Content-Type` at all for the object store to record its own default.
+        .mutate_request(move |request| {
+            if !declares_a_content_type {
+                request.headers_mut().remove("content-type");
+            }
+        })
+        .send()
+        .await;
+    if let Err(error) = written {
+        ::tracing::debug!(
+            error = ?error,
+            bucket = %endpoint.bucket,
+            "a transfer could not write an object to the destination location"
+        );
+        return false;
+    }
+    true
 }
 
 /// The tag set the source object at `object` carries, or `None` when the object store would

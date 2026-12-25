@@ -1204,10 +1204,20 @@ fn exact_order(journey: &Journey<'_>, rules: &Rules<'_>, ends_at_destination: bo
 /// The cheapest order found by growing one and then improving it, for a request with more
 /// waypoints than an exact search may be asked for.
 ///
-/// The order is grown by taking the cheapest hop the rules allow, which is a feasible
-/// order but not the cheapest one, and then improved: reversing a stretch of it is kept
-/// whenever that makes the whole journey cheaper and still keeps to the rules, until a
-/// pass finds no improvement. `None` when the rules admit no order at all.
+/// The order is grown by taking the cheapest hop the rules allow, which is a feasible order
+/// but not the cheapest one, and then improved: a change to it is kept whenever it makes the
+/// whole journey cheaper and still keeps to the rules, until a pass finds no improvement.
+///
+/// TWO kinds of change are tried, because what the request asks for is the cheapest order and
+/// neither kind alone reaches it:
+///
+/// * a stretch of the order turned around, which re-cuts the journey where two of its hops
+///   cross over each other;
+/// * ONE stop moved to another place in the order, which is the change a turned-around stretch
+///   cannot make — every stop it reorders stays inside the stretch it was grown into, so a stop
+///   the growth left in the wrong part of the journey is only taken out of it by moving it.
+///
+/// `None` when the rules admit no order at all.
 fn improved_order(journey: &Journey<'_>, rules: &Rules<'_>, ends_at_destination: bool) -> Option<Vec<usize>> {
     let count = rules.stops.len();
     let mut order: Vec<usize> = Vec::with_capacity(count);
@@ -1227,16 +1237,20 @@ fn improved_order(journey: &Journey<'_>, rules: &Rules<'_>, ends_at_destination:
     let mut cost = order_cost(journey, rules, &order, ends_at_destination);
     for _ in 0..SEQUENCING_PASSES {
         let mut improved = false;
-        for from in 0..count {
-            for to in from + 1..count {
-                let mut candidate = order.clone();
-                candidate[from..=to].reverse();
-                let candidate_cost = order_cost(journey, rules, &candidate, ends_at_destination);
-                if candidate_cost < cost && rules.allows_order(&candidate) {
-                    order = candidate;
-                    cost = candidate_cost;
-                    improved = true;
+        for first in 0..count {
+            for second in 0..count {
+                if first == second {
+                    continue;
                 }
+                if first < second {
+                    let mut candidate = order.clone();
+                    candidate[first..=second].reverse();
+                    improved |= keep_if_cheaper(journey, rules, ends_at_destination, candidate, &mut order, &mut cost);
+                }
+                let mut candidate = order.clone();
+                let moved = candidate.remove(first);
+                candidate.insert(second, moved);
+                improved |= keep_if_cheaper(journey, rules, ends_at_destination, candidate, &mut order, &mut cost);
             }
         }
         if !improved {
@@ -1244,6 +1258,25 @@ fn improved_order(journey: &Journey<'_>, rules: &Rules<'_>, ends_at_destination:
         }
     }
     Some(order)
+}
+
+/// Hold `candidate` as the order to answer with when it costs less than the one held and the
+/// rules admit it, and say whether it was taken.
+fn keep_if_cheaper(
+    journey: &Journey<'_>,
+    rules: &Rules<'_>,
+    ends_at_destination: bool,
+    candidate: Vec<usize>,
+    order: &mut Vec<usize>,
+    cost: &mut i64,
+) -> bool {
+    let candidate_cost = order_cost(journey, rules, &candidate, ends_at_destination);
+    if candidate_cost < *cost && rules.allows_order(&candidate) {
+        *order = candidate;
+        *cost = candidate_cost;
+        return true;
+    }
+    false
 }
 
 /// The upper bound of the model's `DurationSeconds` range, which `ServiceDuration`

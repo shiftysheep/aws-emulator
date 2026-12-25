@@ -13,9 +13,11 @@
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::pages::ProductPage;
+use super::pages::{ProductApiPage, ProductPage};
 use super::sharing_policy::SharingPolicy;
-use crate::ops::types::{ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter};
+use crate::ops::types::{
+    ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter, Section,
+};
 
 /// `ACTIVE` — the product's member APIs match its `apiSelectionConfiguration`.
 ///
@@ -206,17 +208,35 @@ pub fn validate_api_selection_configuration(
 }
 
 /// `display_order` as a response reports it: the collection members a `DisplayOrder`
-/// carries are reported, as the empty list when nothing is ordered.
+/// carries are reported, as the empty list when nothing is ordered — including the one
+/// every `Section` of its `contents` carries.
 ///
-/// `DisplayOrder.productPageArns` and `DisplayOrder.contents` both admit
-/// `@length(min: 0)` (`smithy_query(query="shape", shape="DisplayOrder")`), so "nothing
-/// ordered" is the value `[]`, a member that is PRESENT and empty — not an absent one.
-/// A client walking the navigation order reads a list either way.
+/// `DisplayOrder.productPageArns`, `DisplayOrder.contents` and
+/// `Section.productApiPageArns` all admit `@length(min: 0)`
+/// (`smithy_query(query="shape", shape="DisplayOrder,Section")`), so "nothing ordered"
+/// is the value `[]`, a member that is PRESENT and empty — not an absent one. A client
+/// walking the navigation order reads a list either way.
 fn reported_display_order(display_order: DisplayOrder) -> DisplayOrder {
     DisplayOrder {
         overview_page_arn: display_order.overview_page_arn,
         product_page_arns: Some(display_order.product_page_arns.unwrap_or_default()),
-        contents: Some(display_order.contents.unwrap_or_default()),
+        contents: Some(
+            display_order
+                .contents
+                .unwrap_or_default()
+                .into_iter()
+                .map(reported_section)
+                .collect(),
+        ),
+    }
+}
+
+/// One section as a response reports it: the API pages it groups, as the empty list for
+/// a section that groups none. See [`reported_display_order`] for the rule.
+fn reported_section(section: Section) -> Section {
+    Section {
+        section_name: section.section_name,
+        product_api_page_arns: Some(section.product_api_page_arns.unwrap_or_default()),
     }
 }
 
@@ -251,12 +271,16 @@ pub struct Product {
     /// product that owns it: its id and ARN are scoped to that product, and deleting
     /// the product takes its pages with it.
     pub pages: BTreeMap<String, ProductPage>,
-    /// The product API pages this product holds, by `productApiPageId` — what a
-    /// `displayOrder` section's `productApiPageArns` entry is resolved against.
+    /// The product API pages this product holds, by `productApiPageId` — what
+    /// `ListProductApiPages` reports and what a `displayOrder` section's
+    /// `productApiPageArns` entry is resolved against. A page lives in the product that
+    /// owns it, for the same reason a product page does: its id and ARN are scoped to
+    /// that product, and deleting the product takes its API pages with it.
     ///
     /// `CreateProductApiPage` is the only operation that mints one and is still
-    /// scaffolded, so this set is empty and every such reference resolves to nothing.
-    pub api_page_ids: BTreeSet<String>,
+    /// scaffolded, so a product holds none until it is implemented and every such
+    /// reference resolves to nothing.
+    pub api_pages: BTreeMap<String, ProductApiPage>,
     /// The sharing policy this product carries, the sub-resource addressed under it at
     /// `/products/{productId}/sharingpolicy`.
     ///
@@ -300,7 +324,7 @@ impl Product {
             tags,
             pages: BTreeMap::new(),
             sharing_policy: None,
-            api_page_ids: BTreeSet::new(),
+            api_pages: BTreeMap::new(),
             member_managed_api_ids: BTreeSet::new(),
         };
         if product.is_rule_based() {
@@ -409,7 +433,7 @@ impl Product {
 
     /// Whether `page_id` names a product API page this product holds.
     pub fn holds_product_api_page(&self, page_id: &str) -> bool {
-        self.api_page_ids.contains(page_id)
+        self.api_pages.contains_key(page_id)
     }
 
     /// Persist a newly minted page of this product.

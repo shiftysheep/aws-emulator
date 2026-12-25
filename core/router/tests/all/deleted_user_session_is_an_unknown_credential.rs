@@ -30,6 +30,12 @@
 //! Only a cross-service suite can pin it: the user and the session are made by IAM's and STS's
 //! own operations, and what the other services answer a request presenting the session is
 //! decided in front of their handlers.
+//!
+//! WHEN that refusal begins is the clock's: the account stops holding the user at the instant of
+//! the delete, while a credential already issued for it keeps resolving until that going reaches
+//! the services that resolve one, a propagation span later. Each row therefore waits for its
+//! endpoint's own unknown-credential answer to arrive ([`crate::withdrawal_propagation`])
+//! instead of reading it once.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -40,6 +46,7 @@ use aws_sigv4::sign::v4::SigningParams;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{form_encode, opt_element};
+use crate::withdrawal_propagation::answered_once_withdrawn;
 
 /// The Region every call below is signed for.
 const REGION: &str = "us-east-1";
@@ -498,6 +505,12 @@ async fn minted_session(
 }
 
 /// Assert every endpoint answers `credential` with its OWN unknown-credential refusal.
+///
+/// The going of the user reaches a credential already issued for it one propagation span after
+/// the delete, so each endpoint is re-read until its own unknown-credential class is the answer
+/// ([`crate::withdrawal_propagation::answered_once_withdrawn`]) rather than once: what the rule
+/// is about is the refusal a caller that waits for it observes, and what an endpoint answers
+/// before it is whatever the deleted principal's now-absent documents leave.
 async fn each_endpoint_refuses(
     router: &MultiServiceRouter,
     credential: &Presented,
@@ -505,7 +518,12 @@ async fn each_endpoint_refuses(
 ) {
     for endpoint in ENDPOINTS {
         let case = format!("{presenting}, {}", endpoint.case);
-        let (status, body) = presented_to(router, endpoint, credential).await;
+        let (expected_code, expected_message) = endpoint.unknown_credential;
+        let (status, body) = answered_once_withdrawn(
+            || presented_to(router, endpoint, credential),
+            |_, answered| answered.contains(expected_code),
+        )
+        .await;
         assert_eq!(
             status, 403,
             "case {case:?}: a credential whose principal is gone is refused HTTP 403, got \
@@ -514,7 +532,6 @@ async fn each_endpoint_refuses(
         let answered = refusal(endpoint.call, &body).unwrap_or_else(|| {
             panic!("case {case:?}: the refusal carries no error class and sentence: {body:?}")
         });
-        let (expected_code, expected_message) = endpoint.unknown_credential;
         assert_eq!(
             (answered.0.as_str(), answered.1.as_str()),
             (expected_code, expected_message),

@@ -57,8 +57,8 @@ const CONFIGURATION_TYPE_VALUES: [&str; 7] = [
 /// One group the filter table selects over: its name and the whole `CreateGroup`
 /// request that stores it. The rows differ in what they carry — a one-item
 /// configuration, a two-item one, a tag query limited to one or several resource
-/// types, a query limited to every supported type, a query limited to none, and a
-/// group carrying neither — which is what the filtering rule generalises over.
+/// types, a query limited to every supported type, and a query limited to none —
+/// which is what the filtering rule generalises over.
 struct GroupFixture {
     name: &'static str,
     request: fn() -> Value,
@@ -83,7 +83,11 @@ fn fixtures() -> Vec<GroupFixture> {
             request: || {
                 json!({
                     "Name": "app",
+                    // `Owner`, `DisplayName` and `Criticality` describe the
+                    // APPLICATION group alone, so the fixture carrying them is one.
                     "Owner": "sre@example.com",
+                    "DisplayName": "App Display",
+                    "Criticality": 5,
                     "Configuration": [
                         { "Type": "AWS::ResourceGroups::ApplicationGroup" },
                         { "Type": "AWS::AppRegistry::Application" }
@@ -96,7 +100,6 @@ fn fixtures() -> Vec<GroupFixture> {
             request: || {
                 json!({
                     "Name": "firewall",
-                    "Criticality": 5,
                     "Configuration": [{
                         "Type": "AWS::NetworkFirewall::RuleGroup",
                         "Parameters": [{ "Name": "allowed-resource-types", "Values": ["AWS::EC2::Subnet"] }]
@@ -109,8 +112,6 @@ fn fixtures() -> Vec<GroupFixture> {
             request: || {
                 json!({
                     "Name": "hosts",
-                    "DisplayName": "Hosts",
-                    "Owner": "sre@example.com",
                     "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
                 })
             },
@@ -135,10 +136,6 @@ fn fixtures() -> Vec<GroupFixture> {
                     "ResourceQuery": { "Type": "TAG_FILTERS_1_0", "Query": "{}" }
                 })
             },
-        },
-        GroupFixture {
-            name: "plain",
-            request: || json!({ "Name": "plain" }),
         },
         GroupFixture {
             name: "stack-config",
@@ -204,7 +201,7 @@ async fn every_declared_filter_name_is_answered_with_a_listing() {
         ("resource-type", "AWS::EC2::Instance"),
         ("configuration-type", "AWS::EC2::HostManagement"),
         ("owner", "sre@example.com"),
-        ("display-name", "Hosts"),
+        ("display-name", "App Display"),
         ("criticality", "5"),
     ];
     for name in GROUP_FILTER_NAMES {
@@ -283,10 +280,8 @@ async fn a_resource_type_filter_selects_the_groups_whose_query_names_that_type()
             vec!["AWS::AllSupported", "AWS::S3::Bucket"],
             vec!["all-supported", "instances"],
         ),
-        // A type no stored query names selects nothing, and neither does a
-        // CONFIGURATION type.
+        // A type no stored query names selects nothing.
         (vec!["AWS::Lambda::Function"], vec![]),
-        (vec!["AWS::EC2::HostManagement"], vec![]),
     ];
     for (values, expected) in cases {
         let answered = filtered(
@@ -300,6 +295,24 @@ async fn a_resource_type_filter_selects_the_groups_whose_query_names_that_type()
             "case resource-type={values:?}: expected {want:?}, got {answered:?}",
         );
     }
+
+    // A CONFIGURATION type is not a resource type, so it is not a value this filter's
+    // attribute can hold: the listing refuses it rather than reporting an unfiltered
+    // one (the sibling `list_groups_filter_values` suite is that rule).
+    let (status, body) = emulator
+        .call(
+            "/groups-list",
+            &json!({
+                "Filters": [{ "Name": "resource-type", "Values": ["AWS::EC2::HostManagement"] }]
+            }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (400, "BadRequestException"),
+        "case resource-type=[\"AWS::EC2::HostManagement\"]: expected 400 BadRequestException \
+         for a value that is not a resource type, got {status} {body}",
+    );
 }
 
 /// Several filters narrow together: a group is reported only when it satisfies
@@ -311,24 +324,24 @@ async fn filters_narrow_together() {
     let cases: Vec<(Value, Vec<&str>)> = vec![
         (
             json!([
-                { "Name": "configuration-type", "Values": ["AWS::EC2::HostManagement"] },
+                { "Name": "configuration-type", "Values": ["AWS::ResourceGroups::ApplicationGroup"] },
                 { "Name": "owner", "Values": ["sre@example.com"] }
             ]),
-            vec!["hosts"],
+            vec!["app"],
         ),
         (
             json!([
-                { "Name": "configuration-type", "Values": ["AWS::EC2::HostManagement"] },
+                { "Name": "configuration-type", "Values": ["AWS::ResourceGroups::ApplicationGroup"] },
                 { "Name": "owner", "Values": ["dba@example.com"] }
             ]),
             vec![],
         ),
         (
             json!([
-                { "Name": "configuration-type", "Values": ["AWS::NetworkFirewall::RuleGroup"] },
+                { "Name": "configuration-type", "Values": ["AWS::AppRegistry::Application"] },
                 { "Name": "criticality", "Values": ["5"] }
             ]),
-            vec!["firewall"],
+            vec!["app"],
         ),
         (
             json!([

@@ -22,7 +22,8 @@
 //!   non-failure terminal status even when no unit of work of it could be reported inside
 //!   the modelled bounds of `QuerySummary$query`.
 //!
-//! A query reports an answer only once its processing is over, and only when the published
+//! A query reports the answer the retrieval produced for it — it was answered where it was
+//! submitted — and only when the published
 //! compliance material this service holds carries a passage bearing on the handle that unit
 //! of work was submitted under: the `response` and the `citations` supporting it are always
 //! reported together, and a unit of work the corpus has nothing on reports neither.
@@ -34,19 +35,13 @@
 //! is reported under fits the modelled bounds of `QuerySummary$query`.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_artifact_artifact::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The span after which an inquiry's processing is due to be over, plus slack. The
-/// handlers store the due instant rather than sleeping, so only the test waits.
-///
-/// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio
-/// without its `time` feature.
-const PAST_THE_PROCESSING_SPAN: Duration = Duration::from_millis(900);
+use crate::harness::settled_inquiry_status;
 
 /// `InquiryStatusMessage`'s values this suite expects, spelled out rather than imported
 /// from the crate so a changed constant fails the suite instead of redefining it
@@ -431,8 +426,9 @@ async fn an_inquiry_owns_one_query_per_unit_of_work_its_content_submitted() {
         let router = emulator();
         let id = create(&router, label, &case.body).await;
 
-        // Inside the processing span every query is still non-terminal, whatever review
-        // it carries: the create answered `PROCESSING` and the clock has not run out.
+        // A query the submission carried was ANSWERED where it was submitted, so the first
+        // read of it — inside the inquiry's own processing span — already reports the
+        // terminal pair, whatever review it carries.
         let pending = queries(&router, label, &id).await;
         assert_eq!(
             pending.len(),
@@ -446,13 +442,15 @@ async fn an_inquiry_owns_one_query_per_unit_of_work_its_content_submitted() {
                     query["status"].as_str(),
                     query["statusMessage"].as_str()
                 ),
-                (Some("PROCESSING"), Some("Query processing is in-progress.")),
-                "case {label:?}: a query read inside the processing span is still \
-                 processing, got {query:?}"
+                (Some("COMPLETED"), Some(QUERY_COMPLETE)),
+                "case {label:?}: a query is answered where it was submitted, so its first \
+                 read reports the terminal pair, got {query:?}"
             );
         }
 
-        std::thread::sleep(PAST_THE_PROCESSING_SPAN);
+        // The inquiry's own transition is waited out by POLLING for the status the clock
+        // owes it, never by resting for the span.
+        settled_inquiry_status(&router, label, &id).await;
 
         let listed = queries(&router, label, &id).await;
         assert_eq!(
@@ -532,7 +530,7 @@ async fn every_query_an_inquiry_owns_can_be_named_in_feedback() {
         let label = case.label;
         let router = emulator();
         let id = create(&router, label, &case.body).await;
-        std::thread::sleep(PAST_THE_PROCESSING_SPAN);
+        settled_inquiry_status(&router, label, &id).await;
 
         for (position, _) in case.owned.iter().enumerate() {
             let identifier = i32::try_from(position).expect("a row index fits in i32") + 1;

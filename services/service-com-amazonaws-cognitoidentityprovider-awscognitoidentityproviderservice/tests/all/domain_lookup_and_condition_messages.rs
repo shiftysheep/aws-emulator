@@ -51,18 +51,18 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 const CERTIFICATE: &str =
     "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
 
-/// The sentence AWS answers when the `UserPoolId` + `Domain` pair a REMOVAL is
-/// addressed by holds no stored domain.
+/// The sentence AWS answers a REMOVAL whose `Domain` is a value no domain of a
+/// user pool could ever be named by.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
 
 /// The sentence AWS answers when the `UserPoolId` + `Domain` pair a
 /// RECONFIGURATION of an existing domain is addressed by holds no stored domain.
 const DOMAIN_NOT_FOUND: &str = "User pool domain was not found.";
 
-/// The sentence AWS answers when the pair names a stored pool and a domain name
-/// ANOTHER stored pool holds, so the two parameters are mismatched rather than
+/// The sentence AWS answers when the pool the pair names is not configured with
+/// the domain it names, so the two parameters are mismatched rather than
 /// unresolvable.
-const DOMAIN_OF_OTHER_POOL: &str = "The domain is not configured for this user pool.";
+const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
 
 /// The sentence AWS answers on the device surface of a pool that activated no
 /// device remembering.
@@ -321,15 +321,15 @@ async fn a_read_of_a_domain_no_pool_holds_reports_an_empty_description() {
 }
 
 /// RULE: an operation addressed by the `UserPoolId` + `Domain` pair resolves
-/// that pair as a unit, so every way the pair can fail to RESOLVE is refused
-/// identically for that operation, with one sentence that names neither half:
-/// the operation that reconfigures an existing domain answers the resource it
-/// cannot find (400), and the one that removes a domain answers its bad-parameter
-/// refusal (400). The one pairing that does resolve without naming this pool's
-/// domain — a stored pool and a name ANOTHER stored pool holds — is a mismatch of
-/// the two parameters, which both operations refuse as a bad parameter with the
-/// sentence for it. Over a table spanning both operations and every way the pair
-/// can fail.
+/// the domain THROUGH the pool it names, and each operation words that lookup
+/// its own way: the one that removes a domain reports the configuration the pool
+/// does not have (400), for every name a domain can have that the pool holds no
+/// domain under — a pool that is not stored at all included — while a value no
+/// domain name could ever be resolves to nothing and earns its other sentence;
+/// the one that reconfigures an existing domain reports the pool itself when the
+/// pool is not stored and the resource it cannot find (400) when the pool is, and
+/// a name ANOTHER stored pool holds as the parameter mismatch it is. Over a table
+/// spanning both operations and every way the pair can fail.
 #[tokio::test]
 async fn an_unresolved_pool_and_domain_pair_is_refused_the_same_way_however_it_fails() {
     let router = router();
@@ -357,90 +357,95 @@ async fn an_unresolved_pool_and_domain_pair_is_refused_the_same_way_however_it_f
     )
     .await;
 
-    // (case, the pair the request carries, whether the pair resolves to a stored
-    // pool and a domain ANOTHER stored pool holds)
-    let pairs = [
+    // One refusal: the error code and the sentence the operation answers with.
+    type Refusal<'r> = (&'r str, String);
+
+    /// The sentence `UpdateUserPoolDomain` answers a `UserPoolId` no stored pool
+    /// answers to, which quotes that id and joins it to `does not exist.` with no
+    /// separator.
+    fn absent_pool(user_pool_id: &str) -> String {
+        format!("UserPool with ID: {user_pool_id}does not exist.")
+    }
+
+    // (case, the pair the request carries, what the delete owes it, what the
+    // update owes it). The rows differ along which half fails to resolve, along
+    // whether the name is one a domain could have at all, and along what the name
+    // resolves to elsewhere in the store.
+    let absent = "us-east-1_absent";
+    let pairs: [(&str, Value, Refusal<'_>, Refusal<'_>); 6] = [
         (
-            "a pool that does not exist, holding a name another pool does",
-            json!({ "UserPoolId": "us-east-1_absent", "Domain": "pair-held" }),
-            false,
+            "a pool that does not exist, naming a name another pool does hold",
+            json!({ "UserPoolId": absent, "Domain": "pair-held" }),
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("ResourceNotFoundException", absent_pool(absent)),
         ),
         (
-            "a pool that does not exist, holding a name nothing created",
-            json!({ "UserPoolId": "us-east-1_absent", "Domain": "pair-never" }),
-            false,
+            "a pool that does not exist, naming a name nothing created",
+            json!({ "UserPoolId": absent, "Domain": "pair-never" }),
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("ResourceNotFoundException", absent_pool(absent)),
         ),
         (
             "a stored pool and a name nothing created",
             json!({ "UserPoolId": user_pool_id, "Domain": "pair-never" }),
-            false,
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("ResourceNotFoundException", DOMAIN_NOT_FOUND.to_string()),
         ),
         (
             "a stored pool and a name a delete took away",
             json!({ "UserPoolId": user_pool_id, "Domain": "pair-deleted" }),
-            false,
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("ResourceNotFoundException", DOMAIN_NOT_FOUND.to_string()),
         ),
         (
             "a stored pool and a name ANOTHER pool holds",
             json!({ "UserPoolId": other_pool_id, "Domain": "pair-held" }),
-            true,
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+        ),
+        (
+            "a stored pool and a value no domain name could be",
+            json!({ "UserPoolId": user_pool_id, "Domain": "pair_never" }),
+            ("InvalidParameterException", NO_SUCH_DOMAIN.to_string()),
+            ("ResourceNotFoundException", DOMAIN_NOT_FOUND.to_string()),
         ),
     ];
 
-    // Each operation's own refusal of an unresolvable pair: the status, the
-    // error code and the one sentence it carries.
-    let refusals = [
-        (
-            "DeleteUserPoolDomain",
-            400,
-            "InvalidParameterException",
-            NO_SUCH_DOMAIN,
-        ),
-        (
-            "UpdateUserPoolDomain",
-            400,
-            "ResourceNotFoundException",
-            DOMAIN_NOT_FOUND,
-        ),
-    ];
-
-    for (label, pair, of_other_pool) in &pairs {
-        for (operation, expected_status, expected_code, expected_message) in &refusals {
-            // A pair naming a stored pool and another pool's domain resolves, so
-            // both operations refuse it as the parameter mismatch it is rather
-            // than with their own not-found sentence.
-            let (expected_status, expected_code, expected_message) = if *of_other_pool {
-                (&400, &"InvalidParameterException", &DOMAIN_OF_OTHER_POOL)
-            } else {
-                (expected_status, expected_code, expected_message)
-            };
+    for (label, pair, removal, reconfiguration) in &pairs {
+        for (operation, (expected_code, expected_message)) in [
+            ("DeleteUserPoolDomain", removal),
+            ("UpdateUserPoolDomain", reconfiguration),
+        ] {
             // The update carries a member to change, so the row measures the
             // pair and not an empty request.
             let mut body = pair.as_object().expect("the pair is an object").clone();
-            if *operation == "UpdateUserPoolDomain" {
+            if operation == "UpdateUserPoolDomain" {
                 body.insert("ManagedLoginVersion".to_string(), json!(1));
             }
             let (status, payload) = call(&router, operation, &Value::Object(body)).await;
             assert_eq!(
                 (status, error_code(&payload)),
-                (*expected_status, *expected_code),
-                "case {label:?} on {operation}: expected a {expected_status} \
+                (400, *expected_code),
+                "case {label:?} on {operation}: expected a 400 \
                  {expected_code}, got {status} with {payload}"
             );
             assert_eq!(
                 error_message(&payload),
-                *expected_message,
-                "case {label:?} on {operation}: expected the one sentence for an \
-                 unresolved pair, got {payload}"
+                expected_message.as_str(),
+                "case {label:?} on {operation}: expected {expected_message:?}, got {payload}"
             );
+            // Every sentence but the one that REPORTS the pool is fixed text in
+            // full: it names neither half of the pair.
             let message = error_message(&payload).to_string();
-            assert!(
-                !message.contains(&user_pool_id)
-                    && !message.contains(&other_pool_id)
-                    && !message.contains("pair-"),
-                "case {label:?} on {operation}: the sentence names neither half of the \
-                 pair, got {message:?}"
-            );
+            if !message.contains("UserPool with ID") {
+                assert!(
+                    !message.contains(&user_pool_id)
+                        && !message.contains(&other_pool_id)
+                        && !message.contains("pair"),
+                    "case {label:?} on {operation}: the sentence names neither half of the \
+                     pair, got {message:?}"
+                );
+            }
         }
     }
 

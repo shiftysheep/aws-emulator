@@ -319,8 +319,10 @@ fn truncated(value: &str, limit: usize) -> String {
 /// handle, exactly as a task's own is
 /// ([`super::grouping_recommendations::mint_grouping_id`]): a fresh version-4 UUID,
 /// carrying nothing of the request, of the analysis instant or of any ordering a
-/// client could read another recommendation's handle out of.
+/// client could read another recommendation's handle out of — spelled by
+/// [`super::mint_identifier`], the one minter every identifier this service generates
+/// comes from.
 #[must_use]
 pub fn mint_grouping_recommendation_id() -> String {
-    ::uuid::Uuid::new_v4().hyphenated().to_string()
+    super::mint_identifier()
 }

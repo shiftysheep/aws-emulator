@@ -272,6 +272,44 @@ impl From<StartTranscriptionJobErrorModeled> for StartTranscriptionJobError {
 const MISSING_LANGUAGE_MESSAGE: &str = "The language code is missing. Either add a \
      language code or turn on language identification.";
 
+/// How this service refuses a start that says the language of its media in more than one
+/// way at once — a `LanguageCode` beside the automatic identification that would decide
+/// one ("If you include more than one of these parameters, your transcription job
+/// fails").
+///
+/// Entirely FIXED text, as Amazon Transcribe words this refusal: it names the choice the
+/// caller has to make and carries no request value.
+const CONTRADICTORY_LANGUAGE_MESSAGE: &str = "You must either add a language code or set \
+     IdentifyLanguage to true, but not both.";
+
+/// How this service refuses a start whose `LanguageOptions` restrict an identification it
+/// never asked for ("If you include `LanguageOptions` in your request, you must also
+/// include `IdentifyLanguage`").
+///
+/// Entirely FIXED text naming the two members that ask for identification, as Amazon
+/// Transcribe words it — no member path and no trailing sentence.
+const LANGUAGE_OPTIONS_WITHOUT_IDENTIFICATION_MESSAGE: &str = "You must set \
+     IdentifyLanguage or IdentifyMultipleLanguages to true when specifying LanguageOptions";
+
+/// The fewest `LanguageOptions` a start that asks the service to IDENTIFY the language of
+/// its media may list.
+///
+/// The member documents the floor — "You can specify two or more language codes that
+/// represent the languages you think may be present in your media"
+/// (`smithy_query(query="doc", shape="StartTranscriptionJobRequest",
+/// member="LanguageOptions")`) — and Smithy's `@length(min: 1)` on the list cannot express
+/// it, so the service refuses a shorter list itself: identification chooses BETWEEN the
+/// options, and there is no choice to make among one.
+const MIN_LANGUAGE_OPTIONS: usize = 2;
+
+/// How this service refuses a start that asked for identification among fewer options than
+/// identification can choose between ([`MIN_LANGUAGE_OPTIONS`]).
+///
+/// Entirely FIXED text, as Amazon Transcribe words it: the floor is in the sentence, not
+/// the count the request sent.
+const LANGUAGE_OPTIONS_FLOOR_MESSAGE: &str =
+    "If using language options, at least two options should be provided.";
+
 /// The `StartTranscriptionJob` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -358,10 +396,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(MISSING_LANGUAGE_MESSAGE));
         }
         if language_specifiers > 1 {
-            return Err(bad_request(
-                "Your request must include exactly one of LanguageCode, IdentifyLanguage, or \
-                 IdentifyMultipleLanguages. Correct your request and try again.",
-            ));
+            return Err(bad_request(CONTRADICTORY_LANGUAGE_MESSAGE));
         }
 
         // The co-dependencies `Settings` documents between a toggle and the value that
@@ -399,20 +434,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // VocabularyFilterMethod", "If you include JobExecutionSettings in your
         // request, you must also include the sub-parameters: AllowDeferredExecution
         // and DataAccessRoleArn", "If you include ModelSettings in your request, you
-        // must include the LanguageModelName sub-parameter", "Use in combination with
-        // OutputBucketName to specify the output location of your transcript" and "If
-        // you include LanguageOptions in your request, you must also include
-        // IdentifyLanguage" (the automatic language identification that restricts it,
-        // which `IdentifyMultipleLanguages` also documents taking `LanguageOptions`).
-        // Language options restrict identification, so what satisfies that last one is
-        // identification actually ASKED FOR: the member present and true, never present
-        // and false.
+        // must include the LanguageModelName sub-parameter" and "Use in combination with
+        // OutputBucketName to specify the output location of your transcript".
         // A request that names only one side is refused rather than stored, so no
         // stored job reports a vocabulary filter with no method, queueing with no role
-        // to read the media with, a language model setting naming no model, an output
-        // key with no bucket to write it under, or language options with no language
-        // identification to restrict. [`crate::state::missing_companion_error`] words
-        // every one of them.
+        // to read the media with, a language model setting naming no model or an output
+        // key with no bucket to write it under. [`crate::state::missing_companion_error`]
+        // words every one of them; `LanguageOptions` carries the same kind of requirement
+        // and the service words that one itself, just below.
         let settings = input.settings.as_ref();
         let job_execution = input.job_execution_settings.as_ref();
         let model_settings = input.model_settings.as_ref();
@@ -447,18 +476,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "OutputBucketName",
                 input.output_bucket_name.is_some(),
             ),
-            (
-                "LanguageOptions",
-                input.language_options.is_some(),
-                "IdentifyLanguage or IdentifyMultipleLanguages",
-                input.identify_language == Some(true)
-                    || input.identify_multiple_languages == Some(true),
-            ),
         ] {
             if let Some(message) =
                 crate::state::missing_companion_error(member, present, companion, companion_present)
             {
                 return Err(bad_request(&message));
+            }
+        }
+
+        // What `LanguageOptions` asks for, which the service words its own refusals of:
+        // the list RESTRICTS automatic language identification ("Including LanguageOptions
+        // restricts IdentifyLanguage to only the language options that you specify"), so a
+        // request that lists options and asks for no identification asks the service to
+        // restrict nothing, and one that asks for identification among a single option
+        // asks it to choose where there is no choice ([`MIN_LANGUAGE_OPTIONS`]). Both are
+        // refused rather than stored, so no job identifies a language its own request could
+        // not have had identified.
+        if let Some(options) = input.language_options.as_deref() {
+            let identifies = input.identify_language == Some(true)
+                || input.identify_multiple_languages == Some(true);
+            if !identifies {
+                return Err(bad_request(LANGUAGE_OPTIONS_WITHOUT_IDENTIFICATION_MESSAGE));
+            }
+            if options.len() < MIN_LANGUAGE_OPTIONS {
+                return Err(bad_request(LANGUAGE_OPTIONS_FLOOR_MESSAGE));
             }
         }
 

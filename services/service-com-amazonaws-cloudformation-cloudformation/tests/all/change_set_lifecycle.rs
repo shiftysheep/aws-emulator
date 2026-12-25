@@ -299,6 +299,64 @@ pub(crate) fn assert_refused_delete(case: &str, http_status: u16, body: &str, ex
     );
 }
 
+/// The ONE change-set name a deployment tool plans every deploy of one stack under: "the name
+/// must be unique among all change sets that are associated with the specified stack", so the
+/// name is free again only once the deploy before it is done with the record it left behind.
+///
+/// Shared by the suites that drive the plan-execute-discard cycle, so each of them means the same
+/// name by "the deploy's plan".
+pub(crate) const DEPLOY_SET: &str = "deploy-change-set";
+
+/// How a request addresses the change-set record it is about: the two forms `ChangeSetName`
+/// admits.
+///
+/// HERE rather than in one suite, because the record a deploy left behind is addressed one way or
+/// the other by every suite that discards one: a change set's own ARN names it on its own, while a
+/// name reaches only a plan its stack still HOLDS under that name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressedBy {
+    /// The ARN CloudFormation minted for the record, which names it on its own.
+    Arn,
+    /// The name the plan was created under, with the stack it belongs to beside it.
+    NameAndStack,
+}
+
+/// The change-set names `ListChangeSets` reports for one stack — the plans that stack HOLDS.
+pub(crate) async fn listed_change_set_names(
+    case: &str,
+    router: &MultiServiceRouter,
+    stack: &str,
+) -> Vec<String> {
+    let (code, body) = call(router, "ListChangeSets", &[member("StackName", stack)]).await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: ListChangeSets must succeed, got {code} {body}"
+    );
+    xml_texts(&body, "ChangeSetName")
+}
+
+/// The logical ids `DescribeStackResources` reports for one stack, sorted so a case asserts WHICH
+/// resources the stack carries rather than the order the answer happens to list them in.
+pub(crate) async fn deployed_logical_ids(
+    case: &str,
+    router: &MultiServiceRouter,
+    stack: &str,
+) -> Vec<String> {
+    let (code, body) = call(
+        router,
+        "DescribeStackResources",
+        &[member("StackName", stack)],
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: DescribeStackResources must succeed, got {code} {body}"
+    );
+    let mut ids = xml_texts(&body, "LogicalResourceId");
+    ids.sort();
+    ids
+}
+
 /// The `Scope` entries a response carries, across every `ResourceChange` in it.
 ///
 /// `Scope` is a list whose entries are `<member>` elements, so they are read out of each

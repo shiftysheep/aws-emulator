@@ -167,7 +167,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `resourceArn` is "the ARN of the bot or bot alias that the resource policy is
         // attached to", so a value naming no resource of this control plane names no policy
-        // to remove a statement from.
+        // to remove a statement from — the same condition a resource carrying no policy is
+        // in, stated with the same sentence the replace and the delete of a whole policy
+        // state it with.
         let not_found = |message: String| {
             DeleteResourcePolicyStatementErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -176,7 +178,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
         let Some(resource) = crate::state::policy_resource(&input.resource_arn) else {
-            return Err(not_found(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()).into());
+            return Err(
+                not_found(crate::state::no_policy_for_resource(&input.resource_arn)).into(),
+            );
         };
 
         let mut store = state.lock();

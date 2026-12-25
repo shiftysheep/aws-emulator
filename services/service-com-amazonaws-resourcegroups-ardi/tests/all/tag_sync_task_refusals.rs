@@ -32,7 +32,7 @@ use service_com_amazonaws_resourcegroups_ardi::state::{
 
 use super::group_tags::{group_arn, pct, tag, tag_json};
 use super::group_untag::untag;
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 
 /// The whole sentence the layer ahead of this service answers a request it cannot place
 /// on one of the model's operations with. Entirely fixed text: it names neither the
@@ -136,7 +136,7 @@ async fn a_request_naming_no_modelled_operation_is_refused_as_unauthorizable() {
 #[tokio::test]
 async fn a_request_the_model_binds_is_still_served_by_its_operation() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "routed-group" })).await;
+    emulator.ok("/groups", &queried_group("routed-group")).await;
     let arn = group_arn("us-east-1", "routed-group");
     // (case, method, path, body, the status the operation itself answers)
     let served: Vec<(&str, &str, String, Option<Value>, u16)> = vec![
@@ -221,7 +221,7 @@ fn unheld_task_arns() -> Vec<(&'static str, String)> {
 async fn an_unheld_task_arn_is_not_found_with_the_arn_in_its_message() {
     let emulator = Emulator::new();
     emulator
-        .ok("/groups", &json!({ "Name": "refusal-group" }))
+        .ok("/groups", &queried_group("refusal-group"))
         .await;
     for (label, arn) in unheld_task_arns() {
         for path in ["/get-tag-sync-task", "/cancel-tag-sync-task"] {
@@ -247,7 +247,7 @@ async fn an_unheld_task_arn_is_not_found_with_the_arn_in_its_message() {
 #[tokio::test]
 async fn a_held_task_arn_is_served_by_both_operations() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "held-group" })).await;
+    emulator.ok("/groups", &queried_group("held-group")).await;
     let started = emulator
         .ok(
             "/start-tag-sync-task",
@@ -313,7 +313,7 @@ fn reserved_keys() -> Vec<(String, String)> {
 async fn a_reserved_tag_key_is_refused_with_one_fixed_sentence_everywhere() {
     let emulator = Emulator::new();
     emulator
-        .ok("/groups", &json!({ "Name": "reserved-sentence" }))
+        .ok("/groups", &queried_group("reserved-sentence"))
         .await;
     let arn = group_arn("us-east-1", "reserved-sentence");
     let expected = format!("Tag keys must not start with '{RESERVED_TAG_KEY_PREFIX}'");
@@ -326,15 +326,9 @@ async fn a_reserved_tag_key_is_refused_with_one_fixed_sentence_everywhere() {
         // (case, status, body) for each path a caller supplies the key through.
         let mut answers: Vec<(String, u16, Value)> = Vec::new();
 
-        let (status, body) = emulator
-            .call(
-                "/groups",
-                &json!({
-                    "Name": format!("reserved-sentence-{index}"),
-                    "Tags": tag_json(&pairs),
-                }),
-            )
-            .await;
+        let mut request = queried_group(&format!("reserved-sentence-{index}"));
+        request["Tags"] = tag_json(&pairs);
+        let (status, body) = emulator.call("/groups", &request).await;
         answers.push((format!("CreateGroup with {label}"), status, body));
 
         let (status, body) = tag(&emulator, "us-east-1", &arn, &tag_json(&pairs)).await;
@@ -425,7 +419,7 @@ fn offending_tag_maps() -> Vec<(&'static str, Vec<(String, String)>)> {
 async fn a_broken_tag_value_constraint_is_stated_once_at_the_map_member() {
     let emulator = Emulator::new();
     emulator
-        .ok("/groups", &json!({ "Name": "map-value-clause" }))
+        .ok("/groups", &queried_group("map-value-clause"))
         .await;
     let arn = group_arn("us-east-1", "map-value-clause");
     let expected = format!(
@@ -471,7 +465,7 @@ async fn a_broken_tag_value_constraint_is_stated_once_at_the_map_member() {
 async fn a_tag_value_at_each_published_bound_is_stored() {
     let emulator = Emulator::new();
     emulator
-        .ok("/groups", &json!({ "Name": "map-value-bounds" }))
+        .ok("/groups", &queried_group("map-value-bounds"))
         .await;
     let arn = group_arn("us-east-1", "map-value-bounds");
     let at_bounds = [

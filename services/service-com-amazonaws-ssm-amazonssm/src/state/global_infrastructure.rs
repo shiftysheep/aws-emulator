@@ -25,7 +25,9 @@
 //! Region's name cannot drift apart, and the partition and the domain FOLLOW from the
 //! Region code, the way an ARN's partition does. The service half of the hierarchy
 //! (`/aws/service/global-infrastructure/services/…`) is per-service data this emulator
-//! holds none of, so it publishes none of it rather than inventing a catalogue of services.
+//! holds none of, so it publishes none of it rather than inventing a catalogue of services —
+//! the level is served and reports the nothing it holds ([`SERVICES_PATH`]) rather than being
+//! refused as a level AWS publishes nothing in.
 
 use std::time::SystemTime;
 
@@ -38,6 +40,18 @@ pub const GLOBAL_INFRASTRUCTURE_PATH: &str = "aws/service/global-infrastructure"
 /// The level of that catalogue the Regions are published at: "`GetParametersByPath` …
 /// `--path /aws/service/global-infrastructure/regions`" (same section).
 pub const REGIONS_PATH: &str = "aws/service/global-infrastructure/regions";
+
+/// The level of that catalogue the SERVICES are published at, canonical: AWS publishes one
+/// parameter per service under it, beside the Regions each of them is offered in ("to view a
+/// list of all AWS services", same section).
+///
+/// This endpoint holds no per-service catalogue, so it publishes NO NAME under this level —
+/// but the level is one AWS publishes in, so a hierarchy read of it is a read of a namespace
+/// this endpoint serves and reports the nothing it holds there, the way a read of a deeper
+/// level of any served namespace does ([`super::public_parameters::is_reserved_namespace`]).
+/// Refusing it would say the namespace is closed, which is what the reserved hierarchy's
+/// refusal means and is not true of a level AWS publishes in.
+pub const SERVICES_PATH: &str = "aws/service/global-infrastructure/services";
 
 /// The property name whose value is "the long name of a Region", e.g. `US East (N.
 /// Virginia)` (same section).
@@ -62,17 +76,28 @@ pub const PARTITION_CHINA: &str = "aws-cn";
 /// that start with [`GOV_CLOUD_REGION_PREFIX`].
 pub const PARTITION_GOV_CLOUD: &str = "aws-us-gov";
 
+/// The partition the AWS European Sovereign Cloud Regions belong to, whose Region codes are
+/// the ones that start with [`EU_SOVEREIGN_REGION_PREFIX`].
+pub const PARTITION_EU_SOVEREIGN: &str = "aws-eusc";
+
 /// The Region-code prefix of the China partition.
 pub const CHINA_REGION_PREFIX: &str = "cn-";
 
 /// The Region-code prefix of the AWS GovCloud (US) partition.
 pub const GOV_CLOUD_REGION_PREFIX: &str = "us-gov-";
 
+/// The Region-code prefix of the AWS European Sovereign Cloud partition.
+pub const EU_SOVEREIGN_REGION_PREFIX: &str = "eusc-";
+
 /// The endpoint domain of the commercial and GovCloud partitions.
 pub const DOMAIN_AWS: &str = "amazonaws.com";
 
 /// The endpoint domain of the China partition.
 pub const DOMAIN_CHINA: &str = "amazonaws.com.cn";
+
+/// The endpoint domain of the AWS European Sovereign Cloud partition, which serves its
+/// endpoints from a domain of its own the way the China partition does.
+pub const DOMAIN_EU_SOVEREIGN: &str = "amazonaws.eu";
 
 /// The properties published UNDER each Region, in the order this catalogue publishes them.
 ///
@@ -117,11 +142,13 @@ pub const PUBLISHED_REGIONS: &[&str] = &[
     "eu-west-1",
     "eu-west-2",
     "eu-west-3",
+    "eusc-de-east-1",
     "il-central-1",
     "me-central-1",
     "me-south-1",
     "mx-central-1",
     "sa-east-1",
+    "sa-west-1",
     "us-east-1",
     "us-east-2",
     "us-gov-east-1",
@@ -131,26 +158,28 @@ pub const PUBLISHED_REGIONS: &[&str] = &[
 ];
 
 /// The partition the Region `code` belongs to, from the code itself: an ARN's partition is
-/// `aws-cn` for a China Region and `aws-us-gov` for an AWS GovCloud (US) one, and `aws`
-/// everywhere else.
+/// `aws-cn` for a China Region, `aws-us-gov` for an AWS GovCloud (US) one and `aws-eusc` for
+/// a Region of the AWS European Sovereign Cloud, and `aws` everywhere else.
 pub fn partition_of(code: &str) -> &'static str {
     if code.starts_with(CHINA_REGION_PREFIX) {
         PARTITION_CHINA
     } else if code.starts_with(GOV_CLOUD_REGION_PREFIX) {
         PARTITION_GOV_CLOUD
+    } else if code.starts_with(EU_SOVEREIGN_REGION_PREFIX) {
+        PARTITION_EU_SOVEREIGN
     } else {
         PARTITION_AWS
     }
 }
 
 /// The domain the service endpoints of the Region `code` are served from, which follows
-/// from its partition: the China partition serves its endpoints from its own domain and
-/// every other partition from AWS's.
+/// from its partition: the China partition and the AWS European Sovereign Cloud each serve
+/// their endpoints from a domain of their own, and every other partition from AWS's.
 pub fn domain_of(code: &str) -> &'static str {
-    if partition_of(code) == PARTITION_CHINA {
-        DOMAIN_CHINA
-    } else {
-        DOMAIN_AWS
+    match partition_of(code) {
+        PARTITION_CHINA => DOMAIN_CHINA,
+        PARTITION_EU_SOVEREIGN => DOMAIN_EU_SOVEREIGN,
+        _ => DOMAIN_AWS,
     }
 }
 
@@ -234,6 +263,8 @@ mod tests {
             ("cn-northwest-1", PARTITION_CHINA, DOMAIN_CHINA),
             ("us-gov-west-1", PARTITION_GOV_CLOUD, DOMAIN_AWS),
             ("us-gov-east-1", PARTITION_GOV_CLOUD, DOMAIN_AWS),
+            ("eusc-de-east-1", PARTITION_EU_SOVEREIGN, DOMAIN_EU_SOVEREIGN),
+            ("sa-west-1", PARTITION_AWS, DOMAIN_AWS),
         ];
         for (code, partition, domain) in rows {
             assert_eq!(

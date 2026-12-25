@@ -269,6 +269,30 @@ pub fn export_format_unsupported(data_format: &str) -> String {
     format!("Failed to export the segment in the {data_format} data format: it is not supported")
 }
 
+/// The CANONICAL Amazon S3 location a `DestinationUri` names — the place the export is
+/// actually written under — or `None` when the value names no location at all.
+///
+/// What a snapshot RECORDS as its destination is that place, not the text a request spelled it
+/// with: a trailing key separator divides a prefix from what goes under it rather than naming
+/// anything itself, so a prefix written with one and the same prefix written without it are the
+/// one location, the one [`export_key`] writes the object below. The destination is therefore
+/// canonicalized once, where it is persisted, and every later read serves the stored value — so
+/// a client that joins the destination it reads back with a key gets the path the object really
+/// has, and one that compares it with its own canonical spelling finds them equal.
+///
+/// The URI is read through the tree's one reading of an `s3://` location
+/// ([`::service_common::s3_uri::bucket_and_prefix`]), so the place recorded is resolved exactly
+/// as the place written to is.
+pub fn canonical_destination_uri(destination_uri: &str) -> Option<String> {
+    let (bucket, prefix) = ::service_common::s3_uri::bucket_and_prefix(destination_uri)?;
+    let scheme = ::service_common::s3_uri::S3_SCHEME;
+    Some(match prefix.trim_end_matches('/') {
+        // Nothing under the bucket: the location is the bucket root, which is the bucket.
+        "" => format!("{scheme}://{bucket}"),
+        prefix => format!("{scheme}://{bucket}/{prefix}"),
+    })
+}
+
 /// The key the exported file is written under, below the path the destination names: the
 /// snapshot is addressed by (domain, segment definition, snapshot id), so the object it left
 /// behind is named by the same three values and the extension of the format it was written
@@ -629,6 +653,63 @@ mod tests {
             "expected the profile carrying fewer members to leave cells empty, got \
              {sparse_row:?}"
         );
+    }
+
+    /// RULE: the destination a snapshot records is the canonical Amazon S3 location its
+    /// `DestinationUri` names — the place the export's object is written under — so a trailing
+    /// key separator is no part of it, and a value naming no location at all names none.
+    ///
+    /// The rows differ along what the rule generalises over: the shape of the path (a prefix, a
+    /// nested one, one deeper still, the bucket root), how many trailing separators it carries,
+    /// surrounding space, and the ways a value names no Amazon S3 location.
+    #[test]
+    fn the_recorded_destination_is_the_place_the_export_is_written_under() {
+        let rows: [(&str, &str, Option<&str>); 12] = [
+            ("a prefix as it is written", "s3://exports/out", Some("s3://exports/out")),
+            (
+                "the same prefix with a trailing separator",
+                "s3://exports/out/",
+                Some("s3://exports/out"),
+            ),
+            (
+                "a nested prefix with a trailing separator",
+                "s3://exports/out/2026/q1/",
+                Some("s3://exports/out/2026/q1"),
+            ),
+            (
+                "a path carrying more than one trailing separator",
+                "s3://exports/out///",
+                Some("s3://exports/out"),
+            ),
+            ("the bucket root", "s3://exports", Some("s3://exports")),
+            ("the bucket root written with a separator", "s3://exports/", Some("s3://exports")),
+            (
+                "a key naming one object, which names itself",
+                "s3://exports/out/segment.jsonl",
+                Some("s3://exports/out/segment.jsonl"),
+            ),
+            (
+                "a path written with space around it",
+                "  s3://exports/out/  ",
+                Some("s3://exports/out"),
+            ),
+            ("another scheme", "https://exports/out", None),
+            (
+                "an authority Amazon S3 holds no bucket under",
+                "s3://Exports_Out/out",
+                None,
+            ),
+            ("no bucket at all", "s3:///out", None),
+            ("no location at all", "out", None),
+        ];
+        for (case, destination, expected) in rows {
+            let actual = canonical_destination_uri(destination);
+            let expected = expected.map(ToString::to_string);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({destination}): expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: the object the export writes is named by the three values the snapshot is

@@ -1039,17 +1039,34 @@ fn directory_placement(
     // Zone", `CreateBucketConfiguration$Location`) and the `Bucket` beside it says what kind of
     // bucket it is, both "only supported by directory buckets". A document naming one of them
     // without the other states half a placement, and WHICH half it left out is what the caller
-    // is told, because the two are different repairs:
+    // is told, because the two are different repairs — and under a name S3 holds no directory
+    // bucket under neither half can be read at all, so what did not validate is the document
+    // ([`malformed_configuration_document`]):
     //
-    // * a `Location` with no `Bucket` beside it places a bucket S3 puts in no zone at all,
-    //   which is no configuration the published schema declares — the document is what did not
-    //   validate ([`malformed_configuration_document`]);
     // * a `Bucket` asking for a directory bucket with no `Location` beside it is a placement
     //   with the ZONE left unstated, which S3 answers by naming the element the configuration
     //   is missing ([`missing_location_element`], recorded behaviour) — the caller adds that
-    //   element rather than re-writing the document.
+    //   element rather than re-writing the document;
+    // * a `Location` with no `Bucket` beside it is the same request with the other element
+    //   left out — the zone is stated and the KIND of bucket is not — so it is answered the
+    //   same way, by naming the element the configuration is missing
+    //   ([`missing_bucket_element`], recorded behaviour).
     if location.is_none() {
         if bucket_info.is_none() {
+            return Ok(None);
+        }
+        // A `Bucket` beside a `LocationConstraint` and no `Location` at all states no zone and
+        // states the REGION a bucket is created in, which is the one thing a directory bucket's
+        // configuration cannot state ("this functionality is not supported for directory
+        // buckets", `CreateBucketConfiguration$LocationConstraint`) — so what the request asks
+        // for is a bucket in that Region, and the `Bucket` container, which states no location
+        // of its own, says nothing a create of one can carry out. Such a request is served as
+        // the GENERAL PURPOSE create its constraint states (recorded behaviour), judged by the
+        // rules of that surface from here on.
+        if configuration
+            .and_then(|configuration| configuration.location_constraint.as_deref())
+            .is_some()
+        {
             return Ok(None);
         }
         // A `Bucket` with no `Location` beside it: WHICH refusal depends on the NAME the
@@ -1070,7 +1087,15 @@ fn directory_placement(
         };
     }
     if bucket_info.is_none() {
-        return Err(malformed_configuration_document());
+        // And the same request with the other element left out, told apart by the name the
+        // same way: under a directory bucket's name the configuration states the zone and not
+        // the KIND of bucket, which S3 answers by naming the element it is missing; under any
+        // other name it places a bucket in a zone where none can be held, which is no
+        // configuration the published schema declares for that request.
+        return match bucket.ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX) {
+            true => Err(missing_bucket_element()),
+            false => Err(malformed_configuration_document()),
+        };
     }
     if !asks_for_directory {
         // Both containers, and the `Bucket` names no directory bucket: `BucketType` publishes
@@ -1119,20 +1144,30 @@ fn directory_placement(
     // The redundancy: the value the create named, or the one its location type implies.
     // `BucketInfo$DataRedundancy` is an enum too, so a value outside its two is already
     // refused; what is left to judge is whether the value states the redundancy the ZONE the
-    // bucket is placed in has.
+    // The REDUNDANCY the bucket is kept with, which a directory create has to STATE: "the
+    // number of Zone (Availability Zone or Local Zone) that's used for redundancy for the
+    // bucket" (`BucketInfo$DataRedundancy`) is part of what "the information about the bucket
+    // that will be created" states (`CreateBucketConfiguration$Bucket`), and a configuration
+    // that leaves it out states a bucket whose redundancy nothing in the request says — which S3
+    // answers by naming the element the configuration is missing
+    // ([`missing_data_redundancy_element`], recorded behaviour, the same answer a configuration
+    // missing either of the two placement containers earns), rather than choosing a redundancy
+    // for the caller.
+    let Some(data_redundancy) = configuration
+        .and_then(|configuration| configuration.bucket.as_ref())
+        .and_then(|info| info.data_redundancy.as_deref())
+    else {
+        return Err(missing_data_redundancy_element());
+    };
+    // And the value has to name the redundancy the ZONE the bucket is placed in has.
     //
     // The zone itself is what settles that: "the number of Zone (Availability Zone or Local
     // Zone) that's used for redundancy for the bucket" (`BucketInfo$DataRedundancy`) is the
     // one zone the bucket is placed in, and a zone id states which KIND of zone that is
-    // ([`crate::state::zone_id_kind`]). So a request whose redundancy names the other kind —
-    // whether it named the value itself or its location type implied one for a zone of the
-    // other kind — describes a bucket kept in a zone it is not placed in, which is not a
-    // configuration S3 can carry out, and the member at fault is that `DataRedundancy`
+    // ([`crate::state::zone_id_kind`]). So a request whose redundancy names the other kind
+    // describes a bucket kept in a zone it is not placed in, which is not a configuration S3 can
+    // carry out, and the member at fault is that `DataRedundancy`
     // ([`invalid_data_redundancy`]).
-    let data_redundancy = configuration
-        .and_then(|configuration| configuration.bucket.as_ref())
-        .and_then(|info| info.data_redundancy.as_deref())
-        .unwrap_or_else(|| crate::state::implied_data_redundancy(location_type));
     if data_redundancy != crate::state::implied_data_redundancy(zone_kind) {
         return Err(invalid_data_redundancy());
     }
@@ -1201,6 +1236,40 @@ fn missing_location_element() -> CreateBucketError {
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
         "Missing Location element in Bucket Configuration.",
+    )
+}
+
+/// The refusal S3 answers a create that states where a DIRECTORY bucket goes and not what kind
+/// of bucket it is: `InvalidRequest` (400) with the sentence naming the element the
+/// configuration is missing.
+///
+/// Recorded behaviour, and the sentence is FIXED text — the element it names is the one such a
+/// configuration can be missing, and nothing of the request is interpolated into it. The
+/// counterpart of [`missing_location_element`]: the two containers that state a directory
+/// bucket's placement are named the same way whichever of them the document left out, so a
+/// client branching on the code reads "add the element" rather than "re-write the document".
+fn missing_bucket_element() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Missing Bucket element in Bucket Configuration.",
+    )
+}
+
+/// The refusal S3 answers a create that asks for a DIRECTORY bucket and states no
+/// `DataRedundancy` for it: `InvalidRequest` (400) with the sentence naming the element the
+/// configuration is missing.
+///
+/// Recorded behaviour, and the sentence is FIXED text — the element it names is the one such a
+/// configuration can be missing, and nothing of the request is interpolated into it. The third
+/// of the three elements a directory create is told to ADD rather than to re-write its document
+/// for ([`missing_location_element`], [`missing_bucket_element`]): the caller states the
+/// redundancy rather than having one chosen for it.
+fn missing_data_redundancy_element() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Missing DataRedundancy in Bucket Configuration.",
     )
 }
 

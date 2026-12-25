@@ -156,7 +156,12 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
                     return created;
                 }
                 let name = transfer_billing_group_name(&transfer.transfer_id, account_id);
-                if self.billing_group_names.contains_key(&name)
+                // Decided through the one name-uniqueness predicate every claim on a
+                // billing group name goes through, with the crate's empty-string
+                // sentinel for the group that does not exist yet — the convention
+                // `CreateBillingGroup` follows — so EVERY group holding the name
+                // stands in the way.
+                if self.conflicting_billing_group_name(&name, "").is_some()
                     || self
                         .deleted_billing_group_occupying_name(&name, &billing_period)
                         .is_some()

@@ -640,6 +640,42 @@ pub async fn table_once_created(
     panic!("case {case:?}: no table {name} was ever created in {region}, last answer {last}")
 }
 
+/// Poll `DescribeTable` in `region` until nothing stands under the name `name` any more —
+/// the `ResourceNotFoundException` a COMPLETED delete is observed by — and answer the body
+/// that refusal arrived in.
+///
+/// The teardown half of [`table_when`]: "the specified table is in the DELETING state until
+/// DynamoDB completes the deletion" (the `DeleteTable` doc) and the status enum has no
+/// terminal deleted value, so the reader reports `DELETING` for as long as the clock owes
+/// the removal and the refusal IS the completed delete. A client confirms a table is gone by
+/// polling until it gets that refusal, which is the loop this is. Bounded by
+/// [`ACTIVE_DEADLINE`], and a table that never goes panics naming the last answer rather
+/// than hanging.
+pub async fn table_when_gone_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    name: &str,
+) -> Value {
+    let started = std::time::Instant::now();
+    let mut last = Value::Null;
+    while started.elapsed() < ACTIVE_DEADLINE {
+        let (status, body) =
+            call_in(router, region, "DescribeTable", json!({"TableName": name})).await;
+        if status != 200 {
+            return body;
+        }
+        last = body;
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: the table {name} in {region} never went, last answer {last}")
+}
+
+/// [`table_when_gone_in`] in [`REGION`], for a suite that is not about regions.
+pub async fn table_when_gone(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+    table_when_gone_in(router, case, REGION, name).await
+}
+
 /// The attribute names the `SearchVectors` result at `at` carries, sorted — the reading every
 /// vector suite does of `SearchResultItem$Item`, shared so two suites cannot disagree about
 /// what "the attributes a result carries" means.
@@ -1136,4 +1172,119 @@ pub fn validation_envelope(clauses: &[String]) -> String {
             many.join("; ")
         ),
     }
+}
+
+/// The policy language version the documents a suite writes are stated in.
+pub const POLICY_VERSION: &str = "2012-10-17";
+
+/// The account every ARN this emulator mints carries.
+pub const ACCOUNT: &str = "000000000000";
+
+/// Post one `application/x-www-form-urlencoded` body to the awsQuery service `signing_name`
+/// as the account's own credential.
+///
+/// Here rather than in one suite because more than one of them reaches IAM and STS to make
+/// the identities a policy names: those two speak awsQuery, so the request that creates a
+/// role and the request that assumes it are shaped once.
+pub async fn query_form(router: &MultiServiceRouter, signing_name: &str, body: String) -> (u16, String) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("{signing_name}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", authorization_header(REGION, signing_name))
+        .body(Bytes::from(body))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, String::from_utf8_lossy(response.body()).to_string())
+}
+
+/// Percent-encode one form component through the maintained encoder rather than by hand.
+pub fn form_encode(value: &str) -> String {
+    percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// The text of the first `<name>…</name>` element of an XML body — how a suite reads one
+/// value back off an awsQuery answer.
+pub fn xml_element(case: &str, body: &str, name: &str) -> String {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let (_, rest) = body
+        .split_once(&open)
+        .unwrap_or_else(|| panic!("case {case:?}: the answer must carry <{name}>, got {body}"));
+    let (text, _) = rest
+        .split_once(&close)
+        .unwrap_or_else(|| panic!("case {case:?}: <{name}> must be closed, got {body}"));
+    text.to_string()
+}
+
+/// Create one IAM role carrying `document` as its inline policy (when it carries one) and
+/// answer the access key id of a session of it named `session_name` — the credential a
+/// caller's requests are signed with, exactly as an execution role is reached.
+///
+/// The role trusts the account, which is what lets the account's own credential assume it.
+/// Shared by every suite whose rule is about what the policies in force let a principal do.
+pub async fn role_session(
+    router: &MultiServiceRouter,
+    case: &str,
+    role: &str,
+    session_name: &str,
+    document: Option<&str>,
+) -> String {
+    let trust = json!({
+        "Version": POLICY_VERSION,
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"AWS": format!("arn:aws:iam::{ACCOUNT}:root")},
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    let (status, body) = query_form(
+        router,
+        "iam",
+        format!(
+            "Action=CreateRole&Version=2010-05-08&RoleName={}&AssumeRolePolicyDocument={}",
+            form_encode(role),
+            form_encode(&trust)
+        ),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateRole({role}) must answer 200, got {status} with {body}"
+    );
+    let role_arn = xml_element(case, &body, "Arn");
+    if let Some(document) = document {
+        let (status, body) = query_form(
+            router,
+            "iam",
+            format!(
+                "Action=PutRolePolicy&Version=2010-05-08&RoleName={}&PolicyName=inline&\
+                 PolicyDocument={}",
+                form_encode(role),
+                form_encode(document)
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: PutRolePolicy({role}) must answer 200, got {status} with {body}"
+        );
+    }
+    let (status, body) = query_form(
+        router,
+        "sts",
+        format!(
+            "Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName={session_name}",
+            form_encode(&role_arn)
+        ),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: AssumeRole({role_arn}) must answer 200, got {status} with {body}"
+    );
+    xml_element(case, &body, "AccessKeyId")
 }

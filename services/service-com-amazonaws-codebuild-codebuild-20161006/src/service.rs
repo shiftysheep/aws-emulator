@@ -70,6 +70,10 @@ pub(crate) mod published_enum_sets;
 /// the operation rather than about the constraint alone.
 mod served_operation;
 
+/// The one rule of this service a request is held to BEFORE the model's own bounds: whether the
+/// secondary source versions it states pair with the secondary sources it states.
+mod source_versions;
+
 /// How a body this service cannot READ into the modelled input shape is refused — the
 /// deserialization layer, which answers before the constraint layer above.
 mod unreadable_body;

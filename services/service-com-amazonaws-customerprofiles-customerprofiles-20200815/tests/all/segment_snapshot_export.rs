@@ -393,6 +393,10 @@ struct ExportRow {
     case: &'static str,
     data_format: &'static str,
     destination: String,
+    /// The destination the snapshot RECORDS: the canonical Amazon S3 place the export is
+    /// written under, which a later read of the snapshot reports whatever separator the
+    /// request spelled the location with.
+    recorded: String,
     /// The prefix a reader of the destination lists the object under.
     prefix: &'static str,
     /// The `StatusMessage` the snapshot must report, or `None` for an export that lands.
@@ -405,6 +409,7 @@ fn export_rows() -> Vec<ExportRow> {
             case: "comma separated rows under a prefix",
             data_format: "CSV",
             destination: format!("s3://{BUCKET}/exports"),
+            recorded: format!("s3://{BUCKET}/exports"),
             prefix: "exports",
             failure: None,
         },
@@ -412,6 +417,7 @@ fn export_rows() -> Vec<ExportRow> {
             case: "json lines under a nested prefix with a trailing separator",
             data_format: "JSONL",
             destination: format!("s3://{BUCKET}/exports/2026/q1/"),
+            recorded: format!("s3://{BUCKET}/exports/2026/q1"),
             prefix: "exports/2026/q1",
             failure: None,
         },
@@ -419,13 +425,15 @@ fn export_rows() -> Vec<ExportRow> {
             case: "comma separated rows at the bucket root",
             data_format: "CSV",
             destination: format!("s3://{BUCKET}"),
+            recorded: format!("s3://{BUCKET}"),
             prefix: DOMAIN,
             failure: None,
         },
         ExportRow {
             case: "a destination in a bucket the object store holds nothing of",
             data_format: "CSV",
-            destination: format!("s3://{ABSENT_BUCKET}/exports"),
+            destination: format!("s3://{ABSENT_BUCKET}/exports/"),
+            recorded: format!("s3://{ABSENT_BUCKET}/exports"),
             prefix: "exports",
             failure: Some(format!(
                 "Failed to export the segment to s3://{ABSENT_BUCKET}/exports"
@@ -438,6 +446,7 @@ fn export_rows() -> Vec<ExportRow> {
             case: "a format this emulator has no writer for",
             data_format: "ORC",
             destination: format!("s3://{BUCKET}/orc-exports"),
+            recorded: format!("s3://{BUCKET}/orc-exports"),
             prefix: "orc-exports",
             failure: Some(
                 "Failed to export the segment in the ORC data format: it is not supported"
@@ -494,6 +503,14 @@ async fn a_segment_snapshot_exports_its_member_profiles_to_the_destination() {
         );
 
         let settled = emulator.poll_until_settled(case, &snapshot_id).await;
+        // Whatever separator the request spelled the destination with, the snapshot reports
+        // the canonical place the export is written under.
+        assert_eq!(
+            member(&settled, "DestinationUri"),
+            row.recorded,
+            "case {case:?}: expected the destination the export is written under, got \
+             {settled:?}"
+        );
         if let Some(failure) = row.failure {
             assert_eq!(
                 member(&settled, "Status"),
@@ -538,6 +555,18 @@ async fn a_segment_snapshot_exports_its_member_profiles_to_the_destination() {
                 )
             })
             .clone();
+        // The destination the read reports is the place the object really sits under: joined
+        // with the rest of its key it IS the object's own location, with one separator between
+        // them — so a client that builds a path from the destination it read back reaches the
+        // export.
+        let located = format!("s3://{BUCKET}/{key}");
+        let under = format!("{}/", member(&settled, "DestinationUri"));
+        assert!(
+            located.starts_with(&under),
+            "case {case:?}: expected the exported object {located:?} to sit under {under:?}, \
+             got {settled:?}"
+        );
+
         let exported = emulator.object(case, &key).await;
         assert!(
             exported.contains(MEMBER_EMAIL),

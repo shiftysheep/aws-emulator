@@ -899,6 +899,23 @@ pub(crate) async fn cloud_map(
     body: Value,
     case: &str,
 ) -> Value {
+    let (status, parsed) = cloud_map_answered(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Cloud Map {operation} to answer 200, got {status} with \
+         {parsed}"
+    );
+    parsed
+}
+
+/// That same call, answered as it came back: the status and the parsed body, for a case about
+/// a Cloud Map REFUSAL — the error class a namespace that still holds services is deleted
+/// with, and the one a reference naming nothing earns.
+pub(crate) async fn cloud_map_answered(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -927,12 +944,7 @@ pub(crate) async fn cloud_map(
         serde_json::from_slice(&payload)
             .unwrap_or_else(|_| json!({ "__unparsed": String::from_utf8_lossy(&payload) }))
     };
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected Cloud Map {operation} to answer 200, got {status} with \
-         {parsed}"
-    );
-    parsed
+    (status, parsed)
 }
 
 /// The instances Cloud Map's own `DiscoverInstances` answers for one of its services, named

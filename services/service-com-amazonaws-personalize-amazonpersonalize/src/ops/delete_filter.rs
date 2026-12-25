@@ -172,9 +172,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there is no resource to hold this delete back, and the dataset group the filter
         // belonged to is left exactly as it was.
         if state.filters.remove(&input.filter_arn).is_none() {
-            // The not-found class carries the wording Personalize uses for the KIND of
-            // resource that was looked up, with the ARN the caller asked about as its one
-            // variable part ([`crate::state::resource_not_found_message`]). An ARN naming
+            // The not-found class carries the wording Personalize uses for THIS lookup —
+            // the kind of resource that was looked up, as a DELETE words it, with the ARN
+            // the caller asked about as its one variable part
+            // ([`crate::state::delete_not_found_message`]). An ARN naming
             // another kind of resource, and a filter this store no longer holds, resolve
             // to nothing here and read the same.
             return Err(not_found(&input.filter_arn));
@@ -189,11 +190,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's modelled `ResourceNotFoundException`, worded the way every lookup of a
-/// filter words the class.
+/// This operation's modelled `ResourceNotFoundException`, worded the way a DELETE words a
+/// lookup that resolves to no filter ([`crate::state::delete_not_found_message`]).
 fn not_found(arn: &str) -> DeleteFilterError {
     DeleteFilterErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::resource_not_found_message(
+        message: Some(crate::state::delete_not_found_message(
             crate::state::MissingResource::Filter,
             arn,
         )),

@@ -225,9 +225,14 @@ async fn a_create_stores_a_task_and_the_describe_reports_it() {
 }
 
 /// RULE 1, continued: every create RECORDS A TASK, so storing one AMI twice — into one
-/// bucket or into two — is two tasks, both reported, newest first. Nothing de-duplicates a
-/// destination: "you get a paginated list of store tasks from the last 31 days"
-/// (`DescribeStoreImageTasks`) is every task started, not one per destination.
+/// bucket or into two — is two tasks, both reported, newest first. "You get a paginated list
+/// of store tasks from the last 31 days" (`DescribeStoreImageTasks`) is every task started,
+/// not one per destination.
+///
+/// What a repeat store IS refused for is the ARCHIVE OBJECT already being in the bucket, which
+/// is a fact of Amazon S3 rather than of the task list ([`super::stored_ami_archive`] runs that
+/// rule with an object store mounted to hold one). No bucket exists at all in this harness, so
+/// no destination here holds an archive and every create is admitted.
 #[tokio::test]
 async fn every_create_records_a_task_and_the_newest_is_reported_first() {
     let (router, engine) = super::ec2_query::emulator();

@@ -25,12 +25,14 @@
 //! expression has.
 
 use ::sqlparser::ast::{
-    BinaryOperator, DataType, Expr, Function, Query, SelectItem, SetExpr, Statement as SqlStatement,
-    UnaryOperator, Value as SqlValue,
+    BinaryOperator, DataType, Expr, Function, Query, Select, SelectItem, SetExpr,
+    Statement as SqlStatement, TableFactor, UnaryOperator, Value as SqlValue, Values,
+    WildcardAdditionalOptions,
 };
 
 use super::checked_arithmetic;
-use super::exact_decimal::EXACT_DECIMAL_FUNCTION;
+use super::exact_decimal::{self, EXACT_DECIMAL_FUNCTION, MAX_DECIMAL_PRECISION};
+use super::relation_columns::ENGINE_VALUES_COLUMN_PREFIX;
 use super::temporal_casts;
 use super::trino_syntax;
 use super::typed_literals::{self, TEMPORAL_LITERAL_FUNCTION};
@@ -64,9 +66,10 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     ("ntile", ColumnType::BigInt),
     ("avg", ColumnType::Double),
     // The date/time readings of Athena's own library whose result type their signature fixes:
-    // `from_iso8601_timestamp(string) → timestamp`, `from_iso8601_date(string) → date` and
-    // `date_format(timestamp, format) → varchar`.
-    ("from_iso8601_timestamp", ColumnType::Timestamp),
+    // `from_iso8601_timestamp(string) → timestamp(3) with time zone` — the reading carries the
+    // ZONE the text it reads may state, which is why its own type is the zoned one —
+    // `from_iso8601_date(string) → date` and `date_format(timestamp, format) → varchar`.
+    ("from_iso8601_timestamp", ColumnType::ZonedTimestamp),
     ("from_iso8601_date", ColumnType::Date),
     ("date_format", ColumnType::VarChar),
     // `date_parse(string, format) → timestamp` reads the other way, and
@@ -253,27 +256,278 @@ const CALENDAR_ARGUMENT_FUNCTIONS: &[(&str, usize)] = &[("date_add", 2), ("date_
 /// projection order — `None` for a column whose type the statement does not fix, which is
 /// the one left to the values the run produced.
 ///
+/// A WILDCARD stands for the columns of the relations the statement reads, so it contributes
+/// as many columns as those relations hold: the ones a relation the statement WRITES OUT
+/// carries are typed by the statement's own text as well ([`RelationColumns`]), and a wildcard
+/// over them projects those types.
+///
 /// The answer is EMPTY where the projection's columns cannot be matched up with the result's
-/// one for one: text that is no single query, a set operation, and a projection carrying a
-/// wildcard, which stands for as many columns as the relations it reads hold. A caller uses
-/// the answer only when it is as long as the result set is wide.
+/// one for one: text that is no single query, a set operation, and a wildcard over a relation
+/// whose columns the statement's own text does not name. A caller uses the answer only when it
+/// is as long as the result set is wide.
 pub(super) fn fixed_column_types(
     sql: &str,
     source_types: &SourceColumnTypes,
 ) -> Vec<Option<ColumnType>> {
-    let Some(items) = projected_items(sql) else {
+    let Some(select) = projected_select(sql) else {
         return Vec::new();
     };
-    let mut types = Vec::with_capacity(items.len());
-    for item in &items {
-        let projected = match item {
-            SelectItem::UnnamedExpr(expression) => expression,
-            SelectItem::ExprWithAlias { expr, .. } => expr,
+    let read = RelationColumns::of(&select, source_types, 0);
+    let mut types = Vec::with_capacity(select.projection.len());
+    for item in &select.projection {
+        match item {
+            SelectItem::UnnamedExpr(expression) => {
+                types.push(fixed_type_of_read(expression, source_types, &read));
+            }
+            SelectItem::ExprWithAlias { expr, .. } => {
+                types.push(fixed_type_of_read(expr, source_types, &read));
+            }
+            // A wildcard that states what it leaves out, renames or replaces projects columns
+            // this reading does not name, so the projection is matched up with the result not
+            // at all rather than by a width this reading guessed at.
+            SelectItem::Wildcard(options) if options == &WildcardAdditionalOptions::default() => {
+                match read.projected_by_a_wildcard() {
+                    Some(expanded) => types.extend(expanded),
+                    None => return Vec::new(),
+                }
+            }
             SelectItem::Wildcard(..) | SelectItem::QualifiedWildcard(..) => return Vec::new(),
-        };
-        types.push(fixed_type_of(projected, source_types));
+        }
     }
     types
+}
+
+/// How many relations deep one statement is read before this reading stops: a relation nested
+/// deeper than that is one whose columns nothing here names.
+const MAX_RELATION_DEPTH: usize = 8;
+
+/// The columns the relations one query reads carry, where the statement's OWN TEXT names them:
+/// an inline table whose rows the statement writes out, and a derived query whose projection
+/// names one column each.
+///
+/// Such a relation is declared by no catalog entry and by nothing the engine under [`super`]
+/// holds — the relation is the statement's own — so the type of one of its columns is what the
+/// expressions standing in that column fix, which is the same reading a PROJECTED expression is
+/// typed by ([`fixed_type_of_read`]). What this adds is where those expressions are written: a
+/// reference to such a column has the type its relation gives it, and a wildcard over such a
+/// relation projects exactly those columns.
+#[derive(Debug, Default)]
+struct RelationColumns {
+    /// One entry per relation read, in the order the `FROM` clause names them: its columns,
+    /// each the name it carries and the type the statement fixes for it.
+    relations: Vec<Vec<(String, Option<ColumnType>)>>,
+    /// Whether the columns of EVERY relation the query reads are named here — what decides
+    /// whether a wildcard over them can be matched up with the result at all.
+    names_every_relation: bool,
+}
+
+impl RelationColumns {
+    /// The columns the relations `select` reads carry, as its own text names them.
+    fn of(select: &Select, source_types: &SourceColumnTypes, depth: usize) -> Self {
+        let mut held = Self::default();
+        if depth >= MAX_RELATION_DEPTH {
+            return held;
+        }
+        held.names_every_relation = true;
+        for table in &select.from {
+            let read = ::std::iter::once(&table.relation)
+                .chain(table.joins.iter().map(|join| &join.relation));
+            for factor in read {
+                match written_relation(factor, source_types, depth) {
+                    Some(columns) => held.relations.push(columns),
+                    None => held.names_every_relation = false,
+                }
+            }
+        }
+        held
+    }
+
+    /// The type the statement fixes for the column `name`, and `None` where it fixes none —
+    /// which is also what a name two of the relations read carry under DIFFERENT types answers,
+    /// since such a reference names no one column.
+    fn column(&self, name: &str) -> Option<ColumnType> {
+        let folded = name.to_ascii_lowercase();
+        let mut found: Option<Option<ColumnType>> = None;
+        for columns in &self.relations {
+            for (column, column_type) in columns {
+                if !column.eq_ignore_ascii_case(&folded) {
+                    continue;
+                }
+                match found {
+                    None => found = Some(*column_type),
+                    Some(held) if held == *column_type => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        found.flatten()
+    }
+
+    /// The types a WILDCARD projects: every column those relations carry, in the order the
+    /// relations are read and their columns declared — and `None` where any relation the query
+    /// reads carries columns this reading does not name, since the width of the projection is
+    /// then unknown.
+    fn projected_by_a_wildcard(&self) -> Option<Vec<Option<ColumnType>>> {
+        self.names_every_relation.then(|| {
+            self.relations
+                .iter()
+                .flat_map(|columns| columns.iter().map(|(_, column_type)| *column_type))
+                .collect()
+        })
+    }
+}
+
+/// The columns one relation of a `FROM` clause carries, where the statement's own text names
+/// them — `None` for a relation whose columns it does not, which is every relation read out of
+/// stored data (those the engine and the catalog declare) and every form this reading does not
+/// name a column list for.
+fn written_relation(
+    factor: &TableFactor,
+    source_types: &SourceColumnTypes,
+    depth: usize,
+) -> Option<Vec<(String, Option<ColumnType>)>> {
+    let TableFactor::Derived {
+        subquery, alias, ..
+    } = factor
+    else {
+        return None;
+    };
+    let mut columns = written_columns(subquery, source_types, depth.saturating_add(1))?;
+    // A relation alias may name the relation's COLUMNS as well, position by position, and those
+    // are the names they carry for the rest of the statement.
+    let renamed = alias
+        .as_ref()
+        .map(|alias| alias.columns.as_slice())
+        .filter(|columns| !columns.is_empty());
+    if let Some(renamed) = renamed {
+        if renamed.len() != columns.len() {
+            return None;
+        }
+        for (column, named) in columns.iter_mut().zip(renamed) {
+            column.0 = named.name.value.clone();
+        }
+    }
+    Some(columns)
+}
+
+/// The columns the relation a derived query carries: the ones its projection names, or the
+/// values of an inline table's rows.
+fn written_columns(
+    query: &Query,
+    source_types: &SourceColumnTypes,
+    depth: usize,
+) -> Option<Vec<(String, Option<ColumnType>)>> {
+    match query.body.as_ref() {
+        SetExpr::Select(select) => {
+            let read = RelationColumns::of(select, source_types, depth);
+            let mut columns = Vec::with_capacity(select.projection.len());
+            for (position, item) in select.projection.iter().enumerate() {
+                let projected = match item {
+                    SelectItem::UnnamedExpr(expression) => expression,
+                    SelectItem::ExprWithAlias { expr, .. } => expr,
+                    // A wildcard's width is the relation's own rather than the select list's,
+                    // so a query carrying one names no column list here.
+                    SelectItem::Wildcard(..) | SelectItem::QualifiedWildcard(..) => return None,
+                };
+                columns.push((
+                    projected_name(item, position)?,
+                    fixed_type_of_read(projected, source_types, &read),
+                ));
+            }
+            Some(columns)
+        }
+        SetExpr::Values(values) => Some(inline_table_columns(values, source_types)),
+        // A set operation's columns are the ones both its bodies carry, which is a reading of
+        // two projections rather than of one: nothing here claims a column list for it.
+        _ => None,
+    }
+}
+
+/// The columns an INLINE TABLE carries: one per value of its rows, under the name the engine
+/// gives the columns of such a relation, and typed by what the row expressions standing in each
+/// column fix.
+///
+/// A column every row types the same way has that type. A row whose expression fixes NO type
+/// says nothing about the column — a value of a declared type and a literal stand in the same
+/// column, and it is the declaration that types it — while two rows that fix DIFFERENT types
+/// have the type that holds both where one does ([`widest`]), and none at all otherwise, which
+/// leaves the column to the values the run produced.
+fn inline_table_columns(
+    values: &Values,
+    source_types: &SourceColumnTypes,
+) -> Vec<(String, Option<ColumnType>)> {
+    let width = values.rows.iter().map(Vec::len).max().unwrap_or_default();
+    // A relation whose rows are not all of one width is no relation of this grammar; what each
+    // row holds is read by position all the same, so a position no row fills is typed by
+    // nothing.
+    let read = RelationColumns::default();
+    (0..width)
+        .map(|position| {
+            let mut held: Option<ColumnType> = None;
+            let mut agreed = true;
+            for row in &values.rows {
+                let Some(found) = row
+                    .get(position)
+                    .and_then(|expression| fixed_type_of_read(expression, source_types, &read))
+                else {
+                    continue;
+                };
+                held = match held {
+                    None => Some(found),
+                    Some(held) => match widest(held, found) {
+                        Some(widest) => Some(widest),
+                        None => {
+                            agreed = false;
+                            break;
+                        }
+                    },
+                };
+            }
+            (
+                format!(
+                    "{ENGINE_VALUES_COLUMN_PREFIX}{}",
+                    position.saturating_add(1)
+                ),
+                agreed.then_some(held).flatten(),
+            )
+        })
+        .collect()
+}
+
+/// The type that holds the values of BOTH `held` and `found`, and `None` where neither type
+/// holds the other's values — in which case the column the two stand in is typed by nothing.
+///
+/// Source: Trino's type-coercion rule for the exact-numeric type, under which the common type of
+/// two `decimal(p, s)` keeps every digit of each: its scale is the greater of the two scales and
+/// its whole part the greater of the two whole parts, bounded by the largest precision the type
+/// has.
+fn widest(held: ColumnType, found: ColumnType) -> Option<ColumnType> {
+    if held == found {
+        return Some(held);
+    }
+    let largest = i32::try_from(MAX_DECIMAL_PRECISION).unwrap_or(i32::MAX);
+    match (held, found) {
+        (
+            ColumnType::Decimal {
+                precision: held,
+                scale: held_scale,
+            },
+            ColumnType::Decimal {
+                precision: found,
+                scale: found_scale,
+            },
+        ) => {
+            let scale = held_scale.max(found_scale);
+            let whole = held
+                .saturating_sub(held_scale)
+                .max(found.saturating_sub(found_scale));
+            Some(ColumnType::Decimal {
+                precision: whole.saturating_add(scale).clamp(1, largest),
+                scale,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The name the statement `sql` PROJECTS each of its columns under, in projection order —
@@ -319,19 +573,28 @@ pub(super) fn projected_column_names(sql: &str) -> Vec<String> {
     };
     let mut names = Vec::with_capacity(items.len());
     for (position, item) in items.iter().enumerate() {
-        let named = match item {
-            SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
-            SelectItem::UnnamedExpr(Expr::Identifier(ident)) => ident.value.clone(),
-            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => match parts.last() {
-                Some(last) => last.value.clone(),
-                None => return Vec::new(),
-            },
-            SelectItem::UnnamedExpr(..) => unnamed_column(position),
-            SelectItem::Wildcard(..) | SelectItem::QualifiedWildcard(..) => return Vec::new(),
+        let Some(named) = projected_name(item, position) else {
+            return Vec::new();
         };
         names.push(named);
     }
     names
+}
+
+/// The NAME the projection gives the column it projects at `position` — the alias where it
+/// names one, the column's own name where it projects a reference, and the name its POSITION
+/// gives an expression the query does not alias ([`unnamed_column`]).
+///
+/// `None` for a WILDCARD, which names no one column: it stands for as many columns as the
+/// relation it reads holds.
+fn projected_name(item: &SelectItem, position: usize) -> Option<String> {
+    Some(match item {
+        SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
+        SelectItem::UnnamedExpr(Expr::Identifier(ident)) => ident.value.clone(),
+        SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => parts.last()?.value.clone(),
+        SelectItem::UnnamedExpr(..) => unnamed_column(position),
+        SelectItem::Wildcard(..) | SelectItem::QualifiedWildcard(..) => return None,
+    })
 }
 
 /// The items ONE query's select list projects, or `None` for text that is no single query of
@@ -340,6 +603,12 @@ pub(super) fn projected_column_names(sql: &str) -> Vec<String> {
 /// Parsed through the one reader this crate reads a submitted statement with, so the bounds
 /// it holds a parse to (the token count, the recursion limit) hold here too.
 fn projected_items(sql: &str) -> Option<Vec<SelectItem>> {
+    projected_select(sql).map(|select| select.projection)
+}
+
+/// The ONE select the statement `sql` is, or `None` for text that is no single query of one
+/// select list; see [`projected_items`], which is the half of it that reads the select list.
+fn projected_select(sql: &str) -> Option<Select> {
     let parsed = parse_statements(sql)
         .and_then(|mut statements| (statements.len() == 1).then(|| statements.remove(0)))?;
     let SqlStatement::Query(query) = parsed else {
@@ -349,7 +618,7 @@ fn projected_items(sql: &str) -> Option<Vec<SelectItem>> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
-    Some(select.projection.clone())
+    Some(select.as_ref().clone())
 }
 
 /// The type `expression` has whatever it evaluates to, where Athena's own signature for it
@@ -368,23 +637,38 @@ fn projected_items(sql: &str) -> Option<Vec<SelectItem>> {
 ///   [`SUMMED_RESULT_FUNCTION`]) over a column of stored data has the type that column is
 ///   DECLARED as, which is a property of the catalog entry and not of the values the run
 ///   happened to read.
-fn fixed_type_of(expression: &Expr, source_types: &SourceColumnTypes) -> Option<ColumnType> {
+///
+/// `read` is what the statement's own text fixes for the columns of the relations it WRITES OUT
+/// ([`RelationColumns`]), which is where a reference to one of those columns takes its type
+/// from.
+fn fixed_type_of_read(
+    expression: &Expr,
+    source_types: &SourceColumnTypes,
+    read: &RelationColumns,
+) -> Option<ColumnType> {
     match expression {
         // A parenthesised expression is the expression inside it.
-        Expr::Nested(inner) => fixed_type_of(inner, source_types),
+        Expr::Nested(inner) => fixed_type_of_read(inner, source_types, read),
         Expr::Function(function) => fixed_result_type(function)
-            .or_else(|| calendar_argument_type(function, source_types))
-            .or_else(|| argument_typed_result(function, source_types)),
+            .or_else(|| calendar_argument_type(function, source_types, read))
+            .or_else(|| argument_typed_result(function, source_types, read)),
         Expr::Cast { data_type, .. } => cast_type(data_type),
-        // A projected COLUMN REFERENCE whose declared type is a COLLECTION reports that
-        // collection type: the engine holds such a column as the document the stored object
-        // carried it in, so its own declaration of that column names character data where the
-        // catalog declared a collection (see [`super::LocalColumn::reported`]). Every other
-        // reference is left to the engine's declaration, which already names its type.
-        Expr::Identifier(..) | Expr::CompoundIdentifier(..) => {
-            declared_column_type(expression, source_types)
-                .filter(|declared| matches!(declared, ColumnType::Array))
-        }
+        // A COLUMN REFERENCE to a relation the statement WRITES OUT has the type that
+        // relation's own text fixes for it, whatever that type is: nothing else declares such a
+        // column, so the engine holds its values in whichever storage class the expressions
+        // standing in it produced.
+        //
+        // A reference to a column of STORED data is left to the engine's own declaration, which
+        // already names its type — except where that declared type is a COLLECTION: the engine
+        // holds such a column as the document the stored object carried it in, so its
+        // declaration names character data where the catalog declared a collection (see
+        // [`super::LocalColumn::reported`]).
+        Expr::Identifier(..) | Expr::CompoundIdentifier(..) => named_column(expression)
+            .and_then(|named| read.column(&named))
+            .or_else(|| {
+                declared_column_type(expression, source_types)
+                    .filter(|declared| matches!(declared, ColumnType::Array))
+            }),
         Expr::Value(value) => matches!(value.value, SqlValue::Boolean(..))
             .then_some(ColumnType::Boolean),
         // Every operator below answers a truth value: the comparisons, the logical
@@ -434,9 +718,7 @@ fn answers_a_truth_value(op: &BinaryOperator) -> bool {
 ///
 /// Each integer width is reported under its OWN name, which is the type a column DECLARED in
 /// that width reports as well (`crate::state::catalog_sql::data::engine_type`), so one type
-/// name is reported for a value whichever of the two named it. The exact-numeric type is not
-/// here: a cast to it is read as the digits it has ([`super::exact_decimal`]), and the reading
-/// that replaces it is what types the column.
+/// name is reported for a value whichever of the two named it.
 fn cast_type(data_type: &DataType) -> Option<ColumnType> {
     match data_type {
         DataType::Boolean | DataType::Bool => Some(ColumnType::Boolean),
@@ -468,6 +750,18 @@ fn cast_type(data_type: &DataType) -> Option<ColumnType> {
         | DataType::String(..) => Some(ColumnType::VarChar),
         DataType::Binary(..) | DataType::Varbinary(..) | DataType::Blob(..) => {
             Some(ColumnType::VarBinary)
+        }
+        // A cast to the EXACT-NUMERIC type is typed by the precision and scale that type
+        // declares ([`exact_decimal::athena_decimal`], the one reading of them), exactly as the
+        // reading that replaces such a cast where the statement PROJECTS it is
+        // ([`exact_decimal`]): the cast itself is what a statement carries wherever that
+        // rewriting does not reach, and both name the same type.
+        DataType::Decimal(..) | DataType::Numeric(..) | DataType::Dec(..) => {
+            let (precision, scale) = exact_decimal::athena_decimal(data_type)?;
+            Some(ColumnType::Decimal {
+                precision: i32::try_from(precision).ok()?,
+                scale: i32::try_from(scale).ok()?,
+            })
         }
         _ => None,
     }
@@ -527,13 +821,14 @@ fn fixed_result_type(function: &Function) -> Option<ColumnType> {
 fn argument_typed_result(
     function: &Function,
     source_types: &SourceColumnTypes,
+    read: &RelationColumns,
 ) -> Option<ColumnType> {
     let name = folded_function_name(function)?;
     let summed = name == SUMMED_RESULT_FUNCTION;
     if !summed && !ARGUMENT_TYPED_FUNCTIONS.contains(&name.as_str()) {
         return None;
     }
-    let declared = declared_argument_type(function, source_types)?;
+    let declared = declared_argument_type(function, source_types, read)?;
     Some(match declared {
         ColumnType::TinyInt | ColumnType::SmallInt | ColumnType::Integer | ColumnType::BigInt
             if summed =>
@@ -553,6 +848,7 @@ fn argument_typed_result(
 fn calendar_argument_type(
     function: &Function,
     source_types: &SourceColumnTypes,
+    read: &RelationColumns,
 ) -> Option<ColumnType> {
     use ::sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArgumentList, FunctionArguments};
 
@@ -566,7 +862,7 @@ fn calendar_argument_type(
     let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = args.get(*at)? else {
         return None;
     };
-    let reported = fixed_type_of(argument, source_types)?;
+    let reported = fixed_type_of_read(argument, source_types, read)?;
     matches!(
         reported,
         ColumnType::Date | ColumnType::Time | ColumnType::Timestamp | ColumnType::ZonedTimestamp
@@ -574,11 +870,12 @@ fn calendar_argument_type(
     .then_some(reported)
 }
 
-/// The declared type of the column one call's FIRST argument names, where that argument is a
-/// reference to a column of the stored data the run read.
+/// The type of the column one call's FIRST argument names, where that argument is a reference
+/// to a column of the stored data the run read or to one of a relation the statement writes out.
 fn declared_argument_type(
     function: &Function,
     source_types: &SourceColumnTypes,
+    read: &RelationColumns,
 ) -> Option<ColumnType> {
     use ::sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArgumentList, FunctionArguments};
 
@@ -588,25 +885,31 @@ fn declared_argument_type(
     let [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)), ..] = &args[..] else {
         return None;
     };
-    declared_column_type(argument, source_types)
+    named_column(argument)
+        .and_then(|named| read.column(&named))
+        .or_else(|| declared_column_type(argument, source_types))
 }
 
 /// The declared type of the column `expression` REFERS to, and `None` where it refers to no
 /// one column of the stored data the run read.
-///
-/// A qualified name's LAST part is the column; the ones in front of it name the relation it is
-/// read from. The name is folded, because a column name resolves without regard to case.
 fn declared_column_type(
     expression: &Expr,
     source_types: &SourceColumnTypes,
 ) -> Option<ColumnType> {
-    let named = match expression {
-        Expr::Nested(inner) => return declared_column_type(inner, source_types),
-        Expr::Identifier(ident) => ident.value.clone(),
-        Expr::CompoundIdentifier(parts) => parts.last()?.value.clone(),
-        _ => return None,
-    };
-    *source_types.get(&named.to_ascii_lowercase())?
+    *source_types.get(&named_column(expression)?.to_ascii_lowercase())?
+}
+
+/// The name of the column `expression` REFERS to, and `None` where it refers to no one column.
+///
+/// A qualified name's LAST part is the column; the ones in front of it name the relation it is
+/// read from.
+fn named_column(expression: &Expr) -> Option<String> {
+    match expression {
+        Expr::Nested(inner) => named_column(inner),
+        Expr::Identifier(ident) => Some(ident.value.clone()),
+        Expr::CompoundIdentifier(parts) => Some(parts.last()?.value.clone()),
+        _ => None,
+    }
 }
 
 /// The name of `function` as a call is matched by: the LAST part of its name — a qualified name
@@ -774,6 +1077,100 @@ mod tests {
                 "an average over an integer column, which is approximate",
                 "SELECT avg(amount) AS mean FROM items",
                 vec![Some(ColumnType::Double)],
+            ),
+        ];
+
+        let source_types = source_types();
+        for (case, sql, expected) in &cases {
+            let actual = fixed_column_types(sql, &source_types);
+            assert_eq!(
+                &actual, expected,
+                "case {case:?}: expected the fixed types {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the columns of a relation the statement WRITES OUT are typed by that relation's
+    /// own text, so a reference to one of them and a wildcard standing for them report those
+    /// types rather than the storage class the engine produced the values in.
+    ///
+    /// The rows span what the rule generalises over: the type the text fixes (a boolean, a
+    /// calendar day, the exact-numeric type at two precisions), the form the relation is
+    /// written in (an inline table, a derived query, two of them joined), how the columns are
+    /// projected (a wildcard, by name, under an aggregate, beside another expression), and the
+    /// relations whose columns the text does NOT name — which are typed where they were before.
+    #[test]
+    fn the_columns_a_statement_writes_out_are_typed_by_its_own_text() {
+        // (case, the statement, the types its projection fixes)
+        let cases: Vec<(&str, &str, Vec<Option<ColumnType>>)> = vec![
+            (
+                "a wildcard over an inline table of typed nulls",
+                "SELECT * FROM (VALUES (CAST(NULL AS boolean), CAST(NULL AS date))) AS t(b, d)",
+                vec![Some(ColumnType::Boolean), Some(ColumnType::Date)],
+            ),
+            (
+                "one column of that relation, read by name",
+                "SELECT d FROM (VALUES (CAST(NULL AS boolean), CAST(NULL AS date))) AS t(b, d)",
+                vec![Some(ColumnType::Date)],
+            ),
+            (
+                "the same column, read through the relation's own name",
+                "SELECT t.d FROM (VALUES (CAST(NULL AS boolean), CAST(NULL AS date))) AS t(b, d)",
+                vec![Some(ColumnType::Date)],
+            ),
+            (
+                "a wildcard over a derived query",
+                "SELECT * FROM (SELECT CAST(NULL AS boolean) AS b) AS t",
+                vec![Some(ColumnType::Boolean)],
+            ),
+            (
+                "two written relations joined",
+                "SELECT * FROM (VALUES (CAST(NULL AS boolean))) AS t(b) \
+                 CROSS JOIN (VALUES (CAST(NULL AS date))) AS u(d)",
+                vec![Some(ColumnType::Boolean), Some(ColumnType::Date)],
+            ),
+            (
+                "an exact-numeric column two rows declare at different precisions",
+                "SELECT * FROM (VALUES (CAST(NULL AS decimal(4,1))), \
+                 (CAST(NULL AS decimal(3,1)))) AS t(m)",
+                vec![Some(ColumnType::Decimal {
+                    precision: 4,
+                    scale: 1,
+                })],
+            ),
+            (
+                "an aggregate over a written column",
+                "SELECT max(m) AS most FROM (VALUES (CAST(NULL AS decimal(4,1)))) AS t(m)",
+                vec![Some(ColumnType::Decimal {
+                    precision: 4,
+                    scale: 1,
+                })],
+            ),
+            (
+                "a wildcard beside a projected expression",
+                "SELECT *, count(*) AS n FROM (VALUES (CAST(NULL AS boolean))) AS t(b)",
+                vec![Some(ColumnType::Boolean), Some(ColumnType::BigInt)],
+            ),
+            (
+                "a column of untyped literals, which the values decide",
+                "SELECT * FROM (VALUES (1), (2)) AS t(n)",
+                vec![None],
+            ),
+            (
+                "a column two written relations carry under different types",
+                "SELECT b FROM (VALUES (CAST(NULL AS boolean))) AS t(b) \
+                 CROSS JOIN (VALUES (CAST(NULL AS date))) AS u(b)",
+                vec![None],
+            ),
+            (
+                "a wildcard over a relation the statement does not write out",
+                "SELECT * FROM items",
+                Vec::new(),
+            ),
+            (
+                "a relation whose alias names more columns than its rows hold",
+                "SELECT * FROM (VALUES (1)) AS t(a, b)",
+                Vec::new(),
             ),
         ];
 

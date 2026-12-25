@@ -320,9 +320,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not hold, so what such a statement reads back as is the role's own unique id, until
         // an entity is created at that ARN again
         // (`crate::state::record_deleted_entity`). The id is read above, before the record
-        // goes, because nothing could resolve it afterwards.
+        // goes, because nothing could resolve it afterwards, and the instant of the going is
+        // recorded with it: a temporary credential ALREADY ISSUED for the role stops resolving
+        // one propagation span after this call rather than within it
+        // (`crate::state::entity_withdrawal_is_in_force`).
         if let Some((deleted_arn, deleted_role_id)) = deleted {
-            store.record_deleted_entity(&deleted_arn, &deleted_role_id);
+            store.record_deleted_entity(
+                &deleted_arn,
+                &deleted_role_id,
+                crate::state::clock_now(&*self.engine),
+            );
         }
         // "Deleting a role … will immediately invalidate any existing temporary credentials
         // issued for that role" (IAM User Guide, *Deleting roles or instance profiles*): the

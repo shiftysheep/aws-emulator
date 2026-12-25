@@ -3,8 +3,8 @@
 //! The UNIVERSAL PREFIX on the way IN: a container reference a client wrote on a
 //! public-registry authority still resolves to this gallery, driven end to end over the wire.
 //!
-//! The parent suite asserts what this registry PUBLISHES — the ECR Public universal prefix over
-//! the domain this emulator is served in. This child asserts the other direction, which is wider
+//! The parent suite asserts what this registry PUBLISHES — the address this emulator answers the
+//! gallery's registry API at. This child asserts the other direction, which is wider
 //! than what is published: the authority `Registry$registryUri` documents as "a universal prefix"
 //! — the fixed `public`.`ecr` labels, over AWS's own gallery domain or over any other zone — is
 //! READ as naming a public registry, so a container definition written by hand for AWS, or a

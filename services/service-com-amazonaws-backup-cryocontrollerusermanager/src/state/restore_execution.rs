@@ -304,11 +304,11 @@ async fn restore_dynamodb_table(
 /// table takes to become usable, which is why the restore job reports the
 /// non-terminal status until the data is in.
 ///
-/// The wait is the owning service's OWN read: `DescribeTable` answers a poll once the
-/// creation it still owes has fallen due, so the status it reports is the one in force
-/// when it answers and nothing is waited for longer than that service takes. BOUNDED:
-/// at most [`TABLE_READY_POLLS`] reads, each one in-process call, so a table that
-/// never becomes usable ends the restore with a reason instead of waiting forever.
+/// The wait is the owning service's OWN read: `DescribeTable` reports the status in
+/// force when it answers — a table is `CREATING` until the creation that service owes
+/// it falls due — so this looks again until that service reports the table serving.
+/// BOUNDED: at most [`TABLE_READY_POLLS`] reads, each one in-process call, so a table
+/// that never becomes usable ends the restore with a reason instead of waiting forever.
 async fn wait_until_serving(
     client: &::aws_sdk_dynamodb::Client,
     table_name: &str,
@@ -341,10 +341,11 @@ async fn wait_until_serving(
     ))
 }
 
-/// How many times the wait above looks, and how long it waits between looks: the read
-/// it makes already waits out the span the owning service's clock owes a new table, so
-/// these bound only a table that never becomes usable at all.
-const TABLE_READY_POLLS: usize = 20;
+/// How many times the wait above looks, and how long it waits between looks: the span the
+/// owning service's clock owes a new table is covered several times over, generously rather
+/// than tightly, so a loaded machine does not turn the wait into a failed restore; what they
+/// bound is a table that never becomes usable at all.
+const TABLE_READY_POLLS: usize = 100;
 const TABLE_READY_POLL_WAIT: ::std::time::Duration = ::std::time::Duration::from_millis(100);
 
 /// The secondary indexes a restored table is created with, read off the source

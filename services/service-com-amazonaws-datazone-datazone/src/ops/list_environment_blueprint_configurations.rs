@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListEnvironmentBlueprintConfigurations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListEnvironmentBlueprintConfigurations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListEnvironmentBlueprintConfigurations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one `EnvironmentBlueprintConfigurationItem` per configuration
+//! `PutEnvironmentBlueprintConfiguration` has written in ONE domain, each read off the same
+//! stored record `GetEnvironmentBlueprintConfiguration` answers from, in the stored map's
+//! order — by the identifier of the blueprint it configures — with `@paginated` `nextToken`
+//! pages. A blueprint of the domain nothing has written a configuration for carries none, so
+//! it is no entry of this listing. It is a reporting operation: the only write it makes is
+//! materialising a lifecycle step the clock already owed.
 //!
 //! ## Shape of an operation
 //!
@@ -145,6 +144,18 @@ impl<Eng> ListEnvironmentBlueprintConfigurations<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50 on
+/// `MaxResults`, smithy_query operation="ListEnvironmentBlueprintConfigurations"). A request
+/// naming no `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live defence
+/// against `maxResults=0`; it is what lets the page token be computed from `page_size - 1`
+/// without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListEnvironmentBlueprintConfigurations<Eng>
 {
@@ -164,16 +175,98 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListEnvironmentBlueprintConfigurations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListEnvironmentBlueprintConfigurationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListEnvironmentBlueprintConfigurations"))
+        use crate::state::{decode_page_token, encode_page_token, now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListEnvironmentBlueprintConfigurationsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant — the domain whose creation has finished included.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is denied
+        // before any pagination token is decoded or any resource looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                ListEnvironmentBlueprintConfigurationsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListEnvironmentBlueprintConfigurationsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    },
+                )
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // The configurations are written IN a domain, so a domain on its way out no longer
+        // holds them: the miss is the not-found every operation addressing that domain
+        // answers rather than an empty page.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListEnvironmentBlueprintConfigurationsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+
+        // The configurations of this domain, in the one order the store holds them: by the
+        // identifier of the blueprint each one configures, which is what a page's token
+        // carries, so the next call resumes exactly after the configuration this page ended
+        // on however the stored map has changed.
+        let matching: Vec<&crate::state::EnvironmentBlueprintConfiguration> = domain
+            .environment_blueprint_configurations
+            .values()
+            .filter(|configuration| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| configuration.environment_blueprint_id.as_str() > after)
+            })
+            .collect();
+
+        let items: Vec<EnvironmentBlueprintConfigurationItem> = matching
+            .iter()
+            .take(page_size)
+            .map(|configuration| configuration.item())
+            .collect();
+        // A token only when a configuration is left over, and it names the one this page
+        // ended on, so the next call resumes exactly after it.
+        let next_token = matching
+            .get(page_size)
+            .and(matching.get(page_size - 1))
+            .map(|configuration| encode_page_token(&configuration.environment_blueprint_id));
+
+        Ok(ListEnvironmentBlueprintConfigurationsOutput {
+            // The page the request asked for is always reported, so a domain nothing has
+            // been configured in answers the empty list rather than leaving the member out.
+            items: Some(items),
+            next_token,
+        })
     }
 }
+

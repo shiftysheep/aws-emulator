@@ -505,6 +505,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(defect.to_string()));
         }
 
+        // The refresh token is what renews a session, so an access or ID token
+        // configured to outlive it would still be valid once the session can no
+        // longer be renewed ([`crate::state::token_validity_order_defect`], the
+        // same question the create path asks of the same members) — asked before
+        // anything is written, so a refused update leaves the app client exactly
+        // as it was.
+        if let Some(defect) = crate::state::token_validity_order_defect(
+            &crate::state::RequestedTokenValidity {
+                refresh_token_validity: input.refresh_token_validity,
+                access_token_validity: input.access_token_validity,
+                id_token_validity: input.id_token_validity,
+                token_validity_units: input.token_validity_units.as_ref(),
+            },
+        ) {
+            return Err(invalid_parameter(defect.to_string()));
+        }
+
         // A scope an app client may be permitted to authorize is a standard one
         // or one a resource server of THIS pool defines
         // ([`crate::state::UserPool::authorizes_scope`]), the same question the
@@ -536,6 +553,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.user_pool_id,
                 ),
             ));
+        }
+
+        // Every attribute this app client's read and write grants name is one the
+        // POOL's schema declares, so an update naming any other grants access to
+        // an attribute that does not exist
+        // ([`crate::state::unknown_client_attribute_grant`]) — the same question
+        // the create path asks of the same members, resolved before anything is
+        // written, so a refused update leaves the app client exactly as it was.
+        if let Some(message) = crate::state::unknown_client_attribute_grant(
+            pool,
+            input.read_attributes.as_deref(),
+            input.write_attributes.as_deref(),
+            crate::state::ClientWriter::Update,
+        ) {
+            return Err(invalid_parameter(message));
         }
 
         if !pool.clients.contains_key(&input.client_id) {

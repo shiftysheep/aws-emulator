@@ -61,6 +61,38 @@ pub const SLOW_QUERY_LOG_FIRST_VERSION: &str = "1.2.1.0";
 /// one their clusters cannot join.
 pub const GLOBAL_DATABASE_FIRST_VERSION: &str = "1.2.0.0";
 
+/// The serverless capacity window this engine PUBLISHES, as `(MinCapacity, MaxCapacity)` in
+/// the engine's own capacity units — the window `ServerlessV2FeaturesSupport` reports, both on
+/// a version of this engine and on a serverless platform version it runs on.
+///
+/// Source: the RECORDED reports of this front door, which publish half a capacity unit up to
+/// [`SERVERLESS_CONFIGURED_CAPACITY_RANGE`]'s ceiling for this engine, rather than the
+/// whole-unit floor the "Using Amazon Neptune Serverless" page of the Amazon Neptune User Guide
+/// documents for a CLUSTER's own configuration; where a recording and the prose differ about
+/// what a member carries, the recording is what the API reports. The floor is NOT zero either
+/// way: a zero floor is how that member reports the automatic pause/resume feature, which this
+/// engine's serverless clusters do not have.
+///
+/// It lives beside the engine-version table for the reason that table does: both views of this
+/// one front door publish it, and a client reading the window through either of them must read
+/// one window.
+pub const SERVERLESS_CAPACITY_WINDOW: (f64, f64) = (0.5, SERVERLESS_CONFIGURED_CAPACITY_RANGE.1);
+
+/// The capacity range a serverless CLUSTER of this engine may be CONFIGURED in, as
+/// `(MinCapacity, MaxCapacity)`.
+///
+/// A different fact from [`SERVERLESS_CAPACITY_WINDOW`], which reports the capacity a cluster
+/// RUNS AT: a capacity value this control plane will not take is refused naming "the valid
+/// scaling range for this cluster", and the range that refusal states is recorded as starting
+/// at ZERO capacity, while the ceiling is the same one every report publishes.
+pub const SERVERLESS_CONFIGURED_CAPACITY_RANGE: (f64, f64) = (0.0, 128.0);
+
+/// The increment a serverless capacity value is specified in: "You can specify NCU values in
+/// half-step increments, such as 8, 8.5, 9, and so on"
+/// (`ServerlessV2ScalingConfiguration$MinCapacity` of this engine's model), so a value off that
+/// grid is a value the control plane will not take.
+pub const SERVERLESS_CAPACITY_STEP: f64 = 0.5;
+
 /// Whether a version of this engine supports an RDS READ REPLICA —
 /// `DBEngineVersion$SupportsReadReplica`, "whether the database engine version supports read
 /// replicas".

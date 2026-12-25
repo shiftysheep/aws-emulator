@@ -174,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE, TRANSITION_DELAY, dry_run_operation,
             fpga_image_payload_bytes, inaccessible_s3_resource, request_region,
             require_service_state, resource_limit_exceeded, storage_location_object,
-            system_time_to_date_time, validate_tag_size,
+            system_time_to_date_time, tag_limit_exceeded_message, validate_tag_size,
         };
 
         // The Region this call was signed for is the Region its design checkpoint is read in:
@@ -220,10 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if tag_keys.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "An FPGA image carries at most {MAX_TAGS_PER_RESOURCE} tags, not {}",
-                tag_keys.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
         if input
             .client_token

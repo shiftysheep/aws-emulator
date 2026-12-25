@@ -64,9 +64,11 @@ use super::*;
 /// It states three more planes of this service, each published below under its own code at the
 /// limit it states for it: the GROUPS one approval policy may apply to (`L-04458D9F`, five of
 /// them), the ACTIVE SESSIONS one user may hold at once (`L-FF353768`, three) and the SIZE one
-/// skill may reach (`L-F73CB479`, six megabytes). Their sentences and adjustability are stated
-/// nowhere available here, so each row carries the form this service's own SOURCED sibling of
-/// the same shape is published in, marked where the row is built.
+/// skill may reach (`L-F73CB479`, six megabytes). It states the SENTENCE of the first and the
+/// third as well — the group ARNs an approval policy's `ApplicableTo` configuration may name,
+/// and the size of one skill BUNDLE — so those two rows carry it. The members that listing
+/// does not state are the form this service's own SOURCED sibling of the same shape is
+/// published in, marked where the row is built.
 pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENT TOOL EXECUTIONS of the account's agents, beside the connectors it
@@ -210,16 +212,18 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
                  across all asset types.",
             ),
         // The GROUPS one approval policy may apply to, published under the code and at the
-        // limit the recorded listing states for the plane. Its sentence and its adjustability
-        // are stated nowhere available here, so the row carries the form this service's
-        // SOURCED approval-policy rows are published in (`L-D75C2D48` above and `L-8D8B7044`
-        // below): an adjustable plane whose sentence counts what it bounds in the account's
-        // voice. Both are this catalog's choice rather than a published fact and are replaced
-        // the moment the row's own can be sourced.
+        // limit the recorded listing states for the plane, and worded with the sentence it
+        // states for it — the group ARNs an approval policy's `ApplicableTo` configuration may
+        // name. Its adjustability is stated nowhere available here, so the row carries the
+        // form this service's SOURCED approval-policy rows are published in (`L-D75C2D48`
+        // above and `L-8D8B7044` below): an adjustable plane. That is this catalog's choice
+        // rather than a published fact and is replaced the moment the row's own can be
+        // sourced.
         quota("Maximum applicable groups per approval policy", 5.0)
             .code("L-04458D9F")
             .describe(
-                "The maximum number of groups that can be applied to a single approval policy.",
+                "The maximum number of group ARNs that can be specified in an approval \
+                 policy's ApplicableTo configuration (the groups the policy applies to).",
             ),
         // The ACTIVE SESSIONS one user may hold at once, published under the code and at the
         // limit the recorded listing states for the plane. Its sentence and its adjustability
@@ -230,16 +234,16 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
             .code("L-FF353768")
             .fixed()
             .describe("The maximum number of sessions a user can have active at one time."),
-        // The SIZE one skill may reach, published under the code, at the limit and in the
-        // megabytes the recorded listing states for the plane. Its sentence and its
-        // adjustability are the form this service's SOURCED megabyte-measured rows are
-        // published in (`L-26532294` above) — a hard limit whose sentence names the unit —
-        // rather than a cited fact, and are marked here as such.
+        // The SIZE one skill may reach, published under the code, at the limit, in the
+        // megabytes and with the sentence the recorded listing states for the plane, which
+        // measures the skill BUNDLE. Its adjustability is the form this service's SOURCED
+        // megabyte-measured rows are published in (`L-26532294` above) — a hard limit —
+        // rather than a cited fact, and is marked here as such.
         quota("Maximum skill size", 6.0)
             .code("L-F73CB479")
             .unit("Megabytes")
             .fixed()
-            .describe("The maximum size in megabytes (MBs) of a single skill."),
+            .describe("The maximum size in megabytes (MBs) of a single skill bundle."),
         quota("Maximum installed connectors", 100.0)
             .code("L-E653EE50")
             .fixed()

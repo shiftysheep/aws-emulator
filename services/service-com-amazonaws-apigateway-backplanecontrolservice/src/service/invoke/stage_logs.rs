@@ -130,15 +130,16 @@ pub(super) struct Recorded {
     /// call on an endpoint enforcing no mutual TLS.
     pub(super) presented_client_certificate: BTreeMap<String, String>,
     /// The `GatewayResponseType` this request was answered THROUGH, for a request the api
-    /// REFUSED: the gateway response is the unit a developer customizes, and it is what
-    /// `$context.error.responseType` names ([`refusal_context`]). `None` for a request no
-    /// gateway response of this api answered — one an integration answered, and one answered
-    /// out of an envelope API Gateway did not author at all, such as the response a web ACL in
-    /// front of the stage serves itself.
+    /// itself authored the answer to: the gateway response is the unit a developer customizes,
+    /// and it is what `$context.error.responseType` names ([`refusal_context`]). `None` for a
+    /// request no gateway response of this api answered — one the BACKEND's own answer was
+    /// passed through or mapped for, and one answered out of an envelope API Gateway did not
+    /// author at all, such as the response a web ACL in front of the stage serves itself.
     ///
-    /// Recorded where the refusal is RENDERED because nothing a reader of the answer holds
-    /// names it: one status is shared by several response types and one exception class by
-    /// more, so the type cannot be recovered from the status, the body or the error header.
+    /// Recorded where the answer is RENDERED ([`Recorded::answered_through`]) because nothing a
+    /// reader of it holds names the type: one status is shared by several response types and one
+    /// exception class by more, so the type cannot be recovered from the status, the body or the
+    /// error header.
     pub(super) refused_through: Option<&'static str>,
     /// The configuration error the method's integration ran into, for a request the stage
     /// could not serve through it and for one whose backend answered something API Gateway
@@ -182,13 +183,35 @@ pub(super) struct Unperformed {
     reason: String,
     /// The `GatewayResponseType` the request was answered through, which is what names the
     /// CLASS of the configuration error to a developer reading the trace; `None` for an
-    /// error the request was NOT answered through a gateway response for — a backend answer
-    /// API Gateway could not use is answered from that answer itself, so no gateway response
-    /// type is involved and the trace claims none.
+    /// error whose class the trace names nothing for — a backend answer API Gateway could not
+    /// use is answered out of the gateway's own envelope rather than out of a template of the
+    /// api's, so the trace states the error itself and claims no type.
     response_type: Option<&'static str>,
 }
 
 impl Recorded {
+    /// Record that `response_type` is the GATEWAY RESPONSE this request was answered THROUGH.
+    ///
+    /// The ONE funnel every answer API Gateway itself authored for this request passes through,
+    /// so what the stage's record names and what the caller was served cannot disagree: nothing
+    /// a reader of the answer holds names the type (one status is shared by several response
+    /// types and one exception class by more), and `$context.error.responseType` names it
+    /// ([`refusal_context`]).
+    ///
+    /// Recording it is also what publishes what the call's own AUTHORIZER failed with, for the
+    /// response types a call whose authorizer produced no decision is answered through
+    /// ([`super::custom_authorizer::authorizer_failure_published`]): the two facts are one
+    /// decision, so they are recorded in one place rather than at each step that takes such a
+    /// refusal.
+    pub(super) fn answered_through(&mut self, response_type: &'static str) {
+        self.refused_through = Some(response_type);
+        if let Some((member, value)) =
+            super::custom_authorizer::authorizer_failure_published(response_type)
+        {
+            self.authorized.insert(member, value);
+        }
+    }
+
     /// Record that `unserved` is what stopped this request's integration.
     pub(super) fn stopped_by(&mut self, unserved: &super::UnservedIntegration) {
         self.unperformed = Some(Unperformed {
@@ -522,6 +545,13 @@ fn planned<Eng: Send + Sync + 'static>(
             .map(|(path, (verb, _))| (path, verb))
     });
     let (matched_path, verb) = matched.unwrap_or((resource_path.as_str(), req.method()));
+    // What `$context.resourcePath` reports for this call: the matched template, and — for a
+    // call that matched no resource of the deployment, which has no resource path at all — the
+    // stage-qualified request path API Gateway reports in its place
+    // ([`super::reported_resource_path`]). Kept apart from `matched_path`, which is the key
+    // the method's own settings and the `Resource` behind it are looked up by.
+    let reported_resource_path =
+        super::reported_resource_path(stage_name, &resource_path, matched.map(|(path, _)| path));
     // The `Resource` the request reached, which the access log names as `$context.resourceId`:
     // the one the DEPLOYMENT holds at the matched path, since that is the tree the stage
     // serves. A request that matched none has no resource to name.
@@ -548,7 +578,7 @@ fn planned<Eng: Send + Sync + 'static>(
         &super::Routed {
             api_id: &api.id,
             stage: stage_name,
-            resource_path: matched_path,
+            resource_path: &reported_resource_path,
             resource_id,
             // What the CLIENT addressed within the api, which `$context.path` reports
             // stage-qualified: a parameterised resource's template is `matched_path`, and the

@@ -1454,6 +1454,45 @@ impl Provisioner {
                 resource,
             ))
             .await,
+            // The delete addresses the EC2 Image Builder resource by the ARN that service
+            // minted for it, which is this resource's physical id and the identifier every
+            // call of that service on it takes.
+            Self::ImageBuilderResource(resource_kind) => {
+                Box::pin(delete_imagebuilder_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // The delete addresses the endpoint by the `eice-…` id Amazon EC2 minted for it,
+            // which is this resource's physical id.
+            Self::Ec2InstanceConnectEndpoint => {
+                Box::pin(delete_instance_connect_endpoint(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // The tag option is deleted by the id Service Catalog minted for it — this
+            // resource's physical id — and each association by what it binds, which is why the
+            // whole record travels to those two arms.
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::TagOption,
+            ) => Box::pin(delete_service_catalog_tag_option(
+                ctx,
+                region,
+                physical_resource_id,
+            ))
+            .await,
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::TagOptionAssociation,
+            ) => Box::pin(disassociate_service_catalog_tag_option(ctx, region, resource)).await,
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::PortfolioPrincipalAssociation,
+            ) => Box::pin(disassociate_service_catalog_principal(ctx, region, resource)).await,
             // The delete addresses the data store by the `DatastoreId` HealthLake minted for
             // it, which is this resource's physical id, and the profile by the `ProfileId`
             // inside the ARN that is the profile resource's physical id.

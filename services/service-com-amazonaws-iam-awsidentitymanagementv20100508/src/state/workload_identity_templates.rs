@@ -156,13 +156,19 @@ pub fn workload_identity_template_not_found(arn: &str) -> String {
 /// The message a create naming a template name its collection already holds is refused with —
 /// the `EntityAlreadyExistsException` message.
 ///
-/// The sentence names the identity the request supplied, in the fixed text of IAM's
-/// entity-already-exists family for a named resource of a collection, the shape
-/// [`workload_identity_provider_name_taken`] states the sibling provider's conflict in.
+/// The sentence names the entity by its own resource name — spaced and in title case, never
+/// the unspaced API type token — then the attribute that collided and the value the request
+/// supplied, the shape [`workload_identity_provider_name_taken`] states the sibling provider's
+/// conflict in.
 #[must_use]
 pub fn workload_identity_template_name_taken(name: &str) -> String {
-    format!("WorkloadIdentityTemplate with name {name} already exists.")
+    format!("{WORKLOAD_IDENTITY_TEMPLATE_ENTITY_NAME} with name {name} already exists.")
 }
+
+/// How IAM names a workload identity template inside the sentence of a refusal: its own
+/// resource name, spaced and in title case, as [`WORKLOAD_IDENTITY_PROVIDER_ENTITY_NAME`]
+/// names the sibling provider.
+pub const WORKLOAD_IDENTITY_TEMPLATE_ENTITY_NAME: &str = "Workload Identity Template";
 
 /// The message a create in template definition mode is refused with — the
 /// `NoSuchEntityException` message, whose fixed text closes on the ARN the request carried,

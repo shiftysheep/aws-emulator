@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The package records this surface ANSWERS with — `PackageDetails` and
-//! `DomainPackageDetails` — and the answers that carry them.
+//! The package records this surface ANSWERS with — `PackageDetails`,
+//! `DomainPackageDetails` and `PackageVersionHistory` — and the answers that carry
+//! them.
 //!
-//! WHY THIS MODULE EXISTS. Both records carry a member whose own documentation
-//! defines its UNSET state as a null rather than as an absence: `ErrorDetails` is
-//! "Additional information if the package is in an error state. Null otherwise"
-//! (`smithy_query(query="doc",shape="PackageDetails",member="ErrorDetails")`, and the
-//! same sentence on `DomainPackageDetails`). A client decides whether a package or an
-//! association is in an error state by reading that member, so it is written on every
-//! answer — as the error's details where there are some, and as an explicit null where
-//! there are none. `#[smithy_macros::smithy(shape = ...)]` writes an optional member
+//! WHY THIS MODULE EXISTS. Each of those records carries a member whose UNSET state
+//! this surface reports as a null rather than as an absence:
+//!
+//! * `ErrorDetails` is "Additional information if the package is in an error state. Null
+//!   otherwise"
+//!   (`smithy_query(query="doc",shape="PackageDetails",member="ErrorDetails")`, and the
+//!   same sentence on `DomainPackageDetails`). A client decides whether a package or an
+//!   association is in an error state by reading that member, so it is written on every
+//!   answer — as the error's details where there are some, and as an explicit null where
+//!   there are none.
+//! * `PackageVersionHistory$CommitMessage` is "a message associated with the version",
+//!   and a version nothing recorded a message for is reported with the member null
+//!   rather than dropped, so a client reading the member off a row neither fails on it
+//!   nor has to tell an absent member from a null one.
+//!
+//! `#[smithy_macros::smithy(shape = ...)]` writes an optional member
 //! only where it holds a value, so "present and null" cannot be expressed through the
 //! derive, and the records below carry their own serializer instead.
 //!
@@ -35,6 +44,10 @@ use crate::ops::types::*;
 /// member of either record whose documentation defines its unset state as a null, and
 /// so the one written whatever the record holds.
 const ERROR_DETAILS: &str = "ErrorDetails";
+
+/// `PackageVersionHistory$CommitMessage`, written on the same terms: a version carrying
+/// no message is reported with the member null rather than without it.
+const COMMIT_MESSAGE: &str = "CommitMessage";
 
 /// The member named `name` of `shape`, read off the generated schema so this module
 /// holds no second copy of a wire name.
@@ -93,6 +106,19 @@ fn write_error_details(
     }
 }
 
+/// Write `member` WHATEVER the record holds: the text where there is one, and an
+/// explicit null where there is none.
+fn write_text_or_null(
+    s: &mut dyn ShapeSerializer,
+    member: &Schema,
+    held: &Option<String>,
+) -> Result<(), SerdeError> {
+    match held {
+        Some(value) => s.write_string(member, value.as_str()),
+        None => s.write_null(member),
+    }
+}
+
 /// One package as this surface reports it, with the fixed member set above.
 pub struct PackageDetailsRecord<'a>(pub &'a PackageDetails);
 
@@ -134,6 +160,20 @@ impl SerializableStruct for DomainPackageDetailsRecord<'_> {
         write_text(s, m("PackageVersion")?, &record.package_version)?;
         write_text(s, m("ReferencePath")?, &record.reference_path)?;
         write_error_details(s, m(ERROR_DETAILS)?, &record.error_details)
+    }
+}
+
+/// One entry of a package's version history, with `CommitMessage` written whatever the
+/// version holds.
+pub struct PackageVersionHistoryRecord<'a>(pub &'a PackageVersionHistory);
+
+impl SerializableStruct for PackageVersionHistoryRecord<'_> {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        let record = self.0;
+        let m = |name: &str| member(PACKAGE_VERSION_HISTORY_SCHEMA, "PackageVersionHistory", name);
+        write_text(s, m("PackageVersion")?, &record.package_version)?;
+        write_text_or_null(s, m(COMMIT_MESSAGE)?, &record.commit_message)?;
+        write_instant(s, m("CreatedAt")?, &record.created_at)
     }
 }
 
@@ -246,6 +286,36 @@ impl SerializableStruct for DescribePackagesAnswer {
         };
         if let Some(page) = self.0.package_details_list.as_deref() {
             write_package_details_list(s, m("PackageDetailsList")?, page)?;
+        }
+        write_text(s, m("NextToken")?, &self.0.next_token)
+    }
+}
+
+/// `GetPackageVersionHistory`'s answer: the package the history belongs to, one page of
+/// it, and the token the next page is asked for with.
+pub struct GetPackageVersionHistoryAnswer(pub GetPackageVersionHistoryOutput);
+
+impl SerializableStruct for GetPackageVersionHistoryAnswer {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        let m = |name: &str| {
+            member(
+                GET_PACKAGE_VERSION_HISTORY_OUTPUT_SCHEMA,
+                "GetPackageVersionHistoryResponse",
+                name,
+            )
+        };
+        write_text(s, m("PackageID")?, &self.0.package_id)?;
+        if let Some(page) = self.0.package_version_history_list.as_deref() {
+            let member = m("PackageVersionHistoryList")?;
+            s.write_list(member, &|items| {
+                for record in page {
+                    items.write_struct(
+                        PACKAGE_VERSION_HISTORY_SCHEMA,
+                        &PackageVersionHistoryRecord(record),
+                    )?;
+                }
+                Ok(())
+            })?;
         }
         write_text(s, m("NextToken")?, &self.0.next_token)
     }

@@ -4,12 +4,15 @@
 //! router that serves the real emulator.
 //!
 //! The rule under test: `GetMergeCommit` REPORTS a merge the service has already
-//! made. It resolves each specifier to a commit in stored state, reports those two
-//! commit ids and the merge base of their histories, and reports `mergedCommitId`
-//! exactly when the repository holds a merge commit written for that pair of
-//! commits — by `CreateUnreferencedMergeCommit`, a branch merge or a pull-request
-//! merge — and leaves the member out otherwise, which includes a fast-forward
-//! merge, where "there is no merge commit". It writes nothing, so the answer does
+//! made. It resolves each specifier to a commit in stored state and, exactly when the
+//! repository holds a merge commit written for that pair of commits — by
+//! `CreateUnreferencedMergeCommit`, a branch merge or a pull-request merge — reports
+//! that commit beside the two resolved ids and the merge base of their histories. A
+//! pair the repository holds NO merge commit for is refused with
+//! `CommitDoesNotExistException` (`errorKind client`, `httpError 400`;
+//! `smithy_query(query="operation",operation="GetMergeCommit")`), which includes a
+//! fast-forward merge of the pair, where "there is no merge commit": there is no merge
+//! for the lookup to report. It writes nothing, so the answer does
 //! not depend on how often it is asked, and asking does not make a merge.
 //!
 //! The table below spans what the rule generalises over rather than one recorded
@@ -26,10 +29,26 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::harness::error_with_message;
 use crate::merge_options::{commit_on, entry, seeded, SEEDED_REPOSITORY};
 use crate::repository_lifecycle::{emulator, error, is_object_id, ok, string_at};
 use crate::unreferenced_merge_commits::{commit, Change};
 use crate::wire::fresh_client_request_token;
+
+/// The sentence `CommitDoesNotExistException` carries for a lookup no merge commit
+/// matches: entirely fixed text, naming nothing from the request. Written out here
+/// rather than read from the service, so the refusal is checked against the words
+/// CodeCommit answers that cause with.
+const NO_MERGE_COMMIT: &str =
+    "No merge commit was found that matches the input parameters. Either the merge was made by \
+     fast-forward, which does not create a merge commit, or one of the parameters does not match \
+     the merge information. Verify that the source and destination are correct, and that the \
+     conflict resolution strategy and detail level match those used in the merge, and then try \
+     again.";
+
+/// The status every error asserted here models (`errorKind: client`, `httpError: 400`
+/// on each of these error shapes).
+const CLIENT_ERROR_STATUS: u16 = 400;
 
 /// The repository every row below builds, and the two branches it merges: `main`
 /// is the destination (it took the first commit, so it is the default branch) and
@@ -455,6 +474,42 @@ async fn a_merge_commit_read_reports_the_merge_the_service_already_made() {
     for row in rows() {
         let case = row.case;
         let built = built(&row).await;
+        if !row.expect_merge_commit {
+            // A pair this repository holds no merge commit for has no merge for the
+            // lookup to report, so it is refused rather than answered with a merge
+            // whose id is missing — and the refusal says so in the words CodeCommit
+            // words that cause with.
+            let (code, message) = error_with_message(
+                &built.router,
+                "GetMergeCommit",
+                &request(&row, &built),
+                CLIENT_ERROR_STATUS,
+            )
+            .await;
+            assert_eq!(
+                code, "CommitDoesNotExistException",
+                "case {case:?}: expected CommitDoesNotExistException, got {code} saying \
+                 {message:?}"
+            );
+            assert_eq!(
+                message, NO_MERGE_COMMIT,
+                "case {case:?}: expected the sentence that cause is worded with, got {message:?}"
+            );
+            // Reporting only: the refusal made no merge, so the same question is
+            // refused the same way.
+            let (again, _) = error_with_message(
+                &built.router,
+                "GetMergeCommit",
+                &request(&row, &built),
+                CLIENT_ERROR_STATUS,
+            )
+            .await;
+            assert_eq!(
+                again, code,
+                "case {case:?}: a repeat of the same read must answer the same way, got {again}"
+            );
+            continue;
+        }
         let payload = ok(&built.router, "GetMergeCommit", &request(&row, &built)).await;
 
         // The two tips are reported as the full ids the specifiers resolve to in
@@ -479,39 +534,32 @@ async fn a_merge_commit_read_reports_the_merge_the_service_already_made() {
         );
 
         let merged = optional_at(&payload, "mergedCommitId");
-        if row.expect_merge_commit {
-            let expected = built
-                .merge_commit
-                .clone()
-                .unwrap_or_else(|| panic!("case {case:?}: the row's merge wrote no commit"));
-            assert_eq!(
-                merged,
-                Some(expected.clone()),
-                "case {case:?}: expected the merge commit {expected}, got {merged:?} in {payload}"
-            );
-            assert!(
-                is_object_id(&expected),
-                "case {case:?}: expected a git object name as the merge commit, got {expected:?}"
-            );
-            // The id is reported because the repository HOLDS that commit: it
-            // reads back through `GetCommit`.
-            let read_back = ok(
-                &built.router,
-                "GetCommit",
-                &json!({ "repositoryName": REPOSITORY, "commitId": expected }),
-            )
-            .await;
-            assert_eq!(
-                string_at(&read_back, "/commit/commitId"),
-                expected,
-                "case {case:?}: the reported merge commit must resolve, got {read_back}"
-            );
-        } else {
-            assert_eq!(
-                merged, None,
-                "case {case:?}: expected no mergedCommitId, got {merged:?} in {payload}"
-            );
-        }
+        let expected = built
+            .merge_commit
+            .clone()
+            .unwrap_or_else(|| panic!("case {case:?}: the row's merge wrote no commit"));
+        assert_eq!(
+            merged,
+            Some(expected.clone()),
+            "case {case:?}: expected the merge commit {expected}, got {merged:?} in {payload}"
+        );
+        assert!(
+            is_object_id(&expected),
+            "case {case:?}: expected a git object name as the merge commit, got {expected:?}"
+        );
+        // The id is reported because the repository HOLDS that commit: it
+        // reads back through `GetCommit`.
+        let read_back = ok(
+            &built.router,
+            "GetCommit",
+            &json!({ "repositoryName": REPOSITORY, "commitId": expected }),
+        )
+        .await;
+        assert_eq!(
+            string_at(&read_back, "/commit/commitId"),
+            expected,
+            "case {case:?}: the reported merge commit must resolve, got {read_back}"
+        );
 
         // Reporting only: the same question answers the same way, and the read
         // made no merge of a pair that had none.
@@ -541,16 +589,30 @@ async fn a_merge_commit_read_follows_what_the_specifiers_resolve_to() {
         .clone()
         .expect("a three-way branch merge writes a merge commit");
 
-    let by_name = ok(&built.router, "GetMergeCommit", &request(&row, &built)).await;
+    // The destination branch now names the merge commit, so by NAME the read asks
+    // about a pair nothing has merged — which has no merge commit to report and is
+    // refused.
+    let (code, message) = error_with_message(
+        &built.router,
+        "GetMergeCommit",
+        &request(&row, &built),
+        CLIENT_ERROR_STATUS,
+    )
+    .await;
     assert_eq!(
-        optional_at(&by_name, "destinationCommitId"),
-        Some(merge_commit.clone()),
-        "the destination branch now resolves to the merge commit {merge_commit}, got {by_name}"
+        code, "CommitDoesNotExistException",
+        "nothing has merged the source tip into the merge commit, got {code} saying {message:?}"
     );
+    let destination = ok(
+        &built.router,
+        "GetBranch",
+        &json!({ "repositoryName": REPOSITORY, "branchName": DESTINATION }),
+    )
+    .await;
     assert_eq!(
-        optional_at(&by_name, "mergedCommitId"),
-        None,
-        "nothing has merged the source tip into the merge commit, got {by_name}"
+        string_at(&destination, "/branch/commitId"),
+        merge_commit,
+        "the destination branch now resolves to the merge commit {merge_commit}, got {destination}"
     );
 
     let pinned = Row {
@@ -566,12 +628,12 @@ async fn a_merge_commit_read_follows_what_the_specifiers_resolve_to() {
 }
 
 #[tokio::test]
-async fn two_tips_that_share_no_commit_report_no_merge_base() {
+async fn two_tips_that_share_no_commit_are_refused_as_a_pair_nothing_merged() {
     // Two root commits in one repository: histories that share nothing, which the
     // control plane cannot build (every commit it makes is a child of a branch
-    // tip) but a push of an unrelated history can. This operation models none of
-    // the divergence or comparison-limit errors, so an unanswerable base is
-    // reported as NO base rather than as a refusal.
+    // tip) but a push of an unrelated history can. Nothing has merged them, so
+    // whichever way round the pair is named there is no merge commit for the
+    // lookup to report.
     let router = seeded(|repository| {
         for (branch, path, content) in [
             ("main", "left.txt", &b"left\n"[..]),
@@ -584,7 +646,7 @@ async fn two_tips_that_share_no_commit_report_no_merge_base() {
     });
 
     for (source, destination) in [("feature", "main"), ("main", "feature")] {
-        let payload = ok(
+        let (code, message) = error_with_message(
             &router,
             "GetMergeCommit",
             &json!({
@@ -592,27 +654,19 @@ async fn two_tips_that_share_no_commit_report_no_merge_base() {
                 "sourceCommitSpecifier": source,
                 "destinationCommitSpecifier": destination,
             }),
+            CLIENT_ERROR_STATUS,
         )
         .await;
         assert_eq!(
-            optional_at(&payload, "baseCommitId"),
-            None,
-            "case {source:?} into {destination:?}: two unrelated histories have no merge base, \
-             got {payload}"
+            code, "CommitDoesNotExistException",
+            "case {source:?} into {destination:?}: nothing merged them, got {code} saying \
+             {message:?}"
         );
         assert_eq!(
-            optional_at(&payload, "mergedCommitId"),
-            None,
-            "case {source:?} into {destination:?}: nothing merged them, got {payload}"
+            message, NO_MERGE_COMMIT,
+            "case {source:?} into {destination:?}: expected the sentence that cause is worded \
+             with, got {message:?}"
         );
-        for member in ["sourceCommitId", "destinationCommitId"] {
-            let reported = optional_at(&payload, member).unwrap_or_default();
-            assert!(
-                is_object_id(&reported),
-                "case {source:?} into {destination:?}: expected a git object name as {member}, \
-                 got {reported:?} in {payload}"
-            );
-        }
     }
 }
 

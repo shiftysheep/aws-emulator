@@ -255,32 +255,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Auto Scaling sees its group go. It calls other services, so it happens
         // with this service's store given back.
         if let Some(released) = released {
-            crate::state::release_environment_capacity(
-                &*self.engine,
-                ctx,
-                &released.region,
-                &released.group_name,
-                &released.launch_template_id,
-            )
-            .await;
+            released.release(&*self.engine, ctx).await;
         }
         Ok(output)
     }
 }
 
-/// What a termination has to RELEASE in the services that own those resources,
-/// read off the environment's inventory while this service's store is held.
-///
-/// `None` for an environment with no inventory at all, which has no capacity to
-/// release.
-struct ReleasedCapacity {
-    /// The Region the environment's resources live in.
-    region: String,
-    /// The Auto Scaling group that launches its instances.
-    group_name: String,
-    /// The Amazon EC2 launch template that group launches them from.
-    launch_template_id: String,
-}
+// What a termination has to RELEASE in the services that own those resources is
+// the one record every call that terminates an environment reads
+// (`crate::state::ReleasedCapacity`), so the forced `DeleteApplication` cannot
+// release anything different from what this call does.
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TerminateEnvironment<Eng> {
     /// BEGIN the termination: everything this call settles under this service's
@@ -296,8 +280,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TerminateEnvironm
         state: &::engine::ServiceState<
             crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
         >,
-    ) -> Result<(TerminateEnvironmentOutput, Option<ReleasedCapacity>), TerminateEnvironmentError>
-    {
+    ) -> Result<
+        (
+            TerminateEnvironmentOutput,
+            Option<crate::state::ReleasedCapacity>,
+        ),
+        TerminateEnvironmentError,
+    > {
         let mut store = state.lock();
         store.materialize_due_transitions();
 
@@ -386,11 +375,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TerminateEnvironm
         // Scaling group that launches the environment's instances and the Amazon
         // EC2 launch template it launches them from
         // ([`crate::state::release_environment_capacity`]).
-        let released = environment.resources.as_ref().map(|resources| ReleasedCapacity {
-            region: environment.region.clone(),
-            group_name: resources.auto_scaling_group.clone(),
-            launch_template_id: resources.launch_template_id.clone(),
-        });
+        let released = crate::state::ReleasedCapacity::of(environment);
         // The shut-down has STARTED here; the event for its completion is
         // recorded when the clock makes that completion due.
         store.record_event(

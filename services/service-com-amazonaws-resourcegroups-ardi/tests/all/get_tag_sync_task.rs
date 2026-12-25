@@ -22,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 use super::tag_sync_tasks::{application_segment, group_arn, role_arn};
 
 /// The published maximum length of the modelled `TagKey`, in code points.
@@ -178,7 +178,7 @@ fn epoch_seconds(at: SystemTime) -> f64 {
 async fn store_task(emulator: &Emulator, case: &ReadCase) -> (String, Value) {
     let label = case.label;
     let (status, created) = emulator
-        .call_in(case.region, "/groups", &json!({ "Name": case.group }))
+        .call_in(case.region, "/groups", &queried_group(&case.group))
         .await;
     assert_eq!(
         status, 200,
@@ -343,7 +343,7 @@ fn the_table_spans_the_published_bounds_of_a_tag_pair() {
 #[tokio::test]
 async fn a_tag_pair_past_a_published_bound_stores_no_readable_task() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "bounds" })).await;
+    emulator.ok("/groups", &queried_group("bounds")).await;
     let role = role_arn("ResourceGroupsTagSync");
     let refused = [
         (

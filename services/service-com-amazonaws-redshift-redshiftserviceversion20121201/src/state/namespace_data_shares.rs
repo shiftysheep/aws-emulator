@@ -79,6 +79,17 @@ pub const DATA_SHARE_PENDING_AUTHORIZATION: &str = "PENDING_AUTHORIZATION";
 /// `AuthorizeDataShare` leaves an association at, because it is the same state.
 pub const DATA_SHARE_AUTHORIZED: &str = "AUTHORIZED";
 
+/// `DataShareAssociation$Status` of an association that is IN FORCE: the
+/// consumer has the datashare and can use it.
+///
+/// Same source as [`DATA_SHARE_PENDING_AUTHORIZATION`]
+/// (`smithy_query(query="shape", shape="DataShareStatus")`). It is the status
+/// `AssociateDataShareConsumer` leaves an association at — the consumer has taken
+/// the datashare up — and the status a grant inside the producer's OWN account
+/// leaves one at, because such a share needs no authorization and no association
+/// call to be usable.
+pub const DATA_SHARE_ACTIVE: &str = "ACTIVE";
+
 /// `DataShareAssociation$ProducerAllowedWrites` of the association a namespace
 /// registration creates.
 ///
@@ -135,32 +146,40 @@ fn namespace_token(namespace_arn: &str) -> &str {
 /// is: the one that registers this namespace with a Data Catalog.
 const REGISTRATION_DATA_SHARE_NAME: &str = "datacatalog";
 
-/// The ARN of the datashare the registration of the namespace `producer_arn`
-/// creates.
+/// The ARN of the datashare `name` the namespace `producer_arn` produces.
 ///
-/// ONE datashare per registered namespace, in the Region and account of the
-/// namespace that produces it: the datashare is an object OF that namespace and
-/// each consumer it is registered to is an association on it
-/// (`DataShare$DataShareAssociations` is "a value that specifies when the
-/// datashare has an association between producer and data consumers"), so
-/// registering the same namespace to a second consumer adds an association rather
-/// than a second datashare. Derived from the namespace alone, so the same
-/// namespace always names the same datashare and nothing here is a per-run value.
+/// A datashare ARN names the producer namespace and the datashare's own name
+/// (`arn:aws:redshift:<region>:<account>:datashare:<namespace>/<name>`), in the
+/// Region and account of the namespace that produces it: the datashare is an
+/// object OF that namespace. Derived from the namespace and the name alone, so
+/// the same share always resolves to the same ARN and nothing here is a per-run
+/// value.
 ///
-/// The service field is this control plane's own for either arm: a datashare is a
-/// resource of the Amazon Redshift datashare API — the one `DescribeDataShares`
-/// answers and the five datashare writes act on — whichever control plane the
-/// namespace that produces it belongs to.
+/// The service field is this control plane's own for either arm: a datashare is
+/// a resource of the Amazon Redshift datashare API — the one
+/// `DescribeDataShares` answers and the five datashare writes act on — whichever
+/// control plane the namespace that produces it belongs to.
 #[must_use]
-pub fn namespace_data_share_arn(producer_arn: &str) -> String {
+pub fn data_share_arn(producer_arn: &str, name: &str) -> String {
     ::engine::emulator_arn(
         "redshift",
         arn_region(producer_arn),
-        &format!(
-            "datashare:{}/{REGISTRATION_DATA_SHARE_NAME}",
-            namespace_token(producer_arn)
-        ),
+        &format!("datashare:{}/{name}", namespace_token(producer_arn)),
     )
+}
+
+/// The ARN of the datashare the registration of the namespace `producer_arn`
+/// creates.
+///
+/// ONE datashare per registered namespace: the datashare is an object of that
+/// namespace and each consumer it is registered to is an association on it
+/// (`DataShare$DataShareAssociations` is "a value that specifies when the
+/// datashare has an association between producer and data consumers"), so
+/// registering the same namespace to a second consumer adds an association
+/// rather than a second datashare.
+#[must_use]
+pub fn namespace_data_share_arn(producer_arn: &str) -> String {
+    data_share_arn(producer_arn, REGISTRATION_DATA_SHARE_NAME)
 }
 
 impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {

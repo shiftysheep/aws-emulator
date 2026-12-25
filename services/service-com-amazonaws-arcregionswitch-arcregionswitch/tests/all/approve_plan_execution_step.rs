@@ -2,18 +2,19 @@
 
 //! `ApprovePlanExecutionStep` when there is nothing to decide.
 //!
-//! The rule under test: a manual-approval decision applies to the execution its plan is
-//! ONGOING. An execution that has reached a state it never leaves is past deciding, so a
-//! plan that is ongoing none has nothing to decide and the call is the modelled
-//! `ResourceNotFoundException` (HTTP 404) — whichever way that execution ended, and
-//! whichever decision the caller sends. Its message is built from the request: it names
-//! the plan the request named, the way the ongoing-execution refusals of
-//! `StartPlanExecution` and `DeletePlan` do. A request that names no stored plan at all is
-//! the same not-found message every plan lookup in this service answers with.
+//! The rule under test: a manual-approval decision applies to an execution that is still
+//! running. An execution that has reached a state it never leaves is past deciding, so a
+//! decision addressed at one is the modelled `ResourceNotFoundException` (HTTP 404) —
+//! whichever way that execution ended, and whichever decision the caller sends. Its
+//! message is built from the request: it names the plan the request named, the way the
+//! ongoing-execution refusals of `StartPlanExecution` and `DeletePlan` do. A request that
+//! names no stored plan at all is the same not-found message every plan lookup in this
+//! service answers with.
 //!
-//! The cases where the plan IS ongoing an execution — the step it waits on, a step it has
-//! not reached, a step already decided — live in `execution_progression.rs` beside the
-//! progression they belong to.
+//! That the answer is the same whatever OTHER execution of the plan is ongoing meanwhile
+//! is pinned in `ended_execution_decision.rs`; the cases where the plan IS ongoing an
+//! execution — the step it waits on, a step it has not reached, a step already decided —
+//! live in `execution_progression.rs` beside the progression they belong to.
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
 //! router serves on a socket, so what these tests observe is what an SDK observes:

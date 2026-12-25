@@ -676,8 +676,8 @@ pub struct Listing {
 }
 
 impl Listing {
-    /// The rating a client sorts and filters this listing by, read off the reviews its
-    /// sources hold for it ([`average_customer_rating`]). A listing no source holds reviews
+    /// The rating a client sorts and filters this listing by, read off the ratings its
+    /// sources state for it ([`average_customer_rating`]). A listing no source holds reviews
     /// of rates 0.
     pub fn average_customer_rating(&self) -> f64 {
         average_customer_rating(self.reviews.as_ref())
@@ -1604,35 +1604,30 @@ pub fn datetime(secs: i64) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from_secs(secs)
 }
 
-/// The listing's average customer rating, derived from its review summary.
+/// The listing's customer rating, read off the review summary the same response publishes.
 ///
-/// `ReviewSummary` carries one entry per review source, each with an `averageRating` and a
-/// `totalReviews`, so the listing-level rating `sortBy=AVERAGE_CUSTOMER_RATING` and the
-/// `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters order by is the review-count-weighted mean
-/// of those sources. A listing with no reviews rates 0.
+/// `ReviewSummary` carries one entry per review source, each stating the `averageRating` of
+/// the reviews IT holds, and nothing in the model relates those entries to a listing-level
+/// figure of its own. So the rating `sortBy=AVERAGE_CUSTOMER_RATING`, the
+/// `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters and the `AVERAGE_CUSTOMER_RATING` facet read
+/// is the HIGHEST rating the listing's sources report — one of the values the response
+/// states verbatim, never an aggregate computed from them and never serialized. That is what
+/// makes a rating-ordered page verifiable from the page itself: the key a client reads off
+/// each entry is the key the ordering ran over, so a listing one source rates 4.7 can never
+/// be returned behind one topping out at 4.5, however many reviews stand behind either.
+///
+/// A source holding none of a listing's reviews averages nothing and states the zero rating
+/// ([`UNREVIEWED`]), so it never raises the key; a listing no source reports about rates 0.
 pub fn average_customer_rating(review_summary: Option<&ReviewSummary>) -> f64 {
     let Some(summary) = review_summary else {
         return 0.0;
     };
-    let mut weighted = 0.0_f64;
-    let mut reviews = 0.0_f64;
-    for source in &summary.review_source_summaries {
-        let Ok(rating) = source.average_rating.parse::<f64>() else {
-            continue;
-        };
-        let count = if source.total_reviews > 0 {
-            source.total_reviews as f64
-        } else {
-            continue;
-        };
-        weighted += rating * count;
-        reviews += count;
-    }
-    if reviews > 0.0 {
-        weighted / reviews
-    } else {
-        0.0
-    }
+    summary
+        .review_source_summaries
+        .iter()
+        .filter_map(|source| source.average_rating.parse::<f64>().ok())
+        .filter(|rating| rating.is_finite())
+        .fold(0.0_f64, f64::max)
 }
 
 /// How many customer reviews the catalog holds of a listing: what each of its review sources
@@ -1641,8 +1636,9 @@ pub fn average_customer_rating(review_summary: Option<&ReviewSummary>) -> f64 {
 /// This is how far a record STANDS in the catalog — how much customer feedback is behind it —
 /// which is a different figure from the rating that feedback averages to
 /// ([`average_customer_rating`]): a record one customer rated 5.0 and a record five hundred
-/// customers rated 5.0 report the same rating and nothing like the same standing. A listing no
-/// source holds reviews of stands at 0.
+/// customers rated 5.0 report the same rating and nothing like the same standing, which is why
+/// the standing ranks what the rating ties and never the rating itself. A listing no source
+/// holds reviews of stands at 0.
 pub fn total_customer_reviews(review_summary: Option<&ReviewSummary>) -> i64 {
     let Some(summary) = review_summary else {
         return 0;
@@ -2656,10 +2652,10 @@ fn purchase_option_badge(badge_type: &str, display_name: &str) -> PurchaseOption
 /// THAT source holds, which two sources holding different reviews of one listing have no
 /// reason to agree on. So a source is stated with its own rating here rather than restating
 /// another source's, and the listing-level rating the `AVERAGE_CUSTOMER_RATING` sort and the
-/// `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters read ([`average_customer_rating`]) is a
-/// genuine review-count-weighted mean across the sources rather than one source's value
-/// repeated. A source holding none of this listing's reviews averages nothing, and states the
-/// zero rating a listing nobody has reviewed states ([`UNREVIEWED`]).
+/// `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters read ([`average_customer_rating`]) is the
+/// highest of the ratings stated here rather than an aggregate the response never states. A
+/// source holding none of this listing's reviews averages nothing, and states the zero rating
+/// a listing nobody has reviewed states ([`UNREVIEWED`]).
 fn reviews(
     average_rating: &str,
     total_reviews: i64,
@@ -3889,9 +3885,10 @@ pub(crate) const UNREVIEWED: ReviewSeed = ReviewSeed {
 ///
 /// Each source of a row states its own rating, and the rows span how those ratings relate: an
 /// outside source rating the listing BELOW the marketplace's own source, one rating it ABOVE,
-/// one of each on the same listing, and sources that agree — so the listing-level
-/// review-count-weighted rating ([`average_customer_rating`]) is a genuine aggregate across
-/// sources on some rows and one source's value on others.
+/// one of each on the same listing, and sources that agree — so the listing-level rating
+/// ([`average_customer_rating`]) is the marketplace's own source's value on some rows and an
+/// outside source's on others, including rows where the source rating the listing highest is
+/// the one holding the fewest of its reviews.
 const BREADTH_REVIEWS: &[ReviewSeed] = &[
     ReviewSeed {
         average_rating: "4.8",

@@ -707,3 +707,20 @@ pub fn cluster_parameter_group_not_found_message(
 pub fn cluster_parameter_group_already_exists_message(parameter_group_name: &str) -> String {
     format!("Parameter group {parameter_group_name} already exists")
 }
+
+/// Why a request naming a `ParameterGroupFamily` this service publishes no
+/// engine version for is refused, naming the family the request carried.
+///
+/// "The parameter group family names associated with the default parameter
+/// groups provide you the valid values" (`smithy_query(query="doc",
+/// shape="CreateClusterParameterGroupMessage", member="ParameterGroupFamily")`),
+/// so a value outside that catalogue names no family at all. The model declares
+/// no error for such a value, so the refusal carries this service's own
+/// parameter-value code and this sentence: fixed text — `ParameterGroupFamily `
+/// and ` is not a valid parameter group family` — around the family ECHOED from
+/// the request, with no catalogue listed after it and no trailing punctuation:
+/// a caller reads the valid families from `DescribeClusterParameterGroups`,
+/// which is where that doc sends them, and not from this refusal.
+pub fn invalid_parameter_group_family_message(parameter_group_family: &str) -> String {
+    format!("ParameterGroupFamily {parameter_group_family} is not a valid parameter group family")
+}

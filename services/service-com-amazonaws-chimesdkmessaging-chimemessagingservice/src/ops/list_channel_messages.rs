@@ -264,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with no sub-channels is listed over its own messages
         // ([`crate::state::ChannelRecord::message_sub_channel`]).
         let sub_channel_id = channel
-            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .message_sub_channel(input.sub_channel_id.as_deref(), Some(&input.chime_bearer))
             .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
 
         // The stored order IS ascending `CreatedTimestamp`, because messages are

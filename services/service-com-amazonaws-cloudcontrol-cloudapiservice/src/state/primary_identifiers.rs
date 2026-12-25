@@ -59,6 +59,10 @@ pub const COMPOUND_IDENTIFIER_DELIMITER: char = '|';
 /// make the two disagree: one type identified two ways is one resource under two handles.
 const PRIMARY_IDENTIFIER_PROPERTIES: &[(&str, &str)] = &[
     ("AWS::SecurityAgent::AgentSpace", "AgentSpaceId"),
+    // A job template is identified by `/properties/JobTemplateId`, the id the create supplies,
+    // and the type carries no name of its own at all — so the convention's answer, a property
+    // named after the type's own resource segment, names no property the type has.
+    ("AWS::IoT::JobTemplate", "JobTemplateId"),
     // An `AWS::SQS::QueueInlinePolicy` is the access policy OF ONE QUEUE, so what identifies it
     // is that queue: its schema points `primaryIdentifier` at `/properties/Queue`, the url of
     // the queue whose policy it is, and the type carries no name or id of its own at all. The

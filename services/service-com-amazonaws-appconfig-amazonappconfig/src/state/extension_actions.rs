@@ -2776,12 +2776,12 @@ mod tests {
             TickAskRow {
                 case: "asked several times per growth interval",
                 gaps: vec![interval / 2],
-                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
+                expected: vec![25.0, 50.0, 75.0, 100.0],
             },
             TickAskRow {
                 case: "asked further apart than a whole growth interval",
                 gaps: vec![interval + interval / 3],
-                expected: vec![25.0, 50.0, 100.0],
+                expected: vec![50.0, 75.0, 100.0],
             },
             TickAskRow {
                 case: "asked twice in a row, then not for longer than a growth interval",
@@ -2791,7 +2791,7 @@ mod tests {
                     TICK_INTERVAL / 5,
                     interval / 2,
                 ],
-                expected: vec![25.0, 75.0],
+                expected: vec![50.0, 75.0, 100.0],
             },
         ];
         for row in rows {

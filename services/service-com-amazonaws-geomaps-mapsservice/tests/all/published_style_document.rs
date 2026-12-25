@@ -1261,6 +1261,12 @@ async fn a_published_layer_is_bounded_where_its_detailed_drawing_takes_over() {
     // the layer ids are read from).
     let generalized_cover = ["landuse_desert", "landuse_urban"];
     let detailed_land_use_zoom = 12_u64;
+    // The layers whose OWN published definition bounds them, and the zoom it
+    // states: the built-up cover is published only up to the zoom the detailed
+    // land use of a town takes over at, which is below the zoom the rest of the
+    // generalized cover is drawn to. Source: the style documents the Maps
+    // style-descriptor endpoint publishes.
+    let published_bound = [("landuse_urban", 9_u64)];
     // What each catalogue entry must report, derived from the catalogue.
     let entry_zoom = |id: &str| {
         BASEMAP_LAYERS
@@ -1269,6 +1275,9 @@ async fn a_published_layer_is_bounded_where_its_detailed_drawing_takes_over() {
             .map(|spec| u64::from(spec.min_zoom))
     };
     let expected = |spec: &StyleLayerSpec| -> Option<u64> {
+        if let Some((_, zoom)) = published_bound.iter().find(|(id, _)| *id == spec.id) {
+            return Some(*zoom);
+        }
         if let Some(detailed) = spec.id.strip_suffix("_lowzoom") {
             return entry_zoom(detailed);
         }

@@ -238,12 +238,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             source_location_arn: Some(task.source_location_arn.clone()),
             destination_location_arn: Some(task.destination_location_arn.clone()),
             cloud_watch_log_group_arn: task.cloud_watch_log_group_arn.clone(),
-            // The network interfaces DataSync reports are the ones it created in the
-            // caller's VPC for an agent-backed transfer, and they are lists DataSync
-            // always reports: a transfer that needs no interface of its own has an
-            // EMPTY list of them rather than an absent member.
-            source_network_interface_arns: Some(Vec::new()),
-            destination_network_interface_arns: Some(Vec::new()),
+            // The network interfaces DataSync created in the account's own network for this
+            // task's two locations, as the ARNs of the interfaces Amazon EC2 holds
+            // (`crate::state::network_interfaces`). Both are lists DataSync always reports:
+            // a side it reaches over the Amazon Web Services network rather than through the
+            // account's own needs no interface, so it has an EMPTY list of them rather than
+            // an absent member.
+            source_network_interface_arns: Some(task.source_network_interface_arns.clone()),
+            destination_network_interface_arns: Some(
+                task.destination_network_interface_arns.clone(),
+            ),
             options: Some(options),
             // `Excludes` and `Includes` are lists DataSync always reports: a task
             // configured with no filter rules of that kind has an EMPTY list of them,

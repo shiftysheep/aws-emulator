@@ -48,7 +48,7 @@ use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
     MAX_CONFIGURATION_SET_NAME_LEN, MAX_TENANT_NAME_CHARS,
 };
 
-use crate::configuration_sets::{Reply, Ses};
+use crate::configuration_sets::{reported_delivery_options, Reply, Ses};
 
 /// The routes the cases below drive, as the model binds them
 /// (`smithy_query(query="operation",operation="...")`).
@@ -698,7 +698,7 @@ async fn an_unknown_sending_pool_is_refused_as_a_bad_request_parameter() {
         );
         assert_eq!(
             ses.get_set(set).await.member("DeliveryOptions"),
-            json!({}),
+            reported_delivery_options(json!({})),
             "case {pool:?}: the refused write must store nothing, got {:?}",
             ses.get_set(set).await.member("DeliveryOptions")
         );
@@ -750,7 +750,7 @@ async fn an_unknown_sending_pool_is_refused_as_a_bad_request_parameter() {
     );
     assert_eq!(
         ses.get_set(set).await.member("DeliveryOptions"),
-        json!({"SendingPoolName": pool}),
+        reported_delivery_options(json!({"SendingPoolName": pool})),
         "the accepted association must be read back, got {:?}",
         ses.get_set(set).await.member("DeliveryOptions")
     );

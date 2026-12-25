@@ -37,11 +37,9 @@ const SIGNED_REGION: &str = "us-west-2";
 /// handler runs, travels under — not one of the shapes this service's model declares.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The expression the modelled `NextToken` admits, as the service advertises it: the
-/// model declares `^[a-zA-Z0-9=_-]+$`
-/// (`smithy_query(query="shape",shape="NextToken")`) and the clause quotes what that pair
-/// encloses.
-const ADVERTISED_NEXT_TOKEN_PATTERN: &str = "[a-zA-Z0-9=_-]+";
+/// The expression the modelled `NextToken` admits, as the model declares it and as a clause
+/// states it: `^[a-zA-Z0-9=_-]+$` (`smithy_query(query="shape",shape="NextToken")`).
+const DECLARED_NEXT_TOKEN_PATTERN: &str = "^[a-zA-Z0-9=_-]+$";
 
 /// An activation key that satisfies `ActivationKey`'s modelled expression, so a row about
 /// ANOTHER member of `CreateAgent` is refused for that member alone.
@@ -259,8 +257,8 @@ async fn a_token_this_service_issued_is_still_resumed_from() {
 }
 
 /// RULE: a value outside a member's modelled `@pattern` is refused with the validation
-/// layer's envelope, quoting the expression WITHOUT the whole-value anchors the model
-/// writes around it.
+/// layer's envelope, quoting the expression as the MODEL declares it — the whole-value
+/// anchors it writes around the expression included.
 ///
 /// The rows differ along what the rule generalises over: which operation and member carried
 /// the value (a pagination token of each paginated list, a key, an endpoint id and a name),
@@ -268,7 +266,7 @@ async fn a_token_this_service_issued_is_still_resumed_from() {
 /// a literal prefix. Every expression is the one the model declares for that member, cited
 /// beside it.
 #[tokio::test]
-async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
+async fn a_pattern_requirement_is_quoted_as_the_model_declares_it() {
     let router = service();
     let tagged = create_location(&router, "pattern-refusals-tagged", "a resource's tag set").await;
 
@@ -281,7 +279,7 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             json!({ "NextToken": "not/a+valid*token" }),
             "nextToken",
             "not/a+valid*token",
-            ADVERTISED_NEXT_TOKEN_PATTERN,
+            DECLARED_NEXT_TOKEN_PATTERN,
         ),
         (
             "a pagination token holding a space",
@@ -289,7 +287,7 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             json!({ "NextToken": "no spaces here" }),
             "nextToken",
             "no spaces here",
-            ADVERTISED_NEXT_TOKEN_PATTERN,
+            DECLARED_NEXT_TOKEN_PATTERN,
         ),
         (
             "a pagination token holding a hash",
@@ -297,7 +295,7 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             json!({ "NextToken": "token#1" }),
             "nextToken",
             "token#1",
-            ADVERTISED_NEXT_TOKEN_PATTERN,
+            DECLARED_NEXT_TOKEN_PATTERN,
         ),
         (
             "a pagination token of a resource's tag set",
@@ -305,7 +303,7 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             json!({ "ResourceArn": &tagged, "NextToken": "token?2" }),
             "nextToken",
             "token?2",
-            ADVERTISED_NEXT_TOKEN_PATTERN,
+            DECLARED_NEXT_TOKEN_PATTERN,
         ),
         (
             // `ActivationKey` is modelled `^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$`
@@ -315,7 +313,7 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             json!({ "ActivationKey": "not-an-activation-key" }),
             "activationKey",
             "not-an-activation-key",
-            "[A-Z0-9]{5}(-[A-Z0-9]{5}){4}",
+            "^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$",
         ),
         (
             // `VpcEndpointId` is modelled `^vpce-[0-9a-f]{17}$`
@@ -328,7 +326,7 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             }),
             "vpcEndpointId",
             "vpce-oops",
-            "vpce-[0-9a-f]{17}",
+            "^vpce-[0-9a-f]{17}$",
         ),
         (
             // `AgentName` targets `TagValue`, modelled `^[a-zA-Z0-9\s+=._:@/-]+$`
@@ -341,11 +339,11 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             }),
             "agentName",
             "bad!name",
-            "[a-zA-Z0-9\\s+=._:@/-]+",
+            "^[a-zA-Z0-9\\s+=._:@/-]+$",
         ),
     ];
 
-    for (case, operation, body, member_path, submitted, advertised) in rows {
+    for (case, operation, body, member_path, submitted, declared) in rows {
         let (status, parsed) = call(&router, operation, body).await;
         assert_eq!(
             status, 400,
@@ -359,7 +357,7 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
         );
         let expected = format!(
             "1 validation error detected: Value '{submitted}' at '{member_path}' failed to \
-             satisfy constraint: Member must satisfy regular expression pattern: {advertised}"
+             satisfy constraint: Member must satisfy regular expression pattern: {declared}"
         );
         assert_eq!(
             parsed["message"].as_str(),
@@ -368,9 +366,9 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
         );
         let message = parsed["message"].as_str().unwrap_or_default();
         assert!(
-            !message.contains(&format!("pattern: ^{advertised}")) && !message.ends_with('$'),
-            "case {case:?}: the expression must be quoted without the whole-value anchors, got \
-             {message:?}"
+            message.ends_with(declared) && declared.starts_with('^') && declared.ends_with('$'),
+            "case {case:?}: the expression must be quoted as the model declares it, anchors \
+             included, got {message:?}"
         );
     }
 }

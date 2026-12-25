@@ -34,7 +34,7 @@ use service_com_amazonaws_resourcegroups_ardi::state::{
 };
 
 use super::group_tags::{filler, group_arn, pct, stored_tags, tag, tag_json};
-use super::resource_group_lifecycle::{error_code, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator, ACCOUNT};
 
 /// `PATCH /resources/{Arn}/tags` with `keys` as the request's `Keys` list, signed
 /// (in scope only) for `region`.
@@ -159,7 +159,7 @@ async fn untagging_removes_the_keys_it_names_and_reports_what_it_removed() {
     ] {
         let emulator = Emulator::new();
         let (created_status, created) = emulator
-            .call_in(region, "/groups", &json!({ "Name": name }))
+            .call_in(region, "/groups", &queried_group(name))
             .await;
         assert_eq!(
             created_status, 200,
@@ -306,12 +306,9 @@ fn refused_key_lists() -> Vec<(String, Vec<String>)> {
 #[tokio::test]
 async fn a_key_this_service_refuses_removes_nothing() {
     let emulator = Emulator::new();
-    emulator
-        .ok(
-            "/groups",
-            &json!({ "Name": "refused-removals", "Tags": { "Stage": "Test", "Team": "Platform" } }),
-        )
-        .await;
+    let mut request = queried_group("refused-removals");
+    request["Tags"] = json!({ "Stage": "Test", "Team": "Platform" });
+    emulator.ok("/groups", &request).await;
     let arn = group_arn("us-east-1", "refused-removals");
     let expected: BTreeMap<String, String> = [
         ("Stage".to_string(), "Test".to_string()),
@@ -362,12 +359,9 @@ async fn a_key_this_service_refuses_removes_nothing() {
 #[tokio::test]
 async fn an_arn_that_addresses_no_stored_group_removes_nothing() {
     let emulator = Emulator::new();
-    emulator
-        .ok(
-            "/groups",
-            &json!({ "Name": "present", "Tags": { "Stage": "Test" } }),
-        )
-        .await;
+    let mut request = queried_group("present");
+    request["Tags"] = json!({ "Stage": "Test" });
+    emulator.ok("/groups", &request).await;
     let present = group_arn("us-east-1", "present");
     let expected: BTreeMap<String, String> = [("Stage".to_string(), "Test".to_string())]
         .into_iter()

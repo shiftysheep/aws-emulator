@@ -431,9 +431,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let version_arn = connector.version_arn(version);
         // The update's own answer carries the transient (`LastUpdateStatus`
         // `InProgress`, and the appended version still `PENDING`); the outcome
-        // is owed from this call onwards ([`crate::state::settles_at`]), so the
-        // first report a client's poll takes of the update sees it settled,
-        // whatever interval that poll probes at.
+        // falls due a span past this call ([`crate::state::settles_at`]), so a
+        // client that reads the connector next still finds the update in
+        // flight, and the poll it runs converges on the report that finds it
+        // `Successful`.
         let settles_at = crate::state::settles_at(now);
         connector.versions.insert(
             version,

@@ -279,9 +279,10 @@ pub fn remote_source_action_not_found(
 /// The modelled refusal for a source action ARN that addresses no action of the account.
 ///
 /// The ARN names its own account, so the sentence does not state one again: the value the
-/// caller submitted already says which account was looked in.
+/// caller submitted already says which account was looked in, and the action is named by
+/// the `remoteSourceActionID` that ARN carries ([`resource_not_found_by_arn`]).
 pub fn remote_source_action_arn_not_found(arn: &str) -> ResourceNotFoundException {
-    resource_not_found(REMOTE_SOURCE_ACTION_RESOURCE_TYPE, arn)
+    resource_not_found_by_arn(REMOTE_SOURCE_ACTION_RESOURCE_TYPE, arn)
 }
 
 /// The modelled refusal for a `name` another of the account's source actions already

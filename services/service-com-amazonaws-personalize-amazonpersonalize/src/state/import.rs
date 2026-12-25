@@ -17,6 +17,21 @@
 //! nothing is imported.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+/// How long a submitted bulk import stays outstanding before the clock owes its job a
+/// terminal status.
+///
+/// "Importing takes time. You must wait until the status shows as ACTIVE before training a
+/// model using the dataset" (`smithy_query(query="doc", shape="CreateDatasetImportJob")`):
+/// the submission is ACCEPTED and the import runs after it, so a caller reading the job
+/// straight away is answered with the documented transient statuses rather than with a
+/// finished run, and everything resting on the imported records
+/// ([`crate::state::holds_records`]) is withheld until the job is due. AWS documents no
+/// duration for it, so the length is this emulator's: long enough that a client polling the
+/// documented way observes the progression, short enough that its poll loop finishes in
+/// seconds.
+pub const IMPORT_RUNS_FOR: Duration = Duration::from_secs(3);
 
 /// One imported record: its CSV columns, keyed by the column name the file's header row
 /// spells them with.

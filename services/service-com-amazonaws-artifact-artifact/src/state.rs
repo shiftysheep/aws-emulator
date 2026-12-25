@@ -165,9 +165,12 @@ pub const REPORT_RESOURCE_TYPE: &str = "Report";
 /// text covers both planes.
 pub const INVALID_TOKEN_MESSAGE: &str = "The provided token is invalid.";
 
-/// The largest page every paginated operation of this service serves, and the page size
-/// used when a request names no `maxResults`: every one of them takes its `maxResults`
-/// from `MaxResultsAttribute`, modelled `@range(min: 1, max: 300)`.
+/// The largest page a REQUEST of this service may ask for: every paginated operation here
+/// takes its `maxResults` from `MaxResultsAttribute`, modelled `@range(min: 1, max: 300)`
+/// (`smithy_query(query="shape",shape="MaxResultsAttribute")`).
+///
+/// A bound on the request member only. It is NOT the size of a page nobody asked to cut —
+/// see [`page_size`], where that case is decided.
 pub const REPORT_PAGE_LIMIT: i32 = 300;
 
 /// `CustomerAgreementState`'s value for an agreement that is in force. The one state
@@ -972,16 +975,16 @@ pub struct InquiryQuery {
 }
 
 impl InquiryQuery {
-    /// The answer this query REPORTS, which is the one it holds once its processing is no
-    /// longer in progress.
+    /// The answer this query REPORTS, which is the one the retrieval produced for it when
+    /// it was submitted.
     ///
-    /// A query still being processed reports no response and no citation: the answer is
-    /// released when the processing that produced it is over, so a client polling for it
-    /// sees it appear exactly when the status says it may.
+    /// A query is answered where it is submitted — the retrieval over the published
+    /// compliance material runs on the create call — so the answer a query holds is the
+    /// answer it reports from its first read onwards, and a reader never sees a query
+    /// reported as still being worked on after the work that answers it has been performed.
+    /// `None` only when the corpus holds nothing bearing on the query.
     pub fn reported_answer(&self) -> Option<&QueryAnswer> {
-        self.answer
-            .as_ref()
-            .filter(|_| self.status != QUERY_STATUS_PROCESSING)
+        self.answer.as_ref()
     }
 
     /// The `QuerySummary` projection `ListComplianceInquiryQueries` reports.
@@ -1116,16 +1119,13 @@ impl ComplianceInquiry {
     /// the work its content submitted is, and the inquiry-level message says what became
     /// of it.
     ///
-    /// * a query the service's own model reviews ([`REVIEW_TYPE_AI`], the review every
-    ///   query of every inquiry this service holds carries) is processed by the due
-    ///   instant, so it reaches `COMPLETED`, and an inquiry whose queries all did
-    ///   reaches the modelled clean-completion message. From that instant the query
-    ///   REPORTS the answer it holds ([`InquiryQuery::reported_answer`]) — the passages the
-    ///   retrieval over the published compliance material found for it and the citations
-    ///   naming where they are published — and a query the corpus holds nothing bearing on reports
-    ///   none, which is the honest signal rather than a query-level error that never
-    ///   happened. Every reader of an inquiry (`GetComplianceInquiryMetadata`,
-    ///   `ListComplianceInquiries`, `ListComplianceInquiryQueries`) and every writer
+    /// * the queries the submission carried were ANSWERED when they were submitted (the
+    ///   retrieval over the published compliance material runs on the create call, see
+    ///   [`InquiryQuery::reported_answer`]), so what the clock still owes is the INQUIRY's
+    ///   own status: an inquiry whose content was processed reaches the modelled
+    ///   clean-completion message. Every reader of an inquiry
+    ///   (`GetComplianceInquiryMetadata`, `ListComplianceInquiries`,
+    ///   `ListComplianceInquiryQueries`) and every writer
     ///   against one (`PutComplianceInquiryFeedback`) reports or records in whatever
     ///   status it is in; only `ExportComplianceInquiry` has a precondition on it, because
     ///   a document can be rendered only from an inquiry whose processing is over
@@ -1158,13 +1158,6 @@ impl ComplianceInquiry {
         // The transition was owed AT `due`, so that is when the resource changed —
         // not the instant some caller happened to look.
         self.updated_at = due;
-        for query in &mut self.queries {
-            if query.status != QUERY_STATUS_PROCESSING {
-                continue;
-            }
-            query.status = QUERY_STATUS_COMPLETED.to_string();
-            query.status_message = QUERY_MESSAGE_COMPLETE.to_string();
-        }
         if self.content.nothing_to_process() {
             self.status = INQUIRY_STATUS_FAILED.to_string();
             self.status_message = INQUIRY_MESSAGE_INTERNAL_ERROR.to_string();
@@ -3144,15 +3137,37 @@ pub fn request_set<Value: Ord>(mut values: Vec<Value>) -> Vec<Value> {
     values
 }
 
+/// The page size that cuts nothing, so [`walk_page`] reports the whole collection and
+/// mints no cursor: no collection this service holds can reach it.
+const WHOLE_COLLECTION: usize = usize::MAX;
+
 /// The page size a paginated operation of this service serves for `max_results`.
 ///
-/// `MaxResultsAttribute` is modelled `@range(min: 1, max: 300)` and the boundary
-/// validator refused anything outside it before a handler ran, so the only case left is
-/// an absent value: serve the largest page the model allows. The `clamp` states that
-/// invariant rather than correcting a caller — a value reaching here outside the range is
-/// a validator bug, which the debug assertion surfaces instead of silently repairing.
+/// `@paginated(pageSize: maxResults)` makes the page size the thing the CALLER names, so a
+/// request that names none asked for no page at all and is answered with the whole
+/// collection in one response, with no `nextToken` to follow. `MaxResultsAttribute`'s
+/// `@range(min: 1, max: 300)` bounds what that member may carry
+/// (`smithy_query(query="shape",shape="MaxResultsAttribute")`); it is not a ceiling on a
+/// collection, and applying it to an unpaged call would cut a listing the caller asked to
+/// receive whole — a client reading the first response would see a fraction of the
+/// collection, which is the defect this decides away for every paginated operation here at
+/// once.
+///
+/// A value that IS named is served as named: the boundary validator refused anything
+/// outside the modelled range before a handler ran, so the `clamp` states that invariant
+/// rather than correcting a caller — a value reaching here outside the range is a
+/// validator bug, which the debug assertion surfaces instead of silently repairing.
+///
+/// What such an answer can hold is bounded by the STORE, not by the request: every
+/// collection paged here is finite and capped where a caller can grow it — the report
+/// catalog and the agreements are service-owned and fixed, the account's inquiries are
+/// capped at [`INQUIRY_CAPACITY`] and one inquiry's queries at
+/// [`QUERIES_PER_INQUIRY_CEILING`] — so no request can enlarge the collection an uncut
+/// page carries beyond those bounds.
 pub fn page_size(max_results: Option<i32>) -> usize {
-    let requested = max_results.unwrap_or(REPORT_PAGE_LIMIT);
+    let Some(requested) = max_results else {
+        return WHOLE_COLLECTION;
+    };
     debug_assert!(
         (1..=REPORT_PAGE_LIMIT).contains(&requested),
         "maxResults {requested} should have been refused at the boundary"
@@ -3207,10 +3222,12 @@ pub fn walk_page<Entry, Projected>(
 ) -> (Vec<Projected>, Option<String>) {
     let entries = entries.into_iter();
     // The page holds at most what the collection still carries, and at most a page: the
-    // reservation comes from the iterator's own bound and from [`page_size`], which is
-    // already clamped into the modelled range, never from a number a request carried.
+    // reservation comes from the iterator's OWN bound, narrowed by `page_size`, never from
+    // a number a request carried. An iterator that states no bound reserves nothing and the
+    // vector grows — an uncut page ([`page_size`] with no `maxResults`) names no length to
+    // reserve.
     let (_, remaining) = entries.size_hint();
-    let mut items = Vec::with_capacity(remaining.map_or(page_size, |len| page_size.min(len)));
+    let mut items = Vec::with_capacity(remaining.map_or(0, |len| page_size.min(len)));
     let mut next_token = None;
     let mut position = 0usize;
     for entry in entries {

@@ -220,7 +220,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             ListTagsForResourceErrorModeled::InvalidNextTokenException(
                                 InvalidNextTokenException {
                                     message: Some(
-                                        crate::state::invalid_next_token_message(token),
+                                        crate::state::PROVIDED_NEXT_TOKEN_INVALID_MESSAGE
+                                            .to_string(),
                                     ),
                                 },
                             ),

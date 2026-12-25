@@ -17,16 +17,18 @@
 
 use super::*;
 
-/// How one rule's check came out: whether the rows satisfied it, and the metric the check
+/// How one rule's check came out: whether the rows satisfied it, and the metrics the check
 /// MEASURED over them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DqdlRuleOutcome {
     /// Whether the rows satisfied the rule.
     pub passed: bool,
-    /// What the check measured, where the rule's type measures a metric of the data:
-    /// `None` for one decided without measuring any — a rule type whose statement is about
-    /// the SCHEMA, or a condition each row either satisfies or does not.
-    pub metric: Option<DqdlRuleMetric>,
+    /// What the check measured, one entry per metric of the data the rule's type measures —
+    /// EMPTY for one decided without measuring any, a rule type whose statement is about the
+    /// SCHEMA or a condition each row either satisfies or does not. A rule whose condition
+    /// bounds a column's values on BOTH sides is decided by both extrema, so a check of it
+    /// measures both.
+    pub metrics: Vec<DqdlRuleMetric>,
 }
 
 /// A metric one rule's check measured over the data: the value it measured, under the name
@@ -111,22 +113,22 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
     let DqdlToken::Word(kind) = kind else {
         return None;
     };
-    // Each arm answers whether the rows satisfied the rule and, where its type measures one,
-    // the metric the check measured over them.
-    let (passed, metric) = match kind.to_ascii_lowercase().as_str() {
+    // Each arm answers whether the rows satisfied the rule and the metrics the check measured
+    // over them, of which a rule type decided off the schema measures none.
+    let (passed, metrics) = match kind.to_ascii_lowercase().as_str() {
         // A count of the rows read, and of the columns the table declares.
         "rowcount" => {
             let count = numeric(rows.rows.len());
             (
                 condition_of(rest)?.admits(count),
-                dataset_metric(METRIC_ROW_COUNT, count),
+                Vec::from_iter(dataset_metric(METRIC_ROW_COUNT, count)),
             )
         }
         "columncount" => {
             let count = numeric(rows.columns.len());
             (
                 condition_of(rest)?.admits(count),
-                dataset_metric(METRIC_COLUMN_COUNT, count),
+                Vec::from_iter(dataset_metric(METRIC_COLUMN_COUNT, count)),
             )
         }
         // Whether the table declares the column at all, which is decided off its schema
@@ -138,7 +140,7 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
             nothing_further(rest)?;
             // Decided off the SCHEMA, so this check measures nothing over the rows and the
             // result reports no metric for it.
-            (rows.column_position(&column).is_some(), None)
+            (rows.column_position(&column).is_some(), Vec::new())
         }
         // The two rule types that are a fixed condition on a fraction: a complete column
         // has a value in every row, and a unique one has no value twice. Each states nothing
@@ -150,7 +152,7 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
             let measured = completeness(&cells);
             (
                 measured >= 1.0,
-                column_metric(rows, &column, METRIC_COMPLETENESS, measured),
+                Vec::from_iter(column_metric(rows, &column, METRIC_COMPLETENESS, measured)),
             )
         }
         "isunique" => {
@@ -160,7 +162,7 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
             let measured = uniqueness(&cells);
             (
                 measured >= 1.0,
-                column_metric(rows, &column, METRIC_UNIQUENESS, measured),
+                Vec::from_iter(column_metric(rows, &column, METRIC_UNIQUENESS, measured)),
             )
         }
         // The same two fractions, and the distinct-value count, under a condition the rule
@@ -171,7 +173,7 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
             let measured = completeness(&cells);
             (
                 condition_of(rest)?.admits(measured),
-                column_metric(rows, &column, METRIC_COMPLETENESS, measured),
+                Vec::from_iter(column_metric(rows, &column, METRIC_COMPLETENESS, measured)),
             )
         }
         "uniqueness" => {
@@ -180,7 +182,7 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
             let measured = uniqueness(&cells);
             (
                 condition_of(rest)?.admits(measured),
-                column_metric(rows, &column, METRIC_UNIQUENESS, measured),
+                Vec::from_iter(column_metric(rows, &column, METRIC_UNIQUENESS, measured)),
             )
         }
         "distinctvaluescount" => {
@@ -189,28 +191,42 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
             let measured = numeric(distinct_values(&cells));
             (
                 condition_of(rest)?.admits(measured),
-                column_metric(rows, &column, METRIC_DISTINCT_VALUES_COUNT, measured),
+                Vec::from_iter(column_metric(
+                    rows,
+                    &column,
+                    METRIC_DISTINCT_VALUES_COUNT,
+                    measured,
+                )),
             )
         }
         // A condition on the VALUES: every row's cell has to satisfy it, so one row that
-        // does not is what fails the rule.
+        // does not is what fails the rule. A column of NO rows satisfies it, as a column of no
+        // rows is complete and unique ([`completeness`], [`uniqueness`]): there is no value in
+        // it that the condition does not admit.
         "columnvalues" => {
             let (column, rest) = column_of(rest)?;
             let cells = rows.column_cells(&column)?;
             let condition = value_condition_of(rest)?;
-            // A condition that bounds the column's values from one side is decided by the
+            // A condition that bounds the column's values from a side is decided by the
             // EXTREMUM on that side — every value is above a lower bound exactly when the
-            // smallest one is — so that extremum is what checking such a rule measures over
-            // the rows, and it is reported as the rule's metric. A condition on text, on a set
-            // of values or on a span measures no one value of the column, so it reports none.
-            let metric = condition
-                .bounding_extremum(&cells)
-                .and_then(|(metric, measured)| column_metric(rows, &column, metric, measured));
-            (cells.iter().all(|cell| condition.admits(*cell)), metric)
+            // smallest one is — so each extremum the condition is decided by is what checking
+            // such a rule measures over the rows, and each is reported as a metric of the rule:
+            // a one-sided bound measures the extremum on its side, and a span measures both,
+            // since a value inside it is above the lower bound and below the upper one. A
+            // condition on text or on a set of values is decided by no extremum of the column,
+            // so it measures none.
+            let metrics = condition
+                .bounding_extrema(&cells)
+                .into_iter()
+                .filter_map(|(metric, measured)| {
+                    column_metric(rows, &column, metric, measured)
+                })
+                .collect();
+            (cells.iter().all(|cell| condition.admits(*cell)), metrics)
         }
         _ => return None,
     };
-    Some(DqdlRuleOutcome { passed, metric })
+    Some(DqdlRuleOutcome { passed, metrics })
 }
 
 /// A count as the number a condition is checked against.
@@ -412,31 +428,49 @@ impl DqdlValueCondition {
         }
     }
 
-    /// The extremum of `cells` this condition is decided by, under the name its metric is
-    /// reported by: the SMALLEST value for a condition bounding the column's values from below
-    /// ([`METRIC_MINIMUM`]) and the LARGEST for one bounding them from above
-    /// ([`METRIC_MAXIMUM`]).
+    /// The extrema of `cells` this condition is decided by, each under the name its metric is
+    /// reported by: the SMALLEST value where it bounds the column's values from below
+    /// ([`METRIC_MINIMUM`]) and the LARGEST where it bounds them from above
+    /// ([`METRIC_MAXIMUM`]) — so a condition that bounds them on both sides, which `between`
+    /// does, is decided by both and reports both, in that order.
     ///
-    /// `None` for a condition no one value of the column decides — an equality, a set, a span
-    /// or a comparison against text — and for a column holding no number at all, which has no
+    /// EMPTY for a condition no value of the column bounds — an equality, a set or a
+    /// comparison against text — and for a column holding no number at all, which has no
     /// extremum to measure.
-    fn bounding_extremum(&self, cells: &[Option<&str>]) -> Option<(&'static str, f64)> {
-        let Self::Numeric(DqdlNumericCondition::Compare(comparison, _)) = self else {
-            return None;
+    fn bounding_extrema(&self, cells: &[Option<&str>]) -> Vec<(&'static str, f64)> {
+        let Self::Numeric(condition) = self else {
+            return Vec::new();
         };
-        let metric = match comparison {
-            DqdlComparison::Greater | DqdlComparison::GreaterOrEqual => METRIC_MINIMUM,
-            DqdlComparison::Less | DqdlComparison::LessOrEqual => METRIC_MAXIMUM,
-            DqdlComparison::Equal | DqdlComparison::NotEqual => return None,
+        // Which sides the condition bounds, decided ONCE off the condition itself.
+        let (from_below, from_above) = match condition {
+            DqdlNumericCondition::Compare(DqdlComparison::Greater, _)
+            | DqdlNumericCondition::Compare(DqdlComparison::GreaterOrEqual, _) => (true, false),
+            DqdlNumericCondition::Compare(DqdlComparison::Less, _)
+            | DqdlNumericCondition::Compare(DqdlComparison::LessOrEqual, _) => (false, true),
+            // A span bounds the values from below AND from above.
+            DqdlNumericCondition::Between(_, _) => (true, true),
+            DqdlNumericCondition::Compare(DqdlComparison::Equal, _)
+            | DqdlNumericCondition::Compare(DqdlComparison::NotEqual, _)
+            | DqdlNumericCondition::In(_) => (false, false),
         };
-        let numbers = cells
+        if !from_below && !from_above {
+            return Vec::new();
+        }
+        // Both extrema in ONE pass over the cells, so a two-sided bound reads the column once.
+        let (smallest, largest) = cells
             .iter()
-            .filter_map(|cell| (*cell)?.trim().parse::<f64>().ok());
-        let measured = match metric {
-            METRIC_MINIMUM => numbers.fold(f64::INFINITY, f64::min),
-            _ => numbers.fold(f64::NEG_INFINITY, f64::max),
-        };
-        measured.is_finite().then_some((metric, measured))
+            .filter_map(|cell| (*cell)?.trim().parse::<f64>().ok())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), number| {
+                (low.min(number), high.max(number))
+            });
+        let mut measured = Vec::new();
+        if from_below && smallest.is_finite() {
+            measured.push((METRIC_MINIMUM, smallest));
+        }
+        if from_above && largest.is_finite() {
+            measured.push((METRIC_MAXIMUM, largest));
+        }
+        measured
     }
 }
 

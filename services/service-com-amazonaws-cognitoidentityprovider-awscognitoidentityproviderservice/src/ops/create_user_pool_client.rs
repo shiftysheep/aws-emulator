@@ -525,6 +525,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(defect.to_string()));
         }
 
+        // The refresh token is what renews a session, so an access or ID token
+        // configured to outlive it would still be valid once the session can no
+        // longer be renewed ([`crate::state::token_validity_order_defect`], the
+        // same question the update path asks of the same members). Asked over the
+        // durations the members name, before anything is stored.
+        if let Some(defect) = crate::state::token_validity_order_defect(
+            &crate::state::RequestedTokenValidity {
+                refresh_token_validity: input.refresh_token_validity,
+                access_token_validity: input.access_token_validity,
+                id_token_validity: input.id_token_validity,
+                token_validity_units: input.token_validity_units.as_ref(),
+            },
+        ) {
+            return Err(invalid_parameter(defect.to_string()));
+        }
+
         // "The OAuth, OpenID Connect (OIDC), and custom scopes that you want to
         // permit your app client to authorize access with ... Custom scopes with
         // resource servers authorize access to external APIs"
@@ -561,6 +577,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.user_pool_id,
                 ),
             ));
+        }
+
+        // Every attribute this app client's read and write grants name is one the
+        // POOL's schema declares, so a create naming any other grants access to an
+        // attribute that does not exist
+        // ([`crate::state::unknown_client_attribute_grant`]). Resolved against the
+        // stored pool before anything is stored, so a refused create leaves the
+        // pool with no new app client — the same question the update path asks of
+        // the same members.
+        if let Some(message) = crate::state::unknown_client_attribute_grant(
+            pool,
+            input.read_attributes.as_deref(),
+            input.write_attributes.as_deref(),
+            crate::state::ClientWriter::Create,
+        ) {
+            return Err(invalid_parameter(message));
         }
 
         // This emulator holds a pool's app clients in memory, so the store is

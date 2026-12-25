@@ -6,19 +6,23 @@
 //! the type's registry schema does not stop at the document's root — a schema states
 //! requirements at every level it defines, and a tag entry is an object whose `Key` and `Value`
 //! that schema's `Tag` definition both declares `required` and declares `string`. So a model
-//! whose tag entry carries no string for one of them is refused at the front door, with
-//! `ValidationException` naming the member the tag is missing, and NOTHING is provisioned: an
-//! entry that names the member with nothing in it is refused exactly as one that does not name
-//! it at all, because neither carries the string a tag is made of.**
+//! whose tag entry breaks that definition is refused at the front door with
+//! `ValidationException`, in the validator's own words and at the JSON POINTER of the instance
+//! it judged: an entry that does not carry one of the members at all is reported as the required
+//! key missing from THAT entry (`Model validation failed (#/<property>/<index>: required key
+//! [<member>] not found)`), and an entry carrying a member with a value of another JSON type is
+//! reported as the type that member declares against the one it found, at that member's own
+//! pointer. Nothing is provisioned either way.**
 //!
 //! A malformed desired state that is admitted provisions a resource whose tags are not what the
-//! caller described, and the divergence surfaces only when something reads the tags back.
+//! caller described, and the divergence surfaces only when something reads the tags back. A
+//! refusal that names no pointer leaves a client with nothing to locate the failing element by.
 //!
-//! The rows differ along what the rule generalises over: which member is missing, HOW it is
-//! missing (absent, null, a value of another JSON type), which entry of the list carries the
-//! fault, which operation carries the model (a create's desired state, the model a patch
-//! leaves behind) and which resource type the model is of. The controls are the same models
-//! with both members carried, which are provisioned and read back.
+//! The rows differ along what the rule generalises over: which member is at fault, HOW it is at
+//! fault (absent, null, a value of another JSON type), which entry of the list carries it, which
+//! operation carries the model (a create's desired state, the model a patch leaves behind) and
+//! which resource type the model is of. The controls are the same models with both members
+//! carried, which are provisioned and read back.
 
 use serde_json::{json, Value};
 
@@ -32,17 +36,39 @@ const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 /// the tag definition rather than one owning service's own reading of a tag set.
 const TIMESTREAM_TABLE: &str = "AWS::Timestream::Table";
 
-/// How the refusal names a member the tag carries no string for.
-fn tag_member_refusal(member: &str) -> String {
-    format!("'{member}' in tag must be a non-null string.")
+/// The property a resource type's schema carries its tag entries under, which is the first
+/// segment of the pointer a refusal about one states.
+pub(crate) const TAGS: &str = "Tags";
+
+/// How the validator states a required member the entry at `position` does not carry: its own
+/// required-key clause, at the JSON pointer of that ENTRY.
+///
+/// Published to the suites that drive a model into the same state by another route
+/// (`patch_absent_source_move`), so no two of them spell the validator's wording differently.
+pub(crate) fn missing_tag_member_refusal(position: usize, member: &str) -> String {
+    format!("Model validation failed (#/{TAGS}/{position}: required key [{member}] not found)")
+}
+
+/// How it states a member that entry DOES carry with a value of another JSON type: the type the
+/// definition declares against the type it found, at the MEMBER's own pointer.
+///
+/// Published for the same reason as [`missing_tag_member_refusal`]: another suite drives a model
+/// into this state by another route (`patch_absent_source_move`, where an operation reading an
+/// absent pointer leaves the member holding a null), and no two of them may spell the validator's
+/// wording differently.
+pub(crate) fn tag_member_type_refusal(position: usize, member: &str, found: &str) -> String {
+    format!(
+        "Model validation failed (#/{TAGS}/{position}/{member}: expected type: String, found: \
+         {found})"
+    )
 }
 
 /// One row of the malformed-tag table: what it is about, and the tag list the model carries.
 struct MalformedTags {
     case: &'static str,
     tags: Value,
-    /// The member the refusal must name.
-    member: &'static str,
+    /// The whole refusal the validator states for it.
+    refusal: String,
 }
 
 fn malformed_rows() -> Vec<MalformedTags> {
@@ -50,38 +76,53 @@ fn malformed_rows() -> Vec<MalformedTags> {
         MalformedTags {
             case: "an entry carrying no Key at all",
             tags: json!([{ "Value": "x" }]),
-            member: "Key",
+            refusal: missing_tag_member_refusal(0, "Key"),
         },
         MalformedTags {
             case: "an entry whose Key is null",
             tags: json!([{ "Key": null, "Value": "x" }]),
-            member: "Key",
+            refusal: tag_member_type_refusal(0, "Key", "Null"),
         },
         MalformedTags {
             case: "an entry whose Key is a number",
             tags: json!([{ "Key": 7, "Value": "x" }]),
-            member: "Key",
+            refusal: tag_member_type_refusal(0, "Key", "Integer"),
+        },
+        MalformedTags {
+            case: "an entry whose Key is an object",
+            tags: json!([{ "Key": { "team": "orders" }, "Value": "x" }]),
+            refusal: tag_member_type_refusal(0, "Key", "JSONObject"),
         },
         MalformedTags {
             case: "an entry carrying no Value at all",
             tags: json!([{ "Key": "team" }]),
-            member: "Value",
+            refusal: missing_tag_member_refusal(0, "Value"),
         },
         MalformedTags {
             case: "an entry whose Value is null",
             tags: json!([{ "Key": "team", "Value": null }]),
-            member: "Value",
+            refusal: tag_member_type_refusal(0, "Value", "Null"),
         },
         MalformedTags {
             case: "the SECOND entry of the list carrying the fault",
             tags: json!([{ "Key": "team", "Value": "orders" }, { "Value": "x" }]),
-            member: "Key",
+            refusal: missing_tag_member_refusal(1, "Key"),
+        },
+        MalformedTags {
+            case: "the FOURTH entry of the list carrying it",
+            tags: json!([
+                { "Key": "a", "Value": "1" },
+                { "Key": "b", "Value": "2" },
+                { "Key": "c", "Value": "3" },
+                { "Key": "d" },
+            ]),
+            refusal: missing_tag_member_refusal(3, "Value"),
         },
     ]
 }
 
 #[tokio::test]
-async fn a_tag_entry_missing_a_member_is_refused_and_provisions_nothing() {
+async fn a_tag_entry_breaking_its_definition_is_refused_and_provisions_nothing() {
     let emulator = Emulator::with_cloudwatch_logs();
 
     for (index, row) in malformed_rows().into_iter().enumerate() {
@@ -104,7 +145,7 @@ async fn a_tag_entry_missing_a_member_is_refused_and_provisions_nothing() {
             code(&body),
             message(&body)
         );
-        let expected = tag_member_refusal(row.member);
+        let expected = row.refusal.as_str();
         assert_eq!(
             message(&body),
             expected,
@@ -169,25 +210,25 @@ async fn the_rule_holds_for_the_model_a_patch_leaves_behind() {
         .await;
     let before = emulator.properties(TIMESTREAM_TABLE, &identifier).await;
 
-    // (case, the patch, the member the refusal names)
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the patch, the refusal the validator states)
+    let rows: Vec<(&str, Value, String)> = vec![
         (
             "removing the Key of a tag the resource carries",
             json!([{ "op": "remove", "path": "/Tags/0/Key" }]),
-            "Key",
+            missing_tag_member_refusal(0, "Key"),
         ),
         (
             "replacing it with null",
             json!([{ "op": "replace", "path": "/Tags/0/Key", "value": null }]),
-            "Key",
+            tag_member_type_refusal(0, "Key", "Null"),
         ),
         (
             "appending an entry with no Value",
             json!([{ "op": "add", "path": "/Tags/-", "value": { "Key": "owner" } }]),
-            "Value",
+            missing_tag_member_refusal(1, "Value"),
         ),
     ];
-    for (case, patch, member) in rows {
+    for (case, patch, expected) in rows {
         let (status, body) = emulator
             .update(TIMESTREAM_TABLE, &identifier, &patch, None)
             .await;
@@ -200,7 +241,6 @@ async fn the_rule_holds_for_the_model_a_patch_leaves_behind() {
             "case {case:?}: expected ValidationException, got {:?}",
             code(&body)
         );
-        let expected = tag_member_refusal(member);
         assert_eq!(
             message(&body),
             expected,

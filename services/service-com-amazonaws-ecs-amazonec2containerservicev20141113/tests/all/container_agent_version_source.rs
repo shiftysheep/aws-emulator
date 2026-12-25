@@ -27,8 +27,9 @@
 //! caller cannot claim to be current either), a blank version, and an empty structure.
 //! The recorded divergence — a full, synthetic `versionInfo` echoed back — is one row. The
 //! contrast is the other half of the rule: an instance whose agent this emulator
-//! provisioned, launched through Amazon EC2's own API, DOES report a version, and that
-//! version is none of the ones a caller claimed.
+//! provisioned, launched through Amazon EC2's own API, DOES report one — every member of it,
+//! the release published about the image it booted ([`crate::container_agent_update`] is
+//! that half's own suite) — and none of the versions a caller claimed.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -109,7 +110,7 @@ fn rows() -> Vec<Row> {
 /// The agent version this emulator publishes as the update target
 /// (`state::LATEST_CONTAINER_AGENT_VERSION`). A row claims it to prove a caller cannot
 /// make an instance look current either.
-const PUBLISHED_AGENT_VERSION: &str = "1.89.3";
+const PUBLISHED_AGENT_VERSION: &str = "1.108.3";
 
 /// Register one container instance into `CLUSTER` presenting `version_info`, and answer
 /// the `containerInstance` the registration reported.
@@ -298,6 +299,16 @@ async fn an_instance_whose_agent_this_service_provisioned_reports_its_version() 
         !reported.trim().is_empty(),
         "case {case:?}: expected the service's own agent version to be recorded, got {read}"
     );
+    // Every member of it: the agent's release, the build identifier that goes with it and
+    // the Docker daemon the image ships are all reported, not just the release.
+    for member in ["agentHash", "dockerVersion"] {
+        assert!(
+            read["versionInfo"][member]
+                .as_str()
+                .is_some_and(|value| !value.trim().is_empty()),
+            "case {case:?}: expected the agent's {member} to be reported, got {read}"
+        );
+    }
     // And it is none of the versions a CALLER may claim through a registration: the value
     // is the service's own.
     let claimed: BTreeSet<String> = rows()
@@ -313,9 +324,10 @@ async fn an_instance_whose_agent_this_service_provisioned_reports_its_version() 
          {reported:?} among {claimed:?}"
     );
 
-    // An agent already on the version this service publishes has nothing to update to —
-    // the other half of the agent-update rule, reached because a version IS recorded.
-    let (code, _) = refusal(
+    // An agent older than the release this service publishes has an update to make — the
+    // other half of the agent-update rule, reached because a version IS recorded. What that
+    // update then does is [`crate::container_agent_update`]'s own suite.
+    let accepted = ok(
         &router,
         "UpdateContainerAgent",
         json!({ "cluster": CLUSTER, "containerInstance": arn }),
@@ -323,8 +335,8 @@ async fn an_instance_whose_agent_this_service_provisioned_reports_its_version() 
     )
     .await;
     assert_eq!(
-        code, "NoUpdateAvailableException",
-        "case {case:?}: expected the no-update refusal for an agent at the published \
-         version, got {code:?}"
+        accepted["containerInstance"]["agentUpdateStatus"].as_str(),
+        Some("PENDING"),
+        "case {case:?}: expected the accepted update's first stage, got {accepted}"
     );
 }

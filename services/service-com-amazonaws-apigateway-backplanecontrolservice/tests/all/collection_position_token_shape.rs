@@ -7,8 +7,8 @@
 //! The rule:
 //!
 //! > The `position` a paginated listing reports is the position of the page's LAST element —
-//! > the identifier every other operation of that collection addresses that element by — so a
-//! > caller holding an element's identifier, from the answer that created it or from its own
+//! > which, for a collection addressed by an element's own identifier, is that identifier — so
+//! > a caller holding an element's identifier, from the answer that created it or from its own
 //! > read, can send that identifier as a `position` and be served the collection from after
 //! > that element on, without having walked there.
 //!
@@ -21,25 +21,21 @@
 //! sees. [`Gateway`], `create_api`, `page_items` and `string_member` are this crate's one
 //! wire-test harness, reused from `rest_api_lifecycle`.
 //!
-//! The rows span what the rule generalises over: four collections of two kinds of element
-//! identifier — an account record's ten-character id (`GetApiKeys`, the recorded case, and
-//! `GetRestApis`, `GetUsagePlans`) and a sub-resource's six-character id (`GetResources`) —
-//! each resumed from EVERY element it holds rather than from the first one, and the page that
-//! follows read at two sizes. The cursor a listing hands out of its own accord is the subject
-//! of `crate::listing_page_cursor_form`, which spans the same rule over the collections walked
-//! by an address the caller composed as well.
+//! The rows span what the rule generalises over: three collections of two kinds of element
+//! identifier — an account record's ten-character id (`GetRestApis`, `GetUsagePlans`) and a
+//! sub-resource's six-character id (`GetResources`) — each resumed from EVERY element it holds
+//! rather than from the first one, and the page that follows read at two sizes. The cursor a
+//! listing hands out of its own accord is the subject of `crate::listing_page_cursor_form`,
+//! which spans the same rule over the collections walked by an address the caller composed as
+//! well; the account's API KEYS are walked by an OPAQUE cursor instead, which is the subject of
+//! `crate::api_key_collection_cursor`.
 
 use serde_json::{json, Value};
 
 use crate::rest_api_lifecycle::{create_api, page_items, string_member, Answer, Gateway};
 
 /// The collections this suite walks, named by the operation that lists each.
-const COLLECTIONS: &[&str] = &[
-    "GetApiKeys",
-    "GetRestApis",
-    "GetUsagePlans",
-    "GetResources",
-];
+const COLLECTIONS: &[&str] = &["GetRestApis", "GetUsagePlans", "GetResources"];
 
 /// How many elements each collection is stood up with: enough that a resume from an element
 /// in the middle of the sequence leaves elements on both sides of it.
@@ -70,24 +66,6 @@ async fn created(gateway: &Gateway, uri: &str, request: Value, case: &str) -> Va
 /// a caller holds when it resumes a walk from a record it already knows.
 async fn stand_up(gateway: &Gateway, collection: &str) -> Listing {
     match collection {
-        "GetApiKeys" => {
-            let mut element_ids = Vec::new();
-            for index in 0..COUNT {
-                let case = format!("CreateApiKey(#{index})");
-                let body = created(
-                    gateway,
-                    "/apikeys",
-                    json!({ "name": format!("position-key-{index}") }),
-                    &case,
-                )
-                .await;
-                element_ids.push(string_member(&body, "id", &case));
-            }
-            Listing {
-                uri: "/apikeys".to_string(),
-                element_ids,
-            }
-        }
         "GetRestApis" => {
             let mut element_ids = Vec::new();
             for index in 0..COUNT {

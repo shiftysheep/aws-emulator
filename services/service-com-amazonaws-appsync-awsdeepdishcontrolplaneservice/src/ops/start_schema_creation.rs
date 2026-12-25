@@ -240,6 +240,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // document installs are ordered exactly as separately created ones
                     // are.
                     let seq = guard.next_seq();
+                    // A type this document states keeps no description of its own, exactly
+                    // as one `CreateType` states does
+                    // (`crate::state::TypeDefinition::without_description`).
+                    let parsed = parsed.without_description();
                     types.insert(
                         parsed.name.clone(),
                         crate::state::TypeRecord {

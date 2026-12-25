@@ -586,7 +586,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what the write owes — each pull request that moved with it, and the record
         // each trigger in scope for the write owes its destination — is DELIVERED
         // once this call's guard is gone.
-        let published = repository.set_branch_tip(&input.branch_name, &commit_id, now, Some(&actor));
+        let published =
+            repository.commit_on_branch(&input.branch_name, &commit_id, now, Some(&actor));
         // The first branch a repository gets is its default branch.
         if repository.default_branch.is_none() {
             repository.default_branch = Some(input.branch_name.clone());

@@ -61,6 +61,10 @@ struct Row {
     child: Option<Child>,
     /// `ProtocolType` the api is created with.
     protocol: &'static str,
+    /// The route keys the stack declares a route for beside the resource under test, which
+    /// the resource's own properties name: a stage's `RouteSettings` are keyed by the route
+    /// key of a route of the api, so the stack has to declare those routes.
+    routes: Vec<&'static str>,
     /// The properties the CREATE declares for the resource under test.
     created: Value,
     /// The properties the REVISION declares for it.
@@ -89,6 +93,7 @@ fn rows() -> Vec<Row> {
             stack: "apigwv2-cleared-cors",
             child: None,
             protocol: HTTP,
+            routes: vec![],
             created: json!({
                 "Name": "apigwv2-cleared-cors-api",
                 "ProtocolType": HTTP,
@@ -110,6 +115,7 @@ fn rows() -> Vec<Row> {
             stack: "apigwv2-cleared-cors-restated",
             child: None,
             protocol: HTTP,
+            routes: vec![],
             created: json!({
                 "Name": "apigwv2-cleared-cors-restated-api",
                 "ProtocolType": HTTP,
@@ -137,6 +143,7 @@ fn rows() -> Vec<Row> {
                 collection: "stages",
             }),
             protocol: HTTP,
+            routes: vec![],
             created: json!({
                 "StageName": "beta",
                 "Description": "before",
@@ -163,6 +170,9 @@ fn rows() -> Vec<Row> {
                 collection: "stages",
             }),
             protocol: HTTP,
+            // The two routes the stage's `RouteSettings` are keyed by: an entry of that map
+            // configures one route of the api, so each key names a route the stack declares.
+            routes: vec!["GET /one", "GET /two"],
             created: json!({
                 "StageName": "beta",
                 "RouteSettings": {
@@ -191,6 +201,7 @@ fn rows() -> Vec<Row> {
                 collection: "routes",
             }),
             protocol: WEBSOCKET,
+            routes: vec![],
             created: json!({
                 // The connection request's own route: the only route of a WEBSOCKET api
                 // that may carry request parameters, since they are the parameters of that
@@ -355,13 +366,37 @@ fn template_for(row: &Row, properties: &Value) -> String {
                 // requires of that protocol.
                 api["RouteSelectionExpression"] = json!("$request.body.action");
             }
-            json!({
-                "Resources": {
-                    "Api": { "Type": "AWS::ApiGatewayV2::Api", "Properties": api },
-                    "Child": { "Type": child.resource_type, "Properties": declared },
-                }
-            })
-            .to_string()
+            let mut resources = json!({
+                "Api": { "Type": "AWS::ApiGatewayV2::Api", "Properties": api },
+            });
+            // The routes the resource under test names, each declared beside it and WAITED
+            // FOR by it: a stage's route settings are resolved against the api's routes when
+            // the stage is created, so the routes are created first.
+            let waited_for: Vec<String> = row
+                .routes
+                .iter()
+                .enumerate()
+                .map(|(index, route_key)| {
+                    let logical_id = format!("Route{index}");
+                    resources[&logical_id] = json!({
+                        "Type": "AWS::ApiGatewayV2::Route",
+                        "Properties": {
+                            "ApiId": { "Ref": "Api" },
+                            "RouteKey": route_key,
+                        },
+                    });
+                    logical_id
+                })
+                .collect();
+            resources["Child"] = json!({
+                "Type": child.resource_type,
+                "Properties": declared,
+            });
+            if !waited_for.is_empty() {
+                // `DependsOn` is a resource ATTRIBUTE, stated beside `Type` and `Properties`.
+                resources["Child"]["DependsOn"] = json!(waited_for);
+            }
+            json!({ "Resources": resources }).to_string()
         }
     }
 }

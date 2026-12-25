@@ -23,7 +23,10 @@
 //! `AutoModeUpdate` for the EKS Auto Mode capabilities, and so on (see the
 //! `UPDATE_TYPE_*` constants in [`crate::state`]) — and a request that changes members
 //! of more than one category reports the generic `ConfigUpdate`. Every member the
-//! request carried is reported as an `UpdateParam`, keyed by its `UpdateParamType`.
+//! request carried is reported as an `UpdateParam`, keyed by its `UpdateParamType`, and
+//! each `value` is the JSON DOCUMENT of what the request submitted for that key — a
+//! structure or a list as its JSON text, a string quoted, a boolean and a number as
+//! their own JSON literals ([`scalar_value`]) — so one parse reads any of them.
 //!
 //! Nothing is written until the network the request names RESOLVES: the subnets must
 //! exist in EC2 and sit in ONE VPC ([`crate::state::ResolvedSubnets::list_refusal`],
@@ -625,14 +628,14 @@ fn requested_change(
         if let Some(public_access) = requested.endpoint_public_access {
             params.push(param(
                 UPDATE_PARAM_ENDPOINT_PUBLIC_ACCESS,
-                public_access.to_string(),
+                scalar_value(public_access),
             ));
             next.endpoint_public_access = public_access;
         }
         if let Some(private_access) = requested.endpoint_private_access {
             params.push(param(
                 UPDATE_PARAM_ENDPOINT_PRIVATE_ACCESS,
-                private_access.to_string(),
+                scalar_value(private_access),
             ));
             next.endpoint_private_access = private_access;
         }
@@ -697,7 +700,7 @@ fn requested_change(
             categories.push(UPDATE_TYPE_CONTROL_PLANE_EGRESS);
             params.push(param(
                 UPDATE_PARAM_CONTROL_PLANE_EGRESS_MODE,
-                egress_mode.to_string(),
+                scalar_value(egress_mode),
             ));
             next.control_plane_egress_mode = Some(egress_mode.to_string());
         }
@@ -729,7 +732,7 @@ fn requested_change(
                 }
             }
             categories.push(UPDATE_TYPE_ACCESS_CONFIG);
-            params.push(param(UPDATE_PARAM_AUTHENTICATION_MODE, mode.to_string()));
+            params.push(param(UPDATE_PARAM_AUTHENTICATION_MODE, scalar_value(mode)));
             let mut next = record.access_config.clone().unwrap_or_default();
             next.authentication_mode = Some(mode.to_string());
             pending.access_config = Some(next);
@@ -907,7 +910,7 @@ fn requested_change(
         categories.push(UPDATE_TYPE_DELETION_PROTECTION);
         params.push(param(
             UPDATE_PARAM_DELETION_PROTECTION,
-            deletion_protection.to_string(),
+            scalar_value(deletion_protection),
         ));
         pending.deletion_protection = Some(deletion_protection);
     }
@@ -921,13 +924,13 @@ fn requested_change(
         .and_then(|config| config.tier.as_deref())
     {
         categories.push(UPDATE_TYPE_CONTROL_PLANE_SCALING_CONFIG);
-        params.push(param(UPDATE_PARAM_UPDATED_TIER, tier.to_string()));
+        params.push(param(UPDATE_PARAM_UPDATED_TIER, scalar_value(tier)));
         if let Some(previous) = record
             .control_plane_scaling_config
             .as_ref()
             .and_then(|config| config.tier.as_deref())
         {
-            params.push(param(UPDATE_PARAM_PREVIOUS_TIER, previous.to_string()));
+            params.push(param(UPDATE_PARAM_PREVIOUS_TIER, scalar_value(previous)));
         }
         pending.control_plane_scaling_config = Some(state::reported_control_plane_scaling_config(
             Some(&ControlPlaneScalingConfig {
@@ -1042,6 +1045,19 @@ fn param(r#type: &str, value: String) -> UpdateParam {
 /// A list-valued parameter, in the JSON form it arrived in.
 fn json_list(values: &[String]) -> String {
     ::serde_json::json!(values).to_string()
+}
+
+/// A SCALAR parameter, as the JSON document of the value the request submitted: a
+/// string quoted, a boolean and a number as their own JSON literals.
+///
+/// `UpdateParam$value` is "the value of the keys submitted as part of an update
+/// request", and this operation reports every key the same way — the JSON text of what
+/// was submitted for it, which is the form the structures and the lists above are
+/// already reported in ([`logging_value`], [`json_list`]). So a client reading an
+/// update's params parses each value the one way, whichever key it is about, instead of
+/// having to know per key whether the text is a JSON document or a raw scalar.
+fn scalar_value(value: impl Into<::serde_json::Value>) -> String {
+    value.into().to_string()
 }
 
 /// The requested `logging` as an `UpdateParam$value`: the `Logging` structure in the

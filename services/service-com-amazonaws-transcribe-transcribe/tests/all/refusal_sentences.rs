@@ -64,10 +64,11 @@ const LANGUAGE_MISSING: &str = "The language code is missing. Either add a langu
      code or turn on language identification.";
 
 /// How this service refuses a start that asks for more than one determination of that
-/// language at once — a different condition, so a different sentence.
-const LANGUAGE_OVERSPECIFIED: &str = "Your request must include exactly one of \
-     LanguageCode, IdentifyLanguage, or IdentifyMultipleLanguages. Correct your request \
-     and try again.";
+/// language at once — a different condition, so a different sentence. It names the choice
+/// the caller has to make rather than a member path, as this service's refusal of the
+/// condition is worded.
+const LANGUAGE_OVERSPECIFIED: &str = "You must either add a language code or set \
+     IdentifyLanguage to true, but not both.";
 
 /// How this service refuses a delete of a job it has not finished working on.
 const JOB_NOT_DELETABLE: &str =

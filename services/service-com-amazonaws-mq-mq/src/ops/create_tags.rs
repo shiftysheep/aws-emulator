@@ -3,9 +3,10 @@
 //! @op CreateTags
 //! Adds tags to the resource an ARN names.
 //!
-//! A `ResourceArn` that names no resource this service holds is refused with the
-//! modelled `BadRequestException` (HTTP 400) naming the ARN and nothing is tagged;
-//! otherwise the tags
+//! A `ResourceArn` that addresses a taggable resource of this service's namespace the
+//! service does not hold is refused with the modelled `NotFoundException` (HTTP 404), and
+//! a value that addresses no such resource at all with the modelled `BadRequestException`
+//! (HTTP 400) naming it; nothing is tagged either way. Otherwise the tags
 //! are recorded on that resource and the modelled 204 is answered, so a following
 //! `ListTags` reports them.
 //!
@@ -177,21 +178,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The ARN is resolved against this service's own resources BEFORE
         // anything is written: tagging a resource that does not exist is a
-        // refusal the real service makes on state alone, and the tagging path
-        // states it as a bad request naming the ARN it could not resolve rather
-        // than as the resource's own not-found failure.
+        // refusal the real service makes on state alone, and the class of that
+        // refusal is the shared classification every tag operation uses — a
+        // taggable resource of this service that is not held is MISSING, while a
+        // value addressing no such resource is the request's own fault.
         let Some(tags) = store.tags_of_mut(&input.resource_arn) else {
-            return Err(CreateTagsErrorModeled::BadRequestException(
-                BadRequestException {
-                    // The `ResourceArn` the request sent is the value at fault, and
-                    // it is the path label this operation binds.
-                    error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
-                    message: Some(state::resource_arn_does_not_exist_message(
-                        &input.resource_arn,
-                    )),
-                    resource_share_errors: None,
-                },
-            )
+            return Err(match state::unresolved_resource_arn(&input.resource_arn) {
+                state::UnresolvedResourceArn::NotFound => {
+                    CreateTagsErrorModeled::NotFoundException(NotFoundException {
+                        // The `ResourceArn` the request sent is the member that
+                        // resolved to nothing, and it is the path label this
+                        // operation binds.
+                        error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                        message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                        resource_share_errors: None,
+                    })
+                }
+                state::UnresolvedResourceArn::Malformed => {
+                    CreateTagsErrorModeled::BadRequestException(BadRequestException {
+                        error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                        message: Some(state::resource_arn_does_not_exist_message(
+                            &input.resource_arn,
+                        )),
+                        resource_share_errors: None,
+                    })
+                }
+            }
             .into());
         };
 

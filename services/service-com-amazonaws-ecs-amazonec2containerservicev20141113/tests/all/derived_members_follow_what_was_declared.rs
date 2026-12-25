@@ -5,17 +5,17 @@
 //!
 //! 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
 //!    your task") carries one container-agent capability per FEATURE the revision declares,
-//!    and nothing for a revision that declares none — the container-runtime API version the
-//!    CONTAINER-CREATE call Amazon ECS makes for a task's containers is served at included,
-//!    which a revision needs where it declares a feature that call carries or runs on the EC2
-//!    network stack (that stack's floor for `host`, the floor and the
-//!    interface capability for `awsvpc`, nothing at all for the virtualized stack `bridge`,
+//!    beside the container-runtime API version the CONTAINER-CREATE call Amazon ECS makes for
+//!    a task's containers is served at, which EVERY revision carries — so a revision that
+//!    declares no feature carries that one entry alone — and the attributes the network stack
+//!    its containers are created on needs (that stack's floor for `host`, the floor and the
+//!    interface capability for `awsvpc`, nothing further for the virtualized stack `bridge`,
 //!    the documented default, and `none` give it). A revision
 //!    whose containers accept fault-injection requests
 //!    (`RegisterTaskDefinition$enableFaultInjection`: "Enables fault injection ... and
 //!    allows for fault injection requests to be accepted from the task's containers") needs
-//!    the agent capability that serves them and the container-runtime API version it is
-//!    served through, and a revision that leaves the feature off needs neither.
+//!    the agent capability that serves them, and a revision that leaves the feature off does
+//!    not.
 //! 2. `Service$availabilityZoneRebalancing` changes only where a request names it
 //!    (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`:
 //!    "For create service requests, when no value is specified for
@@ -120,7 +120,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     AttributeRow {
         case: "bridge, with no feature declared",
@@ -128,7 +128,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     AttributeRow {
         case: "none, with no feature declared",
@@ -136,7 +136,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     AttributeRow {
         case: "host, whose task is attached to the instance's own network stack",
@@ -160,7 +160,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: asm_secret,
         execution_role: true,
         fault_injection: false,
-        expected: &[SECRETS_ASM_ENVIRONMENT],
+        expected: &[SECRETS_ASM_ENVIRONMENT, DOCKER_1_21],
     },
     AttributeRow {
         case: "one privileged container and nothing else",
@@ -168,7 +168,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: privileged,
         execution_role: false,
         fault_injection: false,
-        expected: &[PRIVILEGED],
+        expected: &[PRIVILEGED, DOCKER_1_21],
     },
     AttributeRow {
         case: "an image a registry serves only to an authenticated principal",
@@ -176,7 +176,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: ecr_image,
         execution_role: false,
         fault_injection: false,
-        expected: &[ECR_AUTH],
+        expected: &[ECR_AUTH, DOCKER_1_21],
     },
     AttributeRow {
         case: "fault injection on a task attached to the instance's own network stack",
@@ -210,10 +210,9 @@ fn required_attributes(definition: &Value, case: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// RULE 1: every attribute a revision requires is one a feature it declares needs — the
-/// container-create version among them, for the features that call carries — or the one the
-/// network stack its containers are created on needs; read back through BOTH projections of
-/// the stored revision.
+/// RULE 1: every attribute a revision requires is one a feature it declares needs, the
+/// container-create version every revision carries, or one the network stack its containers
+/// are created on needs; read back through BOTH projections of the stored revision.
 #[tokio::test]
 async fn a_revision_requires_the_capabilities_its_features_need_and_no_others() {
     let router = service();

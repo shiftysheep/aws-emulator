@@ -46,6 +46,7 @@ use smithy_server_runtime::{
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub mod applied_patterns;
 pub mod authorization;
 pub mod published_patterns;
 pub mod quoted_values;

@@ -276,7 +276,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        if reported == crate::state::LATEST_CONTAINER_AGENT_VERSION {
+        // Whether there is an update to make at all: the release this emulator publishes has
+        // to be NEWER than the one the agent runs, which is both halves of the condition
+        // `NoUpdateAvailableException` names
+        // ([`crate::state::agent_update_available`]).
+        if !crate::state::agent_update_available(reported) {
             return Err(
                 UpdateContainerAgentErrorModeled::NoUpdateAvailableException(
                     NoUpdateAvailableException {

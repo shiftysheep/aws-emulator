@@ -12,10 +12,16 @@
 //! 2. the EXPRESSION a `@pattern` clause quotes, where the expression this plane PUBLISHES
 //!    for the violated shape is not the text the model writes ([`stated_expression_text`]).
 //!
-//! Nothing else moves: the counted envelope, the member paths, the value each clause echoes
+//! Nothing else moves: the counted envelope, the member paths, the value each clause quotes
 //! and every other requirement stay the framework's, so this plane cannot word a constraint
 //! differently from the services that state the same sentence, and a refusal carrying
 //! neither of the two above is declined whole.
+//!
+//! The VALUE a clause quotes is the one the REQUEST carried, and it is already that by the
+//! time this seam is asked: the seam is handed the violations alone, so the value the
+//! framework's own walk rendered into them is restored from the request ahead of it, around
+//! the operation ([`super::quoted_values`]). Both wordings — the one chosen here and the
+//! framework's own, for a refusal this plane declines — therefore state that value.
 //!
 //! The same sentence answers a declared constraint one of this plane's HANDLERS applies
 //! itself — the member's own walk admits a value the member does not, so the handler checks

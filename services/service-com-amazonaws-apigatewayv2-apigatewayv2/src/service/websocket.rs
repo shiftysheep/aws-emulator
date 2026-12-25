@@ -166,9 +166,9 @@ use smithy_server_runtime::http;
 // every answer is rendered in. One owner, so the two planes cannot disagree about them.
 use super::data_plane::{
     addresses_connections, api_id_of_host, authority_of, first_segment, header_of, json_response,
-    path_of, presents_identity_source, query_of, query_parameters, FORBIDDEN_MESSAGE,
-    FORBIDDEN_STATUS, MISSING_AUTHENTICATION_TOKEN_MESSAGE, UNAUTHORIZED_MESSAGE,
-    UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
+    path_of, path_segments, presents_identity_source, query_of, query_parameters,
+    FORBIDDEN_MESSAGE, FORBIDDEN_STATUS, MISSING_AUTHENTICATION_TOKEN_MESSAGE,
+    UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
 };
 // What the credential a connection request PRESENTED came to, which is what an `AWS_IAM`
 // `$connect` route needs to know about its caller: the one reading of that question in this
@@ -402,6 +402,13 @@ struct ThroughADomainName {
 /// An api whose `ProtocolType` is not `WEBSOCKET` is never resolved: an upgrade request to
 /// an HTTP api's stage is an ordinary HTTP request to that api's routes, which is that
 /// api's data plane and not this handshake.
+///
+/// What an `execute-api` addressing resolves to is the stage ITSELF and nothing under it
+/// ([`stage_addressed`]): a target carrying a further segment is still this service's to answer
+/// — the api it resolves is the api the address names — but it names no stage of it, so the
+/// handshake earns the refusal an endpoint serving nothing gives rather than an upgrade. A
+/// handshake that arrived on a CUSTOM DOMAIN NAME is read by that name's own statement, where
+/// the path is a BASE PATH rather than a stage name, so this reading is not made of it.
 fn resolve<'s>(
     store: &'s ComAmazonawsApigatewayv2Apigatewayv2State,
     handshake: &Handshake<'_>,
@@ -457,7 +464,7 @@ fn resolve<'s>(
         return Some(Resolved {
             api,
             stage_name: stage_name.to_string(),
-            stage: api.stages.get(stage_name),
+            stage: stage_addressed(api, stage_path),
             through_a_domain_name: None,
         });
     }
@@ -475,7 +482,7 @@ fn resolve<'s>(
             Some(Resolved {
                 api,
                 stage_name: stage_name.to_string(),
-                stage: api.stages.get(stage_name),
+                stage: stage_addressed(api, handshake.path),
                 through_a_domain_name: None,
             })
         }
@@ -492,7 +499,7 @@ fn resolve<'s>(
             Some(Resolved {
                 api,
                 stage_name: stage_name.to_string(),
-                stage: api.stages.get(stage_name),
+                stage: stage_addressed(api, handshake.path),
                 through_a_domain_name: None,
             })
         }
@@ -509,6 +516,12 @@ fn resolve<'s>(
 /// data plane's, [`super::invoke::local_endpoint_path`]). A marker naming ANOTHER api than
 /// the one this socket serves names no stage of it, which is an address that serves nothing.
 ///
+/// `None` for every target that names no stage of this api: that marker, and a target
+/// addressing a path BELOW the stage it names, which this endpoint publishes nothing at
+/// ([`addresses_the_stage_itself`]). The caller reads `None` as the empty stage name, which
+/// resolves to no stage and so is refused `403` exactly as an unknown stage name is — the
+/// handshake is refused rather than upgraded.
+///
 /// `pub(crate)` because the socket ([`transport`]) is the one caller: the service endpoint has
 /// the whole store to resolve against, while a socket already knows its api.
 pub(crate) fn stage_on_the_apis_socket(api_id: &str, path: &str) -> Option<String> {
@@ -516,9 +529,36 @@ pub(crate) fn stage_on_the_apis_socket(api_id: &str, path: &str) -> Option<Strin
         if marked.as_ref() != api_id {
             return None;
         }
-        return Some(first_segment(stage_path).unwrap_or_default().to_string());
+        return addresses_the_stage_itself(stage_path)
+            .then(|| first_segment(stage_path).unwrap_or_default().to_string());
     }
-    Some(first_segment(path).unwrap_or_default().to_string())
+    addresses_the_stage_itself(path).then(|| first_segment(path).unwrap_or_default().to_string())
+}
+
+/// Whether a request target addressed at an `execute-api` endpoint addresses THE STAGE ITSELF
+/// rather than something below it.
+///
+/// A WEBSOCKET api's stage is served at one request target and no other: "the stage name …
+/// appended to this URI to form a complete path to a deployed API stage" (`Api$ApiEndpoint`),
+/// and such an api selects its route from the MESSAGE each frame carries
+/// (`Api$RouteSelectionExpression`) rather than from a path, so nothing of it is published
+/// under that target — a target carrying a further segment addresses no stage at all. The
+/// empty segment a trailing `/` writes is no segment ([`path_segments`]), so `/{stage}/` is
+/// that same stage.
+fn addresses_the_stage_itself(path: &str) -> bool {
+    path_segments(path).len() <= 1
+}
+
+/// The STAGE of `api` a handshake whose request target WITHIN the api is `path` addresses, or
+/// `None` when that target addresses no stage of it: a target naming a stage the api does not
+/// hold, and one addressing a path BELOW the stage it names
+/// ([`addresses_the_stage_itself`]) — both of which are an endpoint that serves nothing
+/// (`403`), never an upgrade.
+fn stage_addressed<'s>(api: &'s Api, path: &str) -> Option<&'s Stage> {
+    if !addresses_the_stage_itself(path) {
+        return None;
+    }
+    api.stages.get(first_segment(path)?)
 }
 
 /// Whether this api speaks the WebSocket protocol: `ProtocolType` is an enum of exactly
@@ -998,7 +1038,18 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
     let refused = |status: u16, message: &str| {
         Box::new(gateway_refusal(status, message, &connection_id, &request_id))
     };
-    let forbidden = || refused(FORBIDDEN_STATUS, FORBIDDEN_MESSAGE);
+    // A handshake whose address resolved NO SERVED STAGE is refused before any connection
+    // request was placed, so the envelope it carries names no connection
+    // ([`super::data_plane::NO_CONNECTION_ID`]) — the stage it would have been placed against is
+    // what this address resolved none of.
+    let forbidden = || {
+        Box::new(gateway_refusal(
+            FORBIDDEN_STATUS,
+            FORBIDDEN_MESSAGE,
+            super::data_plane::NO_CONNECTION_ID,
+            &request_id,
+        ))
+    };
     // Unreachable through the claim, which resolves the same api from the same store; the
     // api can still have been deleted between the claim and now, which is an api this
     // endpoint no longer serves.
@@ -1146,7 +1197,8 @@ async fn refused_by_the_decision(
         |status: u16, message: &str| gateway_refusal(status, message, &connection_id, &request_id);
     let mut decided_by_the_authorizer = None;
     if let Some((authorizer, identity)) = offered.authorizer {
-        match connect_authorizer::decided(callback, &connection, &authorizer, &identity).await {
+        match connect_authorizer::decided(callback, role, &connection, &authorizer, &identity).await
+        {
             Ok(decided) => {
                 connection.authorizer_context = decided.context.clone();
                 connection.authorizer_principal = decided.principal_id.clone();

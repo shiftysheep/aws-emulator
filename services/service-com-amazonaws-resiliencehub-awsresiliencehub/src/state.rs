@@ -130,16 +130,16 @@ pub const MAX_RESOURCES_PER_APP_VERSION: usize = 200;
 /// writer.
 pub const MAX_RESOLUTIONS_PER_APP_VERSION: usize = 50;
 
-/// How many characters the handle a resource resolution is addressed by carries:
-/// the 32 a 128-bit token is spelled in with no separators ([`mint_resolution_id`]).
+/// How many characters an identifier this service mints carries: the 36 of the
+/// canonical `8-4-4-4-12` spelling of a 128-bit token — its 32 hexadecimal
+/// characters plus the three separators between the groups ([`mint_identifier`]).
 ///
-/// This crate's own choice of width, NOT a modelled bound and not a form read off a
-/// recording: the members that carry the handle target `String255` (`@length`
-/// 1..255) and the model states no `@pattern`, and the handle a recording carries is
-/// one run's own server-generated value. What a caller may depend on is the length
-/// bound, the handle's opacity and its stability for the resolution it addresses —
-/// never its lexical form.
-pub const RESOLUTION_ID_CHARACTERS: usize = 32;
+/// Every server-generated identifier this service hands a caller is spelled this
+/// way, whether it is the id segment of an ARN (an application's, a policy's, an
+/// assessment's) or the handle a resource resolution is addressed by: the width
+/// follows from the spelling, and is within the `@length` 1..255 the members that
+/// carry a handle target (`String255`, which states no `@pattern`).
+pub const MINTED_IDENTIFIER_CHARACTERS: usize = 36;
 
 /// How long a resource resolution started by `ResolveAppVersionResources` takes
 /// to finish.
@@ -459,7 +459,7 @@ impl AppAssessmentRecord {
 pub struct ResourceResolution {
     /// The server-generated `resolutionId` this resolution is addressed by —
     /// unique within this emulator, and never derived from the request. Minted by
-    /// [`mint_resolution_id`], this record's own handle minter.
+    /// [`mint_identifier`], the minter of every identifier this service generates.
     pub resolution_id: String,
     /// When this resolution finishes: the instant the clock owes its move from
     /// the non-terminal status to the terminal one, whether or not anybody asks.
@@ -486,7 +486,7 @@ impl ResourceResolution {
         resources: BTreeMap<String, PhysicalResource>,
     ) -> Self {
         Self {
-            resolution_id: mint_resolution_id(),
+            resolution_id: mint_identifier(),
             completes_at: now + RESOLUTION_SPAN,
             resources,
         }
@@ -1521,12 +1521,11 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// The next server-generated resource id — the id SEGMENT of an ARN this service
-/// mints — as the canonical 8-4-4-4-12 form AWS gives a Resilience Hub
-/// application, resiliency policy or application assessment.
-///
-/// A resource resolution has no ARN and takes its handle from
-/// [`mint_resolution_id`] instead.
+/// The next server-generated identifier this service hands a caller, as the
+/// canonical 8-4-4-4-12 form AWS gives a Resilience Hub identifier — the id
+/// SEGMENT of an ARN this service mints (an application's, a resiliency policy's,
+/// an application assessment's) and the handle one resource resolution is addressed
+/// by alike, all of them [`MINTED_IDENTIFIER_CHARACTERS`] characters wide.
 ///
 /// OPAQUE: a fresh version-4 UUID, drawn from the operating system's random source
 /// by the maintained `uuid` crate, so every nibble a client may inspect — the
@@ -1539,43 +1538,16 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// Unique within this emulator: 122 random bits, so the identifiers this service
 /// hands out do not collide, within a run or across a restart. Server-generated,
 /// never derived from the request.
-fn mint_resource_id() -> String {
+/// A resource resolution's handle is minted here too: a resolution carries no ARN
+/// and the model constrains the members that carry its handle
+/// (`ResolveAppVersionResources`, `DescribeAppVersionResourcesResolutionStatus` and
+/// the resolution-scoped listings all target `String255`) by LENGTH alone, but the
+/// identifier a caller is handed for it is the same class of identifier as every
+/// other this service generates, so it is spelled the same way.
+fn mint_identifier() -> String {
+    // `hyphenated` is the canonical spelling: the 32 hexadecimal characters in the
+    // `8-4-4-4-12` groups, with the three separators between them.
     ::uuid::Uuid::new_v4().hyphenated().to_string()
-}
-
-/// The handle one resource resolution is addressed by, minted when that
-/// resolution is STARTED.
-///
-/// A resolution is not a resource: it carries no ARN, it is reached only through
-/// the app version it belongs to, and the model constrains the members that carry
-/// it (`ResolveAppVersionResources`, `DescribeAppVersionResourcesResolutionStatus`
-/// and the resolution-scoped listings all target `String255`) by LENGTH alone,
-/// documenting it as the identifier for a specific resolution. So this is a
-/// HANDLE: what the model requires of it is its length, and what a client may
-/// depend on is that it is opaque, stable for the resolution it addresses and
-/// unique among the resolutions this emulator hands out. Its lexical FORM is this
-/// crate's own choice and no caller's contract: a COMPACT unhyphenated token of
-/// [`RESOLUTION_ID_CHARACTERS`] lowercase hexadecimal characters, a different class
-/// of identifier from the hyphenated 8-4-4-4-12 ids this service puts in an ARN
-/// ([`mint_resource_id`]).
-///
-/// Opaque with it: the characters are the 128 random bits of a fresh version-4 UUID
-/// drawn from the operating system's random source, spelled without the separators,
-/// so the handle carries nothing the request that started the resolution supplied,
-/// no minting instant and no ordering a client could read a neighbouring
-/// resolution's handle out of, and is unique — 122 random bits — within a run and
-/// across a restart.
-///
-/// Its own minter rather than [`mint_resource_id`]: that one mints the id SEGMENT
-/// of an ARN this service hands out (an application's, a policy's, an
-/// assessment's), which is a resource identity a client can address directly,
-/// while this one mints a handle that only [`ResourceResolution::started_at`] ever
-/// calls — so no read can mint one, and the two forms are free to differ.
-fn mint_resolution_id() -> String {
-    // `simple` is the unhyphenated spelling: the 32 hexadecimal characters
-    // [`RESOLUTION_ID_CHARACTERS`] names, with none of the separators the
-    // hyphenated spelling carries.
-    ::uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// The refusal message for an `additionalInfo` map whose `member` holds a value
@@ -1635,7 +1607,7 @@ pub fn mint_app_arn(region: &str) -> String {
     ::engine::emulator_arn(
         "resiliencehub",
         region,
-        &format!("app/{}", mint_resource_id()),
+        &format!("app/{}", mint_identifier()),
     )
 }
 
@@ -1645,7 +1617,7 @@ pub fn mint_policy_arn(region: &str) -> String {
     ::engine::emulator_arn(
         "resiliencehub",
         region,
-        &format!("resiliency-policy/{}", mint_resource_id()),
+        &format!("resiliency-policy/{}", mint_identifier()),
     )
 }
 
@@ -1655,7 +1627,7 @@ pub fn mint_assessment_arn(region: &str) -> String {
     ::engine::emulator_arn(
         "resiliencehub",
         region,
-        &format!("app-assessment/{}", mint_resource_id()),
+        &format!("app-assessment/{}", mint_identifier()),
     )
 }
 

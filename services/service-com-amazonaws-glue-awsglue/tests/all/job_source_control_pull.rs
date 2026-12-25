@@ -567,8 +567,8 @@ async fn a_pull_with_nothing_to_read_applies_nothing() {
                 "Provider": PROVIDER,
                 "RepositoryName": REPOSITORY,
             }),
-            "EntityNotFoundException",
-            messages::JOB_NOT_FOUND.to_string(),
+            "ValidationException",
+            messages::source_control_cannot_read_job("no-such-job"),
         ),
         (
             "the artifact is no job definition",

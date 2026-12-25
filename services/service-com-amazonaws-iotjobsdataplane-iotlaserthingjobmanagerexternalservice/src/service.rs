@@ -22,14 +22,18 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. EDITED HERE: the operation the generated routing table names is served
-//!   through the fleet's refusal-restating wrapper, so a boundary refusal is named under the
-//!   client-input error shape that operation DECLARES ([`refusal_shape`],
-//!   [`error_type_locator`]).
+//!   through two wrappers that change nothing about which requests are served — the fleet's
+//!   clause-quoting wrapper, so a refused constraint's clause quotes the value the request
+//!   carried ([`quoted_values`]), and the fleet's refusal-restating wrapper, so a boundary
+//!   refusal is named under the client-input error shape that operation DECLARES
+//!   ([`refusal_shape`], [`error_type_locator`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. EDITED HERE: a refusal of a value outside an enumerated
 //!   type lists that type's admissible values in the order this plane lists them
-//!   ([`enum_value_sets`]), and a pattern clause quotes the expression this plane states
-//!   ([`stated_refusal`]); every other refusal keeps the framework's wording.
+//!   ([`enum_value_sets`]) and a pattern clause quotes the expression this plane states
+//!   ([`stated_refusal`]); every other refusal keeps the framework's wording. The VALUE
+//!   each clause quotes is the one the REQUEST carried, restored ahead of this seam by
+//!   the layer every operation is served through ([`quoted_values`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -46,6 +50,7 @@
 
 mod enum_value_sets;
 mod error_type_locator;
+mod quoted_values;
 mod refusal_shape;
 // Crate-visible because the sentence a refused model-declared constraint is stated in is
 // assembled here for the HANDLERS that apply such a constraint themselves as well as for
@@ -62,6 +67,11 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// One wrapper per modelled operation, keyed by the routing key the model names that
+    /// operation by, through which every request of this plane is served so that a refused
+    /// constraint's clause quotes the value the request carried ([`quoted_values`]). Each entry
+    /// holds the operation's TYPE only — no operation instance and no second store.
+    quoted: ::std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -71,6 +81,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            quoted: quoted_values::quoted_operations::<Eng>(),
         }
     }
 }
@@ -98,12 +109,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the generated routing table resolves the operation and serves it,
-        // through the fleet's wrapper, which puts the served operation in scope for the run so
-        // a boundary refusal is named under the error shape THAT operation declares (see
-        // [`refusal_shape`]). A request the table cannot serve is declined here exactly as the
-        // table declines it, so the router's routing-error path is unchanged.
-        ::service_common::restated_refusal::routes(self.definition(), req)
-            .then_some(&refusal_shape::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
+        // through two layers that change nothing about which requests are served. The OUTER one
+        // re-reads the request so a refused constraint's clause quotes the value that request
+        // carried, which the seam that words a refusal is handed no request to read
+        // ([`quoted_values`]); the inner one is the fleet's wrapper, which puts the served
+        // operation in scope for the run so a boundary refusal is named under the error shape
+        // THAT operation declares (see [`refusal_shape`]). A request whose routing key names no
+        // modelled operation is declined here exactly as the table declines it, so the router's
+        // routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.quoted.get(key).map(|wrapper| &**wrapper)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -116,10 +131,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // clause quotes, where the expression this plane publishes for the violated shape is
         // not the text the model writes ([`stated_refusal`]) — each a property of what the
         // violated constraint carries rather than of the operation addressed. The counted
-        // envelope, the member paths, the value each clause echoes and every other
+        // envelope, the member paths, the requirement each clause states and every other
         // requirement stay the framework's, and a refusal carrying neither — an absent
         // required member, a length bound, an unauthenticated caller — is declined whole so
         // the framework words it.
+        //
+        // The VALUE each clause quotes is restored BEFORE this seam is asked, by the layer the
+        // operation is served through ([`quoted_values`]): the violations handed here already
+        // carry the value the request sent, so the words chosen here and the framework's own
+        // fallback wording state the same one.
         //
         // The error SHAPE such a refusal is named under is not decided here: this seam is
         // handed the violations alone, so the shape the operation being served declares is

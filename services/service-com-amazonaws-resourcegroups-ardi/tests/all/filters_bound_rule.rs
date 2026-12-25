@@ -21,7 +21,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_resourcegroups_ardi::state::{check_filters, MAX_FILTERS};
 
 use super::page_size_rule::{listings, page_ids, page_request, Listing, MEMBER_GROUP, TASK_GROUP};
-use super::resource_group_lifecycle::{application_group, error_code, Emulator};
+use super::resource_group_lifecycle::{
+    application_group, error_code, queried_group, Emulator,
+};
 use super::tag_sync_tasks::{group_arn, role_arn};
 
 /// The region every request of this suite is signed for, and so the region the
@@ -153,7 +155,7 @@ async fn populated() -> (Emulator, Vec<Vec<String>>) {
     emulator.ok("/groups", &application_group(MEMBER_GROUP)).await;
     // The group the tag-sync task is started on, with no service configuration, so
     // the `configuration-type` filter above does not select it.
-    emulator.ok("/groups", &json!({ "Name": TASK_GROUP })).await;
+    emulator.ok("/groups", &queried_group(TASK_GROUP)).await;
 
     let arns = member_arns();
     emulator

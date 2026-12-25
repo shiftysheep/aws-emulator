@@ -19,12 +19,13 @@
 //! accept with.
 //!
 //! Each suite asserts that over a TABLE spanning the class rather than over one
-//! request: a key altered at the front, a quarter in, in the middle, three quarters in
-//! and at the last character of its last whole group, a key with two of its characters
-//! transposed, a key with one rendering group cut out of the middle and one appended —
-//! each of those still a rendering WAF reads — beside a key carrying a character the
-//! rendering has no place for and one cut to a width no rendering ever takes, which
-//! are not. Every row is a value the model still accepts as an `APIKey`, and every row
+//! request: a key altered at the front, an eighth in, a quarter in, in the middle, three
+//! quarters in, seven eighths in and at the last character carrying whole bytes, and a key
+//! with two of its characters transposed — each of those still a value of the width WAF
+//! publishes a key at, so each is read as a blob — beside a key with one rendering group
+//! cut out of the middle, one appended, a key carrying a character the rendering has no
+//! place for and one cut to a width no rendering ever takes, which are not. Every row is a
+//! value the model still accepts as an `APIKey`, and every row
 //! runs on both operations that take a key, in both scopes. Against the second failure
 //! class stand the key of another scope and a key already deleted.
 //!
@@ -135,28 +136,28 @@ fn with_character_replaced(api_key: &str, at: usize) -> String {
 }
 
 /// Every way the rendering of `api_key` can be altered while staying a value the model
-/// accepts as an `APIKey`, each row saying whether WAF still reads it as an envelope.
+/// accepts as an `APIKey`, each row saying whether WAF still reads it as a blob.
 ///
-/// The rows that stay renderings are altered only inside the value's WHOLE rendering
-/// groups, or extended by one whole group, so each still decodes to an envelope of a
-/// width a key can have and fails at the authentication of its record; the two rows
-/// that do not carry a character the key's alphabet has no place for, and a width one
-/// character past a whole group, which no unpadded rendering ever takes.
+/// The rows that stay blobs are altered only inside the groups of the value that carry
+/// WHOLE bytes, so each still decodes to a blob of the one width a key is published at and
+/// fails at the authentication of its record; the last group is left alone, because it is
+/// the one the rendering pads out and a replacement there would be rejected for its padding
+/// rather than for the record it seals. The rows that are no blob carry a character the
+/// key's alphabet has no place for, or a width no key is published at — a group cut out, a
+/// group appended, and a value cut to a width no rendering ever takes.
 fn alterations(api_key: &str) -> Vec<Altered> {
     let length = api_key.len();
-    // The characters of the value's whole groups: every one of them carries whole
-    // bytes, so replacing one leaves a value that still decodes. A key is rendered
-    // UNPADDED, so its last group may be partial, and the partial one is left alone:
-    // the bits a partial group's last character carries are constrained, and a
-    // replacement there would be rejected for its trailing bits rather than for the
-    // record it seals.
-    let whole = length / RENDERING_GROUP * RENDERING_GROUP;
+    // Every character before the value's LAST group: those groups carry whole bytes, so
+    // replacing one leaves a value that still decodes at the key's own width.
+    let whole = length.saturating_sub(RENDERING_GROUP) / RENDERING_GROUP * RENDERING_GROUP;
     let mut rows: Vec<Altered> = [
         ("the first character", 0),
+        ("an eighth in", whole / 8),
         ("a quarter in", whole / 4),
         ("the middle character", whole / 2),
         ("three quarters in", whole * 3 / 4),
-        ("the last character of the last whole group", whole - 1),
+        ("seven eighths in", whole * 7 / 8),
+        ("the last character carrying whole bytes", whole - 1),
     ]
     .into_iter()
     .map(|(case, at)| Altered {
@@ -182,7 +183,7 @@ fn alterations(api_key: &str) -> Vec<Altered> {
     }
 
     // A whole group taken out of the middle and a whole group added at the end: each
-    // leaves the value's own last group where it was, so each is still a rendering.
+    // leaves a value of a width no key is published at, so neither is a blob WAF reads.
     let cut_at = whole / 2 / RENDERING_GROUP * RENDERING_GROUP;
     rows.push(Altered {
         case: "a rendering group cut out of the middle".to_string(),
@@ -191,14 +192,14 @@ fn alterations(api_key: &str) -> Vec<Altered> {
             &api_key[..cut_at],
             &api_key[cut_at + RENDERING_GROUP..]
         ),
-        rendered: true,
+        rendered: false,
     });
     rows.push(Altered {
         case: "a rendering group appended".to_string(),
-        // Every character of the added group is the alphabet's zero, so the group a
-        // partial last group grows into carries no bits the decoder rejects.
+        // Every character of the added group is the alphabet's zero, so the group the
+        // value grows by carries no bits the decoder rejects.
         value: format!("{api_key}AAAA"),
-        rendered: true,
+        rendered: false,
     });
 
     // And the rows WAF cannot read as a rendering at all: `-` is the URL-safe alphabet's
@@ -248,7 +249,7 @@ async fn an_api_key_the_service_cannot_open_is_the_invalid_parameter() {
     let altered = alterations(&issued);
     assert!(
         altered.iter().filter(|row| row.rendered).count() >= 7
-            && altered.iter().filter(|row| !row.rendered).count() >= 2,
+            && altered.iter().filter(|row| !row.rendered).count() >= 4,
         "the table must span both steps a value can fail at, got {} rows",
         altered.len()
     );

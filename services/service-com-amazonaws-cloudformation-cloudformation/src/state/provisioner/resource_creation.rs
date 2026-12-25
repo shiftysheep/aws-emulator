@@ -1779,6 +1779,47 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each `AWS::ImageBuilder::*` type publishes `Tags` as the MAP of tag key to value
+            // its own create's `tags` member takes, so a resource a stack creates carries the
+            // tags CloudFormation gives it beside the ones its declaration asks for. Boxed, as
+            // the arms that reach a service through another of this emulator's own are.
+            Self::ImageBuilderResource(resource_kind) => {
+                Box::pin(create_imagebuilder_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
+            // `AWS::EC2::InstanceConnectEndpoint` publishes `Tags` as the `[{Key, Value}]` list
+            // `CreateInstanceConnectEndpoint` takes on its own `TagSpecifications` member, so
+            // an endpoint a stack creates carries the tags CloudFormation gives it beside the
+            // ones its declaration asks for. Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::Ec2InstanceConnectEndpoint => {
+                Box::pin(create_instance_connect_endpoint(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
+            // None of the three further `AWS::ServiceCatalog::*` types publishes a `Tags`
+            // property at all, so nothing is propagated to any of them: each call carries the
+            // declaration's own members and nothing else. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::TagOption,
+            ) => Box::pin(create_service_catalog_tag_option(ctx, region, resource)).await,
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::TagOptionAssociation,
+            ) => Box::pin(associate_service_catalog_tag_option(ctx, region, resource)).await,
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::PortfolioPrincipalAssociation,
+            ) => Box::pin(associate_service_catalog_principal(ctx, region, resource)).await,
             // `AWS::HealthLake::FHIRDatastore` publishes `Tags` as the `[{Key, Value}]` list
             // `CreateFHIRDatastore`'s own `Tags` member takes, and
             // `AWS::HealthLake::DataTransformationProfile` publishes it as the map

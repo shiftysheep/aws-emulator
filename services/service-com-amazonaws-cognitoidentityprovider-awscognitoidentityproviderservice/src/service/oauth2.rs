@@ -58,7 +58,11 @@
 //! Every refusal is the OAuth2 error of its endpoint: the `error` code of RFC 6749 §5.2 and
 //! RFC 7009 §2.2.1 for the token and revocation endpoints, and the `invalid_token` of RFC 6750
 //! §3.1 for the user-info endpoint — the codes a client branches on, and no invented prose
-//! beside them.
+//! beside them. A refusal of the BEARER credential the user-info endpoint authenticates its
+//! caller by states that code again in the `WWW-Authenticate` challenge of RFC 6750 §3,
+//! beside the realm it was refused in ([`bearer_challenge`]), and every answer of these
+//! endpoints — grant and refusal alike — is the JSON document its media type states
+//! ([`JSON_MEDIA_TYPE`]).
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
@@ -152,8 +156,15 @@ impl AuthScheme {
 /// The header a refusal of a credential names the scheme it expected in (RFC 6750 §3).
 const AUTHENTICATE_HEADER: &str = "www-authenticate";
 
-/// The media type every answer of these endpoints carries.
-const JSON_MEDIA_TYPE: &str = "application/json";
+/// The media type every answer of these endpoints carries, with the character encoding its
+/// JSON document is served in.
+///
+/// RECORDED behaviour: a pool's hosted authorization server types its JSON answers
+/// `application/json;charset=UTF-8` — the grants and the refusals alike, since both carry a
+/// JSON document — which is what a client that selects its parser from the response media
+/// type reads. The whole value is fixed text: nothing in it comes from the request or the
+/// pool.
+const JSON_MEDIA_TYPE: &str = "application/json;charset=UTF-8";
 
 /// The error codes a token or revocation request is refused with (RFC 6749 §5.2, RFC 7009
 /// §2.2.1).
@@ -413,8 +424,10 @@ fn addressed_pool(
 /// resolve.
 fn unknown_client(endpoint: Endpoint, presented: Option<&str>) -> RtResponse {
     match endpoint {
-        Endpoint::Token | Endpoint::Revoke => error(400, INVALID_CLIENT, None),
-        Endpoint::UserInfo => refused_bearer_credential(presented, false),
+        Endpoint::Token | Endpoint::Revoke => error(400, INVALID_CLIENT),
+        // A request that resolved no pool resolved no protection space either, so its
+        // challenge names the scheme and the error class alone ([`bearer_challenge`]).
+        Endpoint::UserInfo => refused_bearer_credential(None, presented, false),
     }
 }
 
@@ -452,7 +465,7 @@ pub(super) fn cross_site_browser(req: &RtRequest) -> Option<RtResponse> {
         // RFC 6749 §5.2 `invalid_request`: the request is not one this endpoint serves. It
         // carries no CORS permission, so the page cannot read it either.
         ::emulator_server::BrowserVerdict::Forbid(_) => {
-            Some(error(403, INVALID_REQUEST, None))
+            Some(error(403, INVALID_REQUEST))
         }
     }
 }
@@ -574,7 +587,7 @@ fn token(
     now: ::std::time::SystemTime,
 ) -> RtResponse {
     let Some(credential) = authenticated_client(req, fields) else {
-        return error(400, INVALID_REQUEST, None);
+        return error(400, INVALID_REQUEST);
     };
     // Whether the pool holds the app client the request names at all, and whether that
     // client accepts the secret it presented: a request naming none of this pool's app
@@ -586,13 +599,13 @@ fn token(
         .and_then(|pool| pool.clients.get(&credential.client_id))
         .map(|client| client.accepts_client_secret(credential.client_secret.as_deref()));
     match authenticated {
-        None => return error(400, INVALID_CLIENT, None),
+        None => return error(400, INVALID_CLIENT),
         Some(false) => return client_authentication_refused(Endpoint::Token),
         Some(true) => {}
     }
     let client_id = credential.client_id;
     let Some(grant) = field(fields, GRANT_TYPE_FIELD) else {
-        return error(400, INVALID_REQUEST, None);
+        return error(400, INVALID_REQUEST);
     };
     match grant {
         REFRESH_TOKEN_GRANT => refresh_grant(state, user_pool_id, &client_id, fields, now),
@@ -605,7 +618,7 @@ fn token(
         AUTHORIZATION_CODE_GRANT => {
             authorization_code_grant(state, user_pool_id, &client_id, fields, credentials, now)
         }
-        _ => error(400, UNSUPPORTED_GRANT_TYPE, None),
+        _ => error(400, UNSUPPORTED_GRANT_TYPE),
     }
 }
 
@@ -634,7 +647,7 @@ fn authorization_code_grant(
     now: ::std::time::SystemTime,
 ) -> RtResponse {
     let Some(code) = field(fields, CODE_FIELD) else {
-        return error(400, INVALID_REQUEST, None);
+        return error(400, INVALID_REQUEST);
     };
     let serves_grant = state
         .pool(user_pool_id)
@@ -651,15 +664,15 @@ fn authorization_code_grant(
     if serves_grant != Some(true) {
         // The grant is not one this app client was configured for, which is the
         // "authorization grant type ... not authorized for this client" of RFC 6749 §5.2.
-        return error(400, "unauthorized_client", None);
+        return error(400, "unauthorized_client");
     }
     // Taken out of the store whatever the rest of the reading decides: the code has been
     // used, so it is redeemable no longer.
     let Some(granted) = state.redeem_authorization_code(code, now) else {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     };
     if granted.user_pool_id != user_pool_id || granted.client_id != client_id {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     }
     // "`redirect_uri` REQUIRED, if the `redirect_uri` parameter was included in the
     // authorization request ..., and their values MUST be identical" (RFC 6749 §4.1.3), so a
@@ -673,16 +686,16 @@ fn authorization_code_grant(
     let names_the_granted_callback = states_redirect_uri
         .is_some_and(|stated| crate::state::redirect_uri_matches(&granted.redirect_uri, stated));
     if granted.redirect_uri_stated && !names_the_granted_callback {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     }
     if states_redirect_uri.is_some() && !names_the_granted_callback {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     }
     if !crate::state::proof_key_satisfied(&granted, field(fields, CODE_VERIFIER_FIELD)) {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     }
     let Some(result) = state.issue_authorized_code_tokens(&granted, now, credentials) else {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     };
     let mut answered = ::serde_json::Map::new();
     if let Some(access_token) = result.access_token {
@@ -720,7 +733,7 @@ fn refresh_grant(
     };
     let Ok(refreshed) = state.resolve_refresh_token(user_pool_id, client_id, refresh_token, now)
     else {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     };
     let username = refreshed.username;
     // No pre-token-generation trigger is fired here: this seam is answered synchronously,
@@ -735,7 +748,7 @@ fn refresh_grant(
         refresh_token,
         &overrides,
     ) else {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     };
     let mut answered = ::serde_json::Map::new();
     if let Some(access_token) = result.access_token {
@@ -772,7 +785,7 @@ fn client_credentials_grant(
         .pool(user_pool_id)
         .and_then(|pool| pool.clients.get(client_id))
     else {
-        return error(400, INVALID_CLIENT, None);
+        return error(400, INVALID_CLIENT);
     };
     let serves_grant = client
         .allowed_oauth_flows
@@ -783,7 +796,7 @@ fn client_credentials_grant(
     if !serves_grant {
         // The grant is not one this app client was configured for, which is the
         // "authorization grant type ... not authorized for this client" of RFC 6749 §5.2.
-        return error(400, "unauthorized_client", None);
+        return error(400, "unauthorized_client");
     }
     let granted = client.allowed_oauth_scopes.clone().unwrap_or_default();
     let requested: Vec<String> = field(fields, SCOPE_FIELD)
@@ -806,12 +819,12 @@ fn client_credentials_grant(
             .filter(|scope| granted.iter().any(|permitted| permitted == scope))
             .collect();
         if narrowed.is_empty() {
-            return error(400, INVALID_SCOPE, None);
+            return error(400, INVALID_SCOPE);
         }
         narrowed
     };
     let Some(result) = state.issue_client_token(user_pool_id, client_id, &scopes, now) else {
-        return error(400, INVALID_GRANT, None);
+        return error(400, INVALID_GRANT);
     };
     let mut answered = ::serde_json::Map::new();
     if let Some(access_token) = result.access_token {
@@ -846,16 +859,17 @@ fn user_info(
     presented: Option<&str>,
     now: ::std::time::SystemTime,
 ) -> RtResponse {
+    let realm = protected_realm(state, user_pool_id);
     let Some(access_token) = presented else {
-        return refused_bearer_credential(None, false);
+        return refused_bearer_credential(realm.as_deref(), None, false);
     };
     let Some((pool, user)) = state.openid_claims_user(access_token, now) else {
-        return refused_access_token(state, access_token);
+        return refused_access_token(state, user_pool_id, access_token);
     };
     // The token has to be one of THIS pool's: a token of another pool of the same emulator
     // authorizes nothing on this domain.
     if pool.id != user_pool_id {
-        return refused_access_token(state, access_token);
+        return refused_access_token(state, user_pool_id, access_token);
     }
     let client = state
         .token(access_token)
@@ -890,47 +904,103 @@ fn user_info(
 /// expired, one of another pool — is refused as the token that does not authorize the request,
 /// with no further description: which of those it is says something about the state of this
 /// emulator that the holder of a token it does not accept is not told.
-fn refused_bearer_credential(presented: Option<&str>, without_the_scope: bool) -> RtResponse {
+///
+/// Every one of them carries the `WWW-Authenticate` challenge of the scheme this endpoint
+/// authenticates its caller under, naming `realm` and the error class ([`bearer_refusal`]).
+fn refused_bearer_credential(
+    realm: Option<&str>,
+    presented: Option<&str>,
+    without_the_scope: bool,
+) -> RtResponse {
     let Some(presented) = presented else {
-        return described_bearer_error(
+        return bearer_refusal(
             400,
             INVALID_REQUEST,
-            AUTHORIZATION_HEADER_MISSING_DESCRIPTION,
+            Some(AUTHORIZATION_HEADER_MISSING_DESCRIPTION),
+            realm,
         );
     };
     if ::service_common::jwt::read(presented).is_err() {
-        return described_bearer_error(401, INVALID_TOKEN, ACCESS_TOKEN_FORM_DESCRIPTION);
+        return bearer_refusal(401, INVALID_TOKEN, Some(ACCESS_TOKEN_FORM_DESCRIPTION), realm);
     }
     if without_the_scope {
-        return described_bearer_error(
+        return bearer_refusal(
             401,
             INVALID_TOKEN,
-            ACCESS_TOKEN_WITHOUT_OPENID_DESCRIPTION,
+            Some(ACCESS_TOKEN_WITHOUT_OPENID_DESCRIPTION),
+            realm,
         );
     }
-    error(401, INVALID_TOKEN, Some(AuthScheme::Bearer))
+    bearer_refusal(401, INVALID_TOKEN, None, realm)
 }
 
 /// The refusal an access token the user-info endpoint does not read claims for earns, read
 /// against the pool this request resolved: the classification above, with the token's own
 /// stored scopes deciding the `openid` case.
-fn refused_access_token(state: &State, presented: &str) -> RtResponse {
+fn refused_access_token(state: &State, user_pool_id: &str, presented: &str) -> RtResponse {
     let without_the_scope = state.token(presented).is_some_and(|record| {
         record.is_access_token()
             && !record.scopes.iter().any(|scope| {
                 scope == crate::state::OPENID_SCOPE || scope == crate::state::USER_ADMIN_SCOPE
             })
     });
-    refused_bearer_credential(Some(presented), without_the_scope)
+    refused_bearer_credential(
+        protected_realm(state, user_pool_id).as_deref(),
+        Some(presented),
+        without_the_scope,
+    )
+}
+
+/// The REALM a refusal of the user-info endpoint names: the issuer of the pool whose
+/// authorization server refused the request ([`crate::state::UserPool::issuer`]), which is
+/// the name of the protection space a client re-authenticates against — the URL it reads this
+/// pool's discovery document and key set under, and the `iss` of every token that pool
+/// accepts here. `None` only where the request resolved no pool of this emulator, which names
+/// no protection space to state.
+fn protected_realm(state: &State, user_pool_id: &str) -> Option<String> {
+    Some(state.pool(user_pool_id)?.issuer())
 }
 
 /// One refusal of the user-info endpoint: the code, the `error_description` that says which
-/// requirement the credential failed, and the `WWW-Authenticate` challenge naming the scheme
-/// the credential is presented under (RFC 6750 §3).
-fn described_bearer_error(status: u16, code: &str, description: &str) -> RtResponse {
-    let mut response = described_error(status, code, description);
-    set_header(&mut response, AUTHENTICATE_HEADER, AuthScheme::Bearer.stated());
+/// requirement the credential failed where the endpoint states one, and the
+/// `WWW-Authenticate` challenge that names the scheme, the protection space and the error
+/// (RFC 6750 §3) — the header an OAuth client or API gateway reads to learn which realm
+/// refused it and whether refreshing the credential is what recovers.
+fn bearer_refusal(
+    status: u16,
+    code: &str,
+    description: Option<&str>,
+    realm: Option<&str>,
+) -> RtResponse {
+    let mut response = match description {
+        Some(description) => described_error(status, code, description),
+        None => answered_json(status, ::serde_json::json!({ "error": code })),
+    };
+    set_header(
+        &mut response,
+        AUTHENTICATE_HEADER,
+        &bearer_challenge(realm, code),
+    );
     response
+}
+
+/// The `WWW-Authenticate` challenge that refusal carries: the scheme the credential is
+/// presented under, the realm it was refused in and the error class of the refusal.
+///
+/// RECORDED behaviour: a pool's user-info endpoint words it `Bearer realm=<issuer>,
+/// error=<ERROR>` — the scheme, the `realm=` and `, error=` of RFC 6750 §3 unquoted, and the
+/// error class spelled in upper case. The realm is the refusing pool's issuer
+/// ([`protected_realm`]); the error is the `error` code of the body beside it, which is the
+/// one classification of the refusal, so the header and the document cannot disagree. A
+/// request that resolved no pool names no realm, and the challenge states the scheme and the
+/// error alone.
+fn bearer_challenge(realm: Option<&str>, code: &str) -> String {
+    let scheme = AuthScheme::Bearer.stated();
+    let error = code.to_ascii_uppercase();
+    match realm {
+        Some(realm) => format!("{scheme} realm={realm}, error={error}"),
+        None => format!("{scheme} error={error}"),
+    }
 }
 
 /// The revocation endpoint's answer: the sign-in the presented refresh token belongs to is
@@ -948,22 +1018,22 @@ fn revoke(
     fields: &[(String, String)],
 ) -> RtResponse {
     let Some(credential) = authenticated_client(req, fields) else {
-        return error(400, INVALID_REQUEST, None);
+        return error(400, INVALID_REQUEST);
     };
     let client = state
         .pool(user_pool_id)
         .and_then(|pool| pool.clients.get(&credential.client_id));
     let Some(client) = client else {
-        return error(400, INVALID_CLIENT, None);
+        return error(400, INVALID_CLIENT);
     };
     if !client.accepts_client_secret(credential.client_secret.as_deref()) {
         return client_authentication_refused(Endpoint::Revoke);
     }
     if !client.enable_token_revocation {
-        return error(400, UNSUPPORTED_TOKEN_TYPE, None);
+        return error(400, UNSUPPORTED_TOKEN_TYPE);
     }
     let Some(token) = field(fields, TOKEN_FIELD) else {
-        return error(400, INVALID_REQUEST, None);
+        return error(400, INVALID_REQUEST);
     };
     let revoked = state
         .token(token)
@@ -1053,15 +1123,12 @@ fn described_error(status: u16, code: &str, description: &str) -> RtResponse {
     )
 }
 
-/// One refusal of these endpoints: the `error` code alone, which is what a client branches on,
-/// with the `WWW-Authenticate` header naming the scheme whose credential was not accepted
-/// where one was being authenticated (RFC 6749 §5.2, RFC 6750 §3).
-fn error(status: u16, code: &str, scheme: Option<AuthScheme>) -> RtResponse {
-    let mut response = answered_json(status, ::serde_json::json!({ "error": code }));
-    if let Some(scheme) = scheme {
-        set_header(&mut response, AUTHENTICATE_HEADER, scheme.stated());
-    }
-    response
+/// One refusal of these endpoints: the `error` code alone, which is what a client branches
+/// on (RFC 6749 §5.2). A refusal of the BEARER credential the user-info endpoint
+/// authenticates its caller by carries the challenge of that scheme beside it
+/// ([`bearer_refusal`]).
+fn error(status: u16, code: &str) -> RtResponse {
+    answered_json(status, ::serde_json::json!({ "error": code }))
 }
 
 /// The status a response whose own status could not be built carries, which the fixed statuses

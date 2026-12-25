@@ -13,12 +13,13 @@
 //! the status the set was in when the delete arrived, rather than over one call:
 //!
 //! 1. A delete takes the set off the detector the instant the call is served, and the
-//!    families differ in what it leaves on the id it deleted: an UPLOADED LIST retains
-//!    a readable record reporting the delete members of its own status enum
-//!    (`smithy_query(shape="IpSetStatus")` carries `DELETE_PENDING` and `DELETED`)
-//!    and still reporting what the create stored, while an ENTITY SET's record is
-//!    GONE — its own read, its update and a second delete are all the family's
-//!    absence refusal from that instant on.
+//!    families differ in what it leaves on the id it deleted: an UPLOADED LIST and an
+//!    ENTITY SET both retain a readable record reporting the delete members of their
+//!    own status enum (`smithy_query(shape="IpSetStatus")` carries `DELETE_PENDING`
+//!    and `DELETED`, and so does each entity set's) and still reporting what the
+//!    create stored, while a second delete and an update of that id are the family's
+//!    absence refusal from that instant on. They differ in the SPAN: an uploaded
+//!    list's removal is synchronous, an entity set's settles on the clock.
 //! 2. An id the detector holds no record for is refused with its family's own
 //!    absence refusal, and the SAME one whatever put the id out of reach — a value
 //!    no create ever minted, or one a delete took away.
@@ -45,7 +46,7 @@ use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     RESOURCE_NOT_FOUND_EXCEPTION,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
     IP_SET_ACTIVE, IP_SET_DELETED, IP_SET_INACTIVE, NO_SUCH_RESOURCE_MESSAGE,
     THREAT_INTEL_SET_ACTIVE, THREAT_INTEL_SET_DELETED, THREAT_INTEL_SET_INACTIVE,
 };
@@ -108,15 +109,25 @@ pub(crate) fn assert_entity_set_absent(case: &str, status: u16, body: &Value, id
     );
 }
 
+/// The members of the entity-set status enums that report a DELETION rather than a set
+/// in service: `ThreatEntitySetStatus` and `TrustedEntitySetStatus` are both
+/// `INACTIVE | ACTIVATING | ACTIVE | DEACTIVATING | ERROR | DELETE_PENDING | DELETED`
+/// (`smithy_query(shape="ThreatEntitySetStatus,TrustedEntitySetStatus")`), and these
+/// two are the pair a delete can put a set in.
+pub(crate) const ENTITY_SET_DELETION_STATUSES: [&str; 2] =
+    [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
+
 /// Read the entity set `set_id` of the family whose collection is `segment` until the
-/// read is refused because the record is gone ([`assert_entity_set_absent`]).
+/// deletion it is in has settled: the read reports the terminal [`ENTITY_SET_DELETED`],
+/// or the id no longer resolves at all because the retained deleted record has been
+/// evicted ([`assert_entity_set_absent`]).
 ///
-/// The wait ends on the CONDITION — the id no longer resolving — never on a
-/// fixed pause, and [`SETTLE_DEADLINE`] is only the deadline past which the emulator
-/// is considered broken. It is the confirmation loop a client runs after a delete: an
-/// entity-set delete takes the record away, so the FIRST read after it is already the
-/// refusal, as it is for an id the detector never held at all.
-pub(crate) async fn read_entity_set_until_absent(
+/// The wait ends on the CONDITION — never on a fixed pause — and [`SETTLE_DEADLINE`] is
+/// only the deadline past which the emulator is considered broken. It is the
+/// confirmation loop a client runs after a delete: deleting an entity set is
+/// asynchronous, so every read on the way there reports the deletion itself, which is
+/// asserted on each one.
+pub(crate) async fn read_entity_set_until_deleted(
     router: &Router,
     detector_id: &str,
     segment: &str,
@@ -136,10 +147,18 @@ pub(crate) async fn read_entity_set_until_absent(
             assert_entity_set_absent(case, status, &body, set_id);
             return;
         }
+        let reported = body["status"].as_str().unwrap_or_default();
+        assert!(
+            ENTITY_SET_DELETION_STATUSES.contains(&reported),
+            "case {case:?}: a read of the deleted {set_id} may only report one of \
+             {ENTITY_SET_DELETION_STATUSES:?}, got {reported:?} {body:?}"
+        );
+        if reported == ENTITY_SET_DELETED {
+            return;
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "case {case:?}: the read of the deleted {set_id} never stopped resolving, last \
-             read {body:?}"
+            "case {case:?}: the deletion of {set_id} never settled, last read {body:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -200,20 +219,14 @@ enum Absence {
     NotFound,
 }
 
-/// What a family's own read answers on an id its delete has just taken.
+/// What a family's own read answers on an id its delete has just taken: a RETAINED,
+/// readable record, answering 200 with one of `accepted` — one member for a family
+/// whose removal is synchronous, the transitional one and the terminal one for a
+/// family whose clock settles it — with the deletion ending on `settled`.
 #[derive(Clone, Copy)]
-enum AfterDelete {
-    /// A RETAINED, readable record: the read answers 200 with one of `accepted` — one
-    /// member for a family whose removal is synchronous, the transitional one and the
-    /// terminal one for a family whose clock settles it — and the deletion ends on
-    /// `settled`.
-    Retained {
-        accepted: &'static [&'static str],
-        settled: &'static str,
-    },
-    /// NOTHING: the delete took the record away, so the read is already the family's
-    /// absence refusal.
-    Gone,
+struct AfterDelete {
+    accepted: &'static [&'static str],
+    settled: &'static str,
 }
 
 /// One set family: the route it hangs off a detector, the members its create and its
@@ -247,10 +260,10 @@ struct Family {
     absence: Absence,
 }
 
-/// Every detector-scoped set family. The two UPLOADED LISTS retain a readable record
-/// when a delete is served, reporting the delete member of their own status enum,
-/// while the two ENTITY SETS keep no record at all: their delete takes it away, so the
-/// id it named resolves to nothing from that instant. They
+/// Every detector-scoped set family. All four retain a readable record when a delete
+/// is served, reporting the delete members of their own status enum — the two UPLOADED
+/// LISTS settle on the terminal one at once, while the two ENTITY SETS report the
+/// deletion in progress until the clock settles it. They
 /// differ too in the sentence an id they hold no record for earns, and in whether
 /// that id's form is constrained.
 fn families() -> Vec<Family> {
@@ -263,7 +276,7 @@ fn families() -> Vec<Family> {
             format: "TXT",
             active_status: IP_SET_ACTIVE,
             inactive_status: IP_SET_INACTIVE,
-            after_delete: AfterDelete::Retained {
+            after_delete: AfterDelete {
                 accepted: &[IP_SET_DELETED],
                 settled: IP_SET_DELETED,
             },
@@ -278,7 +291,7 @@ fn families() -> Vec<Family> {
             format: "STIX",
             active_status: THREAT_INTEL_SET_ACTIVE,
             inactive_status: THREAT_INTEL_SET_INACTIVE,
-            after_delete: AfterDelete::Retained {
+            after_delete: AfterDelete {
                 accepted: &[THREAT_INTEL_SET_DELETED],
                 settled: THREAT_INTEL_SET_DELETED,
             },
@@ -294,7 +307,10 @@ fn families() -> Vec<Family> {
             format: "ALIEN_VAULT",
             active_status: ENTITY_SET_ACTIVE,
             inactive_status: ENTITY_SET_INACTIVE,
-            after_delete: AfterDelete::Gone,
+            after_delete: AfterDelete {
+                accepted: &ENTITY_SET_DELETION_STATUSES,
+                settled: ENTITY_SET_DELETED,
+            },
             constrains_id_form: true,
             absence: Absence::NotFound,
         },
@@ -306,7 +322,10 @@ fn families() -> Vec<Family> {
             format: "PROOF_POINT",
             active_status: ENTITY_SET_ACTIVE,
             inactive_status: ENTITY_SET_INACTIVE,
-            after_delete: AfterDelete::Gone,
+            after_delete: AfterDelete {
+                accepted: &ENTITY_SET_DELETION_STATUSES,
+                settled: ENTITY_SET_DELETED,
+            },
             constrains_id_form: true,
             absence: Absence::NotFound,
         },
@@ -513,83 +532,65 @@ async fn a_delete_completes_and_the_deleted_id_is_refused_afterwards() {
             let after_first_delete = detector_updated_at(&router, &detector_id, &case).await;
 
             // Rule 1: what the family leaves on the id it deleted — a retained,
-            // readable record, or nothing at all.
-            match family.after_delete {
-                AfterDelete::Retained { accepted, settled } => {
-                    let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                    assert_eq!(
-                        status, 200,
-                        "case {case:?}: a deleted set stays readable while its record is held, \
-                         got {status} {body:?}"
-                    );
-                    let reported = body["status"].as_str().unwrap_or_default().to_string();
-                    assert!(
-                        accepted.contains(&reported.as_str()),
-                        "case {case:?}: expected one of {accepted:?} straight after the delete, \
-                         got {body:?}"
-                    );
-                    // The read reports what the create stored: the delete moved the
-                    // status and nothing else.
-                    assert_eq!(
-                        body["name"].as_str().unwrap_or_default(),
-                        "deleted_set-1",
-                        "case {case:?}: a deleted record must still report the stored name, got \
-                         {body:?}"
-                    );
+            // readable record reporting the removal it is in.
+            let AfterDelete { accepted, settled } = family.after_delete;
+            let (status, body) = family.get(&router, &detector_id, &set_id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a deleted set stays readable while its record is held, \
+                 got {status} {body:?}"
+            );
+            let reported = body["status"].as_str().unwrap_or_default().to_string();
+            assert!(
+                accepted.contains(&reported.as_str()),
+                "case {case:?}: expected one of {accepted:?} straight after the delete, \
+                 got {body:?}"
+            );
+            // The read reports what the create stored: the delete moved the
+            // status and nothing else.
+            assert_eq!(
+                body["name"].as_str().unwrap_or_default(),
+                "deleted_set-1",
+                "case {case:?}: a deleted record must still report the stored name, got \
+                 {body:?}"
+            );
 
-                    // Rule 3: a second delete is the family's absence refusal.
-                    let (status, body) = family.delete(&router, &detector_id, &set_id).await;
-                    family.assert_absent(&case, status, &body, &set_id);
+            // Rule 3: a second delete is the family's absence refusal.
+            let (status, body) = family.delete(&router, &detector_id, &set_id).await;
+            family.assert_absent(&case, status, &body, &set_id);
 
-                    // The record settles on the terminal member of its status enum
-                    // and stays there, still reporting what the create stored — so a
-                    // later read agrees with the first and nothing walks a deleted
-                    // set back.
-                    let body = family
-                        .read_until_status(&router, &detector_id, &set_id, settled, &case)
-                        .await
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "case {case:?}: a deleted set must settle on {settled} while its \
-                                 record is held"
-                            )
-                        });
-                    assert_eq!(
-                        body["name"].as_str().unwrap_or_default(),
-                        "deleted_set-1",
-                        "case {case:?}: a settled deletion still reports the stored name, got \
-                         {body:?}"
-                    );
-                    // A later read either still reports that terminal status or, in a
-                    // family that lets the clock take the retained record away, is the
-                    // family's absence refusal. What it must never be is anything
-                    // else: nothing walks a deleted set back into another status.
-                    let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                    if status == 200 {
-                        assert_eq!(
-                            body["status"].as_str().unwrap_or_default(),
-                            settled,
-                            "case {case:?}: {settled} is terminal, got {body:?}"
-                        );
-                    } else {
-                        family.assert_absent(&case, status, &body, &set_id);
-                    }
-                }
-                AfterDelete::Gone => {
-                    // The record is gone, so the family's own read of the id it just
-                    // deleted is already the absence refusal.
-                    let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                    family.assert_absent(&case, status, &body, &set_id);
-
-                    // Rule 3: a second delete is that same absence.
-                    let (status, body) = family.delete(&router, &detector_id, &set_id).await;
-                    family.assert_absent(&case, status, &body, &set_id);
-
-                    // And it stays gone: a later read answers the same refusal, so
-                    // nothing walks a deleted set back into the collection.
-                    let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                    family.assert_absent(&case, status, &body, &set_id);
-                }
+            // The record settles on the terminal member of its status enum
+            // and stays there, still reporting what the create stored — so a
+            // later read agrees with the first and nothing walks a deleted
+            // set back.
+            let body = family
+                .read_until_status(&router, &detector_id, &set_id, settled, &case)
+                .await
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: a deleted set must settle on {settled} while its \
+                         record is held"
+                    )
+                });
+            assert_eq!(
+                body["name"].as_str().unwrap_or_default(),
+                "deleted_set-1",
+                "case {case:?}: a settled deletion still reports the stored name, got \
+                 {body:?}"
+            );
+            // A later read either still reports that terminal status or, in a
+            // family that lets the clock take the retained record away, is the
+            // family's absence refusal. What it must never be is anything
+            // else: nothing walks a deleted set back into another status.
+            let (status, body) = family.get(&router, &detector_id, &set_id).await;
+            if status == 200 {
+                assert_eq!(
+                    body["status"].as_str().unwrap_or_default(),
+                    settled,
+                    "case {case:?}: {settled} is terminal, got {body:?}"
+                );
+            } else {
+                family.assert_absent(&case, status, &body, &set_id);
             }
 
             // Rule 3: neither the refused read nor the refused delete moved the

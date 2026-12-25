@@ -26,8 +26,10 @@
 //!   neither refuses the call: a BATCH read reports what it retrieved in `Items` and what it
 //!   could not retrieve in `Errors`, so every identifier the request named comes back exactly
 //!   once, in the order the request listed them — the item the asset's iterable form holds
-//!   under it ([`crate::state::AssetEntry::iterable_form_items`]), or the entity miss it is
-//!   ([`crate::state::ITEM_NOT_FOUND_ERROR_CODE`], [`crate::state::item_not_found_message`]).
+//!   under it ([`crate::state::AssetEntry::iterable_form_items`]), or a per-item entry carrying
+//!   the HTTP-style status of the miss and its fixed sentence
+//!   ([`crate::state::ITEM_NOT_FOUND_ERROR_CODE`], [`crate::state::item_not_found_message`]),
+//!   with the echoed identifier as the entry's only variable part.
 //!   Both collections are reported PRESENT, empty where they carry nothing, the way this
 //!   surface reports a collection an asset carries nothing in (`src/ops/get_asset.rs`), so a
 //!   client can tell "none" from "not reported".
@@ -200,14 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // REQUEST rather than of anything it addresses, so it is judged before the asset and
         // the form are resolved — the order the glossary term association judges its own
         // request shape in (`src/ops/associate_glossary_terms.rs`) — with the modelled
-        // `InvalidInputException` naming the FIRST identifier the list repeats, in the order
-        // the request listed them.
-        if let Some(repeated) =
-            crate::state::first_repeated_item_identifier(&input.item_identifiers)
-        {
+        // `InvalidInputException` and the one sentence this surface states a repeat with
+        // (`crate::state::duplicate_item_identifier_message`).
+        if crate::state::repeats_an_item_identifier(&input.item_identifiers) {
             return Err(BatchGetIterableFormsErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::duplicate_item_identifier_message(repeated)),
+                    message: Some(crate::state::duplicate_item_identifier_message()),
                     from_federation_source: None,
                 },
             )
@@ -254,11 +254,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // An identifier that names no item of that form is reported in `Errors` — "the list of
         // errors for items that could not be retrieved"
-        // (`BatchGetIterableFormsResponse$Errors`) — as the entity miss it is, naming the
-        // identifier the request asked for, the class of the failure
-        // (`crate::state::ITEM_NOT_FOUND_ERROR_CODE`) and the one wording this surface words a
-        // miss with (`crate::state::item_not_found_message`), in the order the request listed
-        // them. So every identifier the request named comes back exactly once, in `Items` or in
+        // (`BatchGetIterableFormsResponse$Errors`) — as a PER-ITEM outcome rather than as a
+        // top-level failure: the entry carries the HTTP-style status of what happened to that
+        // one item (`crate::state::ITEM_NOT_FOUND_ERROR_CODE`) and the fixed sentence this
+        // surface words that outcome with (`crate::state::item_not_found_message`), and names
+        // the item it is about in its own `ItemIdentifier` member, echoed from the request —
+        // the entry's only variable part. They come back in the order the request listed them,
+        // so every identifier the request named comes back exactly once, in `Items` or in
         // `Errors`.
         //
         // Nothing writes an iterable form onto an asset — the model binds no operation that
@@ -278,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => failed.push(ItemError {
                     item_identifier: Some(identifier.clone()),
                     code: Some(crate::state::ITEM_NOT_FOUND_ERROR_CODE.to_string()),
-                    message: Some(crate::state::item_not_found_message(identifier)),
+                    message: Some(crate::state::item_not_found_message()),
                 }),
             }
         }

@@ -7,11 +7,13 @@
 //! The rule under test: on a FIFO queue the lease a receive hands over ends with the
 //! visibility window it was handed under — "processed one at a time, in strict order", so a
 //! message released back to its group is the next consumer's — and the handle that receive
-//! minted then acts on nothing: every operation taking a `ReceiptHandle` refuses it as the
-//! parameter VALUE it is, `InvalidParameterValue` at HTTP 400 reading "Value {handle} for
-//! parameter ReceiptHandle is invalid. Reason: The receipt handle has expired.", with the
-//! legacy query report every error of this `awsQueryCompatible` service carries, and leaves
-//! the message where it is. A standard queue's handle keeps naming its message for as long
+//! minted then acts on nothing: every single-message operation taking a `ReceiptHandle`
+//! refuses it as the parameter VALUE it is, `InvalidParameterValue` at HTTP 400 reading
+//! "Value {handle} for parameter ReceiptHandle is invalid. Reason: The receipt handle has
+//! expired.", with the legacy query report every error of this `awsQueryCompatible` service
+//! carries, while each batch form fails that ENTRY alone with the handle class
+//! `ReceiptHandleIsInvalid` and the rule as its whole explanation — and both leave the
+//! message where it is. A standard queue's handle keeps naming its message for as long
 //! as the queue holds it ([`super::receipt_handle_lifetime`]), so the same release leaves
 //! the call served there.
 //!
@@ -45,6 +47,13 @@ use super::support::{
 /// code below and the shape id the body names it by.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 const REFUSED_STATUS: u16 = 400;
+
+/// The code a BATCH ENTRY reports the same fault under, and the rule it carries as its whole
+/// explanation: an entry explains the action's fault on that entry, which is the handle it
+/// named, and it echoes no handle back. Spelled out here rather than imported, so a wrong
+/// wording in the service cannot make a row pass.
+const RECEIPT_HANDLE_IS_INVALID: &str = "ReceiptHandleIsInvalid";
+const EXPIRED_HANDLE_RULE: &str = "The receipt handle has expired";
 
 /// The legacy query report that refusal travels under, beside the fault side a refusal the
 /// caller caused is reported with.
@@ -299,12 +308,18 @@ async fn a_released_fifo_handle_is_refused_as_expired_by_every_operation_that_ta
 
                 let expected = expired_handle_message(&under_test);
                 if operation.batched() {
+                    // A batch entry reports the fault of that ENTRY, so a handle whose lease
+                    // has ended is reported as the handle class with the rule alone — no
+                    // batch hands the caller's own handle back.
                     assert_eq!(
                         (status, served(&answer), failed_entry(&answer)),
                         (
                             200,
                             Vec::new(),
-                            Some((INVALID_PARAMETER_VALUE.to_string(), expected.clone()))
+                            Some((
+                                RECEIPT_HANDLE_IS_INVALID.to_string(),
+                                EXPIRED_HANDLE_RULE.to_string()
+                            ))
                         ),
                         "case {case}: expected the entry to fail as an expired handle, got \
                          {status} with {answer}"

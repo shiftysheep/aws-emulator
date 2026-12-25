@@ -781,33 +781,23 @@ const DOCDB: VersionProfile =
 /// units, which this report carries in the one member that publishes a serverless capacity
 /// range (`ServerlessV2FeaturesSupport`), so a client reads the range it may configure from
 /// the version it is about to create a cluster with — exactly as an Aurora version
-/// publishes its ACU range. The range this front door reports for a Neptune Serverless
-/// cluster is the one its control plane is RECORDED answering with — half a capacity unit
-/// ([`SERVERLESS_V2_MIN_CAPACITY`], the same figure the Aurora versions publish) up to
-/// [`SERVERLESS_V2_EARLIER_MAX_CAPACITY`] — rather than the whole-unit floor the Neptune
-/// User Guide's "Using Amazon Neptune Serverless" page documents for a cluster's own
-/// configuration; where the recording and the prose differ about what this MEMBER carries,
-/// the recording is what the API reports. The floor is NOT zero either way: a zero
-/// `ServerlessV2FeaturesSupport$MinCapacity` is the member's own way of reporting the
-/// automatic pause/resume feature, which this engine's serverless clusters do not have.
-/// The lower bound of the capacity range a NEPTUNE SERVERLESS cluster is configured in.
+/// publishes its ACU range.
 ///
-/// A capacity value this engine's control plane will not take is refused naming "the valid
-/// scaling range for this cluster", and the range that refusal states for a Neptune
-/// Serverless cluster is RECORDED as starting at zero capacity — which is a different fact
-/// from the floor the engine VERSION publishes in `ServerlessV2FeaturesSupport`
-/// ([`SERVERLESS_V2_MIN_CAPACITY`]), the member that reports the smallest capacity a
-/// cluster runs AT. Where the two differ, each is answered where it belongs.
-const NEPTUNE_SERVERLESS_CONFIGURED_MIN_CAPACITY: f64 = 0.0;
-
+/// Both ranges are the GRAPH ENGINE's own published facts rather than figures of this view, so
+/// they live beside that engine's version catalogue
+/// ([`::service_common::neptune_engine_catalog::SERVERLESS_CAPACITY_WINDOW`] for the window a
+/// version reports and
+/// [`::service_common::neptune_engine_catalog::SERVERLESS_CONFIGURED_CAPACITY_RANGE`] for the
+/// range a cluster is configured in, which starts at zero capacity): the other view of this one
+/// front door publishes them too, and the two cannot report different limits for one engine.
 const NEPTUNE: VersionProfile = NEPTUNE_BEFORE_SERVERLESS
     .serverless_v2(
-        SERVERLESS_V2_MIN_CAPACITY,
-        SERVERLESS_V2_EARLIER_MAX_CAPACITY,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CAPACITY_WINDOW.0,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CAPACITY_WINDOW.1,
     )
     .serverless_v2_configured(
-        NEPTUNE_SERVERLESS_CONFIGURED_MIN_CAPACITY,
-        SERVERLESS_V2_EARLIER_MAX_CAPACITY,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CONFIGURED_CAPACITY_RANGE.0,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CONFIGURED_CAPACITY_RANGE.1,
     );
 
 /// An Amazon Neptune version from before Neptune Serverless: the cluster engine's
@@ -1485,21 +1475,22 @@ const fn row(
 /// SHARED catalog of that engine
 /// ([`::service_common::docdb_engine_catalog::published_row`]).
 ///
-/// The version string, its major line, that line's parameter-group family and which default
-/// the release is designated all come from there, so this view and the DocumentDB view of
-/// the same front door publish one version list rather than two — and cannot disagree about
-/// which release a request naming no version, or only a line, provisions. What stays here is
-/// what this report adds: whether AWS still offers the version for a new cluster. The row is
-/// keyed by the VERSION rather than by a position in that catalog, so a version added there
-/// cannot silently re-assign another version's status.
-const fn docdb_row(version: &'static str, status: &'static str) -> CatalogVersion {
+/// The version string, its major line, that line's parameter-group family, which default the
+/// release is designated and whether this front door still offers it
+/// ([`::service_common::docdb_engine_catalog::VERSION_STATUS`]) all come from there, so this
+/// view and the DocumentDB view of the same front door publish one version list rather than
+/// two — and cannot disagree about which release a request naming no version, or only a line,
+/// provisions, nor about the status of one. What stays here is the capability PROFILE this
+/// report projects a row through. The row is keyed by the VERSION rather than by a position in
+/// that catalog, so a version added there cannot silently re-assign another version's status.
+const fn docdb_row(version: &'static str) -> CatalogVersion {
     let published = ::service_common::docdb_engine_catalog::published_row(version);
     row(
         ::service_common::docdb_engine_catalog::ENGINE,
         published.version,
         published.major,
         published.family,
-        status,
+        ::service_common::docdb_engine_catalog::VERSION_STATUS,
         docdb_default_level(published.default_of),
         &DOCDB,
     )
@@ -2180,7 +2171,7 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     // gets is the designation the shared catalog carries per version
     // (`docdb_engine_catalog::VersionDefault`), which `docdb_row` reads, so this view
     // provisions and reports the same default as the DocumentDB view. The 8.0 family is
-    // published because the recorded report of the 3.6 entry names 8.0.x among its
+    // published because the recorded report of the 3.6 entry names an 8.0 release among its
     // major-version upgrade targets, which is evidence the family is SERVED; it is not
     // evidence of which version a cluster created without an `EngineVersion` gets.
     //
@@ -2194,14 +2185,15 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     // still be created with that line and a client enumerating versions to pick one, or
     // reading its upgrade path, sees it. A line this front door no longer offers is the one
     // `deprecated` is for.
-    docdb_row("3.6.0", STATUS_AVAILABLE),
-    docdb_row("4.0.0", STATUS_AVAILABLE),
-    docdb_row("4.0.1", STATUS_AVAILABLE),
-    docdb_row("5.0.0", STATUS_AVAILABLE),
-    docdb_row("5.0.1", STATUS_AVAILABLE),
-    docdb_row("5.0.2", STATUS_AVAILABLE),
-    docdb_row("8.0.0", STATUS_AVAILABLE),
-    docdb_row("8.0.1", STATUS_AVAILABLE),
+    docdb_row("3.6.0"),
+    docdb_row("4.0.0"),
+    docdb_row("4.0.1"),
+    docdb_row("4.0.2"),
+    docdb_row("4.0.3"),
+    docdb_row("5.0.0"),
+    docdb_row("5.0.1"),
+    docdb_row("5.0.2"),
+    docdb_row("8.0.0"),
     // --- MariaDB ----------------------------------------------------------
     row(
         "mariadb",

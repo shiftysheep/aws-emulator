@@ -8,36 +8,27 @@
 //! `Registry$registryUri` is "The URI of a public registry. The URI contains a universal
 //! prefix and the registry alias", and `Repository$repositoryUri` is "The URI for the
 //! repository. You can use this URI for container image `push` and `pull` operations". Both
-//! are values a client READS FOR ITS LABELS and DIALS: it writes them into a container
-//! reference, splits the authority out of them and opens a connection to it, while everything
-//! that validates a public-registry reference — alias extraction, a gallery lookup, a
-//! `public.ecr.*` allow-list in an admission controller or a credential helper — reads the
-//! universal prefix those labels spell. So the authority both members lead with carries the
-//! LAYOUT AWS publishes — the two fixed labels [`GALLERY_HOST_LABELS`] over a non-empty domain,
-//! with no account id, no `dkr` label, no Region label — written over the ZONE and the PORT of
-//! an address THIS EMULATOR ANSWERS THE GALLERY'S REGISTRY API AT
-//! ([`published_gallery_authority`], [`gallery_authority_served_at`], over
-//! [`super::gallery_socket`]). A bare `host:port` of this process carries none of the registry
-//! identity a consumer reads the member for, which is why the labels are what is handed out —
-//! exactly as the private registry publishes its own `<account>.dkr.ecr.<region>` labels over
-//! the zone and port of the socket it is served on
-//! (`service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`'s
-//! `state::registry_socket::published_registry_name`).
+//! are values a client DIALS: it writes them into a container reference, splits the authority
+//! out of them, RESOLVES that authority and opens a connection to it. So the authority both
+//! members lead with is the ADDRESS THIS EMULATOR ANSWERS THE GALLERY'S REGISTRY API AT, as the
+//! core reports that socket is dialable at ([`published_gallery_authority`],
+//! [`gallery_authority_served_at`], over [`super::gallery_socket`]) — `host[:port]` and nothing
+//! else.
 //!
-//! The zone AWS serves its own gallery in is never announced ([`AWS_GALLERY_ZONE`], the domain
-//! of [`super::GALLERY_HOST`]): a name there resolves at genuine AWS infrastructure, so a push
-//! or a pull aimed at it would leave the emulated environment carrying the credential its
-//! `docker login` was issued with. The domain the labels stand over is the one the serving
-//! address is announced in (`service_common::data_plane_addressing::announced_zone_of_authority`
-//! — for the loopback interface the core binds its listeners on, the zone RFC 6761 reserves for
-//! it, under which "any names falling within `.localhost.`" are answered with that interface),
-//! and the port kept is that address's own, so the published value is both the gallery's name
-//! and an address of this process: the socket serving the gallery answers a request that
-//! arrives carrying it as its `Host`, and its own bare `host:port` is served beside it for a
-//! client that dialled the address rather than resolving the name.
+//! Neither the zone AWS serves its own gallery in ([`AWS_GALLERY_ZONE`], the domain of
+//! [`super::GALLERY_HOST`]) nor a name made of the documented labels over a domain of this
+//! emulator's is announced, because neither is an address a client reaches this registry at: a
+//! name in AWS's own zone resolves at genuine AWS infrastructure, so a push or a pull aimed at it
+//! leaves the emulated environment carrying the credential its `docker login` was issued with,
+//! and a name under the loopback zone resolves at no resolver at all — RFC 6761 reserves
+//! `localhost` itself, and a stock resolver answers nothing further beneath it — so a client
+//! handed one fails before a connection is attempted and the repository's only usable artifact is
+//! dead. What the labels mean is kept where a client can act on it: on the READING side, where a
+//! reference written on any public-registry authority still resolves in this gallery
+//! ([`names_the_public_gallery`]).
 //!
-//! The authority is still a property of the SERVICE rather than of the call: it is written over
-//! the address this process answers that API at, so the host a request states, the principal it
+//! The authority is still a property of the SERVICE rather than of the call: it is the address
+//! this process answers that API at, so the host a request states, the principal it
 //! signs as and the Region its credential scope names reach none of it, and two callers reading
 //! one repository are handed one value. A public registry is one global registry per account,
 //! addressed by its alias rather than by an account and a Region — which is why an ecr-public
@@ -69,9 +60,9 @@
 //! way for every reference this tree reads ([`names_this_emulator`]): the loopback interface the
 //! core binds its listeners on, the base a process served on no port reports for itself, and the
 //! one interface a non-wildcard bind names. A process an operator serves under a NAME of their
-//! own is published the gallery's labels over that name — it is the zone its clients reach it in
-//! — while a reference composed on it is recognised only where the bind names the address behind
-//! it, which is the same scope the private registry's own reading has.
+//! own publishes that name — it is the address its clients reach it at — while a reference
+//! composed on it is recognised only where the bind names the address behind it, which is the
+//! same scope the private registry's own reading has.
 //!
 //! Nothing here is DIALLED outward: a pull is decided in process against what this registry
 //! holds — this service opens no outbound client and resolves no name — so the address
@@ -139,16 +130,16 @@ pub fn published_gallery_zone() -> &'static str {
         .map_or(AWS_GALLERY_ZONE, |(_, zone)| *zone)
 }
 
-/// The AUTHORITY every URI this registry publishes is built on, for the call in `ctx`: this
-/// gallery's own universal prefix written over the endpoint this process reports for itself
-/// ([`gallery_authority_served_at`] over
+/// The AUTHORITY every URI this registry publishes is built on, for the call in `ctx`: the
+/// endpoint this process reports for itself ([`gallery_authority_served_at`] over
 /// `::service_common::data_plane_addressing::emulator_endpoint_authority`).
 ///
 /// The fallback composer, for an emulator whose engine vends no listener at all and so serves
 /// the gallery's registry API at its own front door rather than on a socket of the gallery's
 /// ([`super::gallery_socket::published_gallery_authority`], which is what every operation
 /// calls): the endpoint such a caller reached is the one address it is known to reach, and the
-/// gallery's labels are written over it exactly as they are over a socket's.
+/// gallery's routes are served there for the paths that name this registry unambiguously
+/// (`crate::service::registry_v2`).
 ///
 /// A public registry is ONE global registry per account and its prefix is "universal", so the
 /// value says nothing about the call that read it: the endpoint a request states, the principal
@@ -161,47 +152,47 @@ pub fn published_gallery_authority(ctx: &::smithy_server_runtime::OperationConte
 }
 
 /// The authority this registry publishes while the gallery's registry API is answered at
-/// `served_at`: this gallery's own universal prefix — the fixed [`GALLERY_HOST_LABELS`]
-/// ([`gallery_host_in_zone`]) — written over the ZONE that address is announced in
-/// (`::service_common::data_plane_addressing::announced_zone_of_authority`, the tree's one
-/// reading of that question), carrying that address's own PORT.
+/// `served_at`: that address itself — the `host[:port]` this emulator ANSWERS the registry API
+/// on, with nothing added to it.
 ///
-/// `Registry$registryUri` "contains a universal prefix and the registry alias", and the prefix
-/// is what a consumer READS the value for: a client tells a public registry from a private
-/// `<account>.dkr.ecr.<region>` one by those two labels, and a bare `host:port` of this process
-/// spells neither registry nor gallery. So the labels are published, over a domain of this
-/// emulator's rather than the one AWS serves its own gallery in: the zone a loopback-served
-/// process announces is the one RFC 6761 reserves for the loopback interface, under which "any
-/// names falling within `.localhost.`" are answered with that interface, so the value a client
-/// resolves leads back to the socket this emulator answers the gallery API on.
+/// `Repository$repositoryUri` is the value "you can use … for container image `push` and `pull`
+/// operations", so the authority a client splits out of it is DIALLED rather than merely read:
+/// what is published has to be an address this process accepts a connection at. A name composed
+/// of the documented labels over a domain of this emulator's — the labels over the zone the
+/// serving address is announced in — reads like a public registry and resolves NOWHERE: a stock
+/// resolver answers `localhost` itself under the zone RFC 6761 reserves for the loopback
+/// interface and answers nothing further under it, so a client handed such a name fails at
+/// resolution before it ever reaches this socket, and the only artifact the control plane
+/// returned for a repository it reports as created is dead. The address the socket is dialable
+/// at is published instead, because it is the one spelling of this gallery a client can act on.
 ///
-/// The PORT is kept, because it is the other half of the address a client dials: the registry
-/// component of a container reference is `host[:port]`, and the value is only reachable with the
-/// port the socket answering it was opened on. What is dropped is everything that is not an
-/// address — the scheme a base URL leads with and the path, query or root it ends on
+/// Everything that is NOT an address is dropped — the scheme a base URL leads with and the path,
+/// query or root it ends on
 /// (`::service_common::data_plane_addressing::announced_uri_authority`) — since a client appends
-/// the alias-scoped path to this value rather than resolving it as a URL.
+/// the alias-scoped path to this value rather than resolving it as a URL. The PORT is kept,
+/// being the other half of the address a client dials: the registry component of a container
+/// reference is `host[:port]`, and the socket answering the registry API is reachable only on the
+/// port it was opened on.
 ///
 /// The path the alias and the repository name make is unchanged ([`registry_uri`],
 /// [`repository_uri`]), so `repositoryUri == registryUri + "/" + repositoryName` holds and the
-/// alias still says WHICH public registry a reference names.
+/// alias still says WHICH public registry a reference names. The documented labels keep their
+/// meaning on the READING side ([`names_the_public_gallery`]): a reference a client wrote by hand
+/// on a public-registry authority — the gallery AWS serves among them — still resolves in this
+/// gallery, so a container definition written for AWS works unchanged.
 ///
-/// The ONE composer of such a name, so the socket's own record ([`super::gallery_socket`]) and
-/// every reader of it cannot spell it two ways.
+/// The ONE composer of the published authority, so the socket's own record
+/// ([`super::gallery_socket`]) and every reader of it cannot spell it two ways.
 pub fn gallery_authority_served_at(served_at: &str) -> String {
-    use ::service_common::data_plane_addressing as addressing;
-
-    let served_at = addressing::announced_uri_authority(served_at);
-    // An address that ALREADY carries the universal prefix — a front door an operator reached
-    // under a public-registry name of their own — is written over the address those labels stand
-    // over ([`address_under_the_universal_prefix`]), so the prefix appears once however the call
-    // that published it arrived.
-    let under_the_prefix = address_under_the_universal_prefix(served_at);
-    let host = gallery_host_in_zone(&addressing::announced_zone_of_authority(under_the_prefix));
-    match addressing::addressed_port(Some(served_at)).and_then(|port| u16::try_from(port).ok()) {
-        Some(port) => addressing::host_port_authority(&host, port),
-        None => host,
-    }
+    let announced = ::service_common::data_plane_addressing::announced_uri_authority(served_at);
+    // USERINFO is not part of the address either: it is a credential a base URL may carry for the
+    // front door, and the value a client writes into a container reference is `host[:port]` alone,
+    // so a published authority never carries one. Read from the LAST `@`, since userinfo may hold
+    // one of its own, and an IPv6 literal's brackets hold no `@` at all.
+    announced
+        .rsplit_once('@')
+        .map_or(announced, |(_userinfo, address)| address)
+        .to_string()
 }
 
 /// The host `authority` names UNDER every universal prefix it leads with — the address those
@@ -344,13 +335,12 @@ mod tests {
         default_registry_alias(::engine::EMULATOR_ACCOUNT_ID)
     }
 
-    /// RULE: the authority every URI this registry publishes carries is this gallery's own
-    /// universal prefix — the fixed labels `public.ecr.` — written over the ZONE an address this
-    /// emulator answers the gallery's registry API at is announced in, carrying that address's
-    /// own PORT. Never the zone AWS serves its own gallery in, and never a bare `host:port`,
-    /// which spells no registry at all.
+    /// RULE: the authority every URI this registry publishes carries is the `host[:port]` an
+    /// address this emulator answers the gallery's registry API at is dialable at, and nothing
+    /// else — never a host AWS serves, and never a name composed over a zone no resolver answers
+    /// under, since the value is DIALLED.
     #[test]
-    fn the_published_authority_is_the_gallery_prefix_over_the_served_address() {
+    fn the_published_authority_is_the_address_the_registry_api_is_served_at() {
         // The rows span the address forms the gallery's registry API is answered at: the loopback
         // literal the core binds by default, a bracketed IPv6 literal, the loopback name on
         // another port, a host an operator serves this emulator under, the base an emulator
@@ -366,25 +356,25 @@ mod tests {
             (
                 "the loopback literal the core binds",
                 "127.0.0.1:9297",
-                "public.ecr.localhost:9297",
+                "127.0.0.1:9297",
                 true,
             ),
             (
                 "a bracketed IPv6 literal",
                 "[::1]:41509",
-                "public.ecr.localhost:41509",
+                "[::1]:41509",
                 true,
             ),
             (
                 "the loopback name on another port",
                 "localhost:34731",
-                "public.ecr.localhost:34731",
+                "localhost:34731",
                 true,
             ),
             (
                 "a host an operator serves this emulator at",
                 "emulator.example.test:8443",
-                "public.ecr.emulator.example.test:8443",
+                "emulator.example.test:8443",
                 false,
             ),
             (
@@ -393,25 +383,33 @@ mod tests {
                 // value carries none either.
                 "the base an emulator served on no port reports",
                 "emulator.invalid",
-                "public.ecr.emulator.invalid",
+                "emulator.invalid",
                 true,
             ),
             (
                 "a base URL carrying its scheme",
                 "https://127.0.0.1:9297",
-                "public.ecr.localhost:9297",
+                "127.0.0.1:9297",
                 true,
             ),
             (
                 "an address carrying the trailing root of a base URL",
                 "127.0.0.1:9297/",
-                "public.ecr.localhost:9297",
+                "127.0.0.1:9297",
                 true,
             ),
             (
-                // A front door an operator reached under a public-registry name of their own:
-                // the prefix is written over the address those labels stand over, so it is
-                // written once rather than doubled.
+                // Userinfo is a credential of the front door rather than part of the address, and
+                // a client appends the alias-scoped path to what it was handed: it is dropped.
+                "a base URL carrying userinfo",
+                "https://operator@127.0.0.1:9297",
+                "127.0.0.1:9297",
+                true,
+            ),
+            (
+                // A front door an operator reached under a public-registry name of their own is
+                // published as it stands: it is the address that operator's clients reach this
+                // emulator at.
                 "an address already carrying the universal prefix",
                 "public.ecr.emulator.example.test:8443",
                 "public.ecr.emulator.example.test:8443",
@@ -423,8 +421,8 @@ mod tests {
             assert_eq!(
                 &published.as_str(),
                 expected,
-                "case {case:?}: expected the gallery prefix over the address {served_at:?} is \
-                 answered at ({expected:?}), got {published:?}"
+                "case {case:?}: expected the address {served_at:?} is answered at \
+                 ({expected:?}), got {published:?}"
             );
             // An authority and nothing else: no scheme, no path and no userinfo, because a
             // client writes the value into an image reference and appends the alias-scoped path
@@ -433,20 +431,8 @@ mod tests {
                 !published.contains('/') && !published.contains('@'),
                 "case {case:?}: expected a bare authority, got {published:?}"
             );
-            // The universal prefix a consumer reads a public registry back from, over a
-            // non-empty domain — and never the gallery AWS serves or any other host AWS
-            // publishes its own endpoints at, since a client that followed one of those would
-            // leave the emulated environment.
-            assert_eq!(
-                gallery_zone_of(&published).map(str::to_string),
-                Some(::service_common::data_plane_addressing::announced_zone_of_authority(
-                    address_under_the_universal_prefix(
-                        ::service_common::data_plane_addressing::announced_uri_authority(served_at)
-                    )
-                )),
-                "case {case:?}: expected the fixed labels over the announced zone of \
-                 {served_at:?}, got {published:?}"
-            );
+            // Never the gallery AWS serves or any other host AWS publishes its own endpoints at,
+            // since a client that followed one of those would leave the emulated environment.
             assert_ne!(
                 published, GALLERY_HOST,
                 "case {case:?}: expected no AWS gallery authority, got {published:?}"
@@ -465,19 +451,20 @@ mod tests {
                 )),
                 "case {case:?}: expected the port {served_at:?} is answered on, got {published:?}"
             );
-            // And a reference composed on it is read back as naming THIS gallery: the prefix
-            // makes it a public-registry reference whatever domain it stands over, and the alias
-            // that follows says which public registry it names — which is the property that
-            // keeps a push and the pull after it inside this process.
+            // And a reference composed on what was published is read back as naming THIS gallery
+            // exactly where the address is one this emulator answers on — which is the property
+            // that keeps a push and the pull after it inside this process.
             assert_eq!(
                 names_this_emulator(&published),
                 *read_back,
                 "case {case:?}: expected names_this_emulator to be {read_back}, got {published:?}"
             );
             let reference = format!("{published}/{}/team/app:latest", alias());
-            assert!(
+            assert_eq!(
                 super::super::gallery_pull::parse_gallery_reference(&reference).is_some(),
-                "case {case:?}: expected {reference:?} to name this gallery"
+                *read_back || names_the_public_gallery(&published),
+                "case {case:?}: expected {reference:?} to name this gallery exactly where \
+                 {published:?} is an address this emulator answers on or a public-registry name"
             );
         }
     }
@@ -487,9 +474,9 @@ mod tests {
         // Every consumer of a published URI inside this emulator resolves it through the one
         // reading of a container reference, which decides a pull from what this registry holds
         // rather than by connecting anywhere. So a reference composed on what was published —
-        // the universal prefix over the domain this emulator is served in — is read as naming
-        // this gallery, which is the property that keeps a push and the pull after it inside
-        // the emulator, and so is one a client wrote by hand in AWS's own spelling.
+        // the address this emulator serves the registry API at — is read as naming this
+        // gallery, which is the property that keeps a push and the pull after it inside the
+        // emulator, and so is one a client wrote by hand in AWS's own spelling.
         let published = gallery_authority_served_at("127.0.0.1:9297");
         let alias = alias();
         let rows = [
@@ -683,8 +670,8 @@ mod tests {
                 );
                 assert!(
                     names_this_emulator(dialled),
-                    "case {served_at:?}/{name:?}: expected a prefix over a domain this emulator \
-                     answers on, got {dialled:?}"
+                    "case {served_at:?}/{name:?}: expected an address this emulator answers on, \
+                     got {dialled:?}"
                 );
                 assert_eq!(
                     path,

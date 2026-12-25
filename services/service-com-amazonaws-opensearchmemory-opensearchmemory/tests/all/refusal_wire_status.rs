@@ -9,7 +9,9 @@
 //!   the transport, and it reports a modelled error's FAULT rather than the per-shape code
 //!   the `@httpError` trait names: every modelled CLIENT error is answered HTTP 400, with
 //!   the body's `__type` as the only thing that tells one from another, and a SERVER error
-//!   keeps its 5xx so a client's retry classifier still sees a server fault.
+//!   keeps its 5xx so a client's retry classifier still sees a server fault. The rule is
+//!   checked over the space plane and the event plane alike, the latter through every way
+//!   a `DeleteEvent` can reach no stored record.
 //! * A create whose space name is already in use in the account is refused with
 //!   `ConflictException` worded `A Space named '<name>' already exists in this account` —
 //!   fixed text with the name taken from the request and quoted, naming no Region and
@@ -21,6 +23,7 @@
 //! literals rather than computed, so a fold with a different boundary fails here.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearchmemory_opensearchmemory::ops::get_space::{
@@ -39,12 +42,27 @@ const REGION: &str = "us-west-2";
 /// The status every modelled CLIENT fault of this service goes on the wire as.
 const CLIENT_FAULT_STATUS: u16 = 400;
 
+/// The status `ResourceNotFoundException` carries as its own `@httpError` in this model
+/// (`smithy_query(query="operation", operation="DeleteEvent")`), which is the one status a
+/// refusal of that class must NOT be answered with on this protocol.
+const MODELED_NOT_FOUND_STATUS: u16 = 404;
+
 /// A `spaceId` of the modelled form `^sp-[a-f0-9]{12}$` that no space in the store holds.
 const ABSENT_SPACE_ID: &str = "sp-00000000beef";
+
+/// The actor every event stored below belongs to.
+const ACTOR: &str = "agent-a";
+
+/// Another actor of the same space: a delete scoped to this one reaches no stored event.
+const OTHER_ACTOR: &str = "agent-b";
+
+/// The session every event stored below belongs to.
+const SESSION: &str = "session-one";
 
 /// One emulator with the OpenSearch Memory service mounted on a shared engine.
 struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 /// One answered request.
@@ -61,8 +79,8 @@ impl Emulator {
         // Signatures are not under test here; the request still carries a SigV4
         // credential scope, because that is what routes it and names its region.
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
     }
 
     async fn call(&self, operation: &str, body: Value) -> Call {
@@ -116,6 +134,65 @@ impl Emulator {
             .unwrap_or_default()
             .to_string()
     }
+
+    /// Bring the space status move the clock owes due, the way the passage of time would:
+    /// the due instant lives on the record, so moving it into the past is exactly what the
+    /// clock reaching it does, and the next operation materialises the move. Nothing here
+    /// waits on the wall clock.
+    fn bring_pending_due(&self) {
+        let state = osm_state::service_state(&*self.engine).expect("the service state");
+        let mut store = state.lock();
+        for space in store.spaces.values_mut() {
+            if let Some(pending) = space.pending.as_mut() {
+                pending.due = SystemTime::UNIX_EPOCH;
+            }
+        }
+    }
+
+    /// Store one event of [`ACTOR`]/[`SESSION`] in `space_id`, answering the id it minted.
+    async fn create_event(&self, case: &str, space_id: &str, text: &str) -> String {
+        let created = self
+            .call(
+                "CreateEvent",
+                json!({
+                    "spaceId": space_id,
+                    "actorId": ACTOR,
+                    "sessionId": SESSION,
+                    "payload": {"conversational": {"unified": {"source": {"object": {
+                        "messages": [{"role": "USER", "content": {"text": text}}]
+                    }}}}},
+                }),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected CreateEvent to answer HTTP 200, got {} with body {}",
+            created.status, created.body
+        );
+        created.body["event"]["eventId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Store one event and delete it again, answering the id of the record that is now
+    /// absent — "deletion can't be undone", so every later delete of it reaches no event.
+    async fn stored_then_deleted_event(&self, case: &str, space_id: &str, text: &str) -> String {
+        let event_id = self.create_event(case, space_id, text).await;
+        let deleted = self
+            .call(
+                "DeleteEvent",
+                json!({"spaceId": space_id, "eventId": event_id}),
+            )
+            .await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: expected the first DeleteEvent to answer HTTP 200, got {} with \
+             body {}",
+            deleted.status, deleted.body
+        );
+        event_id
+    }
 }
 
 impl Call {
@@ -157,8 +234,56 @@ struct Row {
 /// (`smithy_query(query="shape", shape="ConflictException,ResourceNotFoundException,ValidationException")`):
 /// `ResourceNotFoundException` is `@httpError(404)`, `ConflictException` `@httpError(409)`
 /// and `ValidationException` `@httpError(400)`.
-fn rows(space_id: &str, space_name: &str, provisioning_id: &str, token: &str) -> Vec<Row> {
+fn rows(stored: &Stored, space_name: &str, token: &str) -> Vec<Row> {
+    let space_id = stored.space_id.as_str();
+    let provisioning_id = stored.provisioning_id.as_str();
     vec![
+        Row {
+            case: "DeleteEvent in a space nothing minted",
+            operation: "DeleteEvent",
+            body: json!({"spaceId": ABSENT_SPACE_ID, "eventId": "ev-000000000001"}),
+            modeled_status: 404,
+            code: "ResourceNotFoundException",
+        },
+        Row {
+            case: "DeleteEvent for an eventId the space never issued",
+            operation: "DeleteEvent",
+            body: json!({"spaceId": space_id, "eventId": "ev-ffffffffffff"}),
+            modeled_status: 404,
+            code: "ResourceNotFoundException",
+        },
+        Row {
+            case: "DeleteEvent for an event this space has already deleted",
+            operation: "DeleteEvent",
+            body: json!({"spaceId": space_id, "eventId": stored.deleted_event_id}),
+            modeled_status: 404,
+            code: "ResourceNotFoundException",
+        },
+        Row {
+            case: "DeleteEvent whose actorId does not match the stored event",
+            operation: "DeleteEvent",
+            body: json!({
+                "spaceId": space_id,
+                "eventId": stored.event_id,
+                "actorId": OTHER_ACTOR,
+            }),
+            modeled_status: 404,
+            code: "ResourceNotFoundException",
+        },
+        Row {
+            case: "DeleteEvent while the space is still provisioning",
+            operation: "DeleteEvent",
+            body: json!({"spaceId": provisioning_id, "eventId": "ev-000000000001"}),
+            modeled_status: 404,
+            code: "ResourceNotFoundException",
+        },
+        Row {
+            case: "DeleteEvent with an eventId shorter than the modelled length",
+            operation: "DeleteEvent",
+            body: json!({"spaceId": space_id, "eventId": ""}),
+            modeled_status: 400,
+            code: "ValidationException",
+        },
         Row {
             case: "GetSpace on an id nothing minted",
             operation: "GetSpace",
@@ -232,6 +357,15 @@ fn rows(space_id: &str, space_name: &str, provisioning_id: &str, token: &str) ->
     ]
 }
 
+/// What the table's rows are prepared against: a space that serves events, one record it
+/// holds, one it has already deleted, and a space that is still provisioning.
+struct Stored {
+    space_id: String,
+    event_id: String,
+    deleted_event_id: String,
+    provisioning_id: String,
+}
+
 /// Every modelled client error this service answers goes on the wire as HTTP 400, whatever
 /// `@httpError` its own shape declares, with the class carried in the body's `__type`.
 #[tokio::test]
@@ -246,13 +380,28 @@ async fn every_client_fault_is_answered_with_one_status_and_its_own_error_class(
             json!({"name": space_name, "clientToken": token, "eventExpiryDays": 7}),
         )
         .await;
+    // That space serves events from the instant its `CREATING` move is due, which the rows
+    // reaching the event plane need.
+    emulator.bring_pending_due();
+    let event_id = emulator
+        .create_event("setup", &space_id, "the customer asked about the March invoice")
+        .await;
+    let deleted_event_id = emulator
+        .stored_then_deleted_event("setup", &space_id, "the customer confirmed the address")
+        .await;
     // A space whose `CREATING` move is deliberately never brought due, so the rows that
     // need a busy space observe the transient status the span exists for.
     let provisioning_id = emulator
         .create_space("setup", json!({"name": "provisioning space"}))
         .await;
+    let stored = Stored {
+        space_id,
+        event_id,
+        deleted_event_id,
+        provisioning_id,
+    };
 
-    for row in rows(&space_id, space_name, &provisioning_id, token) {
+    for row in rows(&stored, space_name, token) {
         let answered = emulator.call(row.operation, row.body.clone()).await;
         assert_eq!(
             (answered.status, answered.code().as_str()),
@@ -274,6 +423,118 @@ async fn every_client_fault_is_answered_with_one_status_and_its_own_error_class(
             );
         }
     }
+}
+
+/// The `eventId` values the delete-refusal rule is checked over: one row per form
+/// `EventId` admits — `@length 1..128` and no pattern at all
+/// (`smithy_query(query="operation", operation="DeleteEvent")`) — so the rule is checked
+/// over the ids a caller can send, not only over the form this service mints.
+fn absent_event_ids() -> Vec<(&'static str, String)> {
+    vec![
+        ("the shortest admitted eventId", "a".to_string()),
+        (
+            "an id of the form this service mints",
+            "ev-ffffffffffff".to_string(),
+        ),
+        ("an id carrying punctuation", "event_id-01.9".to_string()),
+        ("the longest admitted eventId", "e".repeat(128)),
+    ]
+}
+
+/// A delete that reaches no stored event is refused at the client-fault status this
+/// service answers every modelled client error at, NEVER at the `@httpError(404)` its
+/// `ResourceNotFoundException` shape declares, with that class in the body's `__type` and
+/// the ids the request carried in the message.
+///
+/// The rows differ along what the rule generalises over: the form of the `eventId`, and
+/// why the delete reaches nothing — an id the space never issued, an id of a record the
+/// space held and has already deleted, and a scope that misses the stored event. Both ids
+/// come from the request, so each case is asserted against its OWN pair rather than
+/// against one run's values.
+#[tokio::test]
+async fn a_delete_that_reaches_no_event_is_refused_at_the_client_fault_status() {
+    let emulator = Emulator::new();
+    let space_id = emulator
+        .create_space("setup", json!({"name": "delete refusal space"}))
+        .await;
+    emulator.bring_pending_due();
+    let stored_event_id = emulator
+        .create_event("setup", &space_id, "the customer asked for a refund")
+        .await;
+    let deleted_event_id = emulator
+        .stored_then_deleted_event("setup", &space_id, "the customer changed the address")
+        .await;
+
+    let mut cases = absent_event_ids();
+    cases.push(("an event this space has already deleted", deleted_event_id));
+
+    for (case, event_id) in cases {
+        let refused = emulator
+            .call(
+                "DeleteEvent",
+                json!({"spaceId": space_id, "eventId": event_id}),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.code().as_str()),
+            (CLIENT_FAULT_STATUS, "ResourceNotFoundException"),
+            "case {case:?}: expected HTTP {CLIENT_FAULT_STATUS} ResourceNotFoundException, \
+             got HTTP {} with body {}",
+            refused.status,
+            refused.body
+        );
+        assert_ne!(
+            refused.status, MODELED_NOT_FOUND_STATUS,
+            "case {case:?}: the shape's own @httpError({MODELED_NOT_FOUND_STATUS}) must not \
+             reach the wire, got {}",
+            refused.status
+        );
+        assert_eq!(
+            refused.message(),
+            format!("Event not found: spaceId={space_id}, eventId={event_id}"),
+            "case {case:?}: the refusal names the ids the request carried, got {}",
+            refused.body
+        );
+    }
+
+    // A scope that misses the stored event is the same refusal, "as if the event did not
+    // exist" — so it folds onto the same status too.
+    let mismatched = emulator
+        .call(
+            "DeleteEvent",
+            json!({
+                "spaceId": space_id,
+                "eventId": stored_event_id,
+                "actorId": OTHER_ACTOR,
+            }),
+        )
+        .await;
+    assert_eq!(
+        (mismatched.status, mismatched.code().as_str()),
+        (CLIENT_FAULT_STATUS, "ResourceNotFoundException"),
+        "case {:?}: expected HTTP {CLIENT_FAULT_STATUS} ResourceNotFoundException, got HTTP \
+         {} with body {}",
+        "a scope that misses the stored event",
+        mismatched.status,
+        mismatched.body
+    );
+
+    // The delete that DOES reach the event is unaffected by the fold: a success keeps the
+    // operation's own success status.
+    let removed = emulator
+        .call(
+            "DeleteEvent",
+            json!({"spaceId": space_id, "eventId": stored_event_id}),
+        )
+        .await;
+    assert_eq!(
+        (removed.status, removed.body["eventId"].as_str()),
+        (200, Some(stored_event_id.as_str())),
+        "case {:?}: expected HTTP 200 answering the deleted id, got HTTP {} with body {}",
+        "the delete that reaches the stored event",
+        removed.status,
+        removed.body
+    );
 }
 
 /// The store is bounded, and the quota refusal — a `@httpError(402)` shape — folds the

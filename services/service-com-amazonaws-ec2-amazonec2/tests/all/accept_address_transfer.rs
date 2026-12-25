@@ -477,7 +477,9 @@ async fn accept_refuses_an_address_nothing_has_on_offer() {
             },
             400,
             "InvalidParameterValue",
-            "Tag key 'aws:owner' is invalid: the 'aws:' prefix is reserved".to_string(),
+            "Value ( aws:owner ) for parameter key is invalid. Tag keys starting with 'aws:' \
+             are reserved for internal use"
+                .to_string(),
         ),
         (
             "DryRun on an acceptance that would have succeeded",

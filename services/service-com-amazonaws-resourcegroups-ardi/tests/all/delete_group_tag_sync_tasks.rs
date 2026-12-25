@@ -27,7 +27,7 @@
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 use super::tag_sync_tasks::{group_arn, role_arn};
 
 /// The region whose groups and tasks every row leaves alone: no row uses it, so a
@@ -178,9 +178,15 @@ async fn create_group(
     name: &str,
     configuration: &Value,
 ) -> String {
-    let mut request = json!({ "Name": name });
+    let mut request = queried_group(name);
     if !configuration.is_null() {
         request["Configuration"] = configuration.clone();
+        // A group defined by a service configuration holds no resource query: the two
+        // are exclusive, so the query this request carried by default goes.
+        request
+            .as_object_mut()
+            .expect("the create request is an object")
+            .remove("ResourceQuery");
     }
     let created = emulator.ok_in(region, "/groups", &request).await;
     created["Group"]["GroupArn"]

@@ -41,6 +41,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     default_python_version, DEFAULT_GLUE_VERSION, DEFAULT_PYTHON_VERSION,
+    PYTHON_SHELL_PYTHON_RELEASE, PYTHON_VERSION_3,
 };
 
 use crate::wire::{call, emulator, error_code, ok};
@@ -229,6 +230,12 @@ async fn a_created_job_definition_reads_back_with_what_it_was_given_and_the_docu
             .get("Command")
             .unwrap_or_else(|| panic!("case {:?}: a job reports its Command, got {job}", row.case));
         for (member, value) in sent_command.as_object().expect("a command is a structure") {
+            // `PythonVersion` is asserted on its own below: a Python shell job runs under ONE
+            // concrete interpreter release, so the generic major version such a command named
+            // is stored as that release rather than echoed back.
+            if member == "PythonVersion" {
+                continue;
+            }
             assert_eq!(
                 stored_command.get(member),
                 Some(value),
@@ -241,14 +248,26 @@ async fn a_created_job_definition_reads_back_with_what_it_was_given_and_the_docu
         // crate's own mapping, so the literal that leaves the choice to the service is read
         // as the version it stands for — and with the historical default where the request
         // stated no Glue version at all, whatever version the service then filled in. A Ray
-        // job's versions are its `Runtime`'s to state, so none is filled in for it.
+        // job's versions are its `Runtime`'s to state, so none is filled in for it. On a
+        // PYTHON SHELL command, which runs under one concrete interpreter release, a
+        // resolution of the generic Python 3 major version is stored as that release.
         let stated_glue_version = row.request.get("GlueVersion").and_then(Value::as_str);
-        let expected_python_version = match sent_command.get("PythonVersion") {
-            Some(named) => named.as_str(),
+        let shell = sent_command["Name"] == json!("pythonshell");
+        let released = |version: &'static str| {
+            if shell && version == PYTHON_VERSION_3 {
+                PYTHON_SHELL_PYTHON_RELEASE
+            } else {
+                version
+            }
+        };
+        let expected_python_version = match sent_command.get("PythonVersion").and_then(Value::as_str)
+        {
+            Some(PYTHON_VERSION_3) if shell => Some(PYTHON_SHELL_PYTHON_RELEASE),
+            Some(named) => Some(named),
             None if sent_command["Name"] == json!("glueray") => None,
-            None => Some(
+            None => Some(released(
                 stated_glue_version.map_or(DEFAULT_PYTHON_VERSION, default_python_version),
-            ),
+            )),
         };
         assert_eq!(
             stored_command.get("PythonVersion").and_then(Value::as_str),

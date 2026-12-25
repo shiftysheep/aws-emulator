@@ -92,22 +92,21 @@ use super::types::*;
 /// `InvalidRuleContentSha256Exception`'s message for a conditional update whose
 /// `existingRuleContentSha256` is not the signature of the content currently stored.
 ///
-/// The signature is a PRECONDITION the caller states about what it read, so the
-/// refusal is worded around the value the CALLER supplied — echoed back so it can see
-/// which stale signature it sent — and ends with the read that reports the current
-/// one. The signature the store holds is NOT disclosed: a caller that wants it calls
-/// that read, which is exactly what the sentence tells it to do.
+/// The signature is a PRECONDITION the caller states about what it read: the sentence
+/// the model documents for the shape, then the read that reports the signature of THIS
+/// resource (`GetApprovalRuleTemplate` for a template). It carries NO value of the
+/// request — the signature the caller supplied is one it already holds, and the one the
+/// store holds is not disclosed: a caller that wants it calls the read the sentence
+/// names.
 ///
 /// Worded here rather than in `crate::state` because the sentence names the operation
-/// that reports the signature of THIS resource (`GetApprovalRuleTemplate` for a
-/// template), so it is one operation's text rather than one shared by every operation
-/// raising the code.
-fn rule_content_sha256_mismatch_message(supplied: &str) -> String {
-    format!(
-        "The SHA-256 hash for the current rule content does not match the hash you provided: \
-         {supplied}. Use GetApprovalRuleTemplate to get the SHA-256 of the current approval rule."
-    )
-}
+/// that reports the signature of this resource, so it is one operation's text rather
+/// than one shared by every operation raising the code — the sibling
+/// `UpdatePullRequestApprovalRuleContent` names the pull request's read, which is the
+/// form this one follows.
+const RULE_CONTENT_SHA256_MISMATCH_MESSAGE: &str =
+    "The SHA-256 hash signature for the rule content is not valid. You can retrieve the \
+     signature for this template by using GetApprovalRuleTemplate.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -278,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     UpdateApprovalRuleTemplateContentErrorModeled::InvalidRuleContentSha256Exception(
                         InvalidRuleContentSha256Exception {
-                            message: Some(rule_content_sha256_mismatch_message(supplied)),
+                            message: Some(RULE_CONTENT_SHA256_MISMATCH_MESSAGE.to_string()),
                         },
                     )
                     .into(),

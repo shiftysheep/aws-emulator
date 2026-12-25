@@ -10,6 +10,13 @@
 //! is refused ([`super::invalid_next_token`]). That is one decision for every listing,
 //! so every listing asks it here ([`resume_at`]) rather than spelling it out again.
 //!
+//! A position means something only inside the ONE sequence it was taken in, so what a
+//! cursor belongs to is the walked collection TOGETHER WITH the filters that were in
+//! force when the page stopped there ([`page_scope`]): a request whose filters differ
+//! walks another sequence, in which the records ahead of that position are not the
+//! ones the page already reported, so its cursor is a token that walk never issued and
+//! is refused rather than seeked into.
+//!
 //! What tells the two apart is the workspace's sealed-cursor rendering
 //! ([`::service_common::page_tokens`]): the position travels SEALED inside the token
 //! under a secret this store drew and never reveals ([`PageTokenKey`]), so a caller
@@ -26,11 +33,42 @@ use super::*;
 
 pub use ::service_common::page_tokens::PageTokenKey;
 
-/// The `nextToken` that resumes the `tag` listing at `key`.
+/// The identity of the one SEQUENCE a cursor names a position in: the listing's `tag`
+/// and the `filters` in force, the second rendered as the fixed-width stand-in the
+/// workspace vends for a paging scope
+/// ([`::service_common::page_tokens::scope_digest`]).
+///
+/// Each filter is its member's name as the model spells it, with the value the request
+/// carried for it or `None` where the request named none — which is a sequence of its
+/// own, the unfiltered walk, and not the same as any value. The rendering is
+/// length-prefixed, so no value can spell out another filter's name or value and two
+/// different filter sets never name one sequence.
+///
+/// Digested rather than carried verbatim because a scope is built from REQUEST text:
+/// the digest keeps the SIZE of an issued token a property of this service rather than
+/// of the request that asked for it, and nothing ever reads a scope back out of a
+/// cursor — a reader only compares the scope a token was sealed under with the scope of
+/// the read replaying it.
+pub fn page_scope(tag: &str, filters: &[(&str, Option<&str>)]) -> String {
+    let mut sequence = String::from(tag);
+    for (member, value) in filters {
+        match value {
+            None => sequence.push_str(&format!("{member}=;")),
+            Some(value) => sequence.push_str(&format!("{member}={}:{value};", value.len())),
+        }
+    }
+    format!(
+        "{tag}{}",
+        ::service_common::page_tokens::scope_digest(&sequence)
+    )
+}
+
+/// The `nextToken` that resumes the `scope` listing at `key`.
 ///
 /// `nextToken` is a plain `String` in the model with no documented form, so it is this
-/// service's to choose: the listing's tag and the key the next page starts at, SEALED
-/// under this store's key, hex-coded. Sealed rather than authenticated in the clear
+/// service's to choose: the sequence the position belongs to ([`page_scope`]) and the
+/// key the next page starts at, SEALED under this store's key, hex-coded. Sealed
+/// rather than authenticated in the clear
 /// because the key is a stored record's name. Hex rather than base64 because the
 /// token travels back in a query string (`?nextToken=...`), where hex needs no
 /// escaping while base64's `+` would arrive as a space; the codec is the `hex` crate
@@ -38,28 +76,29 @@ pub use ::service_common::page_tokens::PageTokenKey;
 ///
 /// The seal is deterministic, so one position of one listing always travels as the
 /// same token and a read repeated answers the same way.
-pub fn page_token(token_key: &PageTokenKey, tag: &str, key: &str) -> String {
-    ::hex::encode(token_key.seal(&format!("{tag}{key}")))
+pub fn page_token(token_key: &PageTokenKey, scope: &str, key: &str) -> String {
+    ::hex::encode(token_key.seal(&format!("{scope}{key}")))
 }
 
-/// The key a `nextToken` resumes the `tag` listing at, or `None` when the token is not
-/// one this listing issued: a value that is not hex, one whose seal this store's key
+/// The key a `nextToken` resumes the `scope` listing at, or `None` when the token is not
+/// one this walk issued: a value that is not hex, one whose seal this store's key
 /// does not open (a value a caller assembled, one another store issued, one changed on
-/// the way back), one this store sealed for a DIFFERENT listing, one naming no key at
-/// all, and any RE-SPELLING of a token this listing issued.
+/// the way back), one this store sealed for a DIFFERENT sequence — another listing, or
+/// the same listing under other filters — one naming no key at all, and any RE-SPELLING
+/// of a token this walk issued.
 ///
 /// The last of those is why the decoded position is resolved only from the one string
 /// [`page_token`] would itself write for it: `::hex::decode` reads the upper-case and
 /// mixed-case hex digits `::hex::encode` never emits, so a value whose characters
 /// differ from the token this listing wrote is a value this listing did not issue.
-pub fn decode_page_token(token_key: &PageTokenKey, tag: &str, token: &str) -> Option<String> {
+pub fn decode_page_token(token_key: &PageTokenKey, scope: &str, token: &str) -> Option<String> {
     let raw = ::hex::decode(token).ok()?;
     let cursor = token_key.unseal(&raw)?;
-    let key = cursor.strip_prefix(tag).filter(|key| !key.is_empty())?;
-    (page_token(token_key, tag, key) == token).then(|| key.to_string())
+    let key = cursor.strip_prefix(scope).filter(|key| !key.is_empty())?;
+    (page_token(token_key, scope, key) == token).then(|| key.to_string())
 }
 
-/// The position an incoming `nextToken` resumes the `tag` listing at: `Ok(None)` for a
+/// The position an incoming `nextToken` resumes the `scope` listing at: `Ok(None)` for a
 /// request that carries no cursor, which asks for the FIRST page; `Ok(Some(key))` for a
 /// token a page of this listing issued; and the modelled refusal
 /// ([`super::invalid_next_token`]) for every other value, which names no position in
@@ -72,12 +111,12 @@ pub fn decode_page_token(token_key: &PageTokenKey, tag: &str, token: &str) -> Op
 /// treated then reaches every listing at once.
 pub fn resume_at(
     token_key: &PageTokenKey,
-    tag: &str,
+    scope: &str,
     next_token: Option<&str>,
 ) -> Result<Option<String>, ValidationException> {
     match next_token {
         None => Ok(None),
-        Some(token) => decode_page_token(token_key, tag, token)
+        Some(token) => decode_page_token(token_key, scope, token)
             .map(Some)
             .ok_or_else(invalid_next_token),
     }
@@ -94,7 +133,7 @@ pub fn resume_at(
 pub fn page<'a, T, I>(
     items: I,
     token_key: &PageTokenKey,
-    tag: &str,
+    scope: &str,
     after: Option<&str>,
     max_results: Option<i32>,
 ) -> (Vec<&'a T>, Option<String>)
@@ -116,7 +155,7 @@ where
         .collect();
     let next = remaining
         .next()
-        .map(|(key, _)| page_token(token_key, tag, key));
+        .map(|(key, _)| page_token(token_key, scope, key));
     (page, next)
 }
 
@@ -131,6 +170,115 @@ mod tests {
         SCOPES_PAGE_TAG,
         PERFORMANCE_MONITORS_PAGE_TAG,
     ];
+
+    /// Every filtered sequence a cursor of this service can be taken in: each listing's
+    /// tag with the filters its own `@httpQuery` members declare, over every value the
+    /// model declares for them —
+    /// `smithy_query(query="operation",operation="ListMonitors,ListPerformanceMonitors,ListScopes")`:
+    /// `ListScopes` takes none, `ListMonitors` takes `monitorStatus` (MonitorStatus:
+    /// ACTIVE | DELETING | ERROR | INACTIVE | PENDING) and `ListPerformanceMonitors`
+    /// takes that and `monitorType` (PerformanceMonitorType: VPC). `None` is the
+    /// request that names the filter not at all.
+    fn sequences() -> Vec<(String, String)> {
+        let statuses = [
+            None,
+            Some("ACTIVE"),
+            Some("DELETING"),
+            Some("ERROR"),
+            Some("INACTIVE"),
+            Some("PENDING"),
+        ];
+        let mut sequences = vec![(
+            "ListScopes".to_string(),
+            page_scope(SCOPES_PAGE_TAG, &[]),
+        )];
+        for status in statuses {
+            sequences.push((
+                format!("ListMonitors monitorStatus={status:?}"),
+                page_scope(MONITORS_PAGE_TAG, &[("monitorStatus", status)]),
+            ));
+            for monitor_type in [None, Some("VPC")] {
+                sequences.push((
+                    format!(
+                        "ListPerformanceMonitors monitorStatus={status:?} \
+                         monitorType={monitor_type:?}"
+                    ),
+                    page_scope(
+                        PERFORMANCE_MONITORS_PAGE_TAG,
+                        &[("monitorStatus", status), ("monitorType", monitor_type)],
+                    ),
+                ));
+            }
+        }
+        sequences
+    }
+
+    #[test]
+    fn one_cursor_names_one_filtered_sequence() {
+        let token_key = PageTokenKey::new();
+        let sequences = sequences();
+
+        // The filters in force are part of what a cursor belongs to, so no two of
+        // them name one sequence — and a sequence is named the same way every time it
+        // is walked, so a client paging it twice is handed the same cursor.
+        for (case, scope) in &sequences {
+            for (other_case, other) in &sequences {
+                assert_eq!(
+                    scope == other,
+                    case == other_case,
+                    "case {case} vs {other_case}: two filtered sequences are one exactly \
+                     when their filters are, got {scope} and {other}"
+                );
+            }
+        }
+
+        for (case, scope) in &sequences {
+            for key in keys() {
+                let issued = page_token(&token_key, scope, &key);
+                assert_eq!(
+                    resume_at(&token_key, scope, Some(&issued)).map_err(|error| error.message),
+                    Ok(Some(key.clone())),
+                    "case {case} {key:?}: a cursor resumes the sequence it was taken in, got {:?}",
+                    resume_at(&token_key, scope, Some(&issued)).map_err(|error| error.message)
+                );
+                // Every OTHER sequence — another listing, and the same listing under
+                // other filters — never issued this cursor, so it is refused rather
+                // than seeked into.
+                for (other_case, other) in &sequences {
+                    if other == scope {
+                        continue;
+                    }
+                    assert_eq!(
+                        decode_page_token(&token_key, other, &issued),
+                        None,
+                        "case {case} -> {other_case} {key:?}: a cursor of one filtered \
+                         sequence resumes no other, got {:?}",
+                        decode_page_token(&token_key, other, &issued)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_filtered_sequence_is_named_in_the_width_of_the_service_not_of_the_request() {
+        // A scope is built from request text, which the model leaves unbounded, so it
+        // is named by a fixed-width stand-in: the token a page hands out is the same
+        // size whatever the request that asked for it carried.
+        let token_key = PageTokenKey::new();
+        let key = "monitor";
+        let short = page_scope(MONITORS_PAGE_TAG, &[("monitorStatus", Some("ACTIVE"))]);
+        for width in [1usize, 64, 4096] {
+            let long = "v".repeat(width);
+            let wide = page_scope(MONITORS_PAGE_TAG, &[("monitorStatus", Some(&long))]);
+            assert_eq!(
+                page_token(&token_key, &wide, key).len(),
+                page_token(&token_key, &short, key).len(),
+                "case filter of {width} characters: a cursor's size is the service's, got {}",
+                page_token(&token_key, &wide, key).len()
+            );
+        }
+    }
 
     /// The positions a cursor can name, differing in the form and the size of the key:
     /// a minted `scopeId`, a one-character resource name, one carrying the tags' own

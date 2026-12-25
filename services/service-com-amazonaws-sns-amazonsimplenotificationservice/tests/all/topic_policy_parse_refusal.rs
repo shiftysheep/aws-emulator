@@ -12,11 +12,14 @@
 //! to; a document the reader never read reaches no such stage.
 //!
 //! The rows differ along what the rule generalises over: WHAT the document is that is not a
-//! policy (a JSON array, a bare scalar, a quoted string, the JSON null literal, and text that
-//! is no JSON at all) and WHICH call carried it — the `Attributes` map of a create and the
-//! `AttributeName`/`AttributeValue` pair of a write. The other side of the rule is asserted
-//! too: a document that DOES parse and breaks a rule the service states keeps the member frame,
-//! so the frameless sentence is not a blanket answer for the attribute.
+//! policy (a JSON array, a bare scalar, a quoted string, the JSON null literal, a JSON object
+//! that is no policy, a statement the reader cannot read, truncated JSON, and text that is no
+//! JSON at all) and WHICH call carried it — the `Attributes` map of a create and the
+//! `AttributeName`/`AttributeValue` pair of a write — and, for the create, whether the bad
+//! document was the ONLY entry of the map or arrived beside an attribute the create accepts.
+//! The other side of the rule is asserted too: a document that DOES parse and breaks a rule the
+//! service states keeps the member frame, so the frameless sentence is not a blanket answer for
+//! the attribute.
 
 use super::topics_subscriptions_publish::{attribute_map, Answer, Sns};
 
@@ -43,6 +46,19 @@ const UNREADABLE: &[(&str, &str)] = &[
     ("a bare number", "7"),
     ("a quoted string", r#""not-a-policy""#),
     ("the JSON null literal", "null"),
+    ("a JSON boolean", "true"),
+    // A JSON OBJECT that is still no policy document: the statements a policy is made of
+    // are what the reader reads it for, so a document stating none of them is one it
+    // cannot read, and neither is one whose statement states no effect.
+    ("a JSON object stating no statements", r#"{"Version":"2008-10-17"}"#),
+    (
+        "a statement stating no effect",
+        r#"{"Version":"2008-10-17","Statement":[{"Sid":"s"}]}"#,
+    ),
+    (
+        "a document the text of which stops mid-way",
+        r#"{"Version":"2008-10-17","Statement":["#,
+    ),
     ("text that is no JSON at all", "{not json"),
 ];
 
@@ -130,6 +146,50 @@ async fn an_unreadable_policy_is_refused_without_the_member_frame() {
             held_after, held_before,
             "case {case:?}: a refused write must leave the policy as it was"
         );
+        let listed = sns.call("ListTopics", &[]).await;
+        assert!(
+            !listed
+                .elements("TopicArn")
+                .iter()
+                .any(|arn| arn.ends_with(&format!(":{name}"))),
+            "case {case:?}: the refused create must create no topic, got {}",
+            listed.body
+        );
+    }
+}
+
+/// The attributes a create carries BESIDE the unreadable document, each a value the attribute
+/// accepts, and each sorting on the other side of `Policy` — so the reader's sentence is shown
+/// not to depend on the bad entry being the map's only one, nor on where in the map it sits.
+/// The values are from the attributes' own documented domains
+/// (`smithy_query(query="doc",shape="SetTopicAttributesInput",member="AttributeName")`:
+/// `DisplayName` is free text, `TracingConfig` is `PassThrough` or `Active`).
+const ACCEPTED_COMPANIONS: &[(&str, &str)] = &[
+    ("DisplayName", "shown"),
+    ("TracingConfig", "Active"),
+];
+
+/// RULE: the reader's frameless sentence is what a create answers for an unreadable `Policy`
+/// whatever ELSE its `Attributes` map carries, and the create still leaves no topic.
+#[tokio::test]
+async fn an_unreadable_policy_beside_an_accepted_attribute_is_still_refused_frameless() {
+    let sns = Sns::new();
+    for (index, (companion, value)) in ACCEPTED_COMPANIONS.iter().enumerate() {
+        let name = format!("policy-parse-companion-{index:02}");
+        let case = format!("an unreadable Policy beside {companion}");
+        let created = sns
+            .call(
+                "CreateTopic",
+                &[
+                    ("Name", &name),
+                    ("Attributes.entry.1.key", "Policy"),
+                    ("Attributes.entry.1.value", "{not json"),
+                    ("Attributes.entry.2.key", companion),
+                    ("Attributes.entry.2.value", value),
+                ],
+            )
+            .await;
+        assert_refused(&case, &created, UNREADABLE_POLICY_SENTENCE);
         let listed = sns.call("ListTopics", &[]).await;
         assert!(
             !listed

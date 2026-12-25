@@ -44,7 +44,9 @@
 //! expression a resource model and a patch document declare) admits one deliberately: neither
 //! is touched here.
 
-use ::service_common::unapplied_patterns::{modelled_pattern_admits, AdmittedValues};
+use ::service_common::unapplied_patterns::AdmittedValues;
+
+use crate::state::reads_as_a_single_line;
 
 /// The expression a resource REFERENCE and a continuation token declare: one or more
 /// characters.
@@ -59,39 +61,27 @@ const ANY_NON_EMPTY_VALUE: &str = "^.+$";
 /// of a twelve-digit account.
 ///
 /// Declared by `RoleArn` (`smithy_query(query="shape",shape="RoleArn")`), carried by every
-/// operation of this service that names one.
-const ROLE_ARN: &str = "^arn:.+:iam::[0-9]{12}:role/.+$";
-
-/// The characters an ECMA-262 `.` does not match: the four line terminators that grammar
-/// names — a line feed, a carriage return, a line separator and a paragraph separator.
-const LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+/// operation of this service that names one — read from the step that resolves that role
+/// ([`crate::state::ROLE_ARN_PATTERN`]), so the form the door reads and the form a role has to
+/// have to be one are the same text.
+const ROLE_ARN: &str = crate::state::ROLE_ARN_PATTERN;
 
 /// Which values the requirement `declared` states admits, or `None` for an expression this
 /// service leaves to the engines that compile it.
 ///
 /// Keyed by the expression's own text, so the class answered for a member is the one its model
-/// declares and a member whose expression is not among these is untouched.
+/// declares and a member whose expression is not among these is untouched. The reading itself —
+/// the expression's own text with its `.` matching no line terminator — is
+/// [`reads_as_a_single_line`], held beside the step that needs the same reading of `RoleArn` to
+/// decide whether a value names a role at all. Both expressions above are ones the LINEAR-TIME
+/// engine compiles, so a caller's value buys that engine's own match and one pass over its
+/// characters, and never a backtracking search.
 pub(super) fn applied_class(declared: &str) -> Option<AdmittedValues> {
     match declared {
         ANY_NON_EMPTY_VALUE => Some(|value| reads_as_a_single_line(ANY_NON_EMPTY_VALUE, value)),
-        ROLE_ARN => Some(|value| reads_as_a_single_line(ROLE_ARN, value)),
+        ROLE_ARN => Some(crate::state::names_a_role),
         _ => None,
     }
-}
-
-/// Whether `value` satisfies `declared` read as the validator in front of this service reads
-/// it: the expression's own text, with its `.` matching no line terminator.
-///
-/// Two independent reads and no expression of this module's own: the text is the MODEL's, held
-/// to by the same engines every other request of this tree is held to
-/// ([`modelled_pattern_admits`]), and the one thing those engines read more widely is what a
-/// `.` reaches, which is a linear pass over the value ([`LINE_TERMINATORS`]).
-///
-/// Both expressions above are ones the LINEAR-TIME engine compiles, so a caller's value buys
-/// that engine's own match and one pass over its characters, and never a backtracking search.
-fn reads_as_a_single_line(declared: &'static str, value: &str) -> bool {
-    !value.chars().any(|held| LINE_TERMINATORS.contains(&held))
-        && modelled_pattern_admits(declared, value)
 }
 
 #[cfg(test)]

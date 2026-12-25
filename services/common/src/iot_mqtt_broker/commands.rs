@@ -780,6 +780,10 @@ impl CommandsPlane {
         // — `JobExecution$versionNumber`, and a report on the reserved topic is a device
         // update of the very same record.
         record.version_number += 1;
+        // The device reported it, so the status is accounted for from this instant rather
+        // than after a fan-out
+        // ([`crate::iot_job_executions::JobExecutionRecord::progress_counted_at`]).
+        record.count_progress_at(now);
         Ok(record.status.clone())
     }
 }

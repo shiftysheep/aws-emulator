@@ -228,11 +228,8 @@ fn rows(key: &KeyForms) -> Vec<Row> {
             },
         },
         Row {
-            case: "two rules, the first of which names the algorithm",
-            configuration: Some(vec![
-                Rule::by_default("aws:kms:dsse").with_key(key.id),
-                Rule::by_default("AES256"),
-            ]),
+            case: "a dual-layer KMS rule naming its key by id",
+            configuration: Some(vec![Rule::by_default("aws:kms:dsse").with_key(key.id)]),
             expected: Reported {
                 algorithm: Some("aws:kms:dsse"),
                 key_id: Some(key.arn),
@@ -240,13 +237,10 @@ fn rows(key: &KeyForms) -> Vec<Row> {
             },
         },
         Row {
-            case: "two rules, only the second of which names an algorithm",
-            configuration: Some(vec![
-                Rule::bucket_key_only(false),
-                Rule::by_default("aws:kms")
-                    .with_key(key.arn)
-                    .with_bucket_key(true),
-            ]),
+            case: "a KMS rule naming its key by ARN with the Bucket Key on",
+            configuration: Some(vec![Rule::by_default("aws:kms")
+                .with_key(key.arn)
+                .with_bucket_key(true)]),
             expected: Reported {
                 algorithm: Some("aws:kms"),
                 key_id: Some(key.arn),

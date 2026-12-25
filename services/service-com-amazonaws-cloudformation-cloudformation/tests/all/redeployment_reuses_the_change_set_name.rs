@@ -29,13 +29,10 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    create_change_set, describe_change_set, execute_change_set, settle_the_store,
+    create_change_set, describe_change_set, execute_change_set, settle_the_store, DEPLOY_SET,
 };
 use crate::harness::{call, member, refusal, router_with_engine, store, xml_text, xml_texts};
 use crate::stack_lifecycle::describe_stack;
-
-/// The ONE change-set name every round of the deployment plans under.
-const DEPLOY_SET: &str = "deploy-change-set";
 
 /// The template of one round: the topic every round declares, plus one resource per round so
 /// each round's plan is a change against what the round before it left in force.

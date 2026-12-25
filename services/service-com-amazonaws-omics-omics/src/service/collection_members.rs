@@ -17,10 +17,11 @@
 //!   succeeded. The report is on the wire for every answer, so the all-succeeded path stays
 //!   distinguishable from a partial failure by what the report holds.
 //!
-//! The convention is the PLANE's: the listings of the workflow plane, named in
-//! [`PAGES_STATING_AN_EMPTY_ARRAY`], carry their item member as the EMPTY ARRAY the handler
-//! built instead, so a client paging one of them reads a page of nothing rather than a member
-//! that is not there.
+//! Which form an empty page takes is a property of the OPERATION, not of this service as a
+//! whole: the listings named in [`PAGES_STATING_AN_EMPTY_ARRAY`] — every one the workflow plane
+//! serves, and the two listings of a multipart read-set upload — carry their item member as the
+//! EMPTY ARRAY the handler built instead, so a client paging one of them reads a page of nothing
+//! rather than a member that is not there.
 //!
 //! Nothing else is touched. A collection a request STATED and the answer echoes back (a
 //! sequence store created with an empty `propagatedSetLevelTags`), a map with no entries (the
@@ -108,19 +109,27 @@ pub const OUTCOME_REPORT_MEMBERS: &[&str] =
 /// The page item members this API carries as an EMPTY ARRAY when the page produced no item,
 /// rather than with the null above — the exceptions to the rule, by absolute member id.
 ///
-/// The convention is the PLANE's: a listing served by the workflow plane — the operations
-/// whose `@endpoint` host prefix is [`WORKFLOW_PLANE_HOST_PREFIX`] — carries its item member
-/// as `[]` for a page that produced nothing, while the storage and analytics planes state it
-/// with nothing. A member named here is written exactly as the handler produced it, which for
-/// a page of nothing is the empty list the handler built.
+/// The form is the OPERATION's, so this set is transcribed listing by listing. Every listing
+/// the workflow plane serves — the operations whose `@endpoint` host prefix is
+/// [`WORKFLOW_PLANE_HOST_PREFIX`] — is one of them, and so are the two listings of a multipart
+/// read-set upload (`ListMultipartReadSetUploads`, `ListReadSetUploadParts`), which this API
+/// answers with `[]` for a store holding no upload in progress and for a part source nothing
+/// was uploaded to even though both are served under the storage plane's host prefix. Every
+/// other listing states such a member with nothing. A member named here is written exactly as
+/// the handler produced it, which for a page of nothing is the empty list the handler built.
 ///
 /// Source: the `@paginated` `items` binding of every operation this model gives that host
-/// prefix (`smithy_query(query="operation", operation="List…")` — `endpoint.hostPrefix`),
-/// transcribed operation by operation; `tests/all/workflow_plane_page_items.rs` re-derives the
-/// set from the shipped model, so a listing the model later adds to that plane fails there.
+/// prefix (`smithy_query(query="operation", operation="List…")` — `endpoint.hostPrefix`), plus
+/// the two upload listings (`smithy_query(query="operation",
+/// operation="ListMultipartReadSetUploads,ListReadSetUploadParts")`), transcribed operation by
+/// operation; `tests/all/workflow_plane_page_items.rs` re-derives the plane's bindings from the
+/// shipped model, so a listing the model later adds to that plane fails there, and
+/// `tests/all/upload_page_empty_arrays.rs` drives the two upload listings over the wire.
 pub const PAGES_STATING_AN_EMPTY_ARRAY: &[&str] = &[
     "com.amazonaws.omics#ListBatchResponse$items",
     "com.amazonaws.omics#ListConfigurationsResponse$items",
+    "com.amazonaws.omics#ListMultipartReadSetUploadsResponse$uploads",
+    "com.amazonaws.omics#ListReadSetUploadPartsResponse$parts",
     "com.amazonaws.omics#ListRunCachesResponse$items",
     "com.amazonaws.omics#ListRunGroupsResponse$items",
     "com.amazonaws.omics#ListRunTasksResponse$items",
@@ -528,13 +537,13 @@ mod tests {
     ///
     /// The rows span what the predicate generalises over: a `@required` and an optional item
     /// member of the storage plane, an analytics-plane one, two workflow-plane members (one
-    /// named `items`, which every workflow-plane listing but one shares, and one not), the
-    /// batch report, an `errors` member of ANOTHER shape, and a collection member that is
-    /// neither.
+    /// named `items`, which every workflow-plane listing but one shares, and one not), the two
+    /// storage-plane upload listings that carry an empty array even so, the batch report, an
+    /// `errors` member of ANOTHER shape, and a collection member that is neither.
     #[test]
     fn a_members_own_id_decides_whether_it_is_stated_with_nothing() {
         // (the row, the member schema, stated with nothing)
-        let rows: [(&str, Schema, bool); 8] = [
+        let rows: [(&str, Schema, bool); 10] = [
             (
                 "a required item member",
                 member(
@@ -567,6 +576,22 @@ mod tests {
             (
                 "a workflow-plane item member named otherwise",
                 member("com.amazonaws.omics#ListRunsInBatchResponse$runs", "runs"),
+                false,
+            ),
+            (
+                "a storage-plane upload listing carried as an empty array",
+                member(
+                    "com.amazonaws.omics#ListMultipartReadSetUploadsResponse$uploads",
+                    "uploads",
+                ),
+                false,
+            ),
+            (
+                "a storage-plane upload-part listing carried as an empty array",
+                member(
+                    "com.amazonaws.omics#ListReadSetUploadPartsResponse$parts",
+                    "parts",
+                ),
                 false,
             ),
             (

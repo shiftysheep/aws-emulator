@@ -332,7 +332,17 @@ async fn lambda(
 }
 
 /// One CloudWatch Logs call over its `awsJson1_1` wire, answering its status and parsed body.
-async fn logs(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+///
+/// `pub(crate)` for the reason [`REGION`] states: the sibling suite that reads this same stage's
+/// evidence through the NARROWED search a watching client makes
+/// ([`crate::stage_authorizer_evidence_through_a_filtered_log_read`]) asks CloudWatch Logs over
+/// this one wire rather than a copy of it, so neither suite can reach a different store or read a
+/// group differently from the other.
+pub(crate) async fn logs(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> (u16, Value) {
     let answered = dispatch(
         router,
         "POST",

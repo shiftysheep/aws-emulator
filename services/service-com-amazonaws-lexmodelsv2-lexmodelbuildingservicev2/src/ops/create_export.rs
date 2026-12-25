@@ -216,6 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // check — the boundary validator cannot express "exactly one of".
         let exported = exported(&input.resource_specification)?;
 
+        // WHICH file formats an export may be asked for is decided by the kind of resource
+        // the specification names ([`Exported::file_formats`]); the refusal is stated once
+        // the resource has resolved, so a request naming both a resource that is not there
+        // and a format that resource is not exported in is answered as the resource.
+        let specification = exported.specification_shape();
+        let formats = exported.file_formats();
+
         // The resource the export is OF has to be there to be exported, so the
         // specification is resolved against the store before any job is recorded: a
         // refusal here is terminal and leaves nothing behind, which is why a listing
@@ -233,9 +240,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        if !formats.contains(&input.file_format.as_str()) {
+            return Err(invalid(crate::state::export_format_not_supported(
+                &input.file_format,
+                specification,
+            )));
+        }
+
         // The resource resolved, so its definition is there to be read: the archive is
         // assembled from it now, which is what makes it the snapshot of this instant.
         //
+        // The job's own id is minted FIRST, because the protected copy of an archive is
+        // placed in a directory named after the job that assembled it: the exports the
+        // service no longer keeps go with the same guard, so the id is minted against the
+        // jobs still inside their retention window.
+        let export_id = {
+            let mut store = state.lock();
+            store.drop_expired_exports();
+            store.mint_export_id()
+        };
+
         // Reading the definition files and compressing them are both synchronous CPU work
         // over the store, bounded by the two caps one archive has, so the whole assembly
         // runs on the BLOCKING pool: the worker serving this request is left free, so a
@@ -245,18 +269,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let state = state.clone();
             let exported = exported.clone();
             let file_format = input.file_format.clone();
+            // The directory ENTRY the protected copy holds the tree under inside the zip,
+            // named after this job; it is no path on the host (see
+            // `crate::state::password_protected_archive`).
+            let named_after = export_id.clone();
+            // `filePassword` is "a password to use to encrypt the exported archive", so the
+            // encrypted copy the download serves is written here, beside the archive it
+            // protects and on the same pool; the password is spent on it and neither stored
+            // nor logged.
+            let file_password = input.file_password.clone();
             ::tokio::task::spawn_blocking(move || {
                 let files = {
                     let store = state.lock();
                     store.export_archive_files(&exported, &file_format)
                 }?;
-                crate::state::export_archive_bytes(&files)
+                let archive = crate::state::export_archive_bytes(&files)?;
+                let protected = match &file_password {
+                    Some(password) => Some(crate::state::password_protected_archive(
+                        &archive,
+                        password,
+                        &named_after,
+                    )?),
+                    None => None,
+                };
+                Ok::<_, crate::state::ExportArchiveRefused>((archive, protected))
             })
             .await
         };
 
-        let archive = match assembling {
-            Ok(Ok(archive)) => archive,
+        let (archive, protected_archive) = match assembling {
+            Ok(Ok(assembled)) => assembled,
             Ok(Err(refused)) => return Err(refused_archive(refused, &exported)),
             // The assembly did not finish at all (the task was cancelled or panicked), so
             // there is no archive to record a job for.
@@ -274,19 +316,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `filePassword` encrypts the archive the job assembles; nothing reports it back
         // (`smithy_query(query="operation",operation="CreateExport")` carries no such
-        // output member), and it is a secret the caller supplied, so it is neither stored
-        // nor logged here.
+        // output member), and it is a secret the caller supplied, so what the job keeps is
+        // the encrypted archive rather than the password itself.
         //
-        // The exports the service no longer keeps go first, so the stored jobs are the
-        // ones still inside their retention window whatever else happens in this call.
+        // The exports the service no longer keeps go again here, so the stored jobs are the
+        // ones still inside their retention window whatever else happened while the archive
+        // was being assembled.
         store.drop_expired_exports();
         let now = ::std::time::SystemTime::now();
-        let export_id = store.mint_export_id();
         let export = crate::state::Export::created(
             export_id.clone(),
             input.resource_specification,
             input.file_format,
             archive,
+            protected_archive,
             now,
         );
         // The response is read back off the record that was just stored, so what this
@@ -378,6 +421,39 @@ const EXPORT_SPECIFICATION_MEMBERS: [&str; 4] = [
     "customVocabularyExportSpecification",
     "testSetExportSpecification",
 ];
+
+impl Exported<'_> {
+    /// The shape this specification is declared as
+    /// (`smithy_query(query="shape",shape="ExportResourceSpecification")`), which is how a
+    /// refusal of the file format names the specification it was asked for.
+    fn specification_shape(&self) -> &'static str {
+        match self {
+            Self::Bot(_) => "BotExportSpecification",
+            Self::BotLocale(_) => "BotLocaleExportSpecification",
+            Self::CustomVocabulary(_) => "CustomVocabularyExportSpecification",
+            Self::TestSet(_) => "TestSetExportSpecification",
+        }
+    }
+
+    /// The `fileFormat` members an export of this kind of resource may be asked for.
+    ///
+    /// "The TSV format is required to export a custom vocabulary only; otherwise use
+    /// LexJson format"
+    /// (`smithy_query(query="doc",shape="UpdateExportResponse",member="fileFormat")`) — so a
+    /// bot and a bot locale are exported as the definition documents of the archive
+    /// (`crate::state::export_archive`) and a custom vocabulary as the delimited file its
+    /// phrases are written in; a test set is the delimited file this service reads one back
+    /// from (`crate::state::read_test_set_records`).
+    fn file_formats(&self) -> &'static [&'static str] {
+        match self {
+            Self::Bot(_) | Self::BotLocale(_) => {
+                &[crate::state::EXPORT_FILE_FORMAT_LEX_JSON]
+            }
+            Self::CustomVocabulary(_) => &[crate::state::EXPORT_FILE_FORMAT_TSV],
+            Self::TestSet(_) => &[crate::state::EXPORT_FILE_FORMAT_CSV],
+        }
+    }
+}
 
 /// The resource `exported` names, resolved against the store, or what the refusal says
 /// when the store does not hold it.

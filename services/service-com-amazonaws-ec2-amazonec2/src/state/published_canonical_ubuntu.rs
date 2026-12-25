@@ -86,9 +86,16 @@ struct UbuntuBuild {
 }
 
 /// Every Ubuntu Server build the catalog publishes: the LTS releases Canonical publishes a
-/// current build of, in each architecture it builds them for, and in each root-volume type it
+/// current build of, in each architecture it builds them for, and in the root-volume type it
 /// publishes that release under — the gp2 builds of the older releases and the gp3 builds
-/// Canonical publishes the newer ones as.
+/// Canonical publishes the newest one as.
+///
+/// ONE ROOT-VOLUME TYPE PER RELEASE: Canonical republishes a release's hierarchy under the
+/// volume type its current builds are made with, so a release is published under `ebs-gp2`
+/// or under `ebs-gp3` and not under both — a name in the other form is a name that resolves
+/// to nothing (RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-catalog-get-parameters-by-path-os-images`, whose read of the 22.04 hierarchy
+/// enumerates its `ebs-gp2` names and no `ebs-gp3` one).
 ///
 /// One release's builds carry one build date and are published minutes apart, which is what
 /// their times of day carry — so "the newest `CreationDate` of the images matching a name
@@ -129,24 +136,6 @@ const UBUNTU_BUILDS: &[UbuntuBuild] = &[
         volume_type: "gp2",
         build: "20250610",
         creation_date: "2025-06-10T06:48:37.000Z",
-    },
-    UbuntuBuild {
-        release: "22.04",
-        codename: "jammy",
-        architecture: "x86_64",
-        name_architecture: NAME_ARCHITECTURE_AMD64,
-        volume_type: "gp3",
-        build: "20250610",
-        creation_date: "2025-06-10T06:55:21.000Z",
-    },
-    UbuntuBuild {
-        release: "22.04",
-        codename: "jammy",
-        architecture: "arm64",
-        name_architecture: NAME_ARCHITECTURE_ARM64,
-        volume_type: "gp3",
-        build: "20250610",
-        creation_date: "2025-06-10T06:53:09.000Z",
     },
     UbuntuBuild {
         release: "20.04",
@@ -269,14 +258,6 @@ pub const UBUNTU_PUBLIC_SSM_PARAMETER_ALIASES: &[(&str, &str)] = &[
     (
         "/aws/service/canonical/ubuntu/server/22.04/stable/current/arm64/hvm/ebs-gp2/ami-id",
         "/aws/service/canonical/ubuntu/server/jammy/stable/current/arm64/hvm/ebs-gp2/ami-id",
-    ),
-    (
-        "/aws/service/canonical/ubuntu/server/22.04/stable/current/amd64/hvm/ebs-gp3/ami-id",
-        "/aws/service/canonical/ubuntu/server/jammy/stable/current/amd64/hvm/ebs-gp3/ami-id",
-    ),
-    (
-        "/aws/service/canonical/ubuntu/server/22.04/stable/current/arm64/hvm/ebs-gp3/ami-id",
-        "/aws/service/canonical/ubuntu/server/jammy/stable/current/arm64/hvm/ebs-gp3/ami-id",
     ),
     (
         "/aws/service/canonical/ubuntu/server/20.04/stable/current/amd64/hvm/ebs-gp2/ami-id",

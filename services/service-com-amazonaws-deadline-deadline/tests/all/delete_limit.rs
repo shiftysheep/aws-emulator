@@ -20,8 +20,10 @@
 
 use serde_json::{json, Value};
 
+use crate::delete_queue_limit_association::delete_association;
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::limit::{create_limit, limit_path};
+use crate::update_queue_limit_association::{poll_until_status, update, STOPPED};
 
 /// Collection path of the limit resource, from
 /// `smithy_query(query="operation", operation="ListLimits")`:
@@ -387,6 +389,26 @@ async fn a_limit_is_deletable_once_nothing_is_associated_with_it() {
     assert_eq!(
         status, 409,
         "while the queue holds the association: expected 409, got {status} with {body}"
+    );
+
+    // The association holds BOTH its ends in use, so the queue cannot be taken away under
+    // it either: it is stopped and deleted first, the way `DeleteQueueLimitAssociation`
+    // documents, and only then does the queue go.
+    let case = "unblocking the limit";
+    update(
+        &emulator,
+        case,
+        &farm_id,
+        &queue_id,
+        &limit_id,
+        "STOP_LIMIT_USAGE_AND_CANCEL_TASKS",
+    )
+    .await;
+    poll_until_status(&emulator, case, &farm_id, &queue_id, &limit_id, STOPPED).await;
+    let (status, body) = delete_association(&emulator, &farm_id, &queue_id, &limit_id).await;
+    assert_eq!(
+        status, 200,
+        "DeleteQueueLimitAssociation: expected 200, got {status} with {body}"
     );
 
     let (status, body) = emulator

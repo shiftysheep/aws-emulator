@@ -529,7 +529,9 @@ fn refusal_rows() -> Vec<RefusalRow<'static>> {
                 &tag_fields(TAGGABLE_RESOURCE, &[("aws:created-by", "me")]),
             ),
             INVALID_PARAMETER_VALUE,
-            "Tag key 'aws:created-by' is invalid: the 'aws:' prefix is reserved".to_string(),
+            "Value ( aws:created-by ) for parameter key is invalid. Tag keys starting with \
+             'aws:' are reserved for internal use"
+                .to_string(),
         ),
     ]
 }

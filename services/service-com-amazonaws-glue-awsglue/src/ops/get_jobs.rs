@@ -167,7 +167,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clamp(1, MAX_PAGE_SIZE as usize);
 
         let region = crate::state::request_region(ctx.parts());
-        let store = state.lock();
+        let mut store = state.lock();
+        // Each job's own assessment, where the clock had already made one due, is
+        // materialised before the page is read, so a listing reports the same definitions a
+        // `GetJob` of the same instant does
+        // ([`crate::state::JobEntry::begin_due_upgrade_analysis`]).
+        store.begin_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
         // Only THIS Region's jobs are reported: a Glue job exists only in the Region it
         // was created in. `jobs_in` hands them back in name order, so one page follows
         // another deterministically however the store happens to hash its keys — the same

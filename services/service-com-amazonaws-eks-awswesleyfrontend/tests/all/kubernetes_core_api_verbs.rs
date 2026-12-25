@@ -193,6 +193,17 @@ fn probes() -> Vec<ResourceProbe> {
             collection: true,
         },
         ResourceProbe {
+            resource: "secrets",
+            create_path: "/api/v1/namespaces/default/secrets",
+            manifest: json!({
+                "metadata": { "name": "verb-probe-secret" },
+                "stringData": { "token": "s3cr3t" },
+            }),
+            list_path: "/api/v1/namespaces/default/secrets",
+            object_path: "/api/v1/namespaces/default/secrets/verb-probe-secret",
+            collection: true,
+        },
+        ResourceProbe {
             resource: "services",
             create_path: "/api/v1/namespaces/default/services",
             manifest: json!({

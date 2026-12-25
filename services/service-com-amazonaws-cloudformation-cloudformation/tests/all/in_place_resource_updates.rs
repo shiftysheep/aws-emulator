@@ -7,8 +7,7 @@
 //! existing resource with a different configuration applies that change through the owning
 //! service's own update API — the resource keeps its identity and its handle, the owning
 //! service really holds the new configuration, and the stack operation reaches its COMPLETED
-//! status; a change this emulator cannot apply fails the operation naming the resource rather
-//! than completing while the caller's change went nowhere.**
+//! status.**
 //!
 //! `AWS::SNS::Topic` is the type the rows are driven through: a topic's configuration is its
 //! ATTRIBUTES plus its tags, each with one Amazon SNS call that writes it on a live topic, so
@@ -16,9 +15,9 @@
 //! rule generalises over — a property added, a property re-valued, several at once, a value
 //! written as a string and as an object, a tag added and a tag dropped, a property the
 //! revision stops declaring (which goes back to that attribute's documented absent value),
-//! the change this emulator cannot apply, and both operations that deploy a revision
-//! (`UpdateStack` and `ExecuteChangeSet`) — and every expected value is computed from what
-//! the row declares, never read back out of the answer being checked.
+//! the inline `Subscription` list moved from one endpoint to another, and both operations that
+//! deploy a revision (`UpdateStack` and `ExecuteChangeSet`) — and every expected value is
+//! computed from what the row declares, never read back out of the answer being checked.
 //!
 //! The recorded traces this suite was written for are two rows of it: a change set created
 //! over a revised one-topic template, executed, and polled for the stack's completed status;
@@ -30,7 +29,7 @@ use crate::stack_lifecycle::{
     xml_text,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::{
-    change_set_status, failed_action, resource_failure_summary, status, NO_CHANGES_REASON,
+    change_set_status, status, NO_CHANGES_REASON,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -402,19 +401,33 @@ async fn a_resource_whose_physical_name_cloudformation_generated_is_updated_in_p
 }
 
 #[tokio::test]
-async fn a_change_this_emulator_cannot_apply_fails_the_update_naming_the_resource() {
-    // The inline `Subscription` list is not a property of the topic: each entry is a
-    // subscription of Amazon SNS's own, addressed by an ARN this resource's record does not
-    // carry, so a revision that changes the list fails the operation naming the resource
-    // rather than completing while the caller's change went nowhere.
+async fn a_revised_inline_subscription_list_is_deployed_in_place() {
+    // The inline `Subscription` list is a MUTABLE property of the topic: each entry is a
+    // subscription of Amazon SNS's own, so a revision that changes the list subscribes the
+    // endpoints it adds and unsubscribes the ones it no longer names — in place, on the topic
+    // the stack already has.
     let router = router();
-    let subscribed = r#","Subscription":[{"Protocol":"email","Endpoint":"one@example.com"}]"#;
-    let template = topic_template("inplace-subscribed-topic", subscribed);
+    let one = format!(
+        "arn:aws:sqs:{}:{}:inplace-subscribed-one",
+        crate::harness::REGION,
+        engine::emulator_account_id()
+    );
+    let two = format!(
+        "arn:aws:sqs:{}:{}:inplace-subscribed-two",
+        crate::harness::REGION,
+        engine::emulator_account_id()
+    );
+    let subscribed = format!(r#","Subscription":[{{"Protocol":"sqs","Endpoint":"{one}"}}]"#);
+    let template = topic_template("inplace-subscribed-topic", &subscribed);
     let (code, body) = create_stack(&router, "inplace-subscribed", &template, &[]).await;
     assert_eq!(code, 200, "expected CreateStack to succeed, got {code} {body}");
-    wait_for_the_transition().await;
+    // Polled for, not slept out: the create's conclusion is due at an instant this service
+    // records, and the revision below is deployed onto the stack that create left.
+    crate::stack_lifecycle::settled_stack(&router, "inplace-subscribed", "inplace-subscribed")
+        .await;
+    let arn = topic_arn_of("an inline subscriber", &router, "inplace-subscribed").await;
 
-    let revised = r#","Subscription":[{"Protocol":"email","Endpoint":"two@example.com"}]"#;
+    let revised = format!(r#","Subscription":[{{"Protocol":"sqs","Endpoint":"{two}"}}]"#);
     let (code, body) = call(
         &router,
         "UpdateStack",
@@ -422,30 +435,40 @@ async fn a_change_this_emulator_cannot_apply_fails_the_update_naming_the_resourc
             member("StackName", "inplace-subscribed"),
             member(
                 "TemplateBody",
-                &topic_template("inplace-subscribed-topic", revised),
+                &topic_template("inplace-subscribed-topic", &revised),
             ),
         ],
     )
     .await;
     assert_eq!(code, 200, "expected UpdateStack to succeed, got {code} {body}");
-    // Polled for: the update's conclusion and the rollback it owes are each due at an
-    // instant this service records.
+    // Polled for: the update's conclusion is due at an instant this service records.
     let settled =
         crate::stack_lifecycle::settled_stack(&router, "inplace-subscribed", "inplace-subscribed")
             .await;
     let reported = xml_text(&settled, "StackStatus").unwrap_or_default();
-    // The update failed and is therefore UNDONE: rollback is at its default, so the stack
-    // reaches the rolled-back terminal status rather than parking at UPDATE_FAILED.
     assert_eq!(
         reported,
-        status::UPDATE_ROLLBACK_COMPLETE,
-        "expected an update this emulator cannot apply to fail and roll back, got {reported:?}"
+        status::UPDATE_COMPLETE,
+        "expected the Subscription-list update to be deployed in place, got {reported:?} \
+         (reason {:?})",
+        reason_of(&router, "inplace-subscribed").await
     );
-    let reason = reason_of(&router, "inplace-subscribed").await;
-    let expected = resource_failure_summary(failed_action::UPDATE, ["Topic"]);
+    let after = topic_arn_of("an inline subscriber", &router, "inplace-subscribed").await;
     assert_eq!(
-        reason, expected,
-        "expected the failure to name the resource it could not update, got {reason:?}"
+        after, arn,
+        "expected the topic to keep the ARN its Ref resolves to, got {after:?}"
+    );
+
+    // Amazon SNS holds exactly the subscriber the revision names.
+    let (code, body) = sns(&router, "ListSubscriptionsByTopic", &[("TopicArn", &arn)]).await;
+    assert_eq!(
+        code, 200,
+        "expected ListSubscriptionsByTopic to answer for {arn:?}, got {code} {body}"
+    );
+    assert_eq!(
+        xml_texts(&body, "Endpoint"),
+        vec![two],
+        "expected the topic to deliver to the endpoint the revision names alone, got {body}"
     );
 }
 

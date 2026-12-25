@@ -249,7 +249,7 @@ impl Provisioner {
             Self::EcsPrimaryTaskSet => {
                 Box::pin(describe_service_primary_task_set(ctx, region, resource)).await
             }
-            Self::SqsQueue => describe_queue(ctx, region, physical_resource_id).await,
+            Self::SqsQueue => describe_queue(ctx, region, resource).await,
             // A policy resource's configuration is the `Policy` attribute of the queues it
             // names, which is read back from Amazon SQS as the document those queues carry
             // now.
@@ -1425,6 +1425,51 @@ impl Provisioner {
                 region,
                 resource_kind,
                 resource,
+            ))
+            .await,
+            // That service's own read of the EC2 Image Builder resource the ARN the stack
+            // published addresses. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::ImageBuilderResource(resource_kind) => {
+                Box::pin(describe_imagebuilder_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // Amazon EC2's own read of the Instance Connect Endpoint the id the stack published
+            // addresses.
+            Self::Ec2InstanceConnectEndpoint => {
+                Box::pin(describe_instance_connect_endpoint(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // Service Catalog's own reads: the tag option by the id it minted, and each
+            // association out of what that service reports for what the binding names — it
+            // publishes no read of ONE binding.
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::TagOption,
+            ) => Box::pin(describe_service_catalog_tag_option(
+                ctx,
+                region,
+                physical_resource_id,
+            ))
+            .await,
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::TagOptionAssociation,
+            ) => Box::pin(describe_service_catalog_tag_option_association(
+                ctx, region, resource,
+            ))
+            .await,
+            Self::ServiceCatalogTagOptionResource(
+                service_catalog_tag_options::Resource::PortfolioPrincipalAssociation,
+            ) => Box::pin(describe_service_catalog_principal_association(
+                ctx, region, resource,
             ))
             .await,
             // AWS HealthLake's own reads: the data store by the `DatastoreId` it minted for

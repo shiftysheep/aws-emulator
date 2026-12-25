@@ -254,6 +254,27 @@ impl WarehouseDatabase {
         }
     }
 
+    /// Carry out one statement of the DATASHARING family against the shares the
+    /// warehouse this database belongs to holds.
+    ///
+    /// A datashare is created, filled and granted on the PRODUCER's database
+    /// and nowhere else, so a native session of that database runs these
+    /// statements exactly as a submitted statement does — one store, one set of
+    /// shares, whichever front end the statement arrived through
+    /// ([`super::data_shares`]). The caller resolves the schemas the statement
+    /// names against its own view of the database's catalogue first
+    /// ([`super::data_shares::resolve_schemas`]), because the DIALECT and the
+    /// catalogue a front end resolves against are that front end's.
+    pub fn apply_data_share(
+        &self,
+        statement: &super::data_shares::DataShareStatement,
+    ) -> Result<(), EngineError> {
+        self.state
+            .lock()
+            .apply_data_share(&self.target, &self.database, statement)
+            .map_err(|message| EngineError::new(EngineErrorKind::DataError, message))
+    }
+
     /// Resolve this database, opening it on first use — the same reservation a
     /// submitted statement makes, so the two front ends are served by one engine
     /// and using it keeps it from being closed as idle.

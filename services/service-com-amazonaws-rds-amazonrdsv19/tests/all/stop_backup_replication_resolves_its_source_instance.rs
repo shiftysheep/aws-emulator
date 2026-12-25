@@ -5,24 +5,28 @@
 //! the replication of automated backups into the Region the call was made to — and nothing else
 //! of that instance.
 //!
-//! The rule under test: a stop RESOLVES the DB instance its ARN names, in the Region that ARN
-//! carries, before it judges any state — an ARN naming no such instance earns the modelled
+//! The rule under test: a stop RESOLVES the DB instance its ARN names in the Region that ARN
+//! carries, and that lookup is the CROSS-REGION one — an ARN pointing at a Region OTHER than the
+//! one the call was made to and naming no such instance earns the modelled
 //! `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP 404) under the sentence
 //! `Requested DB Instance <identifier> not found in source region <region>`, whether the
-//! instance was never created or has since been deleted — and only then asks whether the Region
-//! of the call holds a replication in force FROM it, refusing an instance that exists and
-//! replicates nothing here the modelled `InvalidDBInstanceStateFault` (awsQuery code
+//! instance was never created or has since been deleted. What it then asks is whether the Region
+//! of the call holds a replication in force FROM it, refusing a source this Region replicates
+//! nothing from the modelled `InvalidDBInstanceStateFault` (awsQuery code
 //! `InvalidDBInstanceState`, HTTP 400), worded `DB Instance <SourceDBInstanceArn> is not
 //! replicating to the current region.` over the ARN the request carried — whether the source
-//! replicates nowhere, replicates into another Region, or has already been stopped here. The
-//! other side of the same rule: the backups a Region replicated OUTLIVE the instance they are of
-//! ("retained" being the status `DescribeDBInstanceAutomatedBackups` documents for "automated
+//! replicates nowhere, replicates into another Region, has already been stopped here, or is named
+//! by an ARN of the Region of the call, which replicates nothing into itself and so asks for no
+//! cross-Region lookup at all. The other side of the same rule: the backups a Region replicated
+//! OUTLIVE the instance they are of ("retained" being the status
+//! `DescribeDBInstanceAutomatedBackups` documents for "automated
 //! backups for deleted instances and after backup replication is stopped"), so a destination
 //! Region keeps REPORTING them after its source instance is gone.
 //!
 //! The rows span what the rule generalises over: a destination holding no replication at all, a
 //! source that exists and replicates into another Region, a source addressed from a third
-//! Region, a source that was never created, and a source deleted after its replication started.
+//! Region, a source that was never created, a source named by an ARN of the Region of the call,
+//! and a source deleted after its replication started.
 //!
 //! Every call goes over the wire through `db_instances::emulator`, as a real awsQuery form
 //! POST carrying the SigV4 credential scope the router keys on — each call signed for the
@@ -133,7 +137,7 @@ async fn delete_instance(router: &MultiServiceRouter, case: &str, region: &str, 
 }
 
 #[tokio::test]
-async fn a_stop_resolves_its_source_instance_and_then_this_regions_replication() {
+async fn a_stop_resolves_a_cross_region_source_and_then_this_regions_replication() {
     let router = emulator();
     let destination = "eu-west-1";
 
@@ -178,10 +182,11 @@ async fn a_stop_resolves_its_source_instance_and_then_this_regions_replication()
     replication_in_force(&router, case, destination, &gone, &gone_id).await;
     delete_instance(&router, case, "us-west-2", "emu-stop-resolves-gone").await;
 
-    // The rows this Region holds no replication for, the source instance itself being there: an
-    // instance that exists and replicates elsewhere, and the source of the replication this
-    // Region DOES hold addressed from a third Region. Both are the state fault over the ARN the
-    // request carried.
+    // The rows this Region holds no replication for: an instance that exists and replicates
+    // elsewhere, the source of the replication this Region DOES hold addressed from a third
+    // Region, and two ARNs that name the Region of the call itself — which replicates nothing
+    // into itself, so no cross-Region source lookup is asked for and nothing of that Region's
+    // own instances is reported. All are the state fault over the ARN the request carried.
     let nothing_to_stop: Vec<(&str, &str, String)> = vec![
         (
             "an instance that exists and replicates into another Region",
@@ -192,6 +197,16 @@ async fn a_stop_resolves_its_source_instance_and_then_this_regions_replication()
             "the held source, addressed from a Region holding no replication of it",
             "ap-northeast-1",
             held.clone(),
+        ),
+        (
+            "an ARN naming the Region of the call, whose instance was never created",
+            destination,
+            db_instance_arn(destination, "emu-stop-resolves-ghost-local"),
+        ),
+        (
+            "a Region-less ARN, which names the Region of the call",
+            destination,
+            format!("arn:aws:rds::{ACCOUNT}:db:emu-stop-resolves-ghost-bare"),
         ),
     ];
     for (case, request_region, source_arn) in &nothing_to_stop {
@@ -209,10 +224,9 @@ async fn a_stop_resolves_its_source_instance_and_then_this_regions_replication()
         );
     }
 
-    // The rows whose ARN names no DB instance at all: in the Region the ARN points at, in the
-    // Region of the call, named by a Region-less ARN resolved in the Region of the call, and one
-    // whose instance was deleted after its replication started. Every one of them is the
-    // not-found fault, naming the identifier the ARN carried and the Region it pointed at.
+    // The rows whose ARN points at ANOTHER Region and names no DB instance there: one that was
+    // never created, and one whose instance was deleted after its replication started. Both are
+    // the not-found fault, naming the identifier the ARN carried and the Region it pointed at.
     let no_such_source: Vec<(&str, &str, String, &str, &str)> = vec![
         (
             "an instance that was never created",
@@ -220,20 +234,6 @@ async fn a_stop_resolves_its_source_instance_and_then_this_regions_replication()
             db_instance_arn("us-west-2", "emu-stop-resolves-ghost"),
             "emu-stop-resolves-ghost",
             "us-west-2",
-        ),
-        (
-            "an instance that was never created, in the Region of the call",
-            destination,
-            db_instance_arn(destination, "emu-stop-resolves-ghost-local"),
-            "emu-stop-resolves-ghost-local",
-            destination,
-        ),
-        (
-            "an instance that was never created, named by a Region-less ARN",
-            destination,
-            format!("arn:aws:rds::{ACCOUNT}:db:emu-stop-resolves-ghost-bare"),
-            "emu-stop-resolves-ghost-bare",
-            destination,
         ),
         (
             "a source deleted after its replication started",

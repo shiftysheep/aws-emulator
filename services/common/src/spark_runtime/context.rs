@@ -11,6 +11,10 @@ from pyspark import filesystem
 from pyspark.conf import SparkConf
 from pyspark.rdd import RDD, slices
 
+# The Spark the application is running on: the version the environment's own release ships,
+# as the per-run module `pyspark.release` carries it.
+from pyspark.release import VERSION as SPARK_VERSION
+
 # How many partitions a collection is sliced into when the application names no number.
 # CHOSEN: the work runs in this one process, so the default parallelism is one.
 DEFAULT_PARALLELISM = 1
@@ -75,6 +79,17 @@ class SparkContext(object):
     @property
     def appName(self):
         return self._conf.get("spark.app.name", "")
+
+    @property
+    def version(self):
+        """The version of Spark this application is running on.
+
+        A program reads the release it is running on off its context (`sc.version`) exactly as
+        it reads it off its session (`spark.version`) and off the Java context underneath both
+        (`sc._jsc.version()`), so all three answer the one version the environment states
+        ([`pyspark.release`]).
+        """
+        return SPARK_VERSION
 
     @property
     def master(self):

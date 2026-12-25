@@ -493,6 +493,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut known = BTreeSet::from([ROOT_RESOURCE_PATH.to_string()]);
         let planned = plan_resources(&mut known, &definition).map_err(limit_exceeded)?;
 
+        // The VPC endpoints the definition's endpoint-configuration extension names are Amazon
+        // EC2's records, so each id is resolved against that service BEFORE the store lock is
+        // taken: an id the account has no endpoint under associates nothing
+        // ([`crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints`]).
+        if let Some(ids) = definition.api_level.vpc_endpoint_ids.as_ref() {
+            crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints(
+                ctx,
+                &crate::state::request_region(ctx.parts()),
+                ids,
+            )
+            .await
+            .map_err(bad_request)?;
+        }
+
         let mut store = state.lock();
 
         if store.rest_apis.len() >= crate::state::MAX_REST_APIS {
@@ -593,6 +607,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &mut entry,
             &definition.api_level,
         );
+
+        // `vpcEndpointIds` "is only supported for PRIVATE endpoint type", so a definition whose
+        // endpoint-configuration extension names one for an API whose endpoint types — the ones
+        // the request's own `parameters` named — are not private is refused with the sentence
+        // `CreateRestApi` answers the same combination with
+        // ([`crate::state::require_private_api_for_vpc_endpoint_ids`]). Read on the entry, which
+        // nothing has inserted yet, so a refused definition leaves no API behind.
+        crate::state::require_private_api_for_vpc_endpoint_ids(entry.endpoint_configuration.as_ref())
+            .map_err(bad_request)?;
 
         // The definition's resource tree, the records its extensions declare, and the
         // methods on each path, under the ids and ranks reserved for them. One of each was

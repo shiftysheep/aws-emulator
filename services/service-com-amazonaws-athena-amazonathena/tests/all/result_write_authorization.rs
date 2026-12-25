@@ -510,6 +510,226 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
     }
 }
 
+/// A destination whose OWN policy refuses the result write, and how that guardrail is
+/// written: the principal its `Deny` names, and the condition the `Deny` holds under.
+struct Destination {
+    /// What the row is.
+    case: &'static str,
+    /// The bucket the row's policy is attached to.
+    bucket: &'static str,
+    /// The prefix the submission the policy REFUSES writes its results under.
+    prefix: &'static str,
+    /// The `Principal` element the `Deny` names.
+    principal: Value,
+    /// The `Condition` the `Deny` holds under.
+    condition: Value,
+}
+
+/// The prefix the submission the policy ADMITS writes its results under, which is the
+/// positive control of every row: the same statement, asking for the server-side encryption
+/// the destination mandates.
+const SEALED_PREFIX: &str = "sealed";
+
+/// Athena's own sentence for a result write the DESTINATION denied: the lead-in, the url the
+/// write addressed, and the three remediation sentences naming what the caller has to check —
+/// because the denied write tells those conditions apart for nobody.
+fn destination_denied_reason(uri: &str) -> String {
+    format!(
+        "Access denied when writing output to url: {uri} . Please ensure you are allowed to \
+         access the S3 bucket. If specifying an expected bucket owner, confirm the bucket is \
+         owned by the expected account. If you are encrypting query results with KMS key, \
+         please ensure you are allowed to access your KMS key"
+    )
+}
+
+/// A result write the DESTINATION's own policy denies settles the execution FAILED carrying
+/// Athena's access-denied sentence for the url the write addressed, whichever way the bucket's
+/// guardrail is spelled, while the submission the same policy admits still succeeds.
+///
+/// The rows differ along how the `Deny` names the principal — the account's root ARN as a bare
+/// element, the bare account id under `AWS`, and a list naming the root — along the condition
+/// form a bucket mandating encryption carries (the test for the header's PRESENCE and the
+/// comparison against its VALUE), and along how deep the refused prefix is. Every row signs as
+/// the account's own published credential, so nothing identity-based can decide it and the
+/// destination is the only half that answers.
+#[tokio::test]
+async fn a_destination_denying_the_write_states_the_access_denied_url_sentence() {
+    let (_engine, router) = emulator();
+    let root = format!("arn:aws:iam::{}:root", engine::emulator_account_id());
+    let no_header = json!({ "Null": { "s3:x-amz-server-side-encryption": "true" } });
+    let not_the_algorithm =
+        json!({ "StringNotEquals": { "s3:x-amz-server-side-encryption": "AES256" } });
+    let rows = vec![
+        Destination {
+            case: "the account's root principal, by the header's presence",
+            bucket: "athena-denied-root",
+            prefix: "plain",
+            principal: json!(root),
+            condition: no_header.clone(),
+        },
+        Destination {
+            case: "the bare account id, by the header's value",
+            bucket: "athena-denied-account",
+            prefix: "nested/deep",
+            principal: json!({ "AWS": engine::emulator_account_id() }),
+            condition: not_the_algorithm,
+        },
+        Destination {
+            case: "a list naming the account's root principal, by the header's presence",
+            bucket: "athena-denied-list",
+            prefix: "ledger",
+            principal: json!({ "AWS": [root] }),
+            condition: no_header,
+        },
+    ];
+
+    for row in &rows {
+        let (status, body) = s3(&router, "PUT", &format!("/{}", row.bucket), b"").await;
+        assert!(
+            (200..300).contains(&status),
+            "case {:?}: creating s3://{} must succeed, got {status} with {body}",
+            row.case,
+            row.bucket
+        );
+        let document = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Principal": row.principal,
+                "Action": "s3:PutObject",
+                "Resource": format!("arn:aws:s3:::{}/*", row.bucket),
+                "Condition": row.condition,
+            }],
+        });
+        let (status, body) = s3(
+            &router,
+            "PUT",
+            &format!("/{}?policy", row.bucket),
+            document.to_string().as_bytes(),
+        )
+        .await;
+        assert!(
+            (200..300).contains(&status),
+            "case {:?}: the policy of s3://{} must be stored, got {status} with {body}",
+            row.case,
+            row.bucket
+        );
+    }
+
+    // Both submissions of every row are started before any of them is read back, so the span a
+    // completion is owed after elapses once for the whole table.
+    let mut started: Vec<(&Destination, String, String)> = Vec::new();
+    for row in &rows {
+        let refused = athena_as(
+            &router,
+            ACCOUNT_KEY_ID,
+            "StartQueryExecution",
+            &json!({
+                "QueryString": SQL,
+                "ResultConfiguration": {
+                    "OutputLocation": format!("s3://{}/{}/", row.bucket, row.prefix),
+                },
+            }),
+        )
+        .await;
+        let admitted = athena_as(
+            &router,
+            ACCOUNT_KEY_ID,
+            "StartQueryExecution",
+            &json!({
+                "QueryString": SQL,
+                "ResultConfiguration": {
+                    "OutputLocation": format!("s3://{}/{SEALED_PREFIX}/", row.bucket),
+                    "EncryptionConfiguration": { "EncryptionOption": "SSE_S3" },
+                },
+            }),
+        )
+        .await;
+        let mut ids = Vec::new();
+        for (label, (status, answer)) in [("refused", refused), ("admitted", admitted)] {
+            assert_eq!(
+                status, 200,
+                "case {:?}: the {label} submission must be accepted, got {status} with {answer}",
+                row.case
+            );
+            ids.push(
+                answer["QueryExecutionId"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {:?}: the {label} submission must mint an id, got {answer}",
+                            row.case
+                        )
+                    })
+                    .to_string(),
+            );
+        }
+        let admitted_id = ids.pop().expect("the admitted submission's id");
+        let refused_id = ids.pop().expect("the refused submission's id");
+        started.push((row, refused_id, admitted_id));
+    }
+
+    for (row, refused_id, admitted_id) in &started {
+        let case = row.case;
+        let object = format!("{}/{refused_id}.csv", row.prefix);
+        let status = settled_status(&router, case, refused_id).await;
+        assert_eq!(
+            status["State"].as_str(),
+            Some(QUERY_STATE_FAILED),
+            "case {case:?}: the denied write must fail the query, got {status}"
+        );
+        let expected = destination_denied_reason(&format!("s3://{}/{object}", row.bucket));
+        assert_eq!(
+            status["StateChangeReason"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the reason {expected:?}, got {status}"
+        );
+        assert_eq!(
+            status["AthenaError"]["ErrorMessage"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: the error carries that same reason, got {status}"
+        );
+        assert_eq!(
+            (
+                status["AthenaError"]["ErrorCategory"].as_i64(),
+                status["AthenaError"]["ErrorType"].as_i64(),
+            ),
+            (Some(2), Some(ERROR_TYPE_RESULT_WRITE_DENIED)),
+            "case {case:?}: expected the refused-write error class, got {status}"
+        );
+        let (served, body) = s3(&router, "GET", &format!("/{}/{object}", row.bucket), b"").await;
+        assert_eq!(
+            served, 404,
+            "case {case:?}: a denied write leaves no object at s3://{}/{object}, got {served} \
+             with {body}",
+            row.bucket
+        );
+
+        // The positive control: the same policy admits the submission that asks for the
+        // encryption it mandates, so that query succeeds and its results are there.
+        let sealed = settled_status(&router, case, admitted_id).await;
+        assert_eq!(
+            sealed["State"].as_str(),
+            Some(QUERY_STATE_SUCCEEDED),
+            "case {case:?}: the admitted write must leave the query successful, got {sealed}"
+        );
+        let sealed_object = format!("{SEALED_PREFIX}/{admitted_id}.csv");
+        let (served, body) = s3(
+            &router,
+            "GET",
+            &format!("/{}/{sealed_object}", row.bucket),
+            b"",
+        )
+        .await;
+        assert_eq!(
+            served, 200,
+            "case {case:?}: the result object s3://{}/{sealed_object} must be served, got \
+             {served} with {body}",
+            row.bucket
+        );
+    }
+}
+
 /// The `Status` of `id` once the execution is TERMINAL, polled until it is or
 /// [`SETTLE_DEADLINE`] passes — the completion is owed a span after the submit, so what is
 /// waited for is the condition and never a fixed time.

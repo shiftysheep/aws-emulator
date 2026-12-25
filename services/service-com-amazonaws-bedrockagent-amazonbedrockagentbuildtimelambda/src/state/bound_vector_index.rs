@@ -163,12 +163,13 @@ impl BoundVectorIndex {
     }
 
     /// The fields the chunk held under `key` carries in this index: the ones an ingestion
-    /// records beside the vector ([`ingestion_index::chunk_metadata`]), read under its own
-    /// brief hold of the owning store.
+    /// records beside the vector ([`ingestion_index::chunk_metadata`]), with the chunk's text
+    /// under the field name both planes name a chunk's text by whichever key the owning store
+    /// holds it under, read under its own brief hold of the owning store.
     ///
-    /// `None` when the index holds nothing under that key, and when what it holds carries
-    /// none of those fields — a vector a caller wrote into the index themselves, which is no
-    /// chunk of this knowledge base.
+    /// `None` when the index holds nothing under that key. What a vector that carries no
+    /// chunk text at all is — no chunk of a knowledge base — is decided by the plane that
+    /// reports chunks, which is the one place that question is answered for every store.
     ///
     /// LOCK ORDER: as the module doc says.
     pub fn chunk_fields<Eng: Send + Sync + 'static>(

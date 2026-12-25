@@ -292,7 +292,8 @@ async fn an_ipv6_block_outside_the_vpcs_range_is_refused() {
 
 /// The same rule on the LATER association of a block to a subnet that already exists: a block
 /// outside the VPC's range is refused with the same code and the same sentence, so a caller
-/// reads one answer whichever call asks for the block.
+/// reads one answer whichever call asks for the block — while a block whose SIZE is none of the
+/// published subnet block sizes is that code under the sentence that names those sizes.
 #[tokio::test]
 async fn the_same_refusal_words_a_later_association_of_a_block() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -306,9 +307,24 @@ async fn the_same_refusal_words_a_later_association_of_a_block() {
     .await;
     let subnet_id = member("the subnet", &created, "subnetId");
 
-    for (case, block) in [
-        ("a block outside the VPC's range", "2001:db8:c::/64"),
-        ("a block of another size", "2001:db8:b::/80"),
+    for (case, block, expected) in [
+        (
+            "a block outside the VPC's range",
+            "2001:db8:c::/64",
+            "The IPv6 CIDR '2001:db8:c::/64' is invalid.".to_string(),
+        ),
+        (
+            "a block of another size",
+            "2001:db8:b::/80",
+            format!(
+                "The CIDR '2001:db8:b::/80' must be one of {}",
+                (ec2::state::MIN_SUBNET_IPV6_PREFIX..=ec2::state::MAX_SUBNET_IPV6_PREFIX)
+                    .step_by(4)
+                    .map(|prefix_length| format!("/{prefix_length}"))
+                    .collect::<Vec<String>>()
+                    .join(", "),
+            ),
+        ),
     ] {
         let (status, body) = op(
             &router,
@@ -323,8 +339,8 @@ async fn the_same_refusal_words_a_later_association_of_a_block() {
         );
         assert_eq!(
             error_message(&body),
-            format!("The IPv6 CIDR '{block}' is invalid."),
-            "case {case:?}: expected the sentence EC2 words for an IPv6 block, got {body}"
+            expected,
+            "case {case:?}: expected the sentence EC2 words for that rule, got {body}"
         );
     }
 

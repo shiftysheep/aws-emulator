@@ -11,8 +11,9 @@
 //! > naming it by the id the log opens with, and the gateway response it was answered through
 //! > is stated as that response type and the status it carried. An authorizer that EVALUATED
 //! > the identity the request presented states its verdict as one event either way — the token
-//! > accepted, or not accepted — so the step of the authorizer walk the request stopped at is
-//! > readable whichever way it went. Nothing of how the emulator read a value presented as a
+//! > accepted, or not accepted — naming the authorizer by the ID the log's own authorizer line
+//! > names it by, so the step of the authorizer walk the request stopped at is readable
+//! > whichever way it went. Nothing of how the emulator read a value presented as a
 //! > credential reaches the log, and neither does the value.
 //!
 //! The rows differ along what the rule generalises over: WHAT the simulated request presented at
@@ -35,7 +36,8 @@ use crate::test_invoke_authorizer_cognito_claims::{
 /// The gateway response type a request that authorized nobody is answered through.
 const UNAUTHORIZED_TYPE: &str = "UNAUTHORIZED";
 
-/// The name the authorizer under test is created with, which its verdict event names.
+/// The name the authorizer under test is created with; its verdict event names it by the ID the
+/// create minted instead, which is how the log identifies an authorizer.
 const AUTHORIZER_NAME: &str = "log-pool-authorizer";
 
 /// The status that response type carries.
@@ -79,10 +81,11 @@ struct Row {
 }
 
 /// The verdict event an authorizer that EVALUATED the presented identity token states, for the
-/// outcome `accepted`: the pair of events the refusal and the acceptance are stated as.
-fn verdict_event(authorizer_name: &str, accepted: bool) -> String {
+/// outcome `accepted`: the pair of events the refusal and the acceptance are stated as. The
+/// authorizer is named the way the log's own authorizer line names it — by its ID.
+fn verdict_event(authorizer_id: &str, accepted: bool) -> String {
     let verdict = if accepted { "accepted" } else { "did not accept" };
-    format!("Authorizer {authorizer_name} {verdict} the presented identity token")
+    format!("Authorizer {authorizer_id} {verdict} the presented identity token")
 }
 
 #[tokio::test]
@@ -203,7 +206,7 @@ async fn an_unaccepted_identity_is_logged_as_an_unauthorized_request_and_its_gat
                 // value is stated as the authorizer not accepting it, and one that presented
                 // nothing at the identity source carries no such event at all, because no
                 // token was evaluated.
-                let verdict = verdict_event(AUTHORIZER_NAME, false);
+                let verdict = verdict_event(&authorizer, false);
                 if row.presented.is_some() {
                     assert!(
                         log.contains(&verdict),
@@ -233,7 +236,7 @@ async fn an_unaccepted_identity_is_logged_as_an_unauthorized_request_and_its_gat
                     "case {case:?}: expected the completed execution, got {log:?}"
                 );
                 // ...and the same verdict event, on the other outcome: the token was accepted.
-                let verdict = verdict_event(AUTHORIZER_NAME, true);
+                let verdict = verdict_event(&authorizer, true);
                 assert!(
                     log.contains(&verdict),
                     "case {case:?}: expected the log to state {verdict:?}, got {log:?}"

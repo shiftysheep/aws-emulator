@@ -352,6 +352,14 @@ pub async fn probe(
     if aimed_at_this_service(&target) {
         return Some(ProbeReport::failed(STATUS_CONNECTION_FAILED.to_string()));
     }
+    // An endpoint this emulator serves NOTHING at is one no checker of it can connect to, so
+    // nothing is dialled for it: a request carried to an address nobody published can only be
+    // answered by whichever mounted service happens to claim the shape of that request, and
+    // such an answer says nothing about the endpoint the configuration names
+    // ([`served_by_this_emulator`]).
+    if !served_by_this_emulator(served, &target) {
+        return Some(ProbeReport::failed(STATUS_CONNECTION_FAILED.to_string()));
+    }
     Some(match fetch(transport, &target).await {
         // Nothing answered the checker, so there is no connection and no answer to assess —
         // whatever the type would have done with one.
@@ -376,6 +384,39 @@ fn aimed_at_this_service(target: &ProbeTarget) -> bool {
     [target.endpoint.as_str(), target.host.as_str()]
         .into_iter()
         .any(addresses_this_service)
+}
+
+/// Whether this emulator serves ANYTHING at the endpoint `target` names — the question that
+/// decides whether there is a connection for a checker to make at all.
+///
+/// A health check's endpoint is the caller's own, and the only endpoints a checker of this
+/// emulator can reach are the ones this emulator itself serves. There are two of those, and a
+/// target naming either is dialled:
+///
+/// * an endpoint a service of this emulator PUBLISHED, as the `host:port` a client dials or as
+///   a name it announced that address under ([`ServedPlanes::serves`], the one register of
+///   what answers where);
+/// * another service's own AWS endpoint — a host in the DNS zones AWS publishes its service
+///   endpoints in (`service_common::data_plane_addressing::addresses_an_aws_endpoint`), which
+///   this emulator answers for by host, such as a bucket's static-website endpoint. Either
+///   name the target carries may be that endpoint: the address dialled, or the name the `Host`
+///   header states.
+///
+/// Every other value is an address of the caller's that nothing here stands behind — a
+/// customer's own server, a name no service published. A request carried to one of those over
+/// the in-process transport can only be answered by whichever mounted service claims the SHAPE
+/// of the request, and that answer describes that service rather than the endpoint, so a probe
+/// of such an endpoint observes the connection nothing made instead of fabricating a status
+/// out of a stray answer.
+fn served_by_this_emulator(served: &ServedPlanes, target: &ProbeTarget) -> bool {
+    use ::service_common::data_plane_addressing::addresses_an_aws_endpoint;
+
+    if served.serves(&format!("{}:{}", target.endpoint, target.port)) {
+        return true;
+    }
+    [target.endpoint.as_str(), target.host.as_str()]
+        .into_iter()
+        .any(addresses_an_aws_endpoint)
 }
 
 /// Whether `host` addresses THIS service's own API — the plane that holds the health check and
@@ -1265,6 +1306,94 @@ mod tests {
                 target.is_none(),
                 "case {kind:?}: a check that probes no endpoint has no probe target, got \
                  {target:?}"
+            );
+        }
+    }
+
+    /// Only an endpoint this emulator SERVES is one a checker of it can connect to: another
+    /// service's own endpoint is dialled, and an address or name of the caller's own — which
+    /// nothing here stands behind — is not, whichever of the two members the configuration
+    /// names it in.
+    ///
+    /// The register of served planes is empty here, which is the position every published
+    /// address is in before a service opens a listener for it; the rows that are served are
+    /// therefore the ones served BY HOST, and a crate-local row has no second service to
+    /// publish an address for.
+    #[test]
+    fn only_an_endpoint_this_emulator_serves_is_dialled() {
+        // (case, IPAddress, FullyQualifiedDomainName, Port, is served by this emulator)
+        let rows: [(&str, &str, &str, Option<i32>, bool); 8] = [
+            (
+                "a bucket's static-website endpoint, which this emulator answers for",
+                "",
+                "site.s3-website-us-west-2.amazonaws.com",
+                Some(80),
+                true,
+            ),
+            (
+                "a service endpoint under the dual-stack zone",
+                "",
+                "api.lambda.us-east-1.api.aws",
+                Some(443),
+                true,
+            ),
+            (
+                "a function URL under the short-form zone",
+                "",
+                "abc123.lambda-url.us-east-1.on.aws",
+                Some(443),
+                true,
+            ),
+            (
+                "a service endpoint named only in the Host header",
+                "198.51.100.7",
+                "site.s3-website-us-west-2.amazonaws.com",
+                Some(80),
+                true,
+            ),
+            (
+                "an address of the caller's own",
+                "192.0.2.77",
+                "",
+                Some(80),
+                false,
+            ),
+            (
+                "an IPv6 address of the caller's own",
+                "2001:db8::77",
+                "",
+                Some(443),
+                false,
+            ),
+            (
+                "a domain name no service of this emulator published",
+                "",
+                "origin.example.test",
+                Some(80),
+                false,
+            ),
+            (
+                "an address of the caller's own behind a name of their own",
+                "192.0.2.78",
+                "origin.example.test",
+                Some(8080),
+                false,
+            ),
+        ];
+        for (case, address, domain, port, served) in rows {
+            let config = HealthCheckConfig {
+                r#type: "HTTP".to_string(),
+                ip_address: (!address.is_empty()).then(|| address.to_string()),
+                fully_qualified_domain_name: (!domain.is_empty()).then(|| domain.to_string()),
+                port,
+                ..HealthCheckConfig::default()
+            };
+            let target = probe_target(&config)
+                .unwrap_or_else(|| panic!("case {case:?}: an endpoint check has a target"));
+            assert_eq!(
+                served_by_this_emulator(&ServedPlanes::default(), &target),
+                served,
+                "case {case:?}: expected served by this emulator {served}, got {target:?}"
             );
         }
     }

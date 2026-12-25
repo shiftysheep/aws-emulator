@@ -37,7 +37,7 @@
 //! `asynchronous_control_plane_windows.rs` already owns
 //! ([`hold_nodegroup_activation`]).
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
@@ -126,6 +126,47 @@ pub(crate) fn ready_condition(case: &str, node: &Value) -> Value {
                 .cloned()
         })
         .unwrap_or_else(|| panic!("case {case:?}: expected a Ready condition, got {node:?}"))
+}
+
+/// How long [`ready_nodes`] gives the cluster to serve the nodes a node group's capacity
+/// holds, and how often it looks again. Generous: the span waited on is the service's own
+/// node-group settlement span, and nothing here measures elapsed time.
+const READY_NODE_DEADLINE: Duration = Duration::from_secs(60);
+const READY_NODE_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The cluster's nodes, re-read at the address it published for its Kubernetes API until
+/// it serves exactly `wanted` of them and every one reports `{type: Ready, status:
+/// "True"}`; fails naming the case and the last answer when the deadline passes first.
+///
+/// Beside [`served_nodes`] and [`ready_condition`] so the suites that WAIT for a node
+/// group's capacity to show up as Ready nodes look again through one loop rather than
+/// through a copy of it. Nothing but the cluster's own address is called while it polls:
+/// the move being waited for is one the control plane owes the node group.
+pub(crate) async fn ready_nodes(config: &Kubeconfig, case: &str, wanted: usize) -> Vec<Value> {
+    let deadline = Instant::now() + READY_NODE_DEADLINE;
+    loop {
+        let (listed, items) = served_nodes(config, case).await;
+        let all_ready = items.len() == wanted
+            && items.iter().all(|node| {
+                node["status"]["conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition["type"] == json!("Ready")
+                                && condition["status"] == json!("True")
+                        })
+                    })
+            });
+        if all_ready {
+            return items;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {wanted} Ready node(s) of the node group; the last answer \
+             was {listed:?}"
+        );
+        tokio::time::sleep(READY_NODE_POLL_INTERVAL).await;
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -491,9 +491,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             before.at("/RequestedFunctionScalingConfig"),
-            json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
-            "case {:?}: an unconfigured qualifier must report the service-managed \
-             configuration as the one requested for it too, got {}",
+            Value::Null,
+            "case {:?}: an unconfigured qualifier has nothing outstanding, so it must report \
+             no requested configuration, got {}",
             case.name,
             before.text()
         );
@@ -565,9 +565,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             applied.at("/RequestedFunctionScalingConfig"),
-            reported(last),
-            "case {:?}: bounds the clock has applied are still the ones that were requested, \
-             got {}",
+            Value::Null,
+            "case {:?}: bounds the clock has applied are outstanding no longer, so nothing is \
+             reported as requested, got {}",
             case.name,
             applied.text()
         );

@@ -5,11 +5,11 @@
 
 use super::*;
 
-/// What a READ of an object in a DIRECTORY bucket reports for the `Expiration` member: the fixed
-/// token that bucket class states a member it does not implement by. "Object expiration
-/// information is not returned in directory buckets" (`GetObjectOutput$Expiration`) — the class
-/// dates no expiry, and says so with this value on every read of the object rather than by leaving
-/// the header out ([`Bucket::read_object_expiration_header`] is where that rule lives).
+/// What an operation reporting the `Expiration` member of an object in a DIRECTORY bucket reports
+/// for it: the fixed token that bucket class states a member it does not implement by. "Object
+/// expiration information is not returned in directory buckets" (`GetObjectOutput$Expiration`) —
+/// the class dates no expiry, and says so with this value rather than by leaving the header out
+/// ([`Bucket::object_expiration_header`] is where that rule lives).
 pub const DIRECTORY_BUCKET_UNIMPLEMENTED_EXPIRATION: &str = "NotImplemented";
 
 /// One general purpose bucket this emulator holds.
@@ -653,7 +653,7 @@ impl Bucket {
     ///   "Governance-mode restrictions"
     ///   (`DeleteObjectRequest$BypassGovernanceRetention`) and nothing else; or
     /// * the version's retention period is still running
-    ///   ([`ObjectRetention::in_force_at`]) — unless it is a [`GOVERNANCE_RETENTION_MODE`]
+    ///   ([`Object::retention_in_force_at`]) — unless it is a [`GOVERNANCE_RETENTION_MODE`]
     ///   one, the request asked to bypass it, and the caller may perform
     ///   [`BYPASS_GOVERNANCE_RETENTION_ACTION`]
     ///   ([`Self::governance_bypass_denied`]), since the header alone is not the privilege.
@@ -676,10 +676,7 @@ impl Bucket {
         if object.legal_hold == Some(true) {
             return Some(OBJECT_LOCK_ACCESS_DENIED_MESSAGE.to_string());
         }
-        let retention = object
-            .retention
-            .as_ref()
-            .filter(|retention| retention.in_force_at(at))?;
+        let retention = object.retention_in_force_at(at)?;
         if !bypass_requested || retention.mode != GOVERNANCE_RETENTION_MODE {
             return Some(OBJECT_LOCK_ACCESS_DENIED_MESSAGE.to_string());
         }
@@ -1341,6 +1338,16 @@ impl Bucket {
         if crate::state::access_points::addressed_outside_its_vpc().is_some() {
             return Some(ACCESS_DENIED_MESSAGE);
         }
+        // And the SCOPE that access point carries confines the path the same way, for the same
+        // reason: the prefixes and the API operations it names bound what may be reached
+        // through the access point whoever asks, so it is decided before this bucket's own
+        // configuration is read (the same reading the credentialed decision takes,
+        // `crate::state::access_point_scope::addressed_outside_its_scope`).
+        if crate::state::access_point_scope::addressed_outside_its_scope(action, resource)
+            .is_some()
+        {
+            return Some(ACCESS_DENIED_MESSAGE);
+        }
         if let Some(message) = self.requester_pays_anonymous_refusal() {
             return Some(message);
         }
@@ -1737,28 +1744,22 @@ impl Bucket {
     ///
     /// The one place the lookup and the rendering are put together, so every operation whose
     /// output documents that member reports the same string for the same object.
-    pub fn object_expiration_header(&self, key: &str, object: &Object) -> Option<String> {
-        self.object_expiration(key, object)
-            .and_then(|expiration| expiration.header_value())
-    }
-
-    /// The `Expiration` a READ of the object stored at `key` reports.
     ///
-    /// A DIRECTORY bucket runs no lifecycle expiry a read could date — "object expiration
+    /// A DIRECTORY bucket runs no lifecycle expiry anything could date — "object expiration
     /// information is not returned in directory buckets" (`GetObjectOutput$Expiration`) — and what
-    /// a read of such an object reports for the member is the fixed token that bucket class states
-    /// an unimplemented member by ([`DIRECTORY_BUCKET_UNIMPLEMENTED_EXPIRATION`]) rather than
-    /// nothing at all: the header is there on every read of the object, so a lifecycle-aware
-    /// reader can tell a bucket class that reports no expiry from an object no rule expires.
-    ///
-    /// Every other bucket reports the expiry its own configuration dates
-    /// ([`Self::object_expiration_header`]), which is the answer a WRITE reports too: a write into
-    /// a directory bucket says nothing about expiry, so this reading belongs to the read path.
-    pub fn read_object_expiration_header(&self, key: &str, object: &Object) -> Option<String> {
+    /// an operation of that surface reports for the member is the fixed token that bucket class
+    /// states an unimplemented member by ([`DIRECTORY_BUCKET_UNIMPLEMENTED_EXPIRATION`]) rather
+    /// than nothing at all: the header is there whenever the object is reported on, so a
+    /// lifecycle-aware client can tell a bucket class that dates no expiry from an object no rule
+    /// expires. That holds for every operation whose output documents the member — the writes that
+    /// store the object as much as the reads that serve it — since the answer is about the bucket
+    /// CLASS and not about which call asked.
+    pub fn object_expiration_header(&self, key: &str, object: &Object) -> Option<String> {
         if self.is_directory() {
             return Some(DIRECTORY_BUCKET_UNIMPLEMENTED_EXPIRATION.to_string());
         }
-        self.object_expiration_header(key, object)
+        self.object_expiration(key, object)
+            .and_then(|expiration| expiration.header_value())
     }
 
     /// When the bucket's lifecycle configuration aborts the in-progress multipart upload of

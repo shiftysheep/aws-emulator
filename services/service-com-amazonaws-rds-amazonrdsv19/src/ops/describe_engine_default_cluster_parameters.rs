@@ -162,7 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request context are bound so the generated signature stays as it is.
         let _ = (ctx, &self.engine);
 
-        let page_size = crate::state::check_max_records(input.max_records)
+        // A `MaxRecords` the caller DID name is held to the window the member documents; what
+        // a request naming none is answered with is settled below, once the family's list is
+        // known.
+        let requested_page = crate::state::check_max_records(input.max_records)
             .map_err(DescribeEngineDefaultClusterParametersError::invalid_parameter_value)?;
         // `Filters`: "This parameter isn't currently supported." A request carrying one is
         // refused rather than served as though the filter had been applied, which would
@@ -193,6 +196,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })
             .collect();
+
+        // `MaxRecords` is "the maximum number of records to include in the response", so a
+        // caller who names one is served a page of at most that many and a `Marker` to resume
+        // from. A caller who names NONE has asked for no page cut at all, and this report
+        // answers them with the family's whole published list in a single response carrying no
+        // marker: that is what the recorded cluster-level defaults of an Aurora family are, a
+        // response whose `Parameter` list runs past the hundredth entry of the family's
+        // catalog, so cutting an unasked-for page here would withhold every entry beyond it.
+        let page_size = match input.max_records {
+            Some(_) => requested_page,
+            None => records.len().max(1),
+        };
 
         // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
         // token this codec could not have produced is refused. This is a PARAMETER report,
@@ -1309,7 +1324,121 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
 /// Each `description` is the engine's own settings-catalog text for the parameter, which is
 /// what the API reports byte for byte — the unit prefix of a time- or size-valued setting
 /// included, as the engine writes it.
+///
+/// A few entries are published by ONE of the engines that share this table rather than by
+/// both, because one of them adds the setting to the server it runs
+/// (`super::describe_engine_default_parameters::parameter_published_only_by`), and a few
+/// arrived in a PostgreSQL release later than the earliest line this table is published for
+/// (`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`), so the lists of the
+/// earlier lines do not carry them.
 pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
+    // ---- The ANSI SQL compatibility switches ------------------------------
+    //
+    // The server Amazon Aurora PostgreSQL runs carries three switches that move the engine's
+    // behaviour towards the ANSI SQL standard, each of them a property of the whole cluster
+    // rather than of one instance's session. They are the engine's own booleans over `0,1`,
+    // changed without a restart, and the published list states NO value for any of them — so
+    // none reports a `ParameterValue` (`crate::state::engine_default_parameter_to_wire`),
+    // which is how the published list writes "the engine pins no value for this".
+    //
+    // Community PostgreSQL has no setting of these names, so only the families of the Aurora
+    // build publish them
+    // ([`super::describe_engine_default_parameters::PARAMETERS_OF_ONE_ENGINE`]), and only from
+    // the release line that build added them in
+    // ([`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`]).
+    parameter(
+        "ansi_constraint_trigger_ordering",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "",
+        true,
+        "",
+        // The engine's OWN catalog text for the switch, which the API reports byte for byte.
+        "Change the firing order of constraint triggers to be compatible with the ANSI SQL \
+         standard.",
+    ),
+    parameter(
+        "ansi_force_foreign_key_checks",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "",
+        true,
+        "",
+        "Ensure referential actions such as cascaded delete or cascaded update will always \
+         occur regardless of the various trigger contexts that exist for the action.",
+    ),
+    parameter(
+        "ansi_qualified_update_set_target",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "",
+        true,
+        "",
+        // The published sentence for the switch, as the cluster-level list words it, rather
+        // than a paraphrase of what qualifying the target does.
+        "Support table and schema qualifiers in UPDATE ... SET statements.",
+    ),
+    // ---- The settings the Aurora build adds under its own `apg_` namespace -------
+    //
+    // Cluster cache management and write forwarding are facilities of the CLUSTER: the first
+    // warms the reader that would be promoted from the writer's buffer cache, the second
+    // carries a write a secondary cluster received to the writer. Neither is a setting of one
+    // instance's server, so both are published at this level and at no other, and community
+    // PostgreSQL has no setting of either name, so only the families of the Aurora build
+    // publish them ([`super::describe_engine_default_parameters::PARAMETERS_OF_ONE_ENGINE`]).
+    parameter(
+        "apg_ccm_enabled",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "",
+        true,
+        "",
+        "Enable or disable cluster cache management for the cluster.",
+    ),
+    parameter(
+        // The connect timeout of the forwarding layer the SERVICE runs around the engine, so
+        // the value a report carries for it comes from that system rather than from the
+        // engine's own build ([`SERVICE_SUPPLIED_CLUSTER_PARAMETERS`]).
+        "apg_write_forward.connect_timeout",
+        crate::state::APPLY_TYPE_STATIC,
+        "integer",
+        "1-2147483647",
+        "",
+        true,
+        "",
+        "The max time to wait for establishing write forwarding connections to the primary \
+         before giving up",
+    ),
+    parameter(
+        // How long the cluster's write-ahead log may go without a segment switch: the log is
+        // the one every instance of the cluster writes to, so the switch is settled over the
+        // cluster rather than per instance.
+        "archive_timeout",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "integer",
+        "0-1073741823",
+        "60",
+        true,
+        "",
+        "(s) Forces a switch to the next WAL file if a new file has not been started within N \
+         seconds.",
+    ),
+    parameter(
+        // The switch of the autovacuum launcher itself, published beside the settings below
+        // that tune it: they all act on the one cluster volume the instances share.
+        "autovacuum",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "1",
+        true,
+        "",
+        "Starts the autovacuum subprocess.",
+    ),
     parameter(
         "autovacuum_analyze_scale_factor",
         crate::state::APPLY_TYPE_DYNAMIC,
@@ -1392,6 +1521,31 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         "Vacuum cost amount available before napping, for autovacuum.",
     ),
     parameter(
+        // The insert-based vacuum pair the engine added at its 13 release, which decides when
+        // the shared tables are vacuumed for INSERTS alone rather than for updates and
+        // deletes; the lists of the earlier release lines carry neither entry
+        // ([`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`]), and the
+        // published record of each names no engine version of its own.
+        "autovacuum_vacuum_insert_scale_factor",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "float",
+        "0-100",
+        "0.2",
+        true,
+        "",
+        "Number of tuple inserts prior to vacuum as a fraction of reltuples.",
+    ),
+    parameter(
+        "autovacuum_vacuum_insert_threshold",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "integer",
+        "-1-2147483647",
+        "1000",
+        true,
+        "",
+        "Minimum number of tuple inserts prior to vacuum, or -1 to disable insert vacuums.",
+    ),
+    parameter(
         "autovacuum_vacuum_scale_factor",
         crate::state::APPLY_TYPE_DYNAMIC,
         "float",
@@ -1432,6 +1586,66 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         "(ms) Sets the minimum execution time above which autovacuum actions will be logged.",
     ),
     parameter(
+        // The memory the engine decodes the cluster's write-ahead log into logical changes
+        // with, which belongs beside the other settings of that log.
+        "logical_decoding_work_mem",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "integer",
+        "64-2147483647",
+        "65536",
+        true,
+        "",
+        "(kB) Sets the maximum memory to be used for logical decoding.",
+    ),
+    parameter(
+        // The two lock tables below are sized in the shared memory the server reserves at
+        // startup, and every instance of one cluster has to reserve the same tables, so the
+        // ceilings are settled over the cluster.
+        "max_locks_per_transaction",
+        crate::state::APPLY_TYPE_STATIC,
+        "integer",
+        "10-2147483647",
+        "64",
+        true,
+        "",
+        "Sets the maximum number of locks per transaction.",
+    ),
+    parameter(
+        // How many workers the engine may run to APPLY the changes a subscriber replays out of
+        // the cluster's write-ahead log: a count the server fixes at startup, so it belongs
+        // beside the other cluster-wide ceilings on the processes that move that log.
+        "max_logical_replication_workers",
+        crate::state::APPLY_TYPE_STATIC,
+        "integer",
+        "0-262143",
+        "4",
+        true,
+        "",
+        "Maximum number of logical replication worker processes.",
+    ),
+    parameter(
+        "max_pred_locks_per_transaction",
+        crate::state::APPLY_TYPE_STATIC,
+        "integer",
+        "10-2147483647",
+        "64",
+        true,
+        "",
+        "Sets the maximum number of predicate locks per transaction.",
+    ),
+    parameter(
+        // A prepared transaction outlives the session that prepared it and is resolved against
+        // the cluster volume, so the count the server may hold is settled over the cluster.
+        "max_prepared_transactions",
+        crate::state::APPLY_TYPE_STATIC,
+        "integer",
+        "0-262143",
+        "0",
+        true,
+        "",
+        "Sets the maximum number of simultaneously prepared transactions.",
+    ),
+    parameter(
         "max_replication_slots",
         crate::state::APPLY_TYPE_STATIC,
         "integer",
@@ -1450,6 +1664,19 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         true,
         "",
         "(MB) Sets the maximum WAL size that can be reserved by replication slots.",
+    ),
+    parameter(
+        // The workers that copy a subscribed table's initial contents are drawn from the same
+        // cluster-wide pool as the apply workers above, so the per-subscription share of it is
+        // settled at the same level.
+        "max_sync_workers_per_subscription",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "integer",
+        "0-262143",
+        "2",
+        true,
+        "",
+        "Maximum number of table synchronization workers per subscription.",
     ),
     parameter(
         "max_wal_senders",
@@ -1512,6 +1739,18 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         "Enables logical decoding.",
     ),
     parameter(
+        // How far a commit is carried into the cluster's write-ahead log before the engine
+        // acknowledges it — a durability property of the one volume the instances share.
+        "synchronous_commit",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        "off,local,remote_write,on,remote_apply",
+        "on",
+        true,
+        "",
+        "Sets the current transaction's synchronization level.",
+    ),
+    parameter(
         "track_commit_timestamp",
         crate::state::APPLY_TYPE_STATIC,
         "boolean",
@@ -1530,6 +1769,18 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         true,
         "",
         "Collects statistics on database activity.",
+    ),
+    parameter(
+        // How long the cleanup of a dead row is held back for the readers still reading it:
+        // the rows live on the shared volume, so the deferral is the cluster's.
+        "vacuum_defer_cleanup_age",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "integer",
+        "0-1000000",
+        "0",
+        true,
+        "",
+        "Number of transactions by which VACUUM and HOT cleanup should be deferred, if any.",
     ),
     parameter(
         "vacuum_failsafe_age",
@@ -1610,6 +1861,17 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         true,
         "",
         "(MB) Sets the size of WAL files held for standby servers.",
+    ),
+    parameter(
+        "wal_receiver_create_temp_slot",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "",
+        "Sets whether a WAL receiver should create a temporary replication slot if no \
+         permanent slot is configured.",
     ),
     parameter(
         "wal_receiver_status_interval",
@@ -1760,18 +2022,23 @@ const SERVERLESS_V1_CLUSTER_PARAMETERS: [&str; 1] = ["aws_default_lambda_role"];
 ///
 /// WRITE FORWARDING is the facility the service runs around the engine: a write a secondary
 /// cluster receives is carried to the writer by the service's own forwarding layer, and these
-/// two entries bound the connections THAT layer opens — how long it keeps an idle forwarded
-/// connection and how much of `max_connections` it may take. The value a report carries for
-/// one of them therefore comes from the system around the engine rather than from the engine's
-/// compiled-in default, which is what `Parameter$Source` distinguishes
-/// (`smithy_query(query="doc", shape="Parameter", member="Source")`, "the source of the
-/// parameter value"). Both spellings of the pair are entries of it, since the release lines
-/// publish the same pair under their own names ([`MYSQL_CLUSTER_PARAMETERS`]).
+/// entries bound the connections THAT layer opens — how long it waits to establish one, how
+/// long it keeps an idle forwarded connection and how much of `max_connections` it may take.
+/// The value a report carries for one of them therefore comes from the system around the
+/// engine rather than from the engine's compiled-in default, which is what `Parameter$Source`
+/// distinguishes (`smithy_query(query="doc", shape="Parameter", member="Source")`, "the source
+/// of the parameter value").
 ///
-/// Source: recorded behaviour of the cluster-level defaults of a MySQL-compatible family,
-/// which report this pair under `system` and every other entry of the catalog under
-/// `engine-default`.
-const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 4] = [
+/// The rule is about the FACILITY and not about one engine, so every engine's spelling of it
+/// is an entry: both the names the MySQL-compatible release lines publish the pair under
+/// ([`MYSQL_CLUSTER_PARAMETERS`]) and the name the Aurora PostgreSQL build publishes the
+/// forwarding layer's connect timeout under ([`POSTGRES_CLUSTER_PARAMETERS`]).
+///
+/// Source: recorded behaviour of the cluster-level defaults of a MySQL-compatible family and
+/// of an Aurora PostgreSQL one, which report these entries under `system` and every other
+/// entry of their catalogs under `engine-default`.
+const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 5] = [
+    "apg_write_forward.connect_timeout",
     "aurora_fwd_master_idle_timeout",
     "aurora_fwd_master_max_connections_pct",
     "aurora_fwd_writer_idle_timeout",

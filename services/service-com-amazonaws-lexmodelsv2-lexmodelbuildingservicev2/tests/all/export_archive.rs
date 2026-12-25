@@ -227,8 +227,9 @@ struct Case {
 }
 
 /// The table every assertion below runs over: the rows differ in the kind of resource
-/// exported, in the bot version it is taken from, in which locale it names, in the file
-/// format asked for, and in how much the exported locale holds.
+/// exported, in the bot version it is taken from, in which locale it names, and in how much
+/// the exported locale holds. The `fileFormat` is the one a bot and a bot locale are
+/// exported in — which format each kind of resource admits is the file-format suite's rule.
 fn cases(fixture: &Fixture) -> Vec<Case> {
     let bot_id = fixture.bot_id.clone();
     let numbered = fixture.bot_version.clone();
@@ -281,7 +282,7 @@ fn cases(fixture: &Fixture) -> Vec<Case> {
                     "localeId": BARE_LOCALE,
                 },
             }),
-            file_format: "TSV",
+            file_format: "LexJson",
             resource_type: state::EXPORT_RESOURCE_TYPE_BOT_LOCALE,
             with_bot_definition: false,
             locales: vec![BARE_LOCALE],
@@ -296,7 +297,7 @@ fn cases(fixture: &Fixture) -> Vec<Case> {
                     "localeId": FILLED_LOCALE,
                 },
             }),
-            file_format: "CSV",
+            file_format: "LexJson",
             resource_type: state::EXPORT_RESOURCE_TYPE_BOT_LOCALE,
             with_bot_definition: false,
             locales: vec![FILLED_LOCALE],
@@ -413,6 +414,19 @@ async fn archive_bytes(router: &MultiServiceRouter, case: &str, described: &Valu
 
 /// Every entry of an archive, as `(path, text)`.
 fn entries(case: &str, bytes: &[u8]) -> Vec<(String, String)> {
+    archive_entries(case, bytes, None)
+}
+
+/// Every entry of an archive, as `(path, text)`, read with `password` where one protects it —
+/// the way a client that downloaded the archive reads one.
+///
+/// `pub(crate)` because the suites over the file format and over the password read the same
+/// archives through it, rather than each keeping a reader of its own.
+pub(crate) fn archive_entries(
+    case: &str,
+    bytes: &[u8],
+    password: Option<&str>,
+) -> Vec<(String, String)> {
     let mut archive = ::zip::ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap_or_else(|error| {
         panic!(
             "case {case:?}: the download must be a zip archive ({error}), got {} bytes",
@@ -421,9 +435,16 @@ fn entries(case: &str, bytes: &[u8]) -> Vec<(String, String)> {
     });
     let mut read = Vec::new();
     for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .unwrap_or_else(|error| panic!("case {case:?}: entry {index} must read ({error})"));
+        let mut entry = match password {
+            Some(password) => archive
+                .by_index_decrypt(index, password.as_bytes())
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: entry {index} must decrypt ({error})")
+                }),
+            None => archive
+                .by_index(index)
+                .unwrap_or_else(|error| panic!("case {case:?}: entry {index} must read ({error})")),
+        };
         let path = entry
             .name()
             .unwrap_or_else(|error| panic!("case {case:?}: entry {index} must be named ({error})"))
@@ -447,10 +468,11 @@ fn document(entries: &[(String, String)], path: &str) -> Option<Value> {
 }
 
 /// The paths the archive of `case` must carry, built from what the fixture created rather
-/// than from what the archive holds.
+/// than from what the archive holds. The archive holds ONE directory, named after the bot
+/// the definition was taken from, and the manifest and the definition files sit inside it.
 fn expected_paths(fixture: &Fixture, case: &Case) -> Vec<String> {
     let root = &fixture.bot_name;
-    let mut paths = vec![state::EXPORT_ARCHIVE_MANIFEST.to_string()];
+    let mut paths = vec![format!("{root}/{}", state::EXPORT_ARCHIVE_MANIFEST)];
     if case.with_bot_definition {
         paths.push(format!("{root}/{}", state::BOT_DEFINITION_FILE));
     }
@@ -516,7 +538,8 @@ async fn an_export_archive_is_assembled_from_the_stored_definition_it_names() {
         );
 
         // The MANIFEST states what the archive holds and the format it was asked for.
-        let manifest = document(&entries, state::EXPORT_ARCHIVE_MANIFEST)
+        let manifest_path = format!("{}/{}", fixture.bot_name, state::EXPORT_ARCHIVE_MANIFEST);
+        let manifest = document(&entries, &manifest_path)
             .unwrap_or_else(|| panic!("case {name:?}: the archive must carry a manifest"));
         let metadata = member(&manifest, state::EXPORT_ARCHIVE_MANIFEST_MEMBER);
         assert_eq!(
@@ -2158,9 +2181,10 @@ async fn describe_import_refuses_an_import_id_no_job_is_recorded_under() {
 /// An import that cannot be applied leaves the store exactly as it was and reports the
 /// reasons on the job — and a request the operation refuses outright records no job at all.
 ///
-/// The rows differ in WHAT cannot be applied: an id whose URL nothing was uploaded to, an
-/// upload that is not an archive at all, and a name that is taken under the strategy that
-/// "existing resources are not overwritten and the import fails".
+/// The rows differ in WHAT cannot be applied: an id whose URL nothing was uploaded to, and
+/// an upload that is not an archive at all. A name that is TAKEN under the strategy that
+/// "existing resources are not overwritten and the import fails" is refused outright
+/// instead, which the second half of this test asserts.
 #[tokio::test]
 async fn an_import_that_cannot_be_applied_reports_why_and_changes_nothing() {
     let router = emulator();
@@ -2175,7 +2199,7 @@ async fn an_import_that_cannot_be_applied_reports_why_and_changes_nothing() {
     .await;
 
     // (case, what was uploaded to the issued address, the specification, the merge strategy)
-    let cases: [(&str, Option<&[u8]>, Value, &str); 3] = [
+    let cases: [(&str, Option<&[u8]>, Value, &str); 2] = [
         (
             "an issued id nothing was uploaded to",
             None,
@@ -2187,13 +2211,6 @@ async fn an_import_that_cannot_be_applied_reports_why_and_changes_nothing() {
             Some(b"this is not a zip archive"),
             bot_import("NotAnArchiveBot"),
             state::MERGE_STRATEGY_OVERWRITE,
-        ),
-        (
-            "an archive imported over a name that is taken, which that strategy does not \
-             overwrite",
-            Some(&whole_bot),
-            bot_import(&source.bot_name),
-            state::MERGE_STRATEGY_FAIL_ON_CONFLICT,
         ),
     ];
 
@@ -2233,31 +2250,10 @@ async fn an_import_that_cannot_be_applied_reports_why_and_changes_nothing() {
         );
     }
 
-    // The bot the last row would have overwritten is untouched: it still holds the locales
-    // and the slot type it was created with.
-    let (status, described) = call(
-        &router,
-        "GET",
-        &locale_uri(&source.bot_id, "DRAFT", FILLED_LOCALE),
-        None,
-    )
-    .await;
-    assert_eq!(
-        (status, member(&described, "slotTypesCount")),
-        (200, json!(1)),
-        "a failed import must leave the bot that carried the name as it was, got {status} \
-         {described:?}"
-    );
-    let slot_types = listed_slot_types(&router, &source.bot_id, FILLED_LOCALE).await;
-    assert_eq!(
-        slot_types,
-        vec![(SLOT_TYPE_NAME.to_string(), source.slot_type_id.clone())],
-        "a failed import must leave the slot type the bot already held under its own id"
-    );
-
-    // A request the operation refuses outright records no job: the strategy that ADDS the
+    // A request the operation refuses outright records no job. The strategy that ADDS the
     // archive's content applies to a resource whose content is a list of items, and a bot is
-    // defined by the archive rather than accumulated.
+    // defined by the archive rather than accumulated; and a bot name the account already
+    // holds is a conflict the strategy that does not overwrite cannot resolve.
     let import_id = uploaded_archive(&router, "appending a bot archive", &whole_bot).await;
     let (status, refused) = start_import(
         &router,
@@ -2281,6 +2277,57 @@ async fn an_import_that_cannot_be_applied_reports_why_and_changes_nothing() {
         (read, error_code(&described)),
         (404, "ResourceNotFoundException"),
         "a refused start must record no import, got {read} {described:?}"
+    );
+
+    let import_id = uploaded_archive(&router, "a taken bot name", &whole_bot).await;
+    let (status, refused) = start_import(
+        &router,
+        &import_id,
+        bot_import(&source.bot_name),
+        state::MERGE_STRATEGY_FAIL_ON_CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused)),
+        (409, "ConflictException"),
+        "an archive whose botName a bot already holds must be refused, got {status} {refused:?}"
+    );
+    assert_eq!(
+        text(&refused, "message"),
+        state::import_name_taken(
+            state::BOT_RESOURCE_LABEL,
+            &source.bot_id,
+            &source.bot_name
+        ),
+        "the refusal must name the bot that holds the name, got {refused:?}"
+    );
+    let (read, described) = call(&router, "GET", &format!("{IMPORTS_URI}/{import_id}"), None).await;
+    assert_eq!(
+        (read, error_code(&described)),
+        (404, "ResourceNotFoundException"),
+        "a refused start must record no import, got {read} {described:?}"
+    );
+
+    // The bot that carries the name is untouched: it still holds the locales and the slot
+    // type it was created with.
+    let (status, described) = call(
+        &router,
+        "GET",
+        &locale_uri(&source.bot_id, "DRAFT", FILLED_LOCALE),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, member(&described, "slotTypesCount")),
+        (200, json!(1)),
+        "a refused import must leave the bot that carried the name as it was, got {status} \
+         {described:?}"
+    );
+    let slot_types = listed_slot_types(&router, &source.bot_id, FILLED_LOCALE).await;
+    assert_eq!(
+        slot_types,
+        vec![(SLOT_TYPE_NAME.to_string(), source.slot_type_id.clone())],
+        "a refused import must leave the slot type the bot already held under its own id"
     );
 }
 

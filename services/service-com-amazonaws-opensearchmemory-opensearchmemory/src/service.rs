@@ -46,6 +46,7 @@
 //! date-time string rather than as the protocol's epoch-seconds default
 //! ([`date_time_members`]).
 
+pub mod collection_constraint_clauses;
 pub mod date_time_members;
 pub mod submitted_values;
 pub mod validation;

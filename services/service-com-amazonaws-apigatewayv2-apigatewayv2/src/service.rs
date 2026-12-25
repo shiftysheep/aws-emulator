@@ -262,6 +262,29 @@ fn frame_answer(response: &mut RtResponse) {
         .try_insert("content-length", length.to_string());
 }
 
+/// `response` with a request-validation report the RESOURCE-TAGGING layer states handed on as
+/// the whole payload: the document that layer rendered the report into, unnested
+/// ([`::service_common::tagging_refusal::handed_on_validation_report`], the one reading of such
+/// a body).
+///
+/// The tag plane of this service is fronted by that layer, and the layer does not wrap the
+/// document it rendered in an envelope of its own — it hands the document on, so the bytes a
+/// client reads are the document's. Every other answer is left exactly as it was rendered: a
+/// failure whose body carries no such document (the layer's own fixed sentences, and every
+/// refusal this service's own model words), a body that is not a JSON object, and every
+/// success. The length of the body is stated afterwards, by [`frame_answer`], so the two can
+/// never disagree.
+fn hand_on_a_validation_report(response: &mut RtResponse) {
+    let Some(handed_on) = response
+        .body()
+        .bytes()
+        .and_then(::service_common::tagging_refusal::handed_on_validation_report)
+    else {
+        return;
+    };
+    *response.body_mut() = aws_smithy_types::body::SdkBody::from(handed_on);
+}
+
 /// Whether this service serves the request these `parts` came from.
 ///
 /// `emulator_server::can_handle_based_on_route_key_and_path` is the agent-immutable owner
@@ -615,6 +638,15 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         // body, and `vendor/` is read-only, so the correction is made here, at the one seam
         // every modelled failure of this service passes through.
         let mut response = ::service_common::error_type_locator::without_error_shape_in_body(response);
+        // And a refusal the RESOURCE-TAGGING layer states a request-validation report in goes
+        // out as the document that layer rendered the report into, unnested: the layer hands
+        // the document on as the whole payload rather than wrapping it in an envelope of its
+        // own, so the bytes a client reads are the document's
+        // (`service_common::tagging_refusal`, the one rendering of that document and the one
+        // reading of where it travels). Every other failure of this service — the layer's own
+        // fixed sentences and every refusal this service's own model words — is left exactly
+        // as it was rendered.
+        hand_on_a_validation_report(&mut response);
         // Every modelled failure of this service carries a JSON error envelope at a 4xx, so
         // nothing here carries an empty body to empty; the same call is made on both paths
         // rather than leaving one of them to answer differently, and it is what states the

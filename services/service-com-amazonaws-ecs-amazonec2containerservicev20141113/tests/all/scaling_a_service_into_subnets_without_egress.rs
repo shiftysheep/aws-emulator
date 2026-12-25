@@ -230,12 +230,14 @@ impl Row {
     /// The WHOLE `stoppedReason` a task of this row must carry when its image cannot be
     /// fetched: the container runtime's error class, the reference the revision named and the
     /// registry that reference resolves to, in the condition a placement with no path to it
-    /// produces. Spelled out here rather than imported, so a wrong constant in the
+    /// produces, closed by the sentence that classes the stop as the task's NETWORKING.
+    /// Spelled out here rather than imported, so a wrong constant in the
     /// implementation cannot make this suite pass.
     fn expected_reason(&self) -> String {
         format!(
             "CannotPullContainerError: failed to resolve ref {}: failed to do request: \
-             Get \"https://{}/v2/\": dial tcp {}:443: i/o timeout",
+             Get \"https://{}/v2/\": dial tcp {}:443: i/o timeout. Please check your task \
+             network configuration.",
             self.image, self.registry, self.registry
         )
     }

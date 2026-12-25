@@ -108,7 +108,8 @@ mod digest;
 /// The deflate streams the `zlib` core module is served by.
 mod compress;
 
-/// The WHATWG globals a managed runtime defines beside the language's own.
+/// The WHATWG globals a managed runtime defines beside the language's own, from the source
+/// this emulator keeps once for every service that runs Node.js code.
 mod web_globals;
 
 /// The WebAssembly engine the `WebAssembly` global stands on.

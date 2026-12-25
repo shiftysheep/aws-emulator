@@ -340,6 +340,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // The store's guard is held for exactly as long as this block, which is what keeps it
+        // out of the awaits below: a guard is not `Send`, and the data plane the tail of this
+        // handler opens is awaited.
+        let cache_cluster = {
         let mut store = state.lock();
 
         // A security group only ever guards network interfaces of its OWN VPC, so one in
@@ -820,11 +824,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(status) = input.notification_topic_status.as_deref() {
             cluster.notification_topic_status = status.to_string();
         }
-        // The token itself is never stored; a `DELETE` strategy clears the flag,
-        // anything else sets it and stamps the modification.
+        // The token itself is a secret and is never stored; what is kept is the fact that one
+        // was set, which is all the model reports, and the one-way digest a client's `AUTH` is
+        // checked against on the cluster's own socket (`crate::state::credential_digest`) — so
+        // a cluster this modify gives a token to really authenticates its clients instead of
+        // only reporting that it does.
+        //
+        // WHICH digests stay live follows the STRATEGY, read exactly as
+        // `ModifyReplicationGroup` reads it for a group: `ROTATE` "is used to propagate the
+        // AuthToken … without interrupting access", so the token being replaced stays live
+        // beside the new one and a rotation leaves exactly two; `SET` "is used to change the
+        // AuthToken", which leaves the new one alone; and `DELETE` takes the cluster's
+        // authentication away.
         if input.auth_token.is_some() || input.auth_token_update_strategy.is_some() {
-            let deleting = input.auth_token_update_strategy.as_deref() == Some("DELETE");
+            let strategy = input.auth_token_update_strategy.as_deref().unwrap_or(
+                // "ROTATE - default, if no update strategy is provided".
+                crate::state::AUTH_TOKEN_ROTATE,
+            );
+            let deleting = strategy == crate::state::AUTH_TOKEN_DELETE;
             cluster.auth_token_enabled = !deleting;
+            let added = input
+                .auth_token
+                .as_deref()
+                .map(crate::state::credential_digest);
+            match (strategy, added) {
+                (crate::state::AUTH_TOKEN_DELETE, _) => cluster.auth_token_digests.clear(),
+                (crate::state::AUTH_TOKEN_ROTATE, Some(digest)) => {
+                    // A second rotation replaces the older of the two rather than adding to
+                    // them, so the list a client's `AUTH` is checked against is bounded at two
+                    // however often a caller rotates.
+                    let replaced = cluster
+                        .auth_token_digests
+                        .last()
+                        .filter(|held| **held != digest)
+                        .cloned();
+                    cluster.auth_token_digests = replaced
+                        .into_iter()
+                        .chain(::std::iter::once(digest))
+                        .collect();
+                }
+                (_, Some(digest)) => cluster.auth_token_digests = vec![digest],
+                _ => {}
+            }
             cluster.auth_token_last_modified = Some(now);
         }
         // An empty `LogDeliveryConfigurations` list asks for no change, so it
@@ -973,8 +1014,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and one it removed gives its own back, and a change to the cluster's
         // security groups changes which groups govern the interfaces its nodes
         // keep (`crate::state::ec2_cache_node_interfaces`).
-        drop(store);
+        cache_cluster
+        };
         crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
+        // A node this modify ADDED is owed a socket of its own where its cluster's nodes each
+        // have one (a Memcached cluster, whose nodes replicate nothing), so the endpoint the
+        // read above publishes for it is one a client can reach; a node that already has a
+        // socket keeps it, so this changes nothing for the nodes the cluster already held
+        // (`crate::state::serve_cache_cluster`).
+        crate::state::serve_cache_cluster(&*self.engine, &state, &cache_cluster_id).await;
         Ok(ModifyCacheClusterOutput {
             cache_cluster: Some(cache_cluster),
         })

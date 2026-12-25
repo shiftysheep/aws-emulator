@@ -5,10 +5,10 @@
 //! harness in [`super::support`].
 //!
 //! The rule under test: **a `RedriveAllowPolicy` is judged against the shape its own
-//! documentation gives it when it is WRITTEN — a JSON object, a `redrivePermission` of the
-//! three values the member publishes, a `sourceQueueArns` only under `byQueue` and listing
-//! at most the 10 ARNs the member admits — and a document breaking any of those rules is
-//! refused at HTTP 400 and leaves the queue carrying exactly the permission it had, through
+//! documentation gives it when it is WRITTEN — a JSON object naming a `redrivePermission` of
+//! the three values the member publishes, a `sourceQueueArns` only under `byQueue` and
+//! listing at most the 10 ARNs the member admits — and a document breaking any of those rules
+//! is refused at HTTP 400 and leaves the queue carrying exactly the permission it had, through
 //! both paths that write a queue attribute.**
 //!
 //! A document the write accepts but the service never understood would leave redrive
@@ -18,7 +18,8 @@
 //! The table spans what the rule generalises over rather than one example: the MEMBER at
 //! fault (the permission type, the list, the document itself), the FORM of the fault (an
 //! unknown value, a list under each permission that takes none, a list one past the
-//! published limit, a list of the wrong type, a document that is no JSON object), the
+//! published limit, a list of the wrong type, a document that is no JSON object, a document
+//! naming no permission type at all), the
 //! permission the faulty document names, and both write paths — with the accepted rows of
 //! each permission form carried alongside, so a rule that refused everything would fail the
 //! table too.
@@ -26,8 +27,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::{
     source_queue_arns_limit_reason, MAX_SOURCE_QUEUE_ARNS, REDRIVE_ALLOW_POLICY_FORMAT_REASON,
-    REDRIVE_ALLOW_POLICY_FORM_REASON, SOURCE_QUEUE_ARNS_PERMISSION_REASON,
-    SOURCE_QUEUE_ARNS_REQUIRED_REASON,
+    SOURCE_QUEUE_ARNS_PERMISSION_REASON, SOURCE_QUEUE_ARNS_REQUIRED_REASON,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -197,11 +197,20 @@ async fn a_redrive_allow_policy_is_judged_against_the_shape_its_documentation_gi
             case: "a list on a document naming no permission type",
             document: json!({"sourceQueueArns": one.clone()}).to_string(),
             refusal: Some((
-                INVALID_PARAMETER_VALUE,
-                parameter_refusal(
-                    &json!({"sourceQueueArns": one.clone()}).to_string(),
-                    SOURCE_QUEUE_ARNS_PERMISSION_REASON,
-                ),
+                INVALID_ATTRIBUTE_VALUE,
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
+            )),
+        },
+        // The member the document is DEFINED by: a document carrying none of it names no
+        // permission type at all, which is the same fault as naming one the member does not
+        // publish. RECORDED: a create supplying an empty object for this attribute is
+        // refused as an attribute value and leaves no queue behind.
+        DocumentRow {
+            case: "an empty object, which names no permission type",
+            document: json!({}).to_string(),
+            refusal: Some((
+                INVALID_ATTRIBUTE_VALUE,
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
             )),
         },
         // The list's arity: the permission that admits exactly the queues it names has to
@@ -241,16 +250,16 @@ async fn a_redrive_allow_policy_is_judged_against_the_shape_its_documentation_gi
                 ),
             )),
         },
-        // The document's own shape.
+        // The document's own shape: a value this attribute cannot be read as its document
+        // is answered as the attribute VALUE, with the one sentence it states such a value
+        // in — there is nothing in it to point the caller at. RECORDED for a
+        // `sourceQueueArns` that is not a list of ARNs.
         DocumentRow {
             case: "a list whose entries are not ARNs",
             document: json!({"redrivePermission": "byQueue", "sourceQueueArns": [7]}).to_string(),
             refusal: Some((
-                INVALID_PARAMETER_VALUE,
-                parameter_refusal(
-                    &json!({"redrivePermission": "byQueue", "sourceQueueArns": [7]}).to_string(),
-                    REDRIVE_ALLOW_POLICY_FORM_REASON,
-                ),
+                INVALID_ATTRIBUTE_VALUE,
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
             )),
         },
         DocumentRow {
@@ -258,23 +267,16 @@ async fn a_redrive_allow_policy_is_judged_against_the_shape_its_documentation_gi
             document: json!({"redrivePermission": "byQueue", "sourceQueueArns": one[0].clone()})
                 .to_string(),
             refusal: Some((
-                INVALID_PARAMETER_VALUE,
-                parameter_refusal(
-                    &json!({"redrivePermission": "byQueue", "sourceQueueArns": one[0].clone()})
-                        .to_string(),
-                    REDRIVE_ALLOW_POLICY_FORM_REASON,
-                ),
+                INVALID_ATTRIBUTE_VALUE,
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
             )),
         },
         DocumentRow {
             case: "a document that is JSON but no object",
             document: json!(["allowAll"]).to_string(),
             refusal: Some((
-                INVALID_PARAMETER_VALUE,
-                parameter_refusal(
-                    &json!(["allowAll"]).to_string(),
-                    REDRIVE_ALLOW_POLICY_FORM_REASON,
-                ),
+                INVALID_ATTRIBUTE_VALUE,
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
             )),
         },
     ];

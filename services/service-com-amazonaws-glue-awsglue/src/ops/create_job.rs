@@ -328,6 +328,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "Set `GlueVersion` to `auto` to turn on automatic version upgrades for the job": the
+        // channel has requirements of its own — the Spark ETL command, and a retry budget for
+        // the run it would take again on a new release — so a definition asking for it that
+        // meets none of them is refused rather than stored on a channel it cannot sit on
+        // ([`crate::state::auto_glue_version_defect`]).
+        if let Some(message) = crate::state::auto_glue_version_defect(
+            input.glue_version.as_deref(),
+            &input.command,
+            input.max_retries,
+        ) {
+            return Err(CreateJobErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // `JobCommand$Name` is an OPTIONAL `GenericString` with no enum, length or pattern:
         // the names the member documents per job kind ("for an Apache Spark ETL job, this
         // must be `glueetl` …") tell a caller which name to use, they do not close the set

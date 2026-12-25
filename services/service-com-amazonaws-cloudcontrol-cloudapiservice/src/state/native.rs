@@ -42,6 +42,9 @@ mod buckets;
 /// service's store: the data stream itself and the consumers registered with it.
 mod data_streams;
 mod destinations;
+/// `AWS::IoT::JobTemplate`, whose resources live in the AWS IoT service's job-template
+/// store: the reusable shape of a job, which that service's own `CreateJob` then names.
+mod job_templates;
 mod log_groups;
 mod log_streams;
 /// `AWS::EC2::KeyPair`, whose resources live in the Amazon EC2 service's store.
@@ -67,6 +70,8 @@ mod schedule_groups;
 mod secrets;
 mod state_machines;
 mod tables;
+/// `AWS::IoT::Thing`, whose resources live in the AWS IoT service's thing registry.
+mod things;
 mod topics;
 
 pub use role_permissions::{RolePermissions, WithheldCall};
@@ -248,6 +253,11 @@ pub const DECLARED_PROPERTIES: &[(&str, &[&str])] = &[
         appconfig::DEPLOYMENT_STRATEGY_DECLARED_PROPERTIES,
     ),
     (key_pairs::TYPE_NAME, key_pairs::DECLARED_PROPERTIES),
+    (things::TYPE_NAME, things::DECLARED_PROPERTIES),
+    (
+        job_templates::TYPE_NAME,
+        job_templates::DECLARED_PROPERTIES,
+    ),
     (
         data_streams::STREAM_TYPE_NAME,
         data_streams::STREAM_DECLARED_PROPERTIES,
@@ -474,6 +484,23 @@ pub trait NativeResourceProvider: Send + Sync {
     fn unreadable_reference(&self, identifier: &str) -> Option<UnreadableReference> {
         let _ = identifier;
         None
+    }
+
+    /// Why the OWNING service would refuse the call this type's UPDATE handler carries
+    /// `identifier` in, or `None` where that call is one it would take.
+    ///
+    /// Asked by the operation that PATCHES a resource, for the same reason the read's own
+    /// question is asked before anything is resolved — and asked separately because an update
+    /// is not a read: the two handlers make different calls of the owning service, so a
+    /// reference one of them submits at a member whose shape the other never uses is refused by
+    /// that service in the words of the member that actually carried it.
+    ///
+    /// Defaults to the READ handler's own answer ([`Self::unreadable_reference`]), which is the
+    /// truth for every type whose update resolves the resource through the same call its read
+    /// makes; a provider whose update names the resource on another member states that member's
+    /// own refusal here.
+    fn unreadable_update_reference(&self, identifier: &str) -> Option<UnreadableReference> {
+        self.unreadable_reference(identifier)
     }
 
     /// The owning service's own answer to the read handler's call, for a reference whose
@@ -766,6 +793,12 @@ impl NativeResources {
         if let Some(provider) = data_streams::StreamConsumerProvider::for_engine(engine) {
             providers.push(Box::new(provider));
         }
+        if let Some(provider) = things::ThingProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = job_templates::JobTemplateProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
         Self {
             providers,
             roles: RolePermissions::for_engine(engine),
@@ -892,6 +925,13 @@ pub type ApiGatewayState =
 /// schedule of that service hangs under.
 pub type SchedulerState =
     ::service_com_amazonaws_scheduler_awschronosservice::state::ComAmazonawsSchedulerAwschronosserviceState;
+
+/// The AWS IoT store the resources of the `AWS::IoT::*` types live in — that service's OWN
+/// state struct, reached through the shared engine, so a thing `iot:CreateThing` registered is
+/// the thing Cloud Control API patches, and a job template this API provisions is the one
+/// `iot:DescribeJobTemplate` reports and `iot:CreateJob` can be created from.
+pub type IotState =
+    ::service_com_amazonaws_iot_awsiotservice::ComAmazonawsIotAwsiotserviceState;
 
 /// The Amazon Kinesis Data Streams store the resources of the `AWS::Kinesis::*` types live in
 /// — that service's OWN state struct, reached through the shared engine, so a data stream
@@ -1154,6 +1194,14 @@ mod tests {
         assert!(
             native.provider("AWS::SecretsManager::Secret").is_some(),
             "expected the secret provider, got {native:?}"
+        );
+        assert!(
+            native.provider("AWS::IoT::Thing").is_some(),
+            "expected the thing provider, got {native:?}"
+        );
+        assert!(
+            native.provider("AWS::IoT::JobTemplate").is_some(),
+            "expected the job template provider, got {native:?}"
         );
         for unbacked in ["AWS::DynamoDB::GlobalTable", "AWS::Logs"] {
             assert!(

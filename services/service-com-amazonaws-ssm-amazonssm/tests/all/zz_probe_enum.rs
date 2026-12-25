@@ -15,10 +15,13 @@
 //!    `MaintenanceWindowResourceType`, a required member the request left out, and a
 //!    `MaxResults` under the modelled minimum alike. The rows differ along the constraint
 //!    class broken and along which member broke it.
-//! 2. **A sibling operation carrying the SAME enumerated type quotes the value it refused**,
-//!    which is what makes rule 1 a rule about this operation rather than about the type: the
-//!    register of a window's targets states `Value '<value>' at 'resourceType' …` over the
-//!    same value set.
+//! 2. **The sibling operation carrying the SAME enumerated type states no value either**,
+//!    which is what the decision belonging to the OPERATION looks like where every operation
+//!    carrying a type is in that set: the register of a window's targets states
+//!    `Value at 'resourceType' …` over the same value set. The contrast with an operation
+//!    that QUOTES what it refused is
+//!    `all/refused_value_and_published_expression.rs`'s, over the planes whose recordings
+//!    show it.
 
 use serde_json::{json, Value};
 
@@ -117,10 +120,12 @@ async fn the_refusal_of_this_read_states_no_value() {
     }
 }
 
-/// RULE 2: the register of a window's targets carries the same enumerated type and QUOTES
-/// the value it refused, so what rule 1 pins belongs to the read rather than to the type.
+/// RULE 2: the register of a window's targets carries the same enumerated type and states no
+/// value either — recorded behaviour (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-window-target-resource-type-enum-edge`), so both operations that carry this type are
+/// in the set that withholds it.
 #[tokio::test]
-async fn a_sibling_operation_over_the_same_type_quotes_the_value() {
+async fn the_sibling_operation_over_the_same_type_states_no_value() {
     let router = router();
     let case = "the register of a window's target";
     // A `WindowId` of the form the modelled pattern requires, so the resource type is the
@@ -141,7 +146,7 @@ async fn a_sibling_operation_over_the_same_type_quotes_the_value() {
         "case {case:?}: the request is refused, got {status} {response}"
     );
     let expected = one_violation(&format!(
-        "Value 'NOT_A_RESOURCE_TYPE' at 'resourceType' failed to satisfy constraint: Member \
+        "Value at 'resourceType' failed to satisfy constraint: Member \
          must satisfy enum value set: [{RESOURCE_TYPE_VALUE_SET}]"
     ));
     let stated = error_message(&response);

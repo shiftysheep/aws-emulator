@@ -111,6 +111,45 @@ pub(super) const AUTHORIZER_MEMBER: &str = "authorizer";
 /// milliseconds it is ([`super::lambda_proxy`] renders it).
 pub(super) const INTEGRATION_LATENCY_MEMBER: &str = "integrationLatency";
 
+/// The member of that map API GATEWAY itself adds for a call whose authorizer produced NO
+/// decision at all: the error the gateway states about that authorizer, which a mapping
+/// template and an access-log format read as `$context.authorizer.error`.
+const ERROR_MEMBER: &str = "error";
+
+/// The sentence API Gateway states under that member: its one fixed wording for a call whose
+/// authorizer produced no decision, with nothing of the request, the api or the function in
+/// it. The authorizer's own diagnostic is not reported to the caller's side of the gateway at
+/// all, so the sentence says that the authorizer failed and no more.
+const AUTHORIZER_ERROR_SENTENCE: &str = "Execution failed due to an authorizer error";
+
+/// The `$context.authorizer` value a call answered through `response_type` publishes about its
+/// AUTHORIZER, keyed by the member path a reference reads it by, or `None` for a response type
+/// that is no authorizer failure.
+///
+/// `$context.authorizer.error` is the only place the gateway surfaces WHY an authorizer-backed
+/// request failed: a reader of the answer holds a status and an exception class shared by
+/// several refusals, so a record naming none of this says nothing about the authorizer at all.
+/// The two gateway response types a call whose authorizer produced NO decision is answered
+/// through are the ones that publish it — the authorizer that RAN and returned no usable policy
+/// ([`super::AUTHORIZER_FAILURE`]) and the authorizer the gateway could not call at all
+/// ([`super::AUTHORIZER_CONFIGURATION_ERROR`]) — while every other refusal of this plane,
+/// including the `401` of a request whose identity source carried nothing, is no failure OF an
+/// authorizer and publishes nothing.
+pub(super) fn authorizer_failure_published(response_type: &str) -> Option<(String, String)> {
+    [
+        super::AUTHORIZER_FAILURE,
+        super::AUTHORIZER_CONFIGURATION_ERROR,
+    ]
+    .iter()
+    .any(|refusal| refusal.response_type() == response_type)
+    .then(|| {
+        (
+            format!("{AUTHORIZER_MEMBER}.{ERROR_MEMBER}"),
+            AUTHORIZER_ERROR_SENTENCE.to_string(),
+        )
+    })
+}
+
 /// The error message a `TOKEN` authorizer's function raises to refuse the call outright, as
 /// API Gateway's own authorizer documentation words it: a function that fails with exactly
 /// this message answers the caller `401`, rather than being an authorizer that failed.

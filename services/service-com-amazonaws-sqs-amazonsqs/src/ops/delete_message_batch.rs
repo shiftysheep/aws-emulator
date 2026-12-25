@@ -327,12 +327,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     });
                 }
                 Err(sqs::ReceiptHandleRefusal::Expired) => {
+                    let (code, message) = sqs::expired_receipt_handle_batch_failure();
                     failed.push(BatchResultErrorEntry {
                         id: entry.id.clone(),
                         // The caller supplied the handle, so the fault is the sender's.
                         sender_fault: true,
-                        code: crate::scaffolded::INVALID_PARAMETER_VALUE.to_string(),
-                        message: Some(sqs::receipt_handle_expired_message(&entry.receipt_handle)),
+                        code: code.to_string(),
+                        message,
                     });
                 }
                 Err(_) => {

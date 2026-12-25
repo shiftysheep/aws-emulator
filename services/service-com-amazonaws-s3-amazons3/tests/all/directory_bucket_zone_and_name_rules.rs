@@ -168,7 +168,7 @@ async fn a_directory_bucket_name_follows_the_published_naming_rules() {
             &directory_configuration(
                 Some("AvailabilityZone"),
                 Some(SERVED_ZONE),
-                None,
+                Some("SingleAvailabilityZone"),
                 Some("Directory"),
             ),
         )
@@ -243,11 +243,11 @@ async fn a_directory_bucket_is_placed_only_in_a_zone_the_storage_class_is_offere
     );
     let rows: [Row; 11] = [
         (
-            "an Availability Zone of the published set, redundancy implied",
+            "an Availability Zone of the published set",
             "us-east-1",
             "use1-az4",
             "AvailabilityZone",
-            None,
+            Some("SingleAvailabilityZone"),
             None,
         ),
         (
@@ -263,7 +263,7 @@ async fn a_directory_bucket_is_placed_only_in_a_zone_the_storage_class_is_offere
             "us-west-2",
             "usw2-az1",
             "AvailabilityZone",
-            None,
+            Some("SingleAvailabilityZone"),
             None,
         ),
         (
@@ -274,7 +274,7 @@ async fn a_directory_bucket_is_placed_only_in_a_zone_the_storage_class_is_offere
             "eu-central-1",
             "euc1-az1",
             "AvailabilityZone",
-            None,
+            Some("SingleAvailabilityZone"),
             None,
         ),
         (
@@ -312,22 +312,22 @@ async fn a_directory_bucket_is_placed_only_in_a_zone_the_storage_class_is_offere
             Some((INVALID_BUCKET_NAME, INVALID_BUCKET_NAME_MESSAGE)),
         ),
         (
-            // The location type implies the redundancy a request that names none states: a
-            // `LocalZone` location naming an Availability Zone states a Local Zone's
-            // redundancy for a bucket placed in an Availability Zone.
-            "a Local Zone location naming an Availability Zone",
+            // The redundancy a request states is the redundancy of the zone it places the
+            // bucket in: a `SingleLocalZone` redundancy states a Local Zone's redundancy for a
+            // bucket placed in an Availability Zone.
+            "a Local Zone redundancy for an Availability Zone",
             "us-west-2",
             "usw2-az1",
             "LocalZone",
-            None,
+            Some("SingleLocalZone"),
             Some((INVALID_REQUEST, INVALID_DATA_REDUNDANCY_MESSAGE)),
         ),
         (
-            "an Availability Zone location naming a Local Zone",
+            "an Availability Zone redundancy for a Local Zone",
             "us-west-2",
             "usw2-lax1-az1",
             "AvailabilityZone",
-            None,
+            Some("SingleAvailabilityZone"),
             Some((INVALID_REQUEST, INVALID_DATA_REDUNDANCY_MESSAGE)),
         ),
         (
@@ -451,7 +451,10 @@ async fn a_read_reports_the_zone_the_create_placed_the_bucket_in() {
                     &directory_configuration(
                         Some(location_type),
                         Some(zone_id),
-                        None,
+                        Some(match location_type {
+                            "LocalZone" => "SingleLocalZone",
+                            _ => "SingleAvailabilityZone",
+                        }),
                         Some("Directory"),
                     ),
                 )

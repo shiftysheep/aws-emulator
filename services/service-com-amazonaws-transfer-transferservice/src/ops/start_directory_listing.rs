@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let sftp_config = connector.sftp_config.clone();
-        let connector_url = connector.url.clone();
+        let connector_target = st::sftp_target::Target::of(connector);
 
         // A directory listing is read from the partner's REMOTE SFTP SERVER
         // ("retrieves a list of the contents of a directory from a remote SFTP
@@ -284,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     region: st::request_region(ctx.parts()),
                     connector_id: input.connector_id,
                     operation_id: listing_id.clone(),
-                    url: connector_url,
+                    target: connector_target,
                     sftp_config,
                     work: st::connector_plane::RemoteWork::Listing {
                         remote_directory_path: input.remote_directory_path,

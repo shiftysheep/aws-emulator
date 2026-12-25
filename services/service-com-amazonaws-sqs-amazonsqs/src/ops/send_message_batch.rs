@@ -392,12 +392,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
-            let system_attributes: BTreeMap<String, MessageSystemAttributeValue> = entry
+            let mut system_attributes: BTreeMap<String, MessageSystemAttributeValue> = entry
                 .message_system_attributes
                 .clone()
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
+            // `MD5OfMessageSystemAttributes` answers for what this ENTRY carried, so it is
+            // taken before the tracing context the request's own header carries is put on
+            // the entry: a producer verifies its message against what it sent, and it sent no
+            // attribute for the trace. Every entry of one batch arrived on the one request,
+            // so that request's context is the context of each message it enqueues — and it
+            // is adopted here, where what the store RETAINS is measured, so every byte a
+            // message is enqueued with is inside the store's own budget.
+            let md5_of_system_attributes =
+                sqs::md5_of_message_system_attributes(&system_attributes);
+            sqs::adopt_request_trace_header(&mut system_attributes, ctx.parts());
             let bytes = entry
                 .message_body
                 .len()
@@ -408,6 +418,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sized.push(MeasuredEntry {
                 attributes,
                 system_attributes,
+                md5_of_system_attributes,
                 bytes,
                 retained,
             });
@@ -640,6 +651,9 @@ fn kms_refusal(refusal: sqs::encryption::KeyRefusal) -> SendMessageBatchError {
 struct MeasuredEntry {
     attributes: BTreeMap<String, MessageAttributeValue>,
     system_attributes: BTreeMap<String, MessageSystemAttributeValue>,
+    /// The digest of the system attributes the ENTRY ITSELF carried, taken before the
+    /// request's own tracing context was adopted onto it.
+    md5_of_system_attributes: Option<String>,
     /// What this entry's message weighs against the queue's `MaximumMessageSize`: its
     /// body and its message attributes, the system attributes excluded.
     bytes: usize,
@@ -651,53 +665,46 @@ struct MeasuredEntry {
 ///
 /// The same refusal is reported two ways, because the queue type decides whether it is
 /// about the entry or about the request: [`reported`](Self::reported) on a standard
-/// queue, [`whole_request`](Self::whole_request) on a FIFO one — and the two FORMS of the
-/// sentence differ, which is what [`RefusalWording`] carries.
+/// queue, [`whole_request`](Self::whole_request) on a FIFO one — and both carry the one
+/// sentence the refusal is worded in ([`RefusalWording`]), because either way it explains
+/// the fault of ONE entry.
 struct EntryRefusal {
     id: String,
     code: &'static str,
     wording: RefusalWording,
 }
 
-/// How one entry's refusal is worded, in each of the two forms it can be reported in.
+/// How one entry's refusal is worded.
+///
+/// A batch refusal is about the ENTRY whose value broke a rule, whichever channel reports
+/// it, so its sentence is the one that entry's result would carry — which is why the
+/// wording is a property of the refusal rather than of the channel.
 enum RefusalWording {
-    /// A fault in the value of a NAMED parameter. The result entry states the rule alone
-    /// ([`sqs::batch_entry_reason`]) because `BatchResultErrorEntry$Message` is "a message
-    /// explaining why the action failed on this entry", while the request-level refusal of
-    /// the same fault carries the single-send template naming the value and the parameter
-    /// ([`sqs::invalid_parameter_message`]) — so an entry hands the caller's own submitted
-    /// value back no more than AWS does.
-    Parameter {
-        value: String,
-        parameter: &'static str,
-        /// The rule the value broke, as a whole sentence carrying its terminal period.
-        reason: String,
-    },
-    /// A refusal whose sentence is the same in both forms: it states no parameter's value,
-    /// so there is nothing for the entry form to leave out — an entry's own member named
-    /// by its place in the request, a body outside the allowed character set, a message
-    /// past the queue's bound, an attribute of the message.
+    /// A fault in the value of a parameter, stated as the RULE that value broke and nothing
+    /// else ([`sqs::batch_entry_reason`]): `BatchResultErrorEntry$Message` is "a message
+    /// explaining why the action failed on this entry", so a batch hands the caller's own
+    /// submitted value back no more than AWS does — where a single `SendMessage` of the same
+    /// value wraps that rule in the template naming the value and the parameter
+    /// ([`sqs::invalid_parameter_message`]).
+    ///
+    /// RECORDED: a `SendMessageBatch` entry whose `MessageDeduplicationId` is outside the
+    /// form that member publishes is refused with the rule alone, on a FIFO queue — where
+    /// the refusal is answered for the whole request — as on a standard one, where it is
+    /// answered in that entry's own result.
+    Rule(String),
+    /// A refusal whose sentence states no rule about a parameter's value to strip a frame
+    /// from: an entry's own member named by its place in the request, a body outside the
+    /// allowed character set, a message past the queue's bound, an attribute of the message,
+    /// and the parameters Amazon SQS words with the single-send sentence in both forms
+    /// ([`refused_parameter_verbatim`]).
     Fixed(String),
 }
 
 impl RefusalWording {
-    /// This refusal as a result ENTRY states it.
-    fn entry(&self) -> String {
+    /// The sentence this refusal carries, in either channel.
+    fn sentence(&self) -> String {
         match self {
-            Self::Parameter { reason, .. } => sqs::batch_entry_reason(reason),
-            Self::Fixed(message) => message.clone(),
-        }
-    }
-
-    /// This refusal as the refusal of the whole REQUEST states it, which is the sentence
-    /// `SendMessage` answers the same fault with.
-    fn request(&self) -> String {
-        match self {
-            Self::Parameter {
-                value,
-                parameter,
-                reason,
-            } => sqs::invalid_parameter_message(value, parameter, reason),
+            Self::Rule(reason) => sqs::batch_entry_reason(reason),
             Self::Fixed(message) => message.clone(),
         }
     }
@@ -711,7 +718,7 @@ impl EntryRefusal {
             id: self.id,
             sender_fault: true,
             code: self.code.to_string(),
-            message: Some(self.wording.entry()),
+            message: Some(self.wording.sentence()),
         }
     }
 
@@ -722,7 +729,7 @@ impl EntryRefusal {
     /// set. A value that is there but holds nothing is a value the service does not
     /// accept, which is `InvalidParameterValue`.
     fn whole_request(&self) -> SendMessageBatchError {
-        let message = self.wording.request();
+        let message = self.wording.sentence();
         match self.code {
             MISSING_PARAMETER => Scaffolded::MissingParameter(crate::scaffolded::MissingParameter {
                 message,
@@ -774,6 +781,7 @@ fn prepare(
     let MeasuredEntry {
         mut attributes,
         mut system_attributes,
+        md5_of_system_attributes,
         bytes,
         retained,
     } = sized;
@@ -820,7 +828,7 @@ fn prepare(
     }
     if let Some(given) = &group_id {
         if let Some(reason) = sqs::message_token_reason("MessageGroupId", given) {
-            return Err(refused_parameter(entry, given, "MessageGroupId", &reason));
+            return Err(refused_parameter(entry, &reason));
         }
     }
 
@@ -838,20 +846,10 @@ fn prepare(
             // parameter at all, which is this ENTRY's fault and not the request's — every
             // other entry of the batch is still judged and taken on its own.
             if !fifo {
-                return Err(refused_parameter(
-                    entry,
-                    &given,
-                    "MessageDeduplicationId",
-                    sqs::QUEUE_TYPE_PARAMETER_REASON,
-                ));
+                return Err(refused_parameter(entry, sqs::QUEUE_TYPE_PARAMETER_REASON));
             }
             if let Some(reason) = sqs::message_token_reason("MessageDeduplicationId", &given) {
-                return Err(refused_parameter(
-                    entry,
-                    &given,
-                    "MessageDeduplicationId",
-                    &reason,
-                ));
+                return Err(refused_parameter(entry, &reason));
             }
             Some(given)
         }
@@ -921,7 +919,9 @@ fn prepare(
     // "Currently, the only supported message system attribute is AWSTraceHeader", judged
     // by the same rule `SendMessage` applies to the member: a name this API does not
     // publish fails the entry, and a value the service cannot read as that attribute's
-    // content is accepted and dropped from the entry.
+    // content — one declared with a type the content is not read from among them — is
+    // accepted and dropped from the entry, after `md5_of_system_attributes` has already
+    // covered everything the entry supplied.
     if let Some(reason) = system_attributes
         .iter()
         .find_map(|(name, value)| sqs::message_system_attribute_refusal(name, value))
@@ -957,7 +957,7 @@ fn prepare(
         id: entry.id.clone(),
         md5_of_body: sqs::md5_hex(entry.message_body.as_bytes()),
         md5_of_attributes,
-        md5_of_system_attributes: sqs::md5_of_message_system_attributes(&system_attributes),
+        md5_of_system_attributes,
         body: entry.message_body.clone(),
         attributes,
         system_attributes,
@@ -983,22 +983,14 @@ fn refused(
     }
 }
 
-/// Report `entry` as not taken for the value it supplied for `parameter`: an entry states
-/// the rule alone, while the whole-request form of the same refusal names the value too.
-fn refused_parameter(
-    entry: &SendMessageBatchRequestEntry,
-    value: &str,
-    parameter: &'static str,
-    reason: &str,
-) -> EntryRefusal {
+/// Report `entry` as not taken for a value it supplied, stating the RULE that value broke:
+/// a batch explains the entry's fault without handing the submitted value back, where a
+/// single send of the same value names the value and the parameter too.
+fn refused_parameter(entry: &SendMessageBatchRequestEntry, reason: &str) -> EntryRefusal {
     EntryRefusal {
         id: entry.id.clone(),
         code: INVALID_PARAMETER_VALUE,
-        wording: RefusalWording::Parameter {
-            value: value.to_string(),
-            parameter,
-            reason: reason.to_string(),
-        },
+        wording: RefusalWording::Rule(reason.to_string()),
     }
 }
 

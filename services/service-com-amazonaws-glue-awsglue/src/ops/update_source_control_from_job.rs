@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let Some(document) = document else {
-            return Err(job_not_found());
+            return Err(job_not_found(job_name));
         };
 
         // A synchronization runs against a repository, so the configuration it leaves the job
@@ -332,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Read again under the guard that writes: the job could have been deleted while the
         // repository was being written, and a deleted job is no job to synchronize.
         let Some(entry) = store.job_mut(&region, job_name) else {
-            return Err(job_not_found());
+            return Err(job_not_found(job_name));
         };
         // The commit the push wrote is the commit the job is now up to date with.
         entry.synchronize_source_control(
@@ -366,13 +366,18 @@ const SOURCE_CONTROL_PROVIDER_MEMBER: &str = "Provider";
 /// model spells it (`UpdateSourceControlFromJobRequest$RepositoryName`).
 const SOURCE_CONTROL_REPOSITORY_MEMBER: &str = "RepositoryName";
 
-/// The miss every lookup of a job DEFINITION reports
-/// ([`crate::state::messages::JOB_NOT_FOUND`]), as this operation's modelled
-/// `EntityNotFoundException`.
-fn job_not_found() -> UpdateSourceControlFromJobError {
-    UpdateSourceControlFromJobErrorModeled::EntityNotFoundException(EntityNotFoundException {
-        message: Some(crate::state::messages::JOB_NOT_FOUND.to_string()),
-        from_federation_source: None,
+/// A synchronization whose named job this service holds no definition for.
+///
+/// The synchronization surface reports its OWN failure to obtain the artifacts rather than the
+/// job surface's miss ([`crate::state::messages::JOB_NOT_FOUND`]): the refusal is this
+/// operation's modelled `ValidationException` carrying the sentence naming the job it was
+/// unable to get ([`crate::state::messages::source_control_cannot_read_job`]), which is what a
+/// client branching on the error class and reading the job name back out of the message sees.
+fn job_not_found(job_name: &str) -> UpdateSourceControlFromJobError {
+    UpdateSourceControlFromJobErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::messages::source_control_cannot_read_job(
+            job_name,
+        )),
     })
     .into()
 }

@@ -336,6 +336,63 @@ pub async fn catalog_permissions<Eng: Send + Sync + 'static>(
     region: &str,
     catalog_id: &str,
 ) -> Option<CatalogPermissions> {
+    permissions_held(ctx, region, catalog_id, &caller_data_lake_principals(engine, ctx)).await
+}
+
+/// What the IAM role `role_arn` holds in the Data Catalog `catalog_id`, or `None` when Lake
+/// Formation said nothing at all — the same "no decision" [`catalog_permissions`] answers,
+/// and never a refusal.
+///
+/// A write that registers a Data Catalog resource to be READ LATER BY A ROLE — the role a
+/// standing instruction's work is performed as — is decided on what THAT role holds, not on
+/// what the caller holds: the caller never performs the read. WHO the role is, as far as
+/// Lake Formation is concerned, is the ARN the account holds the role under, plus the
+/// `IAM_ALLOWED_PRINCIPALS` group every IAM user and role belongs to.
+///
+/// Call this with no guard on this service's store held, for [`catalog_permissions`]'s
+/// reason: Lake Formation resolves the databases and tables a grant names in the Data
+/// Catalog, which is that same store.
+pub async fn role_catalog_permissions(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    catalog_id: &str,
+    role_arn: &str,
+) -> Option<CatalogPermissions> {
+    permissions_held(ctx, region, catalog_id, &role_data_lake_principals(role_arn)).await
+}
+
+/// Every Lake Formation principal whose grants the IAM role `role_arn` holds: the role
+/// itself, and the `IAM_ALLOWED_PRINCIPALS` group when the value names an IAM principal of
+/// this account at all.
+///
+/// The same reading [`caller_data_lake_principals`] applies to an identity, with no STS
+/// session to unwrap: a role is named to this service by the caller rather than resolved
+/// from a credential.
+fn role_data_lake_principals(role_arn: &str) -> Vec<String> {
+    let mut principals = vec![role_arn.to_string()];
+    // "IAM_ALLOWED_PRINCIPALS" stands for every principal IAM itself allows, so an IAM role
+    // holds what that group holds.
+    if is_iam_principal(role_arn) {
+        push_once(&mut principals, super::IAM_ALLOWED_PRINCIPALS.to_string());
+    }
+    principals
+}
+
+/// What the Lake Formation principals `principals` hold between them in the Data Catalog
+/// `catalog_id`, or `None` when Lake Formation said nothing at all (none is mounted beside
+/// this service, or it could not answer).
+///
+/// The ONE resolution every question about a catalog's permissions goes through, whoever is
+/// asked about: the caller's identities ([`catalog_permissions`]) and a named role
+/// ([`role_catalog_permissions`]) differ only in WHICH principals are listed, never in how
+/// what they hold is read. Deliberately NOT generic, so one copy of this walk is compiled
+/// however many engine types this crate is mounted on.
+async fn permissions_held(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    catalog_id: &str,
+    principals: &[String],
+) -> Option<CatalogPermissions> {
     let client = lake_formation_client(ctx, region);
 
     // The catalog's data lake settings, which name its administrators. This is also what
@@ -360,7 +417,6 @@ pub async fn catalog_permissions<Eng: Send + Sync + 'static>(
         }
     };
 
-    let principals = caller_data_lake_principals(engine, ctx);
     // "A list of Lake Formation principals" — an administrator of the data lake, and a
     // read-only administrator, hold every permission of the catalog implicitly, so a read
     // by one needs no grant of its own.
@@ -375,11 +431,11 @@ pub async fn catalog_permissions<Eng: Send + Sync + 'static>(
 
     let mut databases = BTreeSet::new();
     let mut tables: Vec<TableGrant> = Vec::new();
-    // The data cells filters the caller's grants name, whose definitions say what each one
-    // lets it see. Collected here and resolved once the listing is over, so Lake Formation's
-    // own answer about a filter is read with no listing in flight.
+    // The data cells filters those principals' grants name, whose definitions say what each
+    // such grant lets its holder see. Collected here and resolved once the listing is over, so
+    // Lake Formation's own answer about a filter is read with no listing in flight.
     let mut cell_filters: Vec<CellFilterGrant> = Vec::new();
-    for principal in &principals {
+    for principal in principals {
         let mut next_token: Option<String> = None;
         let mut pages = 0usize;
         loop {

@@ -60,7 +60,9 @@ const VERSION: &str = "2.0";
 const CUSTOM_TYPE: &str = "Custom:RackInfo";
 
 /// The inventory types Systems Manager publishes, in the order a schema read reports them
-/// (ascending type name). Written out here independently of the service, from AWS's published
+/// (the order the catalog publishes them in, which is not a sort of the names: the patch
+/// roll-up precedes the per-patch records and the Windows role inventory precedes the registry
+/// one). Written out here independently of the service, from AWS's published
 /// inventory catalog — the five the model's own doc names
 /// (`smithy_query(query="doc", shape="InventoryItemSchema", member="TypeName")`: "Default
 /// inventory item types include the following: AWS:AWSComponent, AWS:Application,
@@ -76,13 +78,13 @@ const PUBLISHED_TYPES: [&str; 16] = [
     "AWS:InstanceDetailedInformation",
     "AWS:InstanceInformation",
     "AWS:Network",
-    "AWS:PatchCompliance",
     "AWS:PatchSummary",
+    "AWS:PatchCompliance",
     "AWS:ResourceGroup",
     "AWS:Service",
     "AWS:Tag",
-    "AWS:WindowsRegistry",
     "AWS:WindowsRole",
+    "AWS:WindowsRegistry",
     "AWS:WindowsUpdate",
 ];
 
@@ -219,7 +221,8 @@ async fn entries(router: &MultiServiceRouter, type_name: &str) -> (u16, Value) {
 }
 
 /// RULE: a schema read with nothing narrowing it reports the whole published catalog — one
-/// entry per published type, in ascending type-name order, each carrying a schema version in
+/// entry per published type, in the order the catalog publishes them, each carrying a schema
+/// version in
 /// the form `InventoryItemSchemaVersion` spells and between 1 and 50 attributes
 /// (`smithy_query(query="shape", shape="InventoryItemSchema")`: `Attributes` is `@required`,
 /// length 1..50), every one of them with the uppercase wire data type. The catalog is what an
@@ -233,8 +236,8 @@ async fn a_schema_read_reports_every_published_inventory_type() {
     assert_eq!(
         names,
         PUBLISHED_TYPES.map(String::from).to_vec(),
-        "case the whole catalog: expected one entry per published type in type-name order, \
-         got {names:?}"
+        "case the whole catalog: expected one entry per published type in the catalog's own \
+         order, got {names:?}"
     );
 
     for (index, type_name) in PUBLISHED_TYPES.iter().enumerate() {

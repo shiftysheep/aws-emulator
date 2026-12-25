@@ -739,7 +739,7 @@ async fn create_bot(
         }
     }
 
-    let answered = call_rest_json_named(
+    let answered = match call_rest_json_named(
         ctx,
         LEX_SIGNING_NAME,
         region,
@@ -748,7 +748,21 @@ async fn create_bot(
         "/bots",
         Some(&Value::Object(request)),
     )
-    .await?;
+    .await
+    {
+        Ok(answered) => answered,
+        // "The bot name must be unique in the account that creates the bot", and a name the
+        // account already holds is the ONE condition this create states its precondition
+        // error for — the quota it has its own error for, and a value the request got wrong
+        // is refused before anything is attempted. A handler whose resource already exists
+        // answers its own sentence for that, under the class a client branches on
+        // ([`bot_name_in_use`]), rather than quoting the owning service's report about its
+        // own namespace.
+        Err(refusal) if refusal.code == LEX_PRECONDITION_FAILED => {
+            return Err(bot_name_in_use())
+        }
+        Err(refusal) => return Err(refusal),
+    };
     let Some(bot_id) = reported_text(&answered, BOT_ID_MEMBER) else {
         // There would be no handle a client could call Amazon Lex with, and nothing for the
         // stack to publish, so this is a failed create rather than a created resource.
@@ -780,6 +794,23 @@ async fn create_bot(
         physical_resource_id: Some(bot_id),
         attributes,
     })
+}
+
+/// The refusal the `AWS::Lex::Bot` handler answers when the name the declaration asks for is
+/// one the account's bots already hold.
+///
+/// The sentence is the HANDLER's own — what CloudFormation quotes in the failed resource's
+/// `ResourceStatusReason` is the resource handler's message rather than the owning service's
+/// report about its own namespace (see [`super::network_and_delivery::already_in_use`], which
+/// states the same for every type whose identifier is a name) — and the code is the class a
+/// client branches on: a name collision is cleared by renaming, never by retrying.
+fn bot_name_in_use() -> Refusal {
+    Refusal {
+        code: ALREADY_EXISTS.to_string(),
+        message: "Couldn't create the bot. A bot with the same name already exists. Use a \
+                  different name and try your request again."
+            .to_string(),
+    }
 }
 
 /// The properties of a bot that are no members of `CreateBot` and so are not sent as ones.

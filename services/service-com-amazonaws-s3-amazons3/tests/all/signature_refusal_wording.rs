@@ -426,7 +426,8 @@ async fn a_session_credential_with_a_bad_signature_is_a_signature_mismatch() {
             &[("content-type".to_string(), "application/xml".to_string())],
             b"<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
               <Location><Type>AvailabilityZone</Type><Name>use1-az4</Name></Location>\
-              <Bucket><Type>Directory</Type></Bucket></CreateBucketConfiguration>",
+              <Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy>\
+              <Type>Directory</Type></Bucket></CreateBucketConfiguration>",
         )
         .await;
     assert_eq!(

@@ -339,13 +339,13 @@ fn sdk_envelope(status: u16, code: &str, request_id: &str) -> String {
 /// response's own request id.
 ///
 /// A message that states NO envelope is its own sentence and comes back unchanged, having been
-/// asserted to carry no PART of the clause either, so half a clause cannot pass as a sentence:
-/// the service states the clause only on the refusals it relays from another component, while a
-/// refusal it WORDS itself — the query compiler's diagnostic among them — is the sentence alone.
-/// WHICH refusals carry one is pinned per class in [`crate::relayed_refusal_envelope`] and
+/// asserted to carry no PART of the clause either, so half a clause cannot pass as a sentence.
+/// This reader therefore says nothing about WHICH refusals state one: that is pinned per class
+/// in [`crate::relayed_refusal_envelope`] — where the query compiler's own diagnostic, in every
+/// class of sentence it states, is one of them — and in
 /// [`crate::refusal_envelope_request_id`], so a clause that disappeared from a class that must
-/// state one still fails there; a suite whose subject is the SENTENCE reads it through here
-/// either way.
+/// state one fails there; a suite whose subject is the SENTENCE reads it through here either
+/// way.
 ///
 /// One definition of the envelope's shape, shared with [`envelope_request_id`].
 pub fn without_sdk_envelope(case: &str, said: &str, status: u16, code: &str) -> String {

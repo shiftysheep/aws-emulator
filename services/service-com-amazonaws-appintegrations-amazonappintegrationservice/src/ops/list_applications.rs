@@ -160,21 +160,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // id at or after the one the token names, so an application added or removed between
         // pages shifts nothing already reported. A token this service did not mint names no
         // position, so it is refused rather than silently read as "from the beginning" —
-        // exactly as the other listings of this service refuse one.
+        // exactly as the other listings of this service refuse one. `PageTokenKey` is `Copy`,
+        // so taking the store's secret here keeps nothing of the guard.
+        //
+        // The scope is this listing and the `ApplicationType` it was narrowed by, so a
+        // cursor of a sibling listing, or of a walk over another type, names no position
+        // here either: it is a position in a sequence this call is not walking.
+        let token_key = state.page_token_key;
+        let wanted_type = input.application_type.as_deref();
+        let scope = crate::state::cursor_scope(Self::NAME, wanted_type.unwrap_or_default());
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                ListApplicationsErrorModeled::InvalidRequestException(InvalidRequestException {
-                    message: Some("The specified NextToken is not valid.".to_string()),
-                })
-            })?),
+            Some(token) => Some(
+                crate::state::decode_cursor(&token_key, token, &scope).ok_or_else(|| {
+                    ListApplicationsErrorModeled::InvalidRequestException(InvalidRequestException {
+                        message: Some("The specified NextToken is not valid.".to_string()),
+                    })
+                })?,
+            ),
         };
 
         let page_size = crate::state::page_size(input.max_results);
 
         // `ApplicationType` is a FILTER on the listing ("the type of application"), so an
         // application of another type is not a result at all and does not fill the page.
-        let wanted_type = input.application_type.as_deref();
         let mut remaining = state
             .applications
             .iter()
@@ -193,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the tokens stops exactly once every stored application was reported.
         let next_token = remaining
             .next()
-            .map(|(id, _)| crate::state::encode_cursor(id));
+            .map(|(id, _)| crate::state::encode_cursor(&token_key, &scope, id));
 
         Ok(ListApplicationsOutput {
             applications: Some(page),

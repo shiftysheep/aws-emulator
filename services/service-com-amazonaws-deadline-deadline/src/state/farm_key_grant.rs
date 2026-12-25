@@ -34,8 +34,8 @@
 //! A farm created on a key of the account's holds exactly ONE grant on that key, for this
 //! service's own service principal ([`super::SERVICE_PRINCIPAL`]) as both grantee and retiring
 //! principal, permitting what the farm's data needs of the key ([`GRANT_OPERATIONS`]) and
-//! nothing else, and constrained by an encryption-context subset naming THAT farm
-//! ([`farm_encryption_context`]) — "these encryption context constraints allow the permissions
+//! nothing else, and constrained by an encryption-context subset naming THAT farm AND the
+//! account it belongs to ([`farm_encryption_context`]) — "these encryption context constraints allow the permissions
 //! in the grant only when the encryption context in the request matches … or includes … the
 //! encryption context specified in the constraint"
 //! (`smithy_query(query="doc",shape="CreateGrantRequest",member="Constraints",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
@@ -74,16 +74,31 @@ use ::service_com_amazonaws_kms_trentservice::state::authorization as kms_author
 /// one Region.
 pub const FARM_CONTEXT_KEY: &str = "aws:deadline:farmId";
 
+/// The encryption-context key that names the ACCOUNT the farm belongs to, the second entry of
+/// the `EncryptionContextSubset` constraint that scopes a farm's grant. Its value is that
+/// account's id — the account every resource of this service is held for, which is the account
+/// its ARNs carry (`super::resource_arn`) — so the permission reaches the data of one farm of
+/// one account rather than of any farm that happens to carry the same id elsewhere.
+pub const ACCOUNT_CONTEXT_KEY: &str = "aws:deadline:accountId";
+
 /// What a farm's grant permits, which is exactly what this service does with the farm's key:
 /// it reads the key's details to confirm the farm can be served on it (`DescribeKey`), asks the
-/// key for the data keys the farm's data is sealed under (`GenerateDataKey`) and asks it to
-/// open those data keys again when that data is read (`Decrypt`).
+/// key for the data keys the farm's data is sealed under (`GenerateDataKey`), seals that data
+/// under them and re-seals it as it changes (`Encrypt`), asks the key to open those data keys
+/// again when the data is read (`Decrypt`), and takes the derived permissions the resources
+/// held under the farm need on the same key (`CreateGrant`).
 ///
 /// Nothing wider: a grant is a permission on somebody else's key, so it names what the farm
 /// needs and leaves every other operation to the key's own policy. Each is a value of the key
 /// service's `GrantOperation` enum
 /// (`smithy_query(query="shape",shape="GrantOperation",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
-pub const GRANT_OPERATIONS: &[&str] = &["Decrypt", "DescribeKey", "GenerateDataKey"];
+pub const GRANT_OPERATIONS: &[&str] = &[
+    "CreateGrant",
+    "Decrypt",
+    "DescribeKey",
+    "Encrypt",
+    "GenerateDataKey",
+];
 
 /// `resourceType` this service reports for the KMS key a create names in
 /// `ResourceNotFoundException`.
@@ -130,13 +145,20 @@ pub fn via_service(region: &str) -> String {
 }
 
 /// The encryption context the data keys of the farm `farm_id` carry, which is what that farm's
-/// grant is constrained by ([`FARM_CONTEXT_KEY`]).
+/// grant is constrained by: the farm itself ([`FARM_CONTEXT_KEY`]) and the account it belongs
+/// to ([`ACCOUNT_CONTEXT_KEY`]), so the permission is scoped to one farm of one account.
 ///
 /// One builder, read by the write that takes the grant and by the reader that recognises the
 /// grant a farm already holds, so the two cannot disagree.
 #[must_use]
 pub fn farm_encryption_context(farm_id: &str) -> HashMap<String, String> {
-    HashMap::from([(FARM_CONTEXT_KEY.to_string(), farm_id.to_string())])
+    HashMap::from([
+        (FARM_CONTEXT_KEY.to_string(), farm_id.to_string()),
+        (
+            ACCOUNT_CONTEXT_KEY.to_string(),
+            ::engine::emulator_account_id().to_string(),
+        ),
+    ])
 }
 
 /// The 404 this service answers for a key a farm cannot be created on.
@@ -404,7 +426,7 @@ fn take_grant(
 
 /// Whether `grant` is the grant this service holds for the farm `farm_id`: one for this
 /// service's own service principal, constrained to that farm's data
-/// ([`farm_encryption_context`]).
+/// ([`farm_encryption_context`], which names the farm and its account).
 fn holds_farm(grant: &kms_store::Grant, farm_id: &str) -> bool {
     grant.grantee_identity() == Some(super::SERVICE_PRINCIPAL)
         && grant
@@ -418,10 +440,11 @@ fn holds_farm(grant: &kms_store::Grant, farm_id: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// RULE: the grant a farm holds is scoped to THAT farm — its encryption-context constraint
-    /// carries the farm's own id under [`FARM_CONTEXT_KEY`] and nothing else — and the grant a
-    /// delete retires is recognised by exactly that constraint beside this service's own service
-    /// principal.
+    /// RULE: the grant a farm holds is scoped to THAT farm of THAT account — its
+    /// encryption-context constraint carries the farm's own id under [`FARM_CONTEXT_KEY`] and
+    /// the account the farm belongs to under [`ACCOUNT_CONTEXT_KEY`], and nothing else — and
+    /// the grant a delete retires is recognised by exactly that constraint beside this
+    /// service's own service principal.
     ///
     /// The rows differ along the farm the grant is for and the Region it was taken in, which is
     /// what two grants on one key differ by.
@@ -440,10 +463,17 @@ mod tests {
                 "case {case:?}: expected the context entry {FARM_CONTEXT_KEY:?} to carry \
                  {farm_id:?}, got {carried:?}"
             );
+            let account = context.get(ACCOUNT_CONTEXT_KEY).map(String::as_str);
+            assert_eq!(
+                account,
+                Some(::engine::emulator_account_id()),
+                "case {case:?}: expected the context entry {ACCOUNT_CONTEXT_KEY:?} to carry the \
+                 account the farm belongs to, got {account:?}"
+            );
             assert_eq!(
                 context.len(),
-                1,
-                "case {case:?}: expected exactly one context entry, got {context:?}"
+                2,
+                "case {case:?}: expected exactly the farm and account entries, got {context:?}"
             );
 
             let grant = kms_store::Grant {
@@ -477,6 +507,53 @@ mod tests {
                 "case {case:?}: expected the grant not to be read as {another}'s, got {grant:?}"
             );
         }
+    }
+
+    /// RULE: a farm's grant permits exactly the operations this service performs on the farm's
+    /// key and no others, and every one of them is a value the key service's `GrantOperation`
+    /// enum declares — which is all a grant may name at all.
+    ///
+    /// The rows differ along the operation: each one the farm's data needs, and operations of
+    /// the same enum a farm needs nothing of (a signing one, a MAC one, one that gives the
+    /// permission back, and one that re-wraps a data key), which the grant must NOT carry.
+    #[test]
+    fn a_farms_grant_permits_exactly_what_the_farm_does_with_the_key() {
+        // (case, the operation, whether a farm's grant permits it)
+        let rows = [
+            ("the derived permissions the farm's resources need", "CreateGrant", true),
+            ("opening the farm's data keys", "Decrypt", true),
+            ("reading the key's details", "DescribeKey", true),
+            ("sealing the farm's data", "Encrypt", true),
+            ("asking for the farm's data keys", "GenerateDataKey", true),
+            ("signing, which a farm does not do", "Sign", false),
+            ("a MAC, which a farm does not take", "GenerateMac", false),
+            ("giving the permission back", "RetireGrant", false),
+            ("re-wrapping a data key", "ReEncryptFrom", false),
+        ];
+        for (case, operation, permitted) in rows {
+            let carried = GRANT_OPERATIONS.contains(&operation);
+            assert_eq!(
+                carried, permitted,
+                "case {case:?}: expected {operation:?} to be {} by a farm's grant, got \
+                 {GRANT_OPERATIONS:?}",
+                if permitted { "permitted" } else { "withheld" }
+            );
+            // Every value named here is one the key service's own enum declares, so a grant can
+            // carry it: the order it reports a grant's operations in is that enum's declaration
+            // order (`kms_store::GRANT_OPERATION_ORDER`).
+            assert!(
+                kms_store::GRANT_OPERATION_ORDER.contains(&operation),
+                "case {case:?}: expected {operation:?} to be a declared grant operation, got \
+                 {:?}",
+                kms_store::GRANT_OPERATION_ORDER
+            );
+        }
+        assert_eq!(
+            GRANT_OPERATIONS.len(),
+            5,
+            "case \"the whole set\": expected the five operations a farm's key serves, got \
+             {GRANT_OPERATIONS:?}"
+        );
     }
 
     /// RULE: the PATH a call this service makes on a caller's behalf reaches a key by is this

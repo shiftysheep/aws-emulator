@@ -2412,6 +2412,20 @@ pub const METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
     "When sseAlgorithm is set to \"aws:kms\", you must specify a value for KmsKeyArn. Either \
      set sseAlgorithm to \"AES256\", or specify the KmsKeyArn value, and then try again.";
 
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a metadata table whose encryption
+/// names a KMS key by something that is not a KMS key ARN.
+///
+/// "You must also specify the KMS key Amazon Resource Name (ARN). You must specify a
+/// customer-managed KMS key that's located in the same Region as the general purpose bucket"
+/// (`MetadataTableEncryptionConfiguration$KmsKeyArn`) is the rule: the member carries the ARN of
+/// a key, so a bare key id, an alias, or an ARN of anything else names no key this configuration
+/// could encrypt a table with. This is the sentence S3 states it in — FIXED text asking for the
+/// FORMAT to be checked, with nothing of the request in it, so the value the caller sent is not
+/// echoed back.
+pub const METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE: &str =
+    "The specified KMS key ARN isn't valid. Double-check the format of your KMS key ARN, and \
+     then try again.";
+
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for an update that DISABLES one of an
 /// S3 Metadata configuration's tables while also carrying an encryption configuration for it.
 ///
@@ -2607,14 +2621,15 @@ pub const SERVICE_UNAVAILABLE_MESSAGE: &str = "Service is unable to handle reque
 /// The HTTP status [`SERVICE_UNAVAILABLE_CODE`] is rendered with: 503, from the same list.
 pub const SERVICE_UNAVAILABLE_STATUS: u16 = 503;
 
-/// How many default-encryption rules this emulator records for one bucket.
+/// How many rules one `ServerSideEncryptionConfiguration` may carry: ONE.
 ///
-/// NOT a fidelity claim, for the same reason as [`MAX_BUCKET_POLICY_BYTES`]:
-/// `ServerSideEncryptionRules` carries no `@length` in the model
-/// (`smithy_query(query="shape",shape="ServerSideEncryptionRules")`), so nothing bounds
-/// the list a request may send, and a bucket's rules live in this process's memory. A put
-/// past this ceiling is refused rather than recorded.
-pub const MAX_SERVER_SIDE_ENCRYPTION_RULES: usize = 10;
+/// A bucket has a single default encryption configuration, and this container IS that
+/// configuration — `ServerSideEncryptionConfiguration$Rules` is "container for information
+/// about a PARTICULAR server-side encryption configuration rule" — so a second rule describes a
+/// second default the bucket could not be under. Recorded behaviour states the bound: a
+/// container carrying zero rules, or two, is refused (one rule exactly), which is a document
+/// that does not validate against the published schema ([`MALFORMED_XML_CODE`]).
+pub const MAX_SERVER_SIDE_ENCRYPTION_RULES: usize = 1;
 
 /// How many replication rules one configuration may carry.
 ///

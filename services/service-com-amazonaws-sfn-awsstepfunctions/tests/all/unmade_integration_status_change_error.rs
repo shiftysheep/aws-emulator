@@ -164,8 +164,8 @@ async fn the_event_of_an_unmade_task_integration_carries_the_runtime_error() {
         Row {
             case: "a service this emulator carries no wire facts for",
             state: task(
-                "arn:aws:states:::codebuild:startBuild",
-                json!({ "ProjectName": "nightly" }),
+                "arn:aws:states:::elasticmapreduce:createCluster",
+                json!({ "Name": "nightly" }),
             ),
         },
         Row {

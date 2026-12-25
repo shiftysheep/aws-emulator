@@ -54,6 +54,17 @@ pub const WRITE_ONLY_PROPERTIES: &[WriteOnlyProperties] = &[
         resource_type: super::SSM_PARAMETER,
         write_only: &["AllowedPattern", "Description", "Tier"],
     },
+    // `AWS::SNS::Subscription`: the Region the topic a CROSS-REGION subscription extends lives
+    // in. It is a member the `Subscribe` that creates the subscription is MADE AGAINST — "for
+    // cross-region subscriptions, the region in which the topic resides" — and no read of a
+    // subscription answers it: `GetSubscriptionAttributes` reports the topic's ARN, the
+    // protocol, the endpoint and the subscription's attributes, and no Region of its own. The
+    // type's own `Arn` is NOT among them: that is the identifier Amazon SNS minted, which the
+    // resource reports as the ARN its `Ref` returns.
+    WriteOnlyProperties {
+        resource_type: super::SNS_SUBSCRIPTION,
+        write_only: &["Region"],
+    },
 ];
 
 /// The properties of `resource_type` its schema marks write-only
@@ -144,6 +155,24 @@ mod tests {
                 "a property of a type the catalogue holds no row for",
                 super::super::SQS_QUEUE,
                 "Value",
+                false,
+            ),
+            (
+                "the Region a cross-region subscription's topic resides in",
+                super::super::SNS_SUBSCRIPTION,
+                "Region",
+                true,
+            ),
+            (
+                "the topic that same subscription extends, which a read answers",
+                super::super::SNS_SUBSCRIPTION,
+                "TopicArn",
+                false,
+            ),
+            (
+                "a Region property of a type the catalogue holds no row for",
+                super::super::SNS_TOPIC,
+                "Region",
                 false,
             ),
         ];

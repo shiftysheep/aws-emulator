@@ -811,9 +811,25 @@ async fn pagination_enumerates_every_gateway_exactly_once_at_every_page_size() {
     }
 }
 
-/// Every operation that takes an ARN resolves it in the store, so a well-formed ARN with
-/// no record behind it is `ResourceNotFoundException` (HTTP 400, the status this service
-/// answers its client refusals with) — not a 200 with an empty body, and not a 501.
+/// Every operation the record is the SUBJECT of — the ones that resolve the ARN they were
+/// given in order to read, write or act on the record it names, the table below included —
+/// answers a well-formed ARN with no record behind it with `ResourceNotFoundException`
+/// (HTTP 400, the status this service answers its client refusals with) — not a 200 with an
+/// empty body, and not a 501.
+///
+/// That is the class this rule stands over, and NOT every member carrying one of this
+/// service's ARNs: where the ARN is one parameter of something the operation settles first,
+/// the operation's own answer stands, exactly as `crate::state`'s missing-resource arms say.
+/// Three members of this service are of that kind — `ListVirtualMachines`'s `HypervisorArn`
+/// only narrows the page, so an in-scope ARN naming no record selects no machine and the
+/// listing IS an empty page; `StartVirtualMachinesMetadataSync`'s `HypervisorArn` is
+/// resolved only to ask the sync's own precondition, decided ahead of any existence lookup;
+/// and `TestHypervisorConfiguration`'s `GatewayArn` is one parameter of the configuration
+/// the caller asked this service to judge, so an ARN naming no gateway makes the whole
+/// REQUEST one it will not act on. Those three are driven, against this very rule, by the
+/// sibling `record_less_arn_outside_the_subject_class`, and the division between the class
+/// and its three carve-outs is derived from the model by
+/// `missing_resource_refusal_has_one_constructor`.
 #[tokio::test]
 async fn an_arn_with_no_record_is_resource_not_found() {
     let engine = build_engine();

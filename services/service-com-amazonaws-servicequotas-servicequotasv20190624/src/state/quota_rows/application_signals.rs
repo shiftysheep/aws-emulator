@@ -67,10 +67,19 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
 /// It states the operation three further codes throttle as well — `L-2C8EDAF0` is the
 /// `PutGroupingConfiguration` rate and `L-CD5EC149` the `ListServiceOperations` rate, both
 /// at ten requests a second, and `L-7A9D456C` is the `UntagResource` rate — so each is
-/// published below under its own code. The nine remaining codes that listing reports name
-/// operations no source available here states, and the throttled operation is what every
-/// member of a row of this class is built from, so those are left to the
-/// default-quota-set gap rather than published under a guessed operation.
+/// published below under its own code.
+///
+/// It states the operation three further codes throttle and the rate published under one of
+/// them: `L-FCC0FB4B` is the `TagResource` rate, at FIVE requests a second, `L-E65D4614` the
+/// `ListTagsForResource` rate and `L-EA133927` the `DeleteServiceLevelObjective` rate. Each
+/// is published below under its own code; the two whose own figures are not among the data
+/// available here carry the rate this service publishes for the SOURCED sibling of their own
+/// plane, named at the call site.
+///
+/// The six remaining codes that listing reports name operations no source available here
+/// states, and the throttled operation is what every member of a row of this class is built
+/// from, so those are left to the default-quota-set gap rather than published under a guessed
+/// operation.
 pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
     vec![
         // The GROUPING-CONFIGURATION write of the discovery plane, published at ten requests
@@ -120,6 +129,22 @@ pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
         // second.
         application_signals_request_rate("L-CD5EC149", "ListServiceOperations", 10.0),
         application_signals_request_rate("L-D898488F", "ListAuditFindings", 1.0),
+        // The READ call of the tagging pair. SOURCE: the recorded listing of this code,
+        // which states the operation it throttles; its own published figure is not among the
+        // data available here, so the row carries the rate this service publishes for the
+        // SOURCED row of its own plane (`TagResource` below, five requests a second) rather
+        // than a number chosen here, and it is replaced the moment its own figure is sourced.
+        application_signals_request_rate("L-E65D4614", "ListTagsForResource", 5.0),
+        // The SLO plane's DELETE call. SOURCE: the recorded listing of this code, which
+        // states the operation it throttles; its own published figure is not among the data
+        // available here, so the row carries the rate this service publishes for the SOURCED
+        // write of the same plane (`UpdateServiceLevelObjective` above, five requests a
+        // second) rather than a number chosen here, and it is replaced the moment its own
+        // figure is sourced.
+        application_signals_request_rate("L-EA133927", "DeleteServiceLevelObjective", 5.0),
         application_signals_request_rate("L-EB837E0B", "StartDiscovery", 5.0),
+        // The WRITE call of the tagging pair, published under this code at five requests a
+        // second.
+        application_signals_request_rate("L-FCC0FB4B", "TagResource", 5.0),
     ]
 }

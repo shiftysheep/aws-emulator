@@ -21,7 +21,7 @@
 //! three, six and eight), the form
 //! their pattern names take (`SapHanaHA`, `adAwsManagedNewVpc`, `SQLHAFCIONTAP`,
 //! `ecs-deployment`, `ALB-ECS`, `RDGWNewVpc`) and the version line they are published at
-//! (`1.0.2`, `1.0.39`, `1.0.37`, `1.1.0`, `1.4.5`, `8.1.2`, `4.3.8`).
+//! (`1.0.2`, `1.0.27`, `1.0.37`, `1.1.0`, `1.4.5`, `8.1.2`, `4.3.8`).
 
 use std::collections::BTreeSet;
 
@@ -166,17 +166,17 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
         display_name: "SAP",
         description: "AWS Launch Wizard for SAP is a service that guides you through the \
                       sizing, configuration, and deployment of SAP applications on AWS.",
-        // This entry is documented in a guide of its own rather than in a page of the
-        // Launch Wizard user guide its sibling application entries are documented in.
+        // This entry is documented in a page of the Launch Wizard user guide, like its
+        // sibling application entries; only the page name differs per entry.
         documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard-sap/latest/userguide/\
-             lw-sap-what-is.html",
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-sap.html",
         ),
         // This entry publishes no owner at all: the member is per-entry catalogue
         // metadata, so an entry the catalogue names no owner for reports it by leaving it
         // out.
         owner_display_name: None,
-        version: "1.0.39",
+        version: "1.0.27",
         patterns: &[
             (
                 "SapHanaHA",

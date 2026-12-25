@@ -132,6 +132,15 @@ pub(super) fn attribute_value_refusal(
              and is reserved for future use."
         ));
     }
+    // A declared type is TEXT travelling in the response document the way the body does, so it
+    // holds only the characters this API admits ([`invalid_body_character`]) — judged before
+    // the type is read at all, because a type holding one of those characters is a fault in
+    // what the type is WRITTEN with rather than in the type it names.
+    if let Some(character) = invalid_body_character(parts.data_type) {
+        return Some(invalid_attribute_type_character_message(
+            wording, name, character,
+        ));
+    }
     let Some(logical_type) = attribute_logical_type(parts.data_type) else {
         return Some(format!(
             "The type of {inner} '{name}' is invalid. You must use only the \
@@ -209,6 +218,28 @@ pub fn invalid_attribute_character_message(
         "{} '{name}' value contains invalid binary character \
          '#x{:X}'. You must use only the following supported characters: #x9 | #xA | #xD | \
          [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].",
+        wording.leading,
+        character as u32
+    )
+}
+
+/// How a refusal states that a message attribute's declared `DataType` holds `character`,
+/// which is outside the set this API admits: the attribute it was supplied for, the
+/// character as the code point the published set is written in, and that set.
+///
+/// RECORDED: a `SendMessage` whose `DataType` is one of the published prefixes with a custom
+/// label holding a control character is refused with this sentence — a fault in the TYPE's
+/// text, not in the prefix it names. The attribute NAME and the code point are its variable
+/// parts, and the type itself is never echoed.
+pub fn invalid_attribute_type_character_message(
+    wording: AttributeWording,
+    name: &str,
+    character: char,
+) -> String {
+    format!(
+        "{} '{name}' type contains invalid binary character \
+         '#x{:X}'. You must use only the following sets of supported characters: #x9 | #xA | \
+         #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].",
         wording.leading,
         character as u32
     )
@@ -427,16 +458,14 @@ impl DecimalNumber {
 /// "You can also append custom labels" — `Number.float` is a `Number` — so the logical
 /// type is what stands before the first period, and a label that is present must hold
 /// something. The whole type is bounded like an attribute name (Amazon SQS Developer
-/// Guide, message attribute components: the type "can be up to 256 characters long"),
-/// and holds the same characters a name may.
+/// Guide, message attribute components: the type "can be up to 256 characters long").
+///
+/// What a label may be WRITTEN with is not restricted beyond the characters this API admits
+/// at all ([`invalid_body_character`], judged by [`attribute_value_refusal`] before the type
+/// is read): the label is the sender's own, so a type whose prefix is one of the three names
+/// that logical type whatever the label spells.
 pub fn attribute_logical_type(data_type: &str) -> Option<&'static str> {
     if data_type.chars().count() > MAX_MESSAGE_ATTRIBUTE_NAME_LEN {
-        return None;
-    }
-    if !data_type
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.'))
-    {
         return None;
     }
     let (logical, label) = match data_type.split_once('.') {
@@ -460,18 +489,22 @@ pub fn attribute_logical_type(data_type: &str) -> Option<&'static str> {
 /// sentences state two different kinds of thing, and this service answers them differently:
 ///
 /// * what the request SUPPLIES for the attribute is a requirement on the request — the
-///   name has to be the published one, the value has to be one the type the request
-///   DECLARED carries, supplied in the field that type names, and the declared type has
-///   itself to be `String` — and a request breaking any of them is refused with nothing
+///   name has to be the published one, and the value has to be one the type the request
+///   DECLARED carries, supplied in the field that type names — and a request breaking either
+///   of them is refused with nothing
 ///   enqueued. Which value is one of the declared type's is the same question a sender's own
 ///   attribute raises, and it is answered by the same rules
 ///   ([`attribute_value_refusal`]), worded for this map: a value absent or empty for its
 ///   declared type, one carried in the field another type names, one carrying a list member
 ///   the shape reserves for future use, a `Number` that is not a number and text holding a
 ///   character this API does not admit are each refused for the rule they break, rather
-///   than every one of them being reported as the same fault. The declared type is answered
-///   only once the value supplied for it is one of that type's: the one thing left to tell a
-///   caller whose value is well formed is the type this attribute carries;
+///   than every one of them being reported as the same fault. WHICH type the request declared
+///   is no such requirement: "its type must be String" says what
+///   the attribute's content IS, and RECORDED behaviour accepts a `Binary` or `Number`
+///   declaration carrying a non-empty value of that type — the send answers 200 and the
+///   attribute is folded into `MD5OfMessageSystemAttributes` — so a declared type other than
+///   `String` carries no trace header rather than refusing the send
+///   ([`propagates_message_system_attribute`]);
 /// * what the supplied value MEANS is content the service either reads or does not. This
 ///   operation's model declares no error for a value that is not the thing the attribute
 ///   carries — "its value must be a correctly formatted X-Ray trace header string" says
@@ -495,33 +528,69 @@ pub fn message_system_attribute_refusal(
     // for a string type, "the Value attribute has the same restrictions on the content as
     // the message body" (`MessageSystemAttributeValue`) are the same sentences that govern
     // a sender's own attribute.
-    if let Some(reason) = attribute_value_refusal(SYSTEM_ATTRIBUTE_WORDING, name, parts) {
-        return Some(reason);
-    }
-    // Only then the type itself: "its type must be String", so a value that is well formed
-    // for another of the logical types is still not a value this attribute carries.
-    if parts.data_type != MESSAGE_SYSTEM_ATTRIBUTE_TYPE {
-        return Some(format!(
-            "Message system attribute '{name}' must contain a non-empty value of type \
-             '{MESSAGE_SYSTEM_ATTRIBUTE_TYPE}'."
-        ));
-    }
-    None
+    attribute_value_refusal(SYSTEM_ATTRIBUTE_WORDING, name, parts)
 }
 
-/// The one type a message system attribute's value is declared with: `AWSTraceHeader`
-/// "must be String".
+/// The type a message system attribute's content is read from: `AWSTraceHeader` "must be
+/// String" — that type exactly, custom label and all excluded — so a value declared with any
+/// other `DataType` carries no header to propagate
+/// ([`propagates_message_system_attribute`]).
 const MESSAGE_SYSTEM_ATTRIBUTE_TYPE: &str = "String";
 
+/// Put the tracing context the REQUEST carried on the message as its `AWSTraceHeader`, when
+/// the send supplied no such attribute of its own.
+///
+/// "For X-Ray traces, all Amazon Web Services services use the X-Amzn-Trace-Id header from
+/// the HTTP request" — the context a tracer propagates travels on that header, not as a
+/// message member, so a send made by a traced client carries the trace there and the message
+/// it enqueues is the next hop of that same chain. A send that names the attribute itself has
+/// said what the message's trace is, so the explicit value stands; a send carrying neither
+/// enqueues a message with no trace at all.
+///
+/// What a tracing header IS is the shared reading every service in this tree applies
+/// ([`::service_common::xray_trace::tracing_header`]), so text this service cannot read as
+/// one carries nothing to put on the message — the same rule that decides whether an
+/// explicitly supplied value is propagated ([`propagates_message_system_attribute`]).
+pub fn adopt_request_trace_header(
+    attributes: &mut BTreeMap<String, MessageSystemAttributeValue>,
+    parts: &::http::request::Parts,
+) {
+    let Some(name) = MESSAGE_SYSTEM_ATTRIBUTE_NAME_FOR_SENDS_VALUES.first() else {
+        return;
+    };
+    if attributes.contains_key(*name) {
+        return;
+    }
+    let Some(header) = parts
+        .headers
+        .get(::service_common::xray_trace::TRACE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(::service_common::xray_trace::tracing_header)
+    else {
+        return;
+    };
+    attributes.insert(
+        (*name).to_string(),
+        MessageSystemAttributeValue {
+            string_value: Some(header.to_string()),
+            data_type: MESSAGE_SYSTEM_ATTRIBUTE_TYPE.to_string(),
+            ..MessageSystemAttributeValue::default()
+        },
+    );
+}
+
 /// Whether the value supplied for message system attribute `name` carries content this
-/// service can put ON the message, so that a receive selecting the attribute reports it and
-/// the digest the send answers with covers it.
+/// service can put ON the message, so that a receive selecting the attribute reports it.
 ///
 /// `AWSTraceHeader`'s content is one thing — "a correctly formatted X-Ray trace header
-/// string" — so a value holding no text, or text this service cannot read as that header,
-/// carries nothing to propagate. Such a value is DROPPED rather than refused (see
+/// string", whose type "must be String" — so a value declared with any other `DataType`, one
+/// holding no text, or text this service cannot read as that header, carries
+/// nothing to propagate. RECORDED: a header declared `Binary`, `Number` or `String` with a
+/// custom label appended is sent and comes back carrying no trace header, where the one
+/// declared `String` comes back carrying it. Such a value is DROPPED rather than refused (see
 /// [`message_system_attribute_refusal`]): the message is sent carrying everything the
-/// request put on it, and merely untraced.
+/// request put on it, and merely untraced, while the digest the send answers with still
+/// covers every attribute the request supplied.
 ///
 /// What a tracing header IS is the shared reading every service in this tree that carries
 /// one applies ([`::service_common::xray_trace::tracing_header`]), so the header this queue
@@ -534,7 +603,11 @@ pub fn propagates_message_system_attribute(
     if !MESSAGE_SYSTEM_ATTRIBUTE_NAME_FOR_SENDS_VALUES.contains(&name) {
         return false;
     }
-    AttributeParts::from(value)
+    let parts = AttributeParts::from(value);
+    if parts.data_type != MESSAGE_SYSTEM_ATTRIBUTE_TYPE {
+        return false;
+    }
+    parts
         .string_value
         .and_then(::service_common::xray_trace::tracing_header)
         .is_some()

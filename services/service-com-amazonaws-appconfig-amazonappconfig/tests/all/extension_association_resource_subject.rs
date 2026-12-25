@@ -17,9 +17,12 @@
 //! The table spans what the rule generalises over: which of the three associable kinds the
 //! ARN addresses, WHICH segment of its path is the unresolvable one (the leaf, or the
 //! application the leaf hangs off), the Region and the id shape the ARN carries, and — for
-//! the fallback — an ARN naming a kind no association binds, an ARN of another service, and
-//! an identifier that is no ARN at all. The three ARNs that DO resolve are the positive
-//! control: each is associated and read back through `GetExtensionAssociation`.
+//! the fallback — an ARN naming a kind no association binds and an ARN of another service.
+//! The three ARNs that DO resolve are the positive control: each is associated and read back
+//! through `GetExtensionAssociation`.
+//!
+//! A value that is no ARN at all never reaches this lookup — it is refused on the input
+//! before it, which `extension_association_resource_identifier_arn_shape` is the suite for.
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -141,13 +144,6 @@ async fn an_unresolvable_resource_identifier_is_refused_for_the_kind_it_addresse
         (
             "an ARN of another service entirely".to_string(),
             format!("arn:aws:sqs:us-east-1:{}:lifecycle-events", account()),
-            "Resource",
-        ),
-        (
-            // `Identifier` is the shape every "ID or name" member of this service targets,
-            // so a bare id is accepted here too — and carries no kind to name.
-            "an identifier that is not an ARN at all".to_string(),
-            absent.to_string(),
             "Resource",
         ),
     ];

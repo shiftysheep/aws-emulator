@@ -24,7 +24,7 @@
 //! `sha2` crate's, through this crate's one stable derivation
 //! ([`crate::stable_hex_id`]).
 //!
-//! Three service crates still carry their own copy of this walk
+//! Two service crates still carry their own copy of this walk
 //! (`grep -rln 'fn append_document' services/*/src/`); they are to be migrated onto this
 //! one, and nothing new should write another.
 

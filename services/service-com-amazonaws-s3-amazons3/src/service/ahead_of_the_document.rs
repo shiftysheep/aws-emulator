@@ -101,8 +101,8 @@ pub fn judge<Eng: Send + Sync + 'static>(operation: &str, engine: &Arc<Eng>) -> 
     }
 }
 
-/// What `RestoreObject` is refused for ahead of its `RestoreRequest`: the OBJECT it addresses,
-/// and the storage class that object is in.
+/// What `RestoreObject` is refused for ahead of its `RestoreRequest`: the `versionId` it names,
+/// the OBJECT it addresses, and the storage class that object is in.
 ///
 /// "Restores an archived copy of an object back into Amazon S3" (this operation's own
 /// documentation): only an object that IS archived has a copy to restore, so a version in any
@@ -125,6 +125,9 @@ pub fn restorable_object<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Ahead
     Box::new(move |_req: &RtRequest| {
         let addressed = crate::state::addressed_bucket::addressed()?;
         let object = crate::state::addressed_bucket::addressed_object()?;
+        if let Some(refusal) = malformed_version_id(object.version_id.as_deref()) {
+            return Some(refusal);
+        }
         let state = crate::state::service_state(&*engine)?;
         let store = state.lock();
         let Some(bucket) = store.bucket(&addressed) else {
@@ -157,6 +160,34 @@ pub fn restorable_object<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Ahead
     })
 }
 
+/// The refusal a `versionId` that is not SHAPED like a version id earns ahead of the request's
+/// document, or `None` for a request that named a well-formed one — or none at all.
+///
+/// A token that is not a version id names no version of anything
+/// ([`crate::state::version_id_is_well_formed`] decides it), so it is a malformed ARGUMENT of
+/// the request rather than anything about the resource it addressed: the same
+/// `InvalidArgument` every handler of this service that takes a `versionId` answers one with
+/// ([`crate::scaffolded::Scaffolded::invalid_version_id`]), naming the parameter and echoing
+/// the token. Judged FIRST of everything a judge here judges, and so ahead of the document and
+/// of every state the operation requires: the parameter's FORM is a statement about the
+/// request alone, which is what keeps a client from being told its XML is malformed, or its
+/// object missing, when what it has to change is the version id it supplied.
+fn malformed_version_id(version_id: Option<&str>) -> Option<AheadOfTheDocument> {
+    let rejected = version_id
+        .filter(|version_id| !crate::state::version_id_is_well_formed(version_id))?;
+    Some(
+        AheadOfTheDocument::new(
+            crate::state::INVALID_ARGUMENT_CODE,
+            crate::state::INVALID_ARGUMENT_STATUS,
+            crate::state::invalid_version_id_message(rejected),
+        )
+        .naming(ErrorDetail::Argument {
+            name: crate::state::VERSION_ID_ARGUMENT.to_string(),
+            value: Some(rejected.to_string()),
+        }),
+    )
+}
+
 /// The 404 for an address naming a VERSION the bucket does not hold, which is the not-found
 /// code S3 publishes for a version rather than for a key.
 fn no_such_version(key: &str, version_id: Option<&str>) -> AheadOfTheDocument {
@@ -171,20 +202,25 @@ fn no_such_version(key: &str, version_id: Option<&str>) -> AheadOfTheDocument {
     })
 }
 
-/// What `UpdateObjectEncryption` is refused for ahead of its payload: the OBJECT it addresses,
-/// and then the encryption type that payload names as the object's new one.
+/// What `UpdateObjectEncryption` is refused for ahead of its payload: the `versionId` it names,
+/// the OBJECT it addresses, and then what that payload asks for — the encryption type it names
+/// as the object's new one, and the S3 Bucket Key flag it names beside it.
 ///
-/// Both are refusals that operation's own handler makes for a payload the codec could read —
+/// Each is a refusal that operation's own handler makes for a payload the codec could read —
 /// the address is resolved before anything the request asks for is read, and the payload's
-/// type is the one thing the request asks for — so this is the same order, kept for a request
+/// type and flag are what the request asks for — so this is the same order, kept for a request
 /// whose payload the codec could not read at all. Its payload is a UNION of exactly one member
 /// (`smithy_query(query="shape",shape="ObjectEncryption")`), so every document naming another
-/// encryption type is one the codec builds nothing from.
+/// encryption type is one the codec builds nothing from, and the flag is a boolean, so text in
+/// no spelling of that lexical space is another.
 pub fn object_encryption_target<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> AheadJudge {
     let engine = Arc::clone(engine);
     Box::new(move |_req: &RtRequest| {
         let addressed = crate::state::addressed_bucket::addressed()?;
         let object = crate::state::addressed_bucket::addressed_object()?;
+        if let Some(refusal) = malformed_version_id(object.version_id.as_deref()) {
+            return Some(refusal);
+        }
         let state = crate::state::service_state(&*engine)?;
         let store = state.lock();
         let Some(bucket) = store.bucket(&addressed) else {
@@ -206,8 +242,92 @@ pub fn object_encryption_target<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -
         // elements ([`crate::state::document_root_child_element`]).
         let document = crate::service::wire::request_document()?;
         let named = crate::state::document_root_child_element(&document)?;
-        unsupported_target_type(&named)
+        if let Some(refusal) = unsupported_target_type(&named) {
+            return Some(refusal);
+        }
+        // And the target KEY that type names, which the member publishes in ONE form — the full
+        // KMS key ARN (`SSEKMSEncryption$KMSKeyArn`: "you must specify the full Amazon Web
+        // Services KMS key ARN. The KMS key ID and KMS key alias aren't supported") — so a value
+        // outside it names no key to re-encrypt onto, worded by the one place that judges such a
+        // value ([`crate::state::invalid_target_kms_key_arn_message`]). Before the flag below,
+        // because a payload that names no usable key asks for nothing the flag could qualify.
+        if let Some(submitted) = crate::service::wire::spelled_in_request(KMS_KEY_ARN_ELEMENT) {
+            if !crate::state::is_kms_key_arn(submitted.trim()) {
+                return Some(AheadOfTheDocument::new(
+                    crate::state::INVALID_REQUEST_CODE,
+                    crate::state::INVALID_REQUEST_STATUS,
+                    crate::state::invalid_target_kms_key_arn_message(submitted.trim()),
+                ));
+            }
+        }
+        // And the S3 BUCKET KEY the payload asks that type to be applied with, whose published
+        // values are two words and nothing else (`SSEKMSEncryption$BucketKeyEnabled`: "Valid
+        // Values: `true` | `false`"), so text outside that pair asks for neither setting and is
+        // refused as the value it carried rather than as a document the schema cannot read.
+        unusable_bucket_key_flag().map(|message| {
+            AheadOfTheDocument::new(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            )
+        })
     })
+}
+
+/// The element an encryption payload names the target KMS key in, as the model names it
+/// (`SSEKMSEncryption$KMSKeyArn`, which carries no `@xmlName` of its own, so the member name IS
+/// the element).
+const KMS_KEY_ARN_ELEMENT: &str = "KMSKeyArn";
+
+/// Why the S3 Bucket Key flag of an encryption payload cannot be used, or `None` for a payload
+/// that states a value it can be — or names the flag at all.
+///
+/// The element publishes TWO values and nothing else
+/// (`SSEKMSEncryption$BucketKeyEnabled`: "Valid Values: `true` | `false`"), so the numeric
+/// spellings the boolean lexical space also admits ([`crate::state::DOCUMENT_BOOLEAN_SPELLINGS`])
+/// are outside what this member takes and earn the same refusal as a word that is no boolean at
+/// all — recorded behaviour for both. The CASE of either word is not part of what it states: S3
+/// applies the setting a document spells `TRUE` (recorded behaviour, which is why that spelling
+/// is folded onto the word before the codec reads it,
+/// `crate::service::wire::XML_CASED_BOOLEAN_DOCUMENT_ELEMENTS`), so refusing it would refuse a
+/// request AWS serves. The sentence is FIXED around the element it is about and
+/// the text that element carried, which is read as the request SPELLED it
+/// ([`crate::service::wire::spelled_in_request`]): the codec folds and parses the value, so what
+/// the caller wrote survives only in the document.
+///
+/// `pub`: the refusal is the same whether the payload reached the operation or not, so the
+/// handler that re-encrypts an object answers it from here rather than wording it a second way
+/// (`crate::ops::update_object_encryption`).
+#[must_use]
+pub fn unusable_bucket_key_flag() -> Option<String> {
+    let spelled = crate::service::wire::spelled_in_request(BUCKET_KEY_ENABLED_ELEMENT)?;
+    let stated = spelled.trim();
+    if stated.eq_ignore_ascii_case(crate::state::DOCUMENT_BOOLEAN_TRUE)
+        || stated.eq_ignore_ascii_case(crate::state::DOCUMENT_BOOLEAN_FALSE)
+    {
+        return None;
+    }
+    Some(unusable_boolean_message(BUCKET_KEY_ENABLED_ELEMENT, &spelled))
+}
+
+/// The element an encryption payload names the S3 Bucket Key setting in, as the model names it
+/// (`SSEKMSEncryption$BucketKeyEnabled`, which carries no `@xmlName` of its own, so the member
+/// name IS the element).
+const BUCKET_KEY_ENABLED_ELEMENT: &str = "BucketKeyEnabled";
+
+/// The `<Message>` S3 answers a boolean element of a request document whose text states no
+/// boolean: the element it is about, the two words that element publishes, and the text the
+/// request spelled.
+///
+/// Recorded behaviour, and FIXED text around those two variable parts — the element a client
+/// has to change and the value it sent, which is what tells it which element of its document is
+/// at fault where the schema refusal names none.
+fn unusable_boolean_message(element: &str, spelled: &str) -> String {
+    format!(
+        "{element} must be '{}' or '{}'. Invalid value: {spelled}",
+        crate::state::DOCUMENT_BOOLEAN_TRUE,
+        crate::state::DOCUMENT_BOOLEAN_FALSE,
+    )
 }
 
 /// The refusal a target encryption type `named` earns, or `None` for the one type this
@@ -310,6 +430,89 @@ pub fn replication_precondition<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a `versionId` that is not shaped like a version id is refused as the malformed
+    /// argument it is, ahead of anything about the document or the resource — and a well-formed
+    /// one is no refusal at all.
+    #[test]
+    fn a_malformed_version_id_is_refused_as_the_argument_it_is() {
+        // The rows differ along what makes the token no version id (a character outside the
+        // alphabet an issued id is written in, a token too short, one too wide for the
+        // published ceiling, the zero value, and the parameter stated empty), beside the two
+        // forms that ARE version ids: an id of the published shape and the literal null
+        // version.
+        let rows: [(&str, Option<&str>, Option<&str>); 8] = [
+            ("no version id at all", None, None),
+            (
+                "an id of the published shape",
+                Some("3HL4kqtJlcpXroDTDmJrmSpXd3dIbrHY"),
+                None,
+            ),
+            ("the null version", Some(crate::state::NULL_VERSION_ID), None),
+            (
+                "a token carrying a character outside the alphabet",
+                Some("3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY"),
+                Some(crate::state::INVALID_VERSION_ID_MESSAGE),
+            ),
+            (
+                "a token shorter than any issued id",
+                Some("short"),
+                Some(crate::state::INVALID_VERSION_ID_MESSAGE),
+            ),
+            (
+                "a token at the published width ceiling",
+                Some(&"a".repeat(crate::state::VERSION_ID_WIDTH_CEILING)),
+                Some(crate::state::INVALID_VERSION_ID_MESSAGE),
+            ),
+            (
+                "the zero value",
+                Some(&"A".repeat(crate::state::VERSION_ID_CHARS)),
+                Some(crate::state::INVALID_VERSION_ID_MESSAGE),
+            ),
+            (
+                "the parameter stated empty",
+                Some(""),
+                Some(crate::state::EMPTY_VERSION_ID_MESSAGE),
+            ),
+        ];
+        for (case, version_id, expected) in rows {
+            let refusal = malformed_version_id(version_id);
+            let message = refusal.as_ref().map(|refusal| refusal.message.as_str());
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the message {expected:?}, got {message:?}"
+            );
+            let Some(refusal) = refusal else {
+                continue;
+            };
+            assert_eq!(
+                refusal.code,
+                crate::state::INVALID_ARGUMENT_CODE,
+                "case {case:?}: expected the refused argument's own code, got {:?}",
+                refusal.code
+            );
+            assert_eq!(
+                refusal.status,
+                crate::state::INVALID_ARGUMENT_STATUS,
+                "case {case:?}: expected that code's published status, got {}",
+                refusal.status
+            );
+            let named = match &refusal.detail {
+                Some(ErrorDetail::Argument { name, value }) => {
+                    (name.clone(), value.clone())
+                }
+                other => panic!("case {case:?}: expected the argument pair, got {other:?}"),
+            };
+            assert_eq!(
+                named,
+                (
+                    crate::state::VERSION_ID_ARGUMENT.to_string(),
+                    version_id.map(str::to_string)
+                ),
+                "case {case:?}: expected the parameter named and the token echoed, got {named:?}"
+            );
+        }
+    }
 
     /// RULE: the type a target-encryption payload names is the local name of the one child
     /// element of its container, whatever namespace prefix, attributes or layout the document

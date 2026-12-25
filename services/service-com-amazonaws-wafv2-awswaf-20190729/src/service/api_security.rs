@@ -89,11 +89,15 @@ pub fn observe(
         return;
     };
     let pattern = api_pattern_of(request);
+    // Where the client this request came from IS, as the one resolution of an address's
+    // country this crate holds: an actor's `Country` is "the country of the client IP
+    // address of the event actor", so it is that address's country and nothing else.
+    let country = super::edge::origin_country(entry, request).map(str::to_string);
 
     // The actor the credentials belong to: the same client across every event it
     // appears in, so an actor already seen under this fingerprint is updated rather
     // than minted again.
-    let actor_id = recognise_actor(store, &entry.scope, &fingerprint, request, now);
+    let actor_id = recognise_actor(store, &entry.scope, &fingerprint, request, country, now);
 
     let key = (
         entry.scope.clone(),
@@ -186,11 +190,15 @@ fn append_timeline_entry(record: &mut ApiSecurityEventRecord, now: i64) {
 /// observed attributes are updated — and a change to its network attributes is recorded
 /// as the `EventActorChange` the model carries for exactly that ("a change to the network
 /// attributes of the event actor"), ordered oldest to newest.
+///
+/// `country` is the country the request's origin address resolves to, which is one of
+/// those attributes.
 fn recognise_actor(
     store: &mut ComAmazonawsWafv2Awswaf20190729State,
     scope: &str,
     fingerprint: &str,
     request: &InspectedRequest,
+    country: Option<String>,
     now: i64,
 ) -> String {
     let index_key = (scope.to_string(), fingerprint.to_string());
@@ -200,16 +208,17 @@ fn recognise_actor(
             .get_mut(&(scope.to_string(), actor_id.clone()))
         {
             actor.last_observed_millis = now;
-            if actor.client_ip != request.client_ip {
+            if actor.client_ip != request.client_ip || actor.country != country {
                 actor.client_ip = request.client_ip.clone();
+                actor.country = country.clone();
                 actor.changes.push(EventActorChange {
                     change_time: Some(::aws_smithy_types::DateTime::from_millis(now)),
                     client_ip: Some(request.client_ip.clone()),
+                    country,
                     // The attributes nothing here can observe; see the events module.
                     tls_fingerprint: None,
                     asn: None,
                     asn_organization: None,
-                    country: None,
                 });
                 if actor.changes.len() > MAX_ACTOR_CHANGES {
                     let overflow = actor.changes.len() - MAX_ACTOR_CHANGES;
@@ -227,6 +236,7 @@ fn recognise_actor(
             event_actor_id: actor_id.clone(),
             auth_fingerprint: fingerprint.to_string(),
             client_ip: request.client_ip.clone(),
+            country,
             created_millis: now,
             last_observed_millis: now,
             changes: Vec::new(),

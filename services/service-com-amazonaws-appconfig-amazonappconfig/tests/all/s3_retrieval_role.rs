@@ -63,7 +63,7 @@ const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The name of the session AppConfig opens on the retrieval role, which is the principal Amazon S3
 /// names in a refusal of a call made under it.
-const SESSION_NAME: &str = "AppConfigRetrieval";
+const SESSION_NAME: &str = "AwsAppConfig-ConfigurationRetriever";
 
 /// What a refusal relayed from Amazon S3 ends with: the SDK's own rendering of a service error
 /// closes with the proxy it was reached through, which is none.

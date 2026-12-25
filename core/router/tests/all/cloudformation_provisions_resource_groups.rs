@@ -545,9 +545,9 @@ fn rows() -> Vec<Row> {
             stack_tags: &[],
         },
         Row {
-            // Neither a `ResourceQuery` nor a `Configuration` is required of `CreateGroup`, so
-            // a group declaring no membership at all is a group all the same.
-            case: "a group in YAML with a description and no resource query",
+            // A `ResourceQuery` or a `Configuration` is what DEFINES a group's
+            // membership, so this YAML row declares the query beside its description.
+            case: "a group in YAML with a description and a resource query",
             region: "ap-south-1",
             template: || {
                 [
@@ -557,6 +557,9 @@ fn rows() -> Vec<Row> {
                     "    Properties:",
                     "      Name: rg-probe-yaml",
                     "      Description: a group declared in YAML",
+                    "      ResourceQuery:",
+                    "        Type: TAG_FILTERS_1_0",
+                    "        Query: '{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":[]}'",
                     "Outputs:",
                     "  GroupName:",
                     "    Value: !Ref Group",

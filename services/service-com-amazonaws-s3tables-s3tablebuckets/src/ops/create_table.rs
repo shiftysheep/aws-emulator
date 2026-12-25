@@ -962,6 +962,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // API: a managing service is what provisions a table of its own in the bucket
             // (`ComAmazonawsS3tablesS3tablebucketsState::create_service_managed_table`).
             managed_by_service: None,
+            // Nor is it a copy of another table: only a table a service provisions
+            // by copying one carries the table it was copied from.
+            replicated_from_table_arn: None,
             namespace: namespace_names,
             namespace_id,
             table_bucket_id: bucket_id,

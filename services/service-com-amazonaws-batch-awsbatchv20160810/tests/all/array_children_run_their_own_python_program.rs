@@ -514,9 +514,15 @@ async fn every_child_of_a_wide_array_runs_its_own_python_program() {
     );
 
     // EVERY CHILD IS ENUMERABLE once the array has settled: `arrayJobId` "lists all child jobs
-    // from within the specified array", so a client that polls the array for its children is
-    // answered all of them without naming the status each ended in.
-    let listed = batch(&router, "/v1/listjobs", json!({"arrayJobId": &parent_id})).await;
+    // from within the specified array", and the status each ended in is what the listing is
+    // asked for, because a listing that names none answers only RUNNING jobs
+    // (`ListJobsRequest$jobStatus`).
+    let listed = batch(
+        &router,
+        "/v1/listjobs",
+        json!({"arrayJobId": &parent_id, "jobStatus": SUCCEEDED}),
+    )
+    .await;
     let mut indexes: Vec<i64> = listed["jobSummaryList"]
         .as_array()
         .cloned()

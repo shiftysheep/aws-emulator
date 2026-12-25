@@ -261,6 +261,14 @@ const REGION_DISPLAY: &[(&str, RegionDisplay)] = &[
         },
     ),
     (
+        "eusc-de-east-1",
+        RegionDisplay {
+            long_name: "Europe (Brandenburg)",
+            geography: "Germany",
+            sub_geography: Some("Brandenburg"),
+        },
+    ),
+    (
         "il-central-1",
         RegionDisplay {
             long_name: "Israel (Tel Aviv)",
@@ -298,6 +306,14 @@ const REGION_DISPLAY: &[(&str, RegionDisplay)] = &[
             long_name: "South America (São Paulo)",
             geography: "Brazil",
             sub_geography: Some("São Paulo"),
+        },
+    ),
+    (
+        "sa-west-1",
+        RegionDisplay {
+            long_name: "South America (Chile)",
+            geography: "Chile",
+            sub_geography: None,
         },
     ),
     (

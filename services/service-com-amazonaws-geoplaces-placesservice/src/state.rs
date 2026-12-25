@@ -45,6 +45,8 @@ mod query_id;
 pub use query_id::*;
 mod seed;
 use seed::seed_catalog;
+mod secondary;
+pub use secondary::*;
 mod translations;
 pub use translations::*;
 
@@ -57,6 +59,8 @@ pub use translations::*;
 pub const PLACE_TYPE_POINT_OF_INTEREST: &str = "PointOfInterest";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
 pub const PLACE_TYPE_POINT_ADDRESS: &str = "PointAddress";
+/// See [`PLACE_TYPE_POINT_OF_INTEREST`].
+pub const PLACE_TYPE_SECONDARY_ADDRESS: &str = "SecondaryAddress";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
 pub const PLACE_TYPE_LOCALITY: &str = "Locality";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
@@ -229,6 +233,9 @@ pub const FEATURE_ACCESS: &str = "Access";
 pub const FEATURE_CONTACT: &str = "Contact";
 /// See [`FEATURE_ACCESS`].
 pub const FEATURE_TIME_ZONE: &str = "TimeZone";
+/// See [`FEATURE_ACCESS`]. The feature that asks for the places RELATED to a
+/// result by their secondary designators ([`RelatedPlaces`]).
+pub const FEATURE_SECONDARY_ADDRESSES: &str = "SecondaryAddresses";
 
 /// The `AdditionalFeatures` ONE request asked for.
 ///
@@ -285,6 +292,10 @@ impl<'a> RequestedFeatures<'a> {
     /// The gating itself: a member the request did not ask the feature for is
     /// not reported, and one it did ask for is reported only where the place has
     /// it, since a place that records none of it reports none.
+    ///
+    /// Every gated projection of this service goes through here — the ones above
+    /// and the related-place ones in [`RelatedPlaces`], which need the catalog as
+    /// well as the record — so the rule itself is stated once.
     fn gate<T>(&self, feature: &str, project: impl FnOnce() -> Option<T>) -> Option<T> {
         self.wants(feature).then(project).flatten()
     }
@@ -1538,6 +1549,15 @@ pub struct AddressRecord {
     pub postal_code: String,
     pub street: Option<String>,
     pub address_number: Option<String>,
+    /// The secondary designators this address carries, finest identifier last:
+    /// "components that correspond to secondary identifiers on an Address.
+    /// Secondary address components include information such as Suite or Unit
+    /// Number, Building, or Floor" (`Address$SecondaryAddressComponents`).
+    ///
+    /// An address that names none is a MAIN address; one that names any is a
+    /// secondary address of the main address its other components name
+    /// ([`AddressRecord::names_same_street_address`]).
+    pub secondary_address_components: Vec<SecondaryAddressComponentRecord>,
     /// The BCP 47 language this record's OWN text is written in: "the default
     /// language for the entry" the per-operation `Language` member falls back to,
     /// and the language reported as the street components' `Language`.
@@ -1640,6 +1660,7 @@ impl AddressRecord {
             street: self.street.clone(),
             street_components: self.street_components_modeled(),
             address_number: self.address_number.clone(),
+            secondary_address_components: self.secondary_address_components_modeled(),
             ..Address::default()
         }
     }
@@ -1754,20 +1775,27 @@ impl AddressRecord {
             })
     }
 
-    /// `[address number] [street]`, the street line of a postal address, or `None`
-    /// when the address names no street.
+    /// `[address number] [street][ secondary designators]`, the street line of a
+    /// postal address, or `None` when the address names no street.
+    ///
+    /// A secondary address writes its designators on the street line, after the
+    /// number and street they identify a part of, which is what the regional
+    /// postal rules `Address$Label` is assembled "according to" put there.
     fn street_line(&self) -> Option<String> {
         let street = self.street.as_deref().filter(|street| !street.is_empty())?;
-        Some(
-            match self
-                .address_number
-                .as_deref()
-                .filter(|number| !number.is_empty())
-            {
-                Some(number) => format!("{number} {street}"),
-                None => street.to_string(),
-            },
-        )
+        let mut line = match self
+            .address_number
+            .as_deref()
+            .filter(|number| !number.is_empty())
+        {
+            Some(number) => format!("{number} {street}"),
+            None => street.to_string(),
+        };
+        for component in &self.secondary_address_components {
+            line.push(' ');
+            line.push_str(&component.written());
+        }
+        Some(line)
     }
 }
 
@@ -3268,30 +3296,69 @@ pub fn non_empty(values: Option<&[String]>) -> Option<&[String]> {
     values.filter(|values| !values.is_empty())
 }
 
-/// The inclusive maximum number of characters a free-form query may carry.
+/// Refuse a string outside the `@length` its member is modeled with, naming the
+/// member and the bound it broke.
 ///
-/// `SearchTextRequest$QueryText` is modeled `@length 1..200`; Geocode's
-/// `QueryText` is a `SensitiveString` with no length trait, so the service applies
-/// its sibling's published ceiling to it: a free-form query longer than that is
-/// refused rather than matched. That also BOUNDS the matching work one request can
-/// ask for — the tokens a query produces, and so the runs each candidate's text is
-/// located in, cannot grow past this ceiling.
+/// A re-check reads BOTH ends of the modeled bound, because a value below the
+/// floor breaks the member's contract exactly as a value above the ceiling does:
+/// honouring only one end would hold an in-process caller to half the contract the
+/// boundary validator holds a client on the wire to. An absent optional member is
+/// no value at all, so there is nothing to measure.
+pub fn check_modeled_length(
+    value: Option<&str>,
+    member: &str,
+    length: std::ops::RangeInclusive<usize>,
+) -> Result<(), ValidationException> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let characters = value.chars().count();
+    let broken = if characters < *length.start() {
+        Some(must_be_at_least_long(member, *length.start() as i64))
+    } else if characters > *length.end() {
+        Some(must_be_at_most_long(member, *length.end() as i64))
+    } else {
+        None
+    };
+    match broken {
+        Some(message) => Err(validation_exception(
+            REASON_FIELD_VALIDATION_FAILED,
+            member,
+            message,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The inclusive minimum number of characters a free-form query may carry.
+///
+/// Every free-form query member the model declares carries the SAME `@length`
+/// (`AutocompleteRequest$QueryText`, `SuggestRequest$QueryText`,
+/// `GeocodeRequest$QueryText` and `SearchTextRequest$QueryText` are each `len
+/// 1..200`), so an empty query is a value no such member admits: the service reads
+/// it and refuses it rather than matching it against nothing.
+///
+/// SOURCE: `smithy_query(query="operation",operation="Autocomplete")` and its
+/// siblings.
+pub const QUERY_TEXT_MIN: usize = 1;
+
+/// The inclusive maximum number of characters a free-form query may carry, the
+/// ceiling of that same modeled `@length`.
+///
+/// A free-form query longer than that is refused rather than matched. That also
+/// BOUNDS the matching work one request can ask for — the tokens a query produces,
+/// and so the runs each candidate's text is located in, cannot grow past this
+/// ceiling.
 pub const QUERY_TEXT_MAX: usize = 200;
 
-/// Refuse a free-form query longer than [`QUERY_TEXT_MAX`] characters, naming the
-/// member it was supplied under.
+/// Refuse a free-form query outside the modeled query length
+/// ([`QUERY_TEXT_MIN`]..=[`QUERY_TEXT_MAX`]), naming the member it was supplied
+/// under.
 pub fn check_query_text(
     query_text: Option<&str>,
     member: &str,
 ) -> Result<(), ValidationException> {
-    match query_text {
-        Some(text) if text.chars().count() > QUERY_TEXT_MAX => Err(validation_exception(
-            REASON_FIELD_VALIDATION_FAILED,
-            member,
-            must_be_at_most_long(member, QUERY_TEXT_MAX as i64),
-        )),
-        _ => Ok(()),
-    }
+    check_modeled_length(query_text, member, QUERY_TEXT_MIN..=QUERY_TEXT_MAX)
 }
 
 /// Refuse a `Language` outside the modeled `LanguageTag` length (`len 2..35`).
@@ -3299,31 +3366,7 @@ pub fn check_language(language: Option<&str>) -> Result<(), ValidationException>
     /// `LanguageTag` is modeled `len 2..35`.
     const LANGUAGE_TAG_LENGTH: std::ops::RangeInclusive<usize> = 2..=35;
 
-    let Some(requested) = language else {
-        return Ok(());
-    };
-    let length = requested.chars().count();
-    let broken = if length < *LANGUAGE_TAG_LENGTH.start() {
-        Some(must_be_at_least_long(
-            "Language",
-            *LANGUAGE_TAG_LENGTH.start() as i64,
-        ))
-    } else if length > *LANGUAGE_TAG_LENGTH.end() {
-        Some(must_be_at_most_long(
-            "Language",
-            *LANGUAGE_TAG_LENGTH.end() as i64,
-        ))
-    } else {
-        None
-    };
-    match broken {
-        Some(message) => Err(validation_exception(
-            REASON_FIELD_VALIDATION_FAILED,
-            "Language",
-            message,
-        )),
-        None => Ok(()),
-    }
+    check_modeled_length(language, "Language", LANGUAGE_TAG_LENGTH)
 }
 
 /// The modeled `CountryCode` pattern a `PoliticalView` must satisfy, as the model
@@ -4133,6 +4176,7 @@ fn us_area(
         postal_code: postal_code.to_string(),
         street: None,
         address_number: None,
+        secondary_address_components: Vec::new(),
         language: "en".to_string(),
         names_by_language: BTreeMap::new(),
     }

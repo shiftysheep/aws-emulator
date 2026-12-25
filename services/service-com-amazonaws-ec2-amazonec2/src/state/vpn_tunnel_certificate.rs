@@ -29,10 +29,11 @@ use super::*;
 /// What is wrong with such a request is not a parameter's value — the connection and the tunnel
 /// it names are both this account's — but that the connection is not one whose ends present
 /// certificates to each other, so its tunnel endpoints have no certificate to modify. The
-/// sentence names the connection the request asked about.
+/// sentence is fixed apart from the connection the request named, which it interpolates
+/// unquoted: `The VPN Connection ` + the id + ` is not a Certificate Based VPN.`
 pub fn unsupported_vpn_tunnel_certificate<E>(vpn_connection_id: &str) -> Scaffolded<E> {
     unsupported_operation(format!(
-        "The VPN connection {vpn_connection_id} is not a Certificate Based VPN connection"
+        "The VPN Connection {vpn_connection_id} is not a Certificate Based VPN."
     ))
 }
 

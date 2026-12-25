@@ -48,8 +48,20 @@
 //!
 //! Each is one rule about every member of every operation rather than one about a named
 //! member, so each is applied over the violations the framework's own walk found
-//! ([`super::validation::refusal`]) rather than in any handler: nothing here re-checks
-//! anything, and a request the framework would accept is never refused by it.
+//! ([`super::validation::refusal`]) rather than in any handler: nothing here re-checks a
+//! constraint that walk applies, and a request the framework would accept is refused here only
+//! for a requirement the model STATES and that walk never applied at all.
+//!
+//! **A `@pattern` the framework's walk DECLARED and never applied.** That walk compiles a
+//! member's expression with an engine that has no look-around and treats one it cannot compile
+//! as satisfied, and it SEARCHES the expressions it does compile where this service's validator
+//! measures an open expression against the WHOLE value — so for those members the requirement
+//! the model publishes reached no request at all. Both are applied here, through the tree's
+//! shared home for the rule ([`super::declared_patterns::unstated_at_the_boundary`]), and
+//! stated TOGETHER with the walk's own violations
+//! ([`::service_common::unapplied_patterns::stated_together`]), so a request breaking both is
+//! ONE counted refusal with a clause for each. This too needs the REQUEST — the expressions are
+//! applied to the operation's own input — which is why it is read from here.
 //!
 //! **The VALUE SET a gated enum member's refusal lists.** `AIRecommendationConstraint$Metric`
 //! admits the metrics the constraint's own CONTEXT allows — whether that constraint carries a
@@ -89,12 +101,14 @@
 //! an operation out of the pass.
 //!
 //! One LIMIT of the ELEMENT rule, which is the SET rather than the collecting: the element
-//! shape's constraints are read off the operation's own input shape, which is the schema
-//! codegen attaches a top-level collection member's element constraints to, so a collection
-//! nested INSIDE a structure the input carries resolves to no set and keeps the framework's
-//! own per-element clause. A recording that shows such a nested collection stated at its
-//! member is the signal to hand the declaring structures' schemas over too, which is the one
-//! change that needs.
+//! shape's constraints are read off the SHAPES handed to the clause builder — the operation's
+//! own input, which is the schema codegen attaches a top-level collection member's element
+//! constraints to, plus the structures an input NESTS that declare one of their own
+//! ([`NESTED_COLLECTION_SHAPES`], named because a member schema carries its member's name and
+//! type and nothing of the shape it targets). A collection nested inside a structure that is
+//! not among them resolves to no set and keeps the framework's own per-element clause; a
+//! recording that shows such a collection stated at its member is the signal to name its
+//! declaring structure there, which is the one change that needs.
 //!
 //! One LIMIT of the COLLECTION clause, and it is the shared walk's rather than this
 //! layer's: a collection renders only when every one of its elements does, and under the
@@ -123,6 +137,7 @@ use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::ViolationKind;
 use ::aws_smithy_schema_server::ProtocolError;
 use ::service_common::submitted_collections::submitted_scalar_map_entries_at;
+use ::service_common::unapplied_patterns::stated_together;
 use ::service_common::validation::{refusing_violations_with_mapped_echoes, SubmittedEcho};
 use ::service_common::validation_message::element_constraint_set;
 use ::smithy_server_runtime::{
@@ -145,6 +160,12 @@ type Collect = fn(
     &RtRequest,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>);
 
+/// How one operation's violations whose expression the framework's boundary never applied are
+/// collected ([`super::declared_patterns::unstated_at_the_boundary`]) — the walk over that
+/// operation's own input type, which is why this too is a pointer per operation rather than
+/// one for the service.
+type Unstated = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+
 /// What one operation contributes to the refusals this module states: its own input schema,
 /// and the walk of its own input type ([`Collect`]). Both are read by the one non-generic
 /// [`stated_from_request`] below.
@@ -155,6 +176,9 @@ struct Collected {
     input: &'static Schema,
     /// The walk over that operation's input type.
     collect: Collect,
+    /// The walk that states the expressions the boundary declared and never applied
+    /// ([`Unstated`]).
+    unstated: Unstated,
 }
 
 /// The collector for each operation of this service, resolved by the operation's own wire
@@ -173,6 +197,9 @@ macro_rules! collected_per_operation {
                     return Some(Collected {
                         input: <crate::ops::$module::$operation<()> as Operation>::INPUT_SCHEMA,
                         collect: refusing_violations_with_mapped_echoes::<
+                            crate::ops::$module::$operation<()>,
+                        >,
+                        unstated: super::declared_patterns::unstated_at_the_boundary::<
                             crate::ops::$module::$operation<()>,
                         >,
                     });
@@ -209,35 +236,60 @@ fn stated_from_request(
     // half of a clause about a collection member is that collection — none of which a
     // violation carries.
     let (refusing, submitted) = (collected.collect)(protocol, req);
-    stated_from_collected(collected.input, refusing, submitted, req)
+    // And the violations whose expression that walk DECLARED and never applied, which no
+    // reading of the violations alone can recover either.
+    let unstated = (collected.unstated)(protocol, req);
+    stated_from_collected(collected.input, refusing, submitted, unstated, req)
 }
 
+/// The shapes a clause stated at a COLLECTION member reads the element (or map value) shape's
+/// constraint set off, beside the operation's own input: the structures an input of this
+/// service NESTS whose own members declare one.
+///
+/// A member schema carries its member's NAME and TYPE and nothing of the shape it targets
+/// (`services/common/src/validation.rs` records that as a limit of the frozen schema crate), so
+/// a collection nested inside a structure an input carries is out of reach of a walk over the
+/// input schema alone — which is why the declaring structures are named here, the one change
+/// that reach needs. The clause itself is unchanged: the same rule about every collection
+/// member, stated at the position the validating walk reports and quoting the collection the
+/// request sent.
+const NESTED_COLLECTION_SHAPES: &[&Schema] = &[&crate::ops::types::CapacityReservationFilter::SCHEMA];
+
 /// The tail of [`stated_from_request`]: the refusal this service states from the violations
-/// one walk found, the renderings it collected and the request, under the input schema
-/// `input`.
+/// one walk found, the renderings it collected, the violations whose expression that walk never
+/// applied and the request, under the input schema `input`.
 fn stated_from_collected(
     input: &'static Schema,
     refusing: Vec<(Violation, SubmittedEcho)>,
     submitted: HashMap<String, String>,
+    unstated: Vec<Violation>,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let (found, echoes): (Vec<Violation>, Vec<SubmittedEcho>) = refusing.into_iter().unzip();
-    // A request that breaks no constraint at all is served untouched: nothing here re-checks
-    // anything, so the only thing this layer can answer is a refusal the framework's own walk
-    // already found.
-    if found.is_empty() {
+    // A request that breaks no constraint at all is served untouched: nothing here re-checks a
+    // constraint the framework's own walk applies, so the only thing this layer can answer is a
+    // refusal that walk found or one whose expression it never applied at all.
+    if found.is_empty() && unstated.is_empty() {
         return None;
     }
     // The maps a clause stated at a MAP member quotes, read back out of the request the
     // same way the lists above are: a map reaches the validating walk as the built input's
     // own unordered map, so the member's own value is in the REQUEST and nowhere else.
     let maps = submitted_maps(input, &found, req);
-    let violations = super::validation::quoting_submitted_values(found.clone(), &echoes);
+    let violations = super::validation::quoting_submitted_values(found, &echoes);
+    // The clauses of one request stated TOGETHER, the walk's and the ones whose expression it
+    // declared and never applied, so a request breaking both is ONE counted refusal with a
+    // clause for each — the members in the order the input shape declares them, and a member's
+    // expression clause before its other requirements.
+    let violations = stated_together(input, violations, unstated);
     // And the VALUE SET a refusal of a performance constraint's metric lists, narrowed to
     // the metrics that constraint could have named — which is a fact of the request too.
     let violations = admissible_metric_sets(violations, req);
     let quoted = super::list_element_refusals::quotable_lists(&violations, submitted);
-    let stated = super::validation::refusal(&violations, &[input], &quoted, &maps)?;
+    let mut schemas: Vec<&'static Schema> = Vec::with_capacity(1 + NESTED_COLLECTION_SHAPES.len());
+    schemas.push(input);
+    schemas.extend_from_slice(NESTED_COLLECTION_SHAPES);
+    let stated = super::validation::refusal(&violations, &schemas, &quoted, &maps)?;
     Some((violations, stated))
 }
 

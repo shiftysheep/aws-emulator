@@ -243,6 +243,22 @@ pub fn value_must_be(segments: &[&str], carried: &str) -> String {
     )
 }
 
+/// How a member of a request object AppSync cannot transform into the BODY of the request it
+/// sends is refused: the fault is the transform of the request's body rather than a value outside
+/// what one member admits, so AppSync states which transform failed and names the offending
+/// member bare after it.
+///
+/// One wording for every data-source type, beside the two above: turning a request object into the
+/// request a data source sends is one step AppSync performs whatever the data source's type, so
+/// the member whose body it could not transform is named the same way everywhere.
+#[must_use]
+pub fn unable_to_transform_body(segments: &[&str]) -> String {
+    format!(
+        "Unable to transform for the body: {}.",
+        field_path(segments)
+    )
+}
+
 /// The same for the commonest of those: a field carrying the TEXT one value of a header or a
 /// query-string parameter is.
 #[must_use]

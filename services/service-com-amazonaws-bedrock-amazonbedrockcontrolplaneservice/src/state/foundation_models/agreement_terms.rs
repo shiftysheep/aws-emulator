@@ -60,16 +60,6 @@ const IMAGE_PRICE: &str = "0.04";
 /// The published list price of one second of generated video.
 const VIDEO_SECOND_PRICE: &str = "0.08";
 
-/// The licence document an offer is accepted under: the Standard Contract for AWS
-/// Marketplace, the one published agreement every offer made without a custom licence of its
-/// own is governed by.
-///
-/// One document for the whole class, for the reason [`REFUND_POLICY_DESCRIPTION`] is one
-/// sentence: it is published for the KIND of offer rather than per model, and this control
-/// plane publishes no custom licence for any model, so inventing a per-model document would
-/// name a licence that does not exist.
-const LEGAL_TERM_DOCUMENT_URL: &str =
-    "https://s3.amazonaws.com/aws-mp-standard-contracts/Standard-Contract-for-AWS-Marketplace-2022-07-14.pdf";
 
 /// The refund policy a usage-metered offer is published with: usage is billed as it is
 /// incurred, so there is no prepaid charge to refund.
@@ -161,6 +151,13 @@ fn priced_dimensions(model: &FoundationModel) -> Vec<PricedDimension> {
 /// agreement duration": an offer metered on usage runs until the account withdraws from it
 /// ([`model_agreement_offers`]), so there is no duration to publish and the member is absent
 /// rather than carrying an invented span.
+///
+/// The legal term carries the PATH of the licence document
+/// ([`crate::state::legal_term_document_path`]) — the one document the whole class of offers
+/// is made on, since the term is published for the KIND of offer rather than per model and
+/// this control plane publishes no custom licence for any model. A read announces that path
+/// on the authority it is answering ([`offers_announced_on`]), because the document is
+/// FETCHED and so has to name an address this process answers on.
 #[must_use]
 pub fn model_offer_term_details(model: &FoundationModel) -> TermDetails {
     TermDetails {
@@ -171,11 +168,37 @@ pub fn model_offer_term_details(model: &FoundationModel) -> TermDetails {
                 .collect(),
         },
         legal_term: LegalTerm {
-            url: Some(LEGAL_TERM_DOCUMENT_URL.to_string()),
+            url: Some(crate::state::legal_term_document_path()),
         },
         support_term: SupportTerm {
             refund_policy_description: Some(REFUND_POLICY_DESCRIPTION.to_string()),
         },
         validity_term: None,
     }
+}
+
+/// `offers` as they are ANNOUNCED on `endpoint_base`: the legal term's document is read at
+/// the address this emulator serves it at, and every other member of the offer is reported
+/// exactly as published.
+///
+/// The projection a READ applies, for the reason the stored value is a path at all: the
+/// authority a client has to fetch the document from is the one the answering request arrived
+/// on, which is known only while that request is being served
+/// ([`crate::state::announced_document_base`]).
+#[must_use]
+pub fn offers_announced_on(offers: Vec<Offer>, endpoint_base: &str) -> Vec<Offer> {
+    offers
+        .into_iter()
+        .map(|offer| Offer {
+            term_details: TermDetails {
+                legal_term: LegalTerm {
+                    url: offer.term_details.legal_term.url.as_deref().map(|url| {
+                        crate::state::announced_document(url, endpoint_base)
+                    }),
+                },
+                ..offer.term_details
+            },
+            ..offer
+        })
+        .collect()
 }

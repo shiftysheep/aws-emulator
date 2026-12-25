@@ -117,6 +117,26 @@ pub(crate) fn dispatch_validation_mail_now(engine: &Arc<engine::InMemoryEngine>)
     }
 }
 
+/// Move the instant the validation configuration of every stored domain validation comes
+/// INTO EFFECT into the past, so the next read reports each name's
+/// `ActiveValidationConfiguration` and the evidence ACM published under it.
+///
+/// Like [`hold_pending_validations`] this writes only the due instant the emulator
+/// stores ([`state::DomainValidationRecord::active_at`]): the configuration is still
+/// reported by the projection's own reading of that instant, so a test that needs the
+/// in-effect state does not have to wait out
+/// [`state::VALIDATION_CONFIGURATION_EFFECTIVE_DELAY`] on the wall clock.
+pub(crate) fn put_validation_configurations_in_effect_now(engine: &Arc<engine::InMemoryEngine>) {
+    let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
+    let mut store = store.lock();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_millis(1);
+    for certificate in store.certificates.values_mut() {
+        for validation in &mut certificate.domain_validations {
+            validation.active_at = past;
+        }
+    }
+}
+
 /// Call one operation, signed for [`REGION`], and return `(status, body)`.
 pub(crate) async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
     call_in_region(router, REGION, operation, body).await

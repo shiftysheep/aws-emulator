@@ -210,6 +210,13 @@ pub mod resource_metrics_configurations;
 
 pub use resource_metrics_configurations::*;
 
+/// Whether the RESOURCE a resource metrics configuration is created for exists, asked of the
+/// service that owns it. Re-exported below, so a handler reaches it as `crate::state::…` like
+/// every other part of this store.
+pub mod resource_metrics_targets;
+
+pub use resource_metrics_targets::{target_is_absent, RESOURCE_DOES_NOT_EXIST};
+
 /// The JSON document every alarm history item carries (`AlarmHistoryItem$HistoryData`), built
 /// from the alarm as this store holds it. Re-exported below, so a handler reaches it as
 /// `crate::state::…` like every other part of this store.

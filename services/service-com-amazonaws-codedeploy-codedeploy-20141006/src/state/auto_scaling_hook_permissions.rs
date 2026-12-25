@@ -8,11 +8,12 @@
 //!
 //! A deployment group that names Auto Scaling groups is one CodeDeploy wires a
 //! lifecycle hook onto: it installs the hook that holds each launching instance
-//! while the current revision is deployed to it, and removes it when the group
-//! stops deploying to that Auto Scaling group. Both calls are made AS the group's
-//! `serviceRoleArn`, "a service role Amazon Resource Name (ARN) that allows
-//! CodeDeploy to act on the user's behalf when interacting with Amazon Web Services
-//! services"
+//! while the current revision is deployed to it, releases the wait that hook holds
+//! once the instance has taken the revision, and removes the hook when the group
+//! stops deploying to that Auto Scaling group. Every one of those calls is made AS
+//! the group's `serviceRoleArn`, "a service role Amazon Resource Name (ARN) that
+//! allows CodeDeploy to act on the user's behalf when interacting with Amazon Web
+//! Services services"
 //! (`smithy_query(query="doc",shape="CreateDeploymentGroupInput",member="serviceRoleArn")`),
 //! so a role that is not granted them cannot wire the group at all — and the model
 //! carries exactly that refusal: `InvalidRoleException` (client, HTTP 400) is "the
@@ -60,14 +61,18 @@ use super::service_role::{first_ungranted_call, iam_state, IamState};
 /// about.
 ///
 /// CodeDeploy keeps ONE managed lifecycle hook per Auto Scaling group a deployment
-/// group deploys to: it is PUT when the group is wired to that Auto Scaling group
-/// and DELETED when it stops being, which are the two calls named here (the
-/// operations Amazon EC2 Auto Scaling names `PutLifecycleHook` and
-/// `DeleteLifecycleHook`). A role missing either cannot keep the hook, so each is
-/// asked about; the refusal names the first one the role is not granted.
+/// group deploys to and ACTS on the instances that hook holds: the hook is PUT when
+/// the group is wired to that Auto Scaling group, DELETED when it stops being, and
+/// the wait it holds a launching instance at is RELEASED once the instance has taken
+/// the group's revision — the three calls named here (the operations Amazon EC2 Auto
+/// Scaling names `PutLifecycleHook`, `DeleteLifecycleHook` and
+/// `CompleteLifecycleAction`). A role missing any of them cannot keep the hook
+/// working, so each is asked about; the refusal names the first one the role is not
+/// granted.
 pub const MANAGED_HOOK_ACTIONS: &[&str] = &[
     "autoscaling:PutLifecycleHook",
     "autoscaling:DeleteLifecycleHook",
+    "autoscaling:CompleteLifecycleAction",
 ];
 
 /// `None` when this emulator has no reason to think the role `role_arn` could not
@@ -192,6 +197,14 @@ mod tests {
                 "The service role arn:aws-cn:iam::111122223333:role/deploy/CodeDeployRole doesn't \
                  have permission to perform the following operation: \
                  autoscaling:DeleteLifecycleHook",
+            ),
+            (
+                "the release of the wait the hook holds",
+                "arn:aws:iam::123456789012:role/CodeDeployRole",
+                "autoscaling:CompleteLifecycleAction",
+                "The service role arn:aws:iam::123456789012:role/CodeDeployRole doesn't have \
+                 permission to perform the following operation: \
+                 autoscaling:CompleteLifecycleAction",
             ),
         ];
 

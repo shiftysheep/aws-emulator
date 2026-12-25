@@ -250,6 +250,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `addressed_object` resolves; a `versionId` this store never minted is the
         // service's `NoSuchVersion` rather than the key-level 404.
         let Some(object) = bucket.addressed_object(&input.key, version_id) else {
+            // "If the current version is a delete marker, Amazon S3 behaves as if the object
+            // was deleted": the key is not there, and the answer NAMES the marker that makes it
+            // so in its two headers (see `crate::service::wire`'s delete-marker note), the way
+            // every other answer of this service about a key a marker hides does — so a client
+            // can tell a key that was deleted from one that was never written, and learns which
+            // version to delete to bring the object back.
+            if version_id.is_none() {
+                if let Some(marker) = bucket.addressed_delete_marker(&input.key, None) {
+                    crate::service::wire::note_addressed_delete_marker(
+                        marker.version_id.as_deref(),
+                        marker.last_modified,
+                    );
+                }
+            }
             return Err(match version_id {
                 Some(_) => crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::NO_SUCH_VERSION_CODE,

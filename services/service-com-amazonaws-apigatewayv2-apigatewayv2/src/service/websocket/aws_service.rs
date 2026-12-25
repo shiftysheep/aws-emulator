@@ -165,7 +165,12 @@ impl IntegrationRole {
     /// service, and `Err` a role this emulator's IAM holds that API Gateway may not assume —
     /// the two cases [`credentials::assumed_role_identity`] states, which is the ONE mint
     /// either half of this service reaches a role session through.
-    fn signing_identity(
+    ///
+    /// `pub(in crate::service)` because the `$connect` route's own AUTHORIZER is invoked under
+    /// a session of the role ITS `AuthorizerCredentialsArn` names through this same handle
+    /// ([`super::connect_authorizer`]): one gateway assuming one role, whether the call it
+    /// makes is an integration's action or the invocation of an authorizer's function.
+    pub(in crate::service) fn signing_identity(
         &self,
         callback: &EmbeddedEmulator,
         credentials_arn: Option<&str>,

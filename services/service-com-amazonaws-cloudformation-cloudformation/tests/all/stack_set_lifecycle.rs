@@ -634,7 +634,7 @@ async fn a_request_naming_no_template_or_two_is_refused() {
             case: "neither template member",
             request: vec![],
             expected_status: 400,
-            expected_message: "Either TemplateBody or TemplateURL must be specified",
+            expected_message: "Either Template URL or Template Body must be specified.",
         },
         Row {
             case: "both template members",

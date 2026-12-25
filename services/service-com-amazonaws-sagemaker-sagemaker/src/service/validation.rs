@@ -510,13 +510,19 @@ fn member_name(violation: &Violation) -> &str {
 /// walk reported; a collection the request's lists do not answer for — one the collecting
 /// walk could not render in full, or one whose elements the refusal may not disclose —
 /// states the member and the requirement with no value at all ([`valueless_clause`]).
+///
+/// The set is looked up by the collection member's own NAME — the last step of the path the
+/// walk reports it at, since a member schema declares its member under that name wherever the
+/// structure holding it sits — while the clause is stated at the whole PATH, so a collection a
+/// structure the input nests declares is stated at the position the caller submitted it at
+/// (`filters.1.member.values`) with its own element shape's set.
 fn element_clause(
     violation: &Violation,
     input_schemas: &[&'static Schema],
     submitted_lists: &HashMap<String, String>,
 ) -> Option<String> {
     let collection = list_of_element(&violation.path)?;
-    let declared = element_constraint_set(input_schemas, collection)?;
+    let declared = element_constraint_set(input_schemas, declaring_member(collection))?;
     let mut requirements: Vec<String> = declared.iter().map(requirement_text).collect();
     requirements.push(requirement_text(&ViolationKind::MissingRequiredMember));
     let stated_at = Violation {
@@ -536,6 +542,13 @@ fn element_clause(
         "{subject}{CONSTRAINT_SEPARATOR}{}",
         element_set_requirement(&requirements)
     ))
+}
+
+/// The NAME of the member a collection PATH names: the last step of it, which is the name the
+/// structure declaring that member declares it under — the input's own for a top-level member,
+/// and the nesting structure's for one the input carries inside another shape.
+fn declaring_member(collection: &str) -> &str {
+    collection.rsplit('.').next().unwrap_or(collection)
 }
 
 /// One violation as this service states it.

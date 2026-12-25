@@ -343,7 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, Some(body)) => body.as_str(),
             (None, None) => {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
-                    "Either TemplateBody or TemplateURL must be specified",
+                    crate::state::ONE_TEMPLATE_SOURCE,
                 ))
             }
         };

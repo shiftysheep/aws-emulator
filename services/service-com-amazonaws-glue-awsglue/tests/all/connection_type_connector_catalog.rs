@@ -753,21 +753,26 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     );
 }
 
-/// A READ of one connection type publishes whether the connector retrieves the resources of its
-/// source; this service routes to no connector's resources, so no type is published as
-/// retrieving any.
+/// A read of a CATALOGUED connector publishes no resource-retrieval flag: the catalog publishes
+/// that capability for a connector a REST configuration drives — a type an account registered,
+/// or one published as a REST integration — and for none of the connectors it catalogues
+/// itself, so a read of one reports no flag rather than one under a value of this emulator's
+/// own.
+///
+/// The rows span the families a catalogued connector is reached by: a SaaS source read with a
+/// vendor token, two engines reached over JDBC, an Amazon Web Services service and a source the
+/// catalog publishes as a database of its own.
 #[tokio::test]
-async fn a_read_publishes_whether_the_connector_retrieves_its_sources_resources() {
+async fn a_catalogued_connector_publishes_no_resource_retrieval_flag() {
     let router = emulator();
 
     for connection_type in ["DATADOG", "MYSQL", "DYNAMODB", "NETWORK", "BIGQUERY"] {
         let read = describe(&router, connection_type).await;
         assert_eq!(
-            read["Capabilities"]
-                .get("SupportsResourceRetrieval")
-                .and_then(Value::as_bool),
-            Some(false),
-            "case {connection_type}: a read publishes the resource-retrieval flag, got {}",
+            read["Capabilities"].get("SupportsResourceRetrieval"),
+            None,
+            "case {connection_type}: the catalog publishes no resource-retrieval flag for a \
+             connector of its own, got {}",
             read["Capabilities"]
         );
     }

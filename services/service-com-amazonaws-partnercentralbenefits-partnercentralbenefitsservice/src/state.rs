@@ -39,6 +39,10 @@ mod credit_code_redemption;
 #[cfg(test)]
 mod file_detail_write_path;
 
+/// Handing a spent promotional credit code back, the compensating half of a redemption.
+#[cfg(test)]
+mod credit_code_hand_back;
+
 pub use credit_code_redemption::*;
 
 /// This service's ARN namespace, from

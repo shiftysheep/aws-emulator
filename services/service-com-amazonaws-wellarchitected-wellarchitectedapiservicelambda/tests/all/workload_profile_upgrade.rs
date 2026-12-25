@@ -514,8 +514,8 @@ async fn upgrade_refuses_what_it_cannot_resolve_and_writes_nothing() {
 /// parameters replays the original empty success without recording a second milestone, and
 /// the same token with different parameters is the modelled 409. A request carrying no token
 /// is served on its own, so repeating its milestone name collides with the milestone the
-/// first one recorded — whether or not that request has a version left to move, because the
-/// name is metered when the request is served.
+/// first one recorded exactly where that request still has a version to move and so records
+/// a milestone under the name.
 #[tokio::test]
 async fn upgrade_performs_one_token_once() {
     let client = Client::new();
@@ -604,10 +604,11 @@ async fn upgrade_performs_one_token_once() {
     );
 
     // A request carrying NO token is not replayable, so it is served on its own — and the
-    // milestone name the first upgrade recorded is taken, compared the way this service
-    // compares a milestone name, which ignores capitalization and whitespace. The name is
-    // metered when the request is SERVED, so it is metered here even though the association
-    // is now at the profile's version and this request has nothing to move.
+    // association is now at the profile's version, so this request has nothing to move and
+    // records no milestone. A name is taken only by a milestone recorded under it, so even
+    // the name the first upgrade recorded — spelled the way this service compares a
+    // milestone name, which ignores capitalization and whitespace — is served rather than
+    // refused.
     let settled = upgrade(
         &client,
         &workload_id,
@@ -616,14 +617,14 @@ async fn upgrade_performs_one_token_once() {
     )
     .await;
     assert_eq!(
-        settled.status, 409,
-        "case {case:?}: a milestone name already recorded is a conflict even where the \
-         upgrade has nothing to move, got {settled:?}"
+        settled.status, 200,
+        "case {case:?}: an upgrade with nothing to move records no milestone, so the name \
+         the first upgrade recorded is not a conflict, got {settled:?}"
     );
     assert_eq!(
         milestone_numbers(&client, &workload_id, case).await,
         vec![1],
-        "case {case:?}: a refused upgrade records no milestone"
+        "case {case:?}: an upgrade with nothing to move records no milestone"
     );
 
     // Once the profile is revised again the association IS behind, so a tokenless upgrade

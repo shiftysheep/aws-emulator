@@ -858,7 +858,7 @@ async fn definition_and_payload_bounds_are_enforced_at_their_edges() {
             400,
         ),
         (
-            "a Fail Cause at its bound",
+            "a Fail Cause at the bytes the cause member reports",
             format!(
                 r#"{{"StartAt":"A","States":{{"A":{{"Type":"Fail","Cause":"{}"}}}}}}"#,
                 "c".repeat(MAX_CAUSE_BYTES)
@@ -866,12 +866,14 @@ async fn definition_and_payload_bounds_are_enforced_at_their_edges() {
             200,
         ),
         (
-            "a Fail Cause one byte past its bound",
+            // The language bounds a `Cause` by nothing of its own, so one past the bytes
+            // the cause member reports is CREATED and cut where it is reported.
+            "a Fail Cause one byte past the bytes the cause member reports",
             format!(
                 r#"{{"StartAt":"A","States":{{"A":{{"Type":"Fail","Cause":"{}"}}}}}}"#,
                 "c".repeat(MAX_CAUSE_BYTES + 1)
             ),
-            400,
+            200,
         ),
     ];
 
@@ -920,10 +922,12 @@ async fn definition_and_payload_bounds_are_enforced_at_their_edges() {
         let machine = create_machine(&emulator, &format!("payload-{index}"), &definition).await;
         started.push(start_execution(&emulator, &machine, "only", "{}").await);
     }
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
 
     for ((case, _, expected), execution) in payload_cases.iter().zip(started) {
-        let described = describe_execution(&emulator, &execution).await;
+        // The outcome is owed to the CLOCK, so the record is looked at again until the
+        // execution has left `RUNNING` rather than once after a span of this host's time
+        // ([`settled_execution`] waits for that condition).
+        let described = settled_execution(&emulator, case, &execution).await;
         assert_eq!(
             described.get("status").and_then(Value::as_str),
             Some(*expected),
@@ -1305,7 +1309,7 @@ async fn an_execution_runs_the_definition_to_its_own_outcome() {
         },
         RunCase {
             case: "a Task state whose Resource names an integration no call is made for",
-            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#,
+            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}}}"#,
             input: "{}",
             status: "FAILED",
             output: None,

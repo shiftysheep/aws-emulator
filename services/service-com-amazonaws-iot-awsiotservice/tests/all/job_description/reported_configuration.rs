@@ -43,7 +43,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
-use service_common::iot_job_executions::{JobExecutionRecord, JobExecutionStore, STATUS_QUEUED};
+use service_common::iot_job_executions::{
+    now_epoch_seconds, JobExecutionRecord, JobExecutionStore, STATUS_QUEUED,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).
@@ -240,6 +242,24 @@ impl Emulator {
             .record_mut(thing_name, index)
             .expect("the index came from this store");
         record.status = status.to_string();
+        // A device's own report is accounted for when it arrives, not after a fan-out of
+        // the service's own.
+        record.count_progress_at(now_epoch_seconds());
+    }
+
+    /// Account the current status of every execution of `job_id` for at this instant — the
+    /// state a caller that waited the job's own fan-out out would find, without the test
+    /// sleeping for it. WHEN the fan-out reaches a counter is the rule its own suite covers
+    /// (`crate::job_rollout_counters_follow_the_fanout`).
+    fn settle_rollout(&self, job_id: &str) {
+        let store = self.engine.state::<JobExecutionStore>();
+        let mut store = store.lock();
+        let now = now_epoch_seconds();
+        for record in store.things.values_mut().flatten() {
+            if record.job_id == job_id {
+                record.count_progress_at(now);
+            }
+        }
     }
 }
 
@@ -435,10 +455,9 @@ async fn a_job_reports_its_configuration_structures_and_its_counters() {
             created.status, created.body
         );
 
-        // The counters report the rollout the ACCOUNTING of these executions has reached
-        // (`crate::job_rollout_accounting`, the suite for that rule), brought forward here
-        // rather than waited for, so what this read asserts is the accounted rollout.
-        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, case.job_id);
+        // What the counters report is how far the job's fan-out has reached its targets,
+        // which this case is not about: its accounting is settled first.
+        emulator.settle_rollout(case.job_id);
         let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             read.status, 200,
@@ -536,7 +555,6 @@ async fn a_cancelled_job_reports_the_same_members_from_its_current_record() {
         "case \"an update of the description\": expected 200, got {} {:?}",
         updated.status, updated.body
     );
-    crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, "cancelled-job");
     let read = emulator.describe_job("cancelled-job").await;
     assert_eq!(
         read.text("/job/description").as_deref(),
@@ -544,6 +562,10 @@ async fn a_cancelled_job_reports_the_same_members_from_its_current_record() {
         "case \"a read after the update\": expected the updated description, got {:?}",
         read.job()
     );
+    // The counters report how far the job's fan-out has reached its targets, which this
+    // case is not about: its accounting is settled first.
+    emulator.settle_rollout("cancelled-job");
+    let read = emulator.describe_job("cancelled-job").await;
     assert_counters("a read after the update", read.job(), 2, 0);
     assert_eq!(
         read.job().get("isConcurrent").and_then(Value::as_bool),
@@ -566,7 +588,6 @@ async fn a_cancelled_job_reports_the_same_members_from_its_current_record() {
         cancelled.body
     );
 
-    crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, "cancelled-job");
     let read = emulator.describe_job("cancelled-job").await;
     assert_eq!(
         read.status, 200,
@@ -580,8 +601,12 @@ async fn a_cancelled_job_reports_the_same_members_from_its_current_record() {
         "case \"a read after the cancel\": expected {JOB_CANCELED}, got {job:?}"
     );
     assert_configurations_reported("a read after the cancel", job, &JOB_CONFIGURATIONS);
-    // The two QUEUED executions the cancel reached are now CANCELED, so the counters
-    // report two cancelled things and nothing queued.
+    // The two QUEUED executions the cancel reached are now CANCELED, so once the cancel's
+    // own fan-out has been accounted for the counters report two cancelled things and
+    // nothing queued.
+    emulator.settle_rollout("cancelled-job");
+    let read = emulator.describe_job("cancelled-job").await;
+    let job = read.job();
     assert_counters("a read after the cancel", job, 0, 2);
     assert_eq!(
         job.get("isConcurrent").and_then(Value::as_bool),
@@ -889,9 +914,9 @@ async fn a_job_reports_whether_it_is_still_rolling_out() {
             );
         }
 
-        // The counters report the ACCOUNTED rollout (`crate::job_rollout_accounting`), so
-        // the accounting is brought forward rather than waited for.
-        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, case.job_id);
+        // What the counters report is how far the job's fan-out has reached its targets,
+        // which this case is not about: its accounting is settled first.
+        emulator.settle_rollout(case.job_id);
         let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             read.status, 200,

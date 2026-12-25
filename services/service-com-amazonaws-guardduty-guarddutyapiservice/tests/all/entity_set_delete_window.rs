@@ -32,9 +32,10 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, ENTITY_SET_DELETION_STATUSES};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
+    ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -425,29 +426,50 @@ async fn an_entity_set_delete_reports_its_deletion_until_it_settles() {
         );
 
         let (status, body) = family.get(router, detector_id, set_id).await;
-        assert_entity_set_absent(
-            &format!("{case}: the read straight after the delete"),
-            status,
-            &body,
-            set_id,
+        let read_case = format!("{case}: the read straight after the delete");
+        assert_eq!(
+            status, 200,
+            "case {read_case:?}: the window a confirm-delete poll runs in must still answer, \
+             got {status} {body:?}"
+        );
+        let reported = body["status"].as_str().unwrap_or_default();
+        assert!(
+            ENTITY_SET_DELETION_STATUSES.contains(&reported),
+            "case {read_case:?}: expected one of {ENTITY_SET_DELETION_STATUSES:?}, got \
+             {reported:?} {body:?}"
         );
     }
 
-    // Phase 3: the window is closed from that instant on — every later read answers the
-    // same refusal, the listing names the set no more, and a live sibling of the same
-    // family is untouched.
+    // Phase 3: the window closes on the terminal status the clock owes, which every
+    // later read agrees on, while the listing names the set no more and a live sibling
+    // of the same family is untouched.
     for row in &prepared {
+        row.family
+            .read_until_status(
+                &row.router,
+                &row.detector_id,
+                &row.set_id,
+                ENTITY_SET_DELETED,
+                &row.case,
+            )
+            .await;
         for attempt in 1..=REPEATED_READS {
             let (status, body) = row
                 .family
                 .get(&row.router, &row.detector_id, &row.set_id)
                 .await;
-            assert_entity_set_absent(
-                &format!("{}: read {attempt} after the delete", row.case),
-                status,
-                &body,
-                &row.set_id,
-            );
+            let read_case = format!("{}: read {attempt} after the delete", row.case);
+            if status == 200 {
+                assert_eq!(
+                    body["status"].as_str().unwrap_or_default(),
+                    ENTITY_SET_DELETED,
+                    "case {read_case:?}: the terminal status is terminal, got {body:?}"
+                );
+            } else {
+                // The retention is bounded, so a read may stop resolving once a later
+                // delete has evicted the record — and nothing else.
+                assert_entity_set_absent(&read_case, status, &body, &row.set_id);
+            }
         }
 
         // The listing agreed with the read from the instant the delete was served:

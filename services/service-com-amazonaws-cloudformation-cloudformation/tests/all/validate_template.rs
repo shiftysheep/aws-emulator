@@ -534,7 +534,7 @@ async fn validate_template_refuses_a_body_it_cannot_report_on() {
             members: Vec::new(),
             status: 400,
             code: "ValidationError",
-            message: "Either TemplateBody or TemplateURL must be specified".to_string(),
+            message: "Either Template URL or Template Body must be specified.".to_string(),
         },
         RefusalCase {
             // A `TemplateURL` is resolved by reading the object it addresses out of this

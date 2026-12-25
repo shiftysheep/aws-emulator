@@ -449,6 +449,11 @@ pub fn realtime_log_config_listing_identifier_required() -> InvalidArgument {
 pub const REALTIME_LOG_CONFIG_LISTING_IDENTIFIER_REQUIRED_MESSAGE: &str =
     "Name or ARN must be provided.";
 
+/// The name this service reports for the member a cache behaviour carries a real-time log
+/// configuration's ARN in — `CacheBehavior$RealtimeLogConfigArn` and the identically named
+/// member of `DefaultCacheBehavior` — as a refusal about that value names the parameter.
+pub const REALTIME_LOG_CONFIG_ARN_PARAMETER: &str = "RealtimeLogConfigArn";
+
 /// The ARN of a real-time log configuration. CloudFront is a GLOBAL service, so the ARN's
 /// region segment is empty: `arn:aws:cloudfront::<account>:realtime-log-config/<Name>`.
 /// The resource part is the configuration's name, which is the identifier a cache

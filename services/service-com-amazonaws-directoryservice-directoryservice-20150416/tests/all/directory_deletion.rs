@@ -20,10 +20,12 @@
 //! naming the directory at all.
 //!
 //! That is what a delete-and-wait client reads its own deletion off: the stages tell it the
-//! teardown is still running, and the refusal the id then draws — the one an id the account
-//! was never issued draws, because the two absences are the same absence — tells it the
-//! teardown is over. A delete of a directory whose teardown is already running finds nothing
-//! left to take away and is refused the same way.
+//! teardown is still running, and the empty page the id then draws from the filtered read — the
+//! id stays one this account was ISSUED, so it is resolved and reported as nothing rather than
+//! refused as a value to fix — tells it the teardown is over, while every call whose SUBJECT
+//! the directory is refuses the id the way it refuses one the account was never issued. A
+//! delete of a directory whose teardown is already running finds nothing left to take away and
+//! is refused the same way.
 //!
 //! The rows differ along what the three creates persist — create operation, directory type,
 //! size, edition and network type — and every pass keeps a control directory in the same
@@ -113,8 +115,8 @@ fn rows() -> Vec<Row> {
 
 /// What `DescribeDirectories` answers for the one id `directory_id`: the description it
 /// reports, or `None` once the account holds no directory under that id at all — which this
-/// read states by REFUSING the id, the way it refuses one the account was never issued, since
-/// an id names a directory only for as long as the account holds one under it.
+/// read states by reporting NOTHING under an id this account was issued, and by refusing one
+/// it was never issued as an unresolved filter value.
 async fn described_if_held(
     router: &MultiServiceRouter,
     directory_id: &str,
@@ -449,14 +451,28 @@ async fn a_delete_reports_the_stages_of_its_teardown_and_then_the_account_names_
         }
 
         // The id now names no directory of this account, so the reporting call filtered by
-        // it is REFUSED with the sentence that family words an unresolved filter value with —
-        // the answer a delete-and-wait client's poll settles on, and the same one an id the
-        // account was never issued gets.
-        refused_with(
+        // it answers 200 reporting NOTHING under it — the empty page a delete-and-wait
+        // client's poll settles on — rather than the refusal an id this account was never
+        // issued draws.
+        let page = ok(
             &router,
             "DescribeDirectories",
             json!({ "DirectoryIds": [id] }),
-            &invalid_directory_ids(&[id]),
+            case,
+        )
+        .await;
+        assert_eq!(
+            descriptions(&page, case),
+            Vec::<Value>::new(),
+            "case {case:?}: expected the filtered read to report nothing for {id}, got {page}"
+        );
+        // ...and an id the account was NEVER issued is still refused as the unresolved filter
+        // value it is, so the empty page above is not this read answering every id that way.
+        refused_with(
+            &router,
+            "DescribeDirectories",
+            json!({ "DirectoryIds": [NEVER_ISSUED[0]] }),
+            &invalid_directory_ids(&[NEVER_ISSUED[0]]),
             case,
         )
         .await;
@@ -555,7 +571,7 @@ async fn the_account_names_the_directory_through_its_teardown_and_stops_when_it_
 }
 
 #[tokio::test]
-async fn a_deleted_id_reads_exactly_like_one_the_account_was_never_issued() {
+async fn a_deleted_id_reports_nothing_while_one_never_issued_is_refused() {
     let router = service();
     let case = "the two absences";
     let deleted = create_directory(&router, minimal_create("told-apart.example.com"), case).await;
@@ -567,55 +583,124 @@ async fn a_deleted_id_reads_exactly_like_one_the_account_was_never_issued() {
     // one it is still taking away.
     await_teardown(&router, &deleted, case).await;
 
-    // An id whose directory is gone names no directory of this account any more, so a
-    // reporting call filtered by it is refused exactly as one filtered by an id the account
-    // was never issued is — naming the unresolved ids in filter order, each once, and naming
-    // only those: the live id beside them is not one of them.
-    for (subject, unresolved) in [
-        ("the id whose directory is gone", vec![deleted.as_str()]),
-        ("an id the account was never issued", vec![NEVER_ISSUED[0]]),
-    ] {
-        refused_with(
-            &router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": unresolved }),
-            &invalid_directory_ids(&unresolved),
-            subject,
-        )
-        .await;
-        refused_with(
-            &router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [unresolved[0], kept.as_str()] }),
-            &invalid_directory_ids(&unresolved),
-            subject,
-        )
-        .await;
+    // A reporting call FILTERED by ids tells the two absences apart: an id this account was
+    // ISSUED stays a known id once its directory is gone, so the filter resolves it to no
+    // description and the page answers 200 carrying only the directories the account still
+    // holds — while an id the account was never issued is a value the caller has to fix and is
+    // refused, naming every never-issued value in filter order and each of them once.
+    //
+    // The rows differ along which kinds of id the filter carries, how many of each, where the
+    // unresolved ones sit in the list and whether a live id sits beside them.
+    let never_a = NEVER_ISSUED[0];
+    let never_b = NEVER_ISSUED[1];
+    let never_c = NEVER_ISSUED[2];
+    let gone = deleted.as_str();
+    let live = kept.as_str();
+    /// One filter row: the filter the request sends, the ids it must be refused over (none for
+    /// a filter that is served) and the directories the served page must report.
+    struct FilterRow<'a> {
+        subject: &'static str,
+        filter: Vec<&'a str>,
+        unresolved: Vec<&'a str>,
+        reported: Vec<&'a str>,
     }
 
-    // Several unresolved ids of both kinds in one filter are named together, in the order the
-    // filter sent them.
-    for never in NEVER_ISSUED {
-        refused_with(
-            &router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [&deleted, never, &kept] }),
-            &invalid_directory_ids(&[deleted.as_str(), never]),
-            case,
-        )
-        .await;
-    }
-    refused_with(
-        &router,
-        "DescribeDirectories",
-        json!({ "DirectoryIds": [NEVER_ISSUED[2], &deleted, NEVER_ISSUED[0]] }),
-        &invalid_directory_ids(&[NEVER_ISSUED[2], deleted.as_str(), NEVER_ISSUED[0]]),
-        case,
-    )
-    .await;
+    let rows: Vec<FilterRow<'_>> = vec![
+        FilterRow {
+            subject: "the id whose directory is gone, alone",
+            filter: vec![gone],
+            unresolved: vec![],
+            reported: vec![],
+        },
+        FilterRow {
+            subject: "the id whose directory is gone beside a live one",
+            filter: vec![gone, live],
+            unresolved: vec![],
+            reported: vec![live],
+        },
+        FilterRow {
+            subject: "the id whose directory is gone, twice over, before a live one",
+            filter: vec![gone, gone, live],
+            unresolved: vec![],
+            reported: vec![live],
+        },
+        FilterRow {
+            subject: "an id the account was never issued, alone",
+            filter: vec![never_a],
+            unresolved: vec![never_a],
+            reported: vec![],
+        },
+        FilterRow {
+            subject: "an id the account was never issued beside a live one",
+            filter: vec![never_a, live],
+            unresolved: vec![never_a],
+            reported: vec![],
+        },
+        FilterRow {
+            subject: "one of each kind, the gone id first",
+            filter: vec![gone, never_b, live],
+            unresolved: vec![never_b],
+            reported: vec![],
+        },
+        FilterRow {
+            subject: "one of each kind, the never-issued id first",
+            filter: vec![never_c, gone, never_a],
+            unresolved: vec![never_c, never_a],
+            reported: vec![],
+        },
+        FilterRow {
+            subject: "the same never-issued id twice, named once",
+            filter: vec![never_b, never_b, live],
+            unresolved: vec![never_b],
+            reported: vec![],
+        },
+        FilterRow {
+            subject: "the live id alone",
+            filter: vec![live],
+            unresolved: vec![],
+            reported: vec![live],
+        },
+    ];
 
-    // ...and for the calls that must resolve the id to a live directory, the two absences are
-    // one and the same answer too: there is no directory to act on either way.
+    for FilterRow {
+        subject,
+        filter,
+        unresolved,
+        reported,
+    } in &rows
+    {
+        if unresolved.is_empty() {
+            let answer = ok(
+                &router,
+                "DescribeDirectories",
+                json!({ "DirectoryIds": filter }),
+                subject,
+            )
+            .await;
+            let named: Vec<String> = descriptions(&answer, subject)
+                .iter()
+                .map(|described| string(described, "DirectoryId", subject))
+                .collect();
+            assert_eq!(
+                named,
+                reported.iter().map(|id| (*id).to_string()).collect::<Vec<String>>(),
+                "case {subject:?}: expected the page to report {reported:?} for filter \
+                 {filter:?}, got {named:?}"
+            );
+        } else {
+            refused_with(
+                &router,
+                "DescribeDirectories",
+                json!({ "DirectoryIds": filter }),
+                &invalid_directory_ids(unresolved),
+                subject,
+            )
+            .await;
+        }
+    }
+
+    // ...while for the calls that must resolve the id to a LIVE directory, the two absences are
+    // one and the same answer: there is no directory to act on either way.
     for subject in [deleted.as_str(), NEVER_ISSUED[1]] {
         for (operation, body) in calls_needing_a_live_directory(subject) {
             refused_with(&router, operation, body, &does_not_exist(subject), case).await;

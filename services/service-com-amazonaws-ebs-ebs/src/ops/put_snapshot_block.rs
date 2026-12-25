@@ -261,14 +261,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether the block the request DECLARES can be read off it at all, judged on the
         // request alone and so before the snapshot it names is resolved. `BlockData` is the
         // `@httpPayload` and `DataLength` declares how many bytes of it the request carries,
-        // so a payload that does not deliver exactly that many bytes leaves the service with
-        // no block to store: the declared block data could not be READ, whichever snapshot
-        // the request addressed. That is a bad request parameter/payload, which the modelled
+        // so a payload that does not deliver them leaves the service with no block to store:
+        // the declared block data could not be READ, whichever snapshot the request
+        // addressed. That is a bad request parameter/payload, which the modelled
         // `ValidationExceptionReason` calls `INVALID_PARAMETER_VALUE`, reported with the
         // service's fixed sentence for a failed read. `INVALID_BLOCK` is reserved below for
         // a block that WAS read and is then rejected on its content.
+        //
+        // The read this service performs is of a block of the ONE size it writes
+        // ("Currently, the only supported size is 524288 bytes"), so the DECLARED length is
+        // judged against that size — below, once the snapshot is resolved — BEFORE the
+        // payload is judged against the declared length: a request declaring any other
+        // number of bytes is refused by the value it declared, whatever its payload carries.
+        // What the read answers here is therefore a request that declares a length this
+        // service could write and does not deliver it, and a declared length that is no
+        // count of bytes at all, which no payload delivers.
+        let declared_length = i64::from(input.data_length);
         let actual_length = i64::try_from(input.block_data.len()).unwrap_or(i64::MAX);
-        if actual_length != i64::from(input.data_length) {
+        let readable_size = declared_length == i64::from(SNAPSHOT_BLOCK_SIZE_BYTES);
+        if declared_length < 0 || (readable_size && actual_length != declared_length) {
             return Err(validation(
                 "INVALID_PARAMETER_VALUE",
                 FAILED_TO_READ_BLOCK_DATA_MESSAGE.to_string(),
@@ -442,8 +453,10 @@ static PROGRESS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 /// detected: Value '<v>' at '<member>' failed to satisfy constraint: <requirement>` — so
 /// a member the service judges is worded exactly as one the boundary judges; only the
 /// envelope it travels in differs. Every member is judged on the value the request
-/// carried, so an absent `Progress` (optional) contributes nothing, and a request breaking
-/// more than one constraint is reported in the ONE envelope the boundary would have used.
+/// carried, in the order the input shape declares them, so an absent `Progress` (optional)
+/// contributes nothing, and a request breaking more than one constraint is reported as the
+/// boundary would have reported it: one clause per rejected value, in that same member
+/// order, because the walk reports violations in the order they were accumulated.
 ///
 /// The report goes out through the service's one fit
 /// ([`crate::state::constraint_report::fitted`]): it is carried in a MODELLED `Message`,
@@ -451,11 +464,14 @@ static PROGRESS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 /// no bound holds their values by the time a clause quotes one.
 fn header_constraint_refusal(input: &PutSnapshotBlockInput) -> Option<String> {
     let mut validator = ValidatingSerializer::new();
+    // Written in the order `PutSnapshotBlockRequest` declares these members —
+    // `Progress`, then `Checksum`, then `ChecksumAlgorithm` — since the walk hands the
+    // violations back in the order it accumulated them.
     // Infallible: the validator accumulates violations instead of failing.
-    let _ = validator.write_string(&crate::state::checksum::CHECKSUM_SCHEMA, &input.checksum);
     if let Some(progress) = input.progress {
         let _ = validator.write_integer(&PROGRESS_SCHEMA, progress);
     }
+    let _ = validator.write_string(&crate::state::checksum::CHECKSUM_SCHEMA, &input.checksum);
     let _ = validator.write_string(
         &crate::state::checksum_algorithm::CHECKSUM_ALGORITHM_SCHEMA,
         &input.checksum_algorithm,

@@ -312,12 +312,13 @@ async fn a_member_outside_its_constraints_still_names_the_member_and_the_require
         );
     }
 
-    // The same member as a URI LABEL. Nothing in this change touches it: a value
-    // the model's own constraints reject keeps the per-member envelope, and one
-    // they admit is resolved by the OPERATION
-    // (`state::resolve_model_for_inference`), which answers the service's own
-    // sentence for an identifier it cannot interpret. The three rows are the two
-    // outcomes and the two members the model gives this label
+    // The same member as a URI LABEL. A value outside the model's own constraints is
+    // refused on the IDENTIFIER rather than with the per-member envelope — the label is
+    // the identifier the operation resolves itself, and the service states one sentence
+    // for a value it cannot read as one and for one naming nothing — and a value the
+    // constraints admit is resolved by the OPERATION
+    // (`state::resolve_model_for_inference`), which answers that same sentence. The three
+    // rows are the two outcomes and the two members the model gives this label
     // (`smithy_query(query="operation",operation="Converse,CountTokens,\
     // InvokeModel")`: `CountTokens` constrains it with a `@pattern`, `Converse`
     // does not).
@@ -338,10 +339,7 @@ async fn a_member_outside_its_constraints_still_names_the_member_and_the_require
             "a model id carrying an escaped '#', on CountTokens",
             "/model/anthropic%23claude/count-tokens",
             count_tokens_body(),
-            "1 validation error detected: Value 'anthropic#claude' at 'modelId' failed to \
-             satisfy constraint: Member must satisfy regular expression pattern: \
-             [a-zA-Z_\\.\\-/0-9:]+"
-                .to_string(),
+            state::INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
         ),
     ] {
         let call = post_json(&router, path, &body).await;

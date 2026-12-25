@@ -13,6 +13,14 @@
 //! materialises the removal for every later reader — nothing sleeps, and no read starts
 //! a deletion.
 //!
+//! A delete accepted while the source is still `CREATING` takes it OUT of that status, so
+//! it establishes the association with the IAM Identity Center instance the activation it
+//! supersedes would have established
+//! ([`crate::state::IdentitySource::associate_with_instance`]): the approval portal both
+//! readers report is the one recorded when a source leaves `CREATING`, and is therefore
+//! absent only while a source is still `CREATING` — including for a source the IN-USE rule
+//! below keeps in `DELETING` rather than removing.
+//!
 //! The member is read in the one order both operations addressed by an identity source's
 //! ARN apply ([`crate::state::screen_identity_source_arn`]):
 //!

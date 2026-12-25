@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The WORDING of thirteen families of EC2 refusal, driven over the wire the service actually
+//! The WORDING of fourteen families of EC2 refusal, driven over the wire the service actually
 //! speaks: `ec2Query` — an `application/x-www-form-urlencoded` POST carrying
 //! `Action=<operation>`, answered with XML (README.md / OPERATIONS.md "Wire protocol").
 //!
@@ -1330,5 +1330,171 @@ async fn one_sentence_words_an_unresolvable_declarative_policies_report_id() {
         element(&summary, "reportId").as_deref(),
         Some(report_id.as_str()),
         "the started report {report_id} must be summarised, got {summary}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Family 14: the two sentences that word an unknown network interface id
+// ---------------------------------------------------------------------------
+
+/// The code every operation of this service answers for a well-formed network interface id the
+/// account holds no interface for.
+const NETWORK_INTERFACE_NOT_FOUND: &str = "InvalidNetworkInterfaceID.NotFound";
+
+/// One row of the two tables below: the operation that answers, the member the interface id
+/// arrives in, and the other members that operation needs to reach the lookup.
+type InterfaceIdRow = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// A network interface id the account holds no interface for is refused
+/// [`NETWORK_INTERFACE_NOT_FOUND`] by every operation that resolves one, each in ITS OWN of the
+/// two sentences EC2 words that code with: the IPv6 assignment and the grant over an interface
+/// say `The interface ID '<id>' does not exist`, where the describes, the attachment, the
+/// delete, the attribute read and the IPv4 assignment say `The networkInterface ID '<id>' does
+/// not exist`. WHICH noun the sentence names the resource by is a fact of the OPERATION that
+/// answered, not of the resource or of the code, so no sentence is shared across the two
+/// groups; the id is the only variable part of either, and it is the one the REQUEST named.
+///
+/// The rows span what that generalises over: both groups and several operations of each, the
+/// member the id arrives in (the scalar and the list element), and the ways an id is not the
+/// account's — both suffix widths EC2 issues interface ids at and the all-zero placeholder,
+/// every one of them inside the id space, so each is this class rather than the malformed one.
+#[tokio::test]
+async fn each_operation_words_an_unknown_network_interface_its_own_way() {
+    let router = emulator();
+
+    // (case, the id the request names)
+    let unknown: [(&str, &str); 4] = [
+        ("a long-form id nothing minted", "eni-0123456789abcdef0"),
+        ("a short-form id nothing minted", "eni-0badf00d"),
+        ("the all-zero placeholder id", "eni-00000000000000000"),
+        (
+            "another long-form id nothing minted",
+            "eni-0fedcba987654321f",
+        ),
+    ];
+
+    // (the operation, the member the id arrives in, the other members it needs to reach the
+    //  lookup). The extra members carry values each operation admits, so every row below is a
+    //  verdict about the interface id rather than about its neighbours.
+    let says_interface: [InterfaceIdRow; 2] = [
+        (
+            "AssignIpv6Addresses",
+            "NetworkInterfaceId",
+            &[("Ipv6AddressCount", "1")],
+        ),
+        (
+            "CreateNetworkInterfacePermission",
+            "NetworkInterfaceId",
+            // `INSTANCE-ATTACH` is one of the two values the `InterfacePermissionType` enum
+            // publishes (smithy_query(query="shape",shape="InterfacePermissionType")), and the
+            // grantee is twelve digits, as an account id is.
+            &[
+                ("AwsAccountId", "111122223333"),
+                ("Permission", "INSTANCE-ATTACH"),
+            ],
+        ),
+    ];
+    let says_network_interface: [InterfaceIdRow; 5] = [
+        (
+            "AssignPrivateIpAddresses",
+            "NetworkInterfaceId",
+            &[("SecondaryPrivateIpAddressCount", "1")],
+        ),
+        ("DeleteNetworkInterface", "NetworkInterfaceId", &[]),
+        (
+            "AttachNetworkInterface",
+            "NetworkInterfaceId",
+            &[("InstanceId", "i-0123456789abcdef0"), ("DeviceIndex", "1")],
+        ),
+        (
+            "DescribeNetworkInterfaceAttribute",
+            "NetworkInterfaceId",
+            // `description` is one of the values the `NetworkInterfaceAttribute` enum
+            // publishes (smithy_query(query="shape",shape="NetworkInterfaceAttribute")).
+            &[("Attribute", "description")],
+        ),
+        // The describe takes the ids as a LIST, so the id arrives in another member spelling.
+        ("DescribeNetworkInterfaces", "NetworkInterfaceId.1", &[]),
+    ];
+
+    for (case, network_interface_id) in unknown {
+        for (action, member, extra) in says_interface {
+            let mut params = vec![param(member, network_interface_id)];
+            params.extend(extra.iter().map(|(name, value)| param(name, value)));
+            assert_refusal(
+                &format!("{action} for {case}"),
+                &router,
+                action,
+                &params,
+                NETWORK_INTERFACE_NOT_FOUND,
+                &format!("The interface ID '{network_interface_id}' does not exist"),
+            )
+            .await;
+        }
+        for (action, member, extra) in says_network_interface {
+            let mut params = vec![param(member, network_interface_id)];
+            params.extend(extra.iter().map(|(name, value)| param(name, value)));
+            assert_refusal(
+                &format!("{action} for {case}"),
+                &router,
+                action,
+                &params,
+                NETWORK_INTERFACE_NOT_FOUND,
+                &format!("The networkInterface ID '{network_interface_id}' does not exist"),
+            )
+            .await;
+        }
+    }
+
+    // An interface the account DOES hold is resolved by one operation of each group instead, so
+    // neither sentence is the answer to every id: the grant is minted over it, and its
+    // description is read back.
+    let subnets = ok("the account's subnets", &router, "DescribeSubnets", &[]).await;
+    let subnet_id = element(&subnets, "subnetId")
+        .unwrap_or_else(|| panic!("the account's default subnets must be described: {subnets}"));
+    let created = ok(
+        "an interface to resolve",
+        &router,
+        "CreateNetworkInterface",
+        &[param("SubnetId", &subnet_id), param("Description", "held")],
+    )
+    .await;
+    let held = element(&created, "networkInterfaceId")
+        .unwrap_or_else(|| panic!("CreateNetworkInterface answered no id: {created}"));
+
+    let granted = ok(
+        "the grant over the held interface",
+        &router,
+        "CreateNetworkInterfacePermission",
+        &[
+            param("NetworkInterfaceId", &held),
+            param("AwsAccountId", "111122223333"),
+            param("Permission", "INSTANCE-ATTACH"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        element(&granted, "networkInterfaceId").as_deref(),
+        Some(held.as_str()),
+        "the grant must be over {held}, got {granted}"
+    );
+    let described = ok(
+        "the held interface's description",
+        &router,
+        "DescribeNetworkInterfaceAttribute",
+        &[
+            param("NetworkInterfaceId", &held),
+            param("Attribute", "description"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        element(&described, "networkInterfaceId").as_deref(),
+        Some(held.as_str()),
+        "the attribute read must report {held}, got {described}"
     );
 }

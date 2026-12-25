@@ -41,7 +41,9 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{elements, error_code, error_message, API_VERSION as EC2_API_VERSION};
+use super::ec2_query::{
+    assert_refusal_pointer, elements, error_code, error_message, API_VERSION as EC2_API_VERSION,
+};
 
 /// The Region every call here is signed for.
 const REGION: &str = "us-west-2";
@@ -422,10 +424,11 @@ async fn assert_probe(
                 "case {case:?} / {name}: expected {UNAUTHORIZED_OPERATION}, got {body}"
             );
             let iam_action = format!("ec2:{name}");
-            assert_eq!(
-                error_message(&body),
-                refusal_message(principal, &iam_action, &probe.judged_on, refused),
-                "case {case:?} / {name}: expected IAM's refusal wording, got {body}"
+            assert_refusal_pointer(
+                &format!("{case} / {name}"),
+                &error_message(&body),
+                &refusal_message(principal, &iam_action, &probe.judged_on, refused),
+                REGION,
             );
         }
     }

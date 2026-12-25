@@ -38,7 +38,7 @@ use super::*;
 /// what a `ResultSelector`, a `ResultPath` or a later state's path addresses, rather than
 /// the wire's own spelling below the first level.
 ///
-/// AWS Batch's job calls are the other: `SubmitJob` answers the job it accepted and
+/// AWS Batch's job calls are the second: `SubmitJob` answers the job it accepted and
 /// `DescribeJobs` the `JobDetail` of each job asked about, whose closure nests the attempts,
 /// the container, the node and EKS details, the retry strategy and the timeout — every one
 /// of them a structure, a list, an enum or a scalar — beside the same members that are maps
@@ -50,6 +50,17 @@ use super::*;
 /// `.sync` task over it reports `Status`, `Container.ExitCode` and
 /// `Attempts[0].Container.ExitCode`, while the keys of those maps are reported as the job
 /// carries them.
+///
+/// AWS CodeBuild's build starts are the third: `StartBuild` answers the `Build` it started and
+/// `StartBuildBatch` the `BuildBatch`, whose closures nest the phases, the source, the
+/// artifacts, the cache, the environment, the logs, the network interface, the exported
+/// environment variables and the build groups — every one of them a structure, a list, an enum
+/// or a scalar, with no map keyed by a caller's own keys anywhere in them
+/// (`smithy_query(query="closure",operation="StartBuild,StartBuildBatch",
+/// model_path="services/service-com-amazonaws-codebuild-codebuild-20161006/smithy-model/
+/// com-amazonaws-codebuild-codebuild-20161006.json")`). So a task over either reports
+/// `Build.Id`, `Build.BuildStatus` and `Build.Environment.EnvironmentVariables[0].Name`, which
+/// is what a `ResultSelector`, a `ResultPath` or a later state's path addresses.
 ///
 /// One entry per INTEGRATION rather than per operation, because the calls a run-a-job
 /// pattern makes for itself — the one that REPORTS the job and the one that STOPS it —
@@ -68,6 +79,8 @@ const RESULT_MEMBERS_THROUGHOUT: &[(&str, &[&str])] = &[
             "requests",
         ],
     ),
+    (codebuild::CODEBUILD_START_BUILD_INTEGRATION, &[]),
+    (codebuild::CODEBUILD_START_BUILD_BATCH_INTEGRATION, &[]),
 ];
 
 /// The members of `integration`'s answers whose value is a map keyed by the caller's own

@@ -404,9 +404,12 @@ async fn a_created_association_is_read_back_exactly_as_stored() {
 
 /// A read of an account this administrator holds no association for is refused
 /// with the modelled `ValidationException` and the service's sentence, whatever
-/// the id looks like. The rows span the id forms a caller sends: another
-/// account, the caller's own (which can never be a member), a value that is not
-/// account-shaped at all, and an account associated only in another region.
+/// account the id names. The rows span the ids a caller sends: another account,
+/// the caller's own (which can never be a member), an id of twelve digits no
+/// account of this store uses, and an account associated only in another
+/// region. An id that is not an account id at all never reaches this refusal:
+/// its FORM is read first and refuses the request (`src/service`'s request-line
+/// suite).
 #[tokio::test]
 async fn reading_an_account_that_is_not_an_associated_member_is_refused() {
     let router = emulator();
@@ -431,7 +434,7 @@ async fn reading_an_account_that_is_not_an_associated_member_is_refused() {
     let rows: Vec<(&str, &str)> = vec![
         ("an account never associated", "111122223333"),
         ("the caller's own account", own.as_str()),
-        ("a value that is not account-shaped", "not-an-account"),
+        ("an id no account of this store uses", "000000000000"),
         ("an account associated only in another region", elsewhere),
     ];
 
@@ -980,11 +983,13 @@ async fn a_delete_drops_exactly_the_association_it_addresses() {
 /// outcome whether or not a record was there to drop, and one delete cannot be
 /// told from another by its reply. The rows span what the addressed id can be:
 /// an association that exists, the same account a second time, an account never
-/// associated, a value that is not account-shaped at all, the caller's own
-/// account (which can never be a member) and an account associated only in
-/// another region. The READ of each of those accounts keeps its own contract and
-/// is refused, and afterwards the account can be associated again — so what the
-/// delete dropped was the record itself.
+/// associated, an id of twelve digits no account of this store uses, the
+/// caller's own account (which can never be a member) and an account associated
+/// only in another region. An id that is not an account id at all is not among
+/// them: its FORM is read before any association is, and refuses the request
+/// (`src/service`'s request-line suite). The READ of each of those accounts
+/// keeps its own contract and is refused, and afterwards the account can be
+/// associated again — so what the delete dropped was the record itself.
 #[tokio::test]
 async fn a_delete_reports_the_region_holding_no_association_whatever_was_there() {
     let router = emulator();
@@ -1024,7 +1029,7 @@ async fn a_delete_reports_the_region_holding_no_association_whatever_was_there()
         ("an association that exists", associated),
         ("the same account a second time", associated),
         ("an account never associated", "222233334444"),
-        ("a value that is not account-shaped", "not-an-account"),
+        ("an id no account of this store uses", "000000000000"),
         ("the caller's own account", own.as_str()),
         ("an account associated only in another region", elsewhere),
     ];

@@ -12,6 +12,18 @@
 //! — the member paths and every requirement are the framework's, so this service cannot
 //! drift from them — and only the error code is this service's own.
 //!
+//! The ENVELOPE itself is the framework's counted one everywhere but at one member and one
+//! class: the statement of a commands-plane command id outside its `@length` carries no error
+//! count at all — `Validation error detected: <clause>`
+//! ([`::service_common::validation_message::envelope_over_without_the_error_count`],
+//! [`MEMBERS_STATED_WITHOUT_THE_ERROR_COUNT`]) — which is what this service's recorded
+//! refusals of a command created, read, updated or deleted under an over-long id show against
+//! its recorded refusals of that very member outside its `@pattern` and of a software
+//! package's name and a command parameter name outside their own bounds. Like the value halves
+//! below, that is read off the MEMBER and the class rather than off the operation or the
+//! request, so it holds for every operation carrying such a member; the clauses inside either
+//! envelope are the same shared ones.
+//!
 //! The other thing chosen here is the VALUE half of a clause, per constraint CLASS:
 //!
 //! * a member the request did not carry is stated with the `null` the validating walk read
@@ -52,21 +64,23 @@
 //!   the rendering lives); a summary of any other size needs the request's own elements,
 //!   which this seam is not handed, and keeps the framework's valueless clause;
 //! * a member outside either end of its `@range` splits the way the `@pattern` class does,
-//!   and along the same kind of reference datum: the PAGE SIZE of a paginated reader is
-//!   stated WITH the number that fell outside the bound
+//!   and along the same kind of reference datum: the member a listing's row count is asked
+//!   for through is stated WITH the number that fell outside the bound
 //!   ([`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]) — `Value '<value>' at
 //!   '<member path>' failed to satisfy constraint: Member must have value less than or
 //!   equal to <bound>` — while every OTHER numeric member names the bound alone, which is
-//!   what this service's recorded refusal of a role alias's credential duration past its
-//!   maximum shows against its recorded refusal of a listing's page size past 250;
+//!   what this service's recorded refusals of a role alias's credential duration past its
+//!   maximum and of a listing's `pageSize` past 250 show against its recorded refusal of a
+//!   listing's `maxResults` past 250;
 //! * a value outside an ENUMERATED set is quoted beside the set it had to be in, which is
-//!   what the framework already states, except at the member — AT THE TYPE — whose set this
-//!   service advertises alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]): the status
-//!   a registration of a certificate proposes, whose recorded refusal states the set and no
+//!   what the framework already states, except at the members — AT THEIR TYPES — whose sets
+//!   this service advertises alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]): the
+//!   status a registration of a certificate proposes and the status an update moves a domain
+//!   configuration to, whose recorded refusals state the set and no
 //!   value, against the recorded refusals that quote a log target type, the status an
 //!   update moves a certificate to, the status a listing of command executions filters on and
 //!   the job-execution status a Jobs listing filters by — the last two of which carry the very
-//!   member name of the first against another enumerated type, which is why that row is held
+//!   member name of the first against another enumerated type, which is why such a row is held
 //!   per member AND type;
 //! * a constraint a list's ELEMENTS broke is ONE clause stated at the COLLECTION member —
 //!   quoting the list the request submitted and listing the element shape's whole declared
@@ -93,7 +107,10 @@
 //! `@pattern` and covers every member of every operation that carries one; the expressions
 //! this service publishes with their OPENING anchor kept
 //! ([`EXPRESSIONS_PUBLISHED_KEEPING_THE_OPENING_ANCHOR`],
-//! [`::service_common::validation::unanchored_at_the_close`]) belong to the SHAPE that
+//! [`::service_common::validation::unanchored_at_the_close`]) and the ones it publishes with
+//! BOTH anchors kept ([`EXPRESSIONS_PUBLISHED_AS_THE_MODEL_DECLARES_THEM`] — the software
+//! package catalog's names, a command parameter name and a topic rule's name) belong to the
+//! SHAPE that
 //! declares them and so cover every member targeting it. The CHECK always runs the model's
 //! pattern as written.
 //!
@@ -111,9 +128,10 @@
 //! of every operation alike — and the exceptions the classes carry are read off the MEMBER the
 //! model binds, and off the TYPE it binds that member to, rather than off the request: the
 //! handful of members whose recorded refusals
-//! name an expression or a length bound alone against every other string member, the page size
-//! every paginated reader of this service carries against every other numeric member, and the
-//! status a certificate registration proposes against every other enumerated member — the same
+//! name an expression or a length bound alone against every other string member, the member a
+//! listing's row count is asked for through against every other numeric member, and the
+//! statuses a certificate registration and a domain-configuration update propose against every
+//! other enumerated member — the same
 //! member name at another enumerated type included.
 //!
 //! The error-shape NAME this chooses is the bare one, because naming it on the wire is not
@@ -128,7 +146,7 @@
 //! whose operations model `ValidationException` name that one. This seam is handed the
 //! violations alone and never the operation they were found in, so it states the classic
 //! surface's shape, and the other planes are served in front of it
-//! ([`super::modelled_refusal`]) — which states the same envelope, clauses and value
+//! ([`super::modelled_refusal`]) — which states the same envelopes, clauses and value
 //! rendering under the shape those operations model.
 
 use std::collections::HashSet;
@@ -176,18 +194,83 @@ pub(crate) fn refused_under(
 ) -> Option<Refused> {
     let (stated, mut stating_collections) = as_this_service_states(refusal);
     stating_collections.extend(quoting_a_collection.iter().cloned());
+    let withholds_value = |violation: &Violation| states_no_value(violation, &stating_collections);
+    if states_no_error_count(&stated) {
+        // The clauses are the shared ones either way; only the envelope over them differs,
+        // and a refusal stated without the count carries no clause this service groups at a
+        // collection member (the classes it covers are read off scalar members), so the
+        // ungrouped clause list is the whole message.
+        let clauses = ::service_common::validation_message::stated_clauses(
+            &stated,
+            quoted_expression,
+            withholds_value,
+        );
+        return ::service_common::validation_message::envelope_over_without_the_error_count(
+            &clauses,
+        )
+        .map(|message| Refused {
+            code: code.to_owned(),
+            message,
+        });
+    }
     ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations(
         &stated,
         input_schemas,
         quoted_expression,
         quoted_collection,
-        |violation| states_no_value(violation, &stating_collections),
+        withholds_value,
     )
     .map(|stated| Refused {
         code: code.to_owned(),
         message: stated.message,
     })
 }
+
+/// Whether this service opens the statement of `refusal` with the envelope that carries NO
+/// error count — `Validation error detected: ` — rather than with the counted one every
+/// other refusal of this service opens with.
+///
+/// Which envelope a refusal carries is reference data about the MEMBER and the constraint
+/// CLASS, read the same way as the value halves below and holding for every operation that
+/// carries such a member: it is the statement of a commands-plane command id outside its
+/// `@length` that this service's recordings show without the count
+/// ([`MEMBERS_STATED_WITHOUT_THE_ERROR_COUNT`]), against the statement of the SAME member
+/// outside its `@pattern`, and of a software package's name and a command parameter name
+/// outside either of theirs, which carry it. A refusal stating a clause of any other class is
+/// therefore counted: the count is dropped only where every clause the refusal states is one
+/// of that member's, so a request that also breaks something else is still told how many
+/// things it broke.
+fn states_no_error_count(refusal: &Refusal) -> bool {
+    let Refusal::Invalid(violations) = refusal else {
+        return false;
+    };
+    !violations.is_empty() && violations.iter().all(stated_without_the_error_count)
+}
+
+/// Whether the clause for `violation` is one of the class stated without the error count: a
+/// member [`MEMBERS_STATED_WITHOUT_THE_ERROR_COUNT`] names, outside either end of whatever
+/// `@length` bound its own type declares.
+fn stated_without_the_error_count(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) && MEMBERS_STATED_WITHOUT_THE_ERROR_COUNT.contains(&member_of(&violation.path))
+}
+
+/// The members whose `@length` clause this service states under the UNCOUNTED envelope: the
+/// id a command of the commands plane is addressed by.
+///
+/// The same kind of reference data about the MEMBER as the value-half lists below, and read
+/// off the same kind of recording: this service's recorded refusals of a command created,
+/// read, updated or deleted under an id past `CommandId`'s maximum
+/// (`smithy_query(query="shape",shape="CommandId")`: `length 1..64`) open with
+/// `Validation error detected: `, while its recorded refusals of that very member outside the
+/// expression the same shape declares, and of a software package's name and a command
+/// parameter name outside their own bounds and expressions, open with the counted envelope.
+/// A row here holds for every operation that carries such a member, in whatever binding and
+/// at either end of whatever bound that member's own type declares; every other member is
+/// stated under the counted envelope.
+const MEMBERS_STATED_WITHOUT_THE_ERROR_COUNT: &[&str] = &["commandId"];
 
 /// `refusal` with the two things this service states of its own — every enumerated type's
 /// value set in the order its front door states it, and the EMPTY collection a clause about
@@ -264,7 +347,23 @@ fn quoted_expression(expression: &str) -> String {
 /// admits, and `^[a-zA-Z0-9_]+$` is declared by `RuleName` alone in this model (every
 /// `@pattern` of every operation input is listed in the crate's `OPERATIONS.md`, where that
 /// expression appears only at `ruleName`).
-const EXPRESSIONS_PUBLISHED_AS_THE_MODEL_DECLARES_THEM: &[&str] = &["^[a-zA-Z0-9_]+$"];
+///
+/// The software package catalog's and the commands plane's own expressions are read the same
+/// way: this service's recorded refusals of a package or a version named outside
+/// `com.amazonaws.iot#PackageName` / `com.amazonaws.iot#VersionName`,
+/// `pattern ^[a-zA-Z0-9-_.]+$` (`smithy_query(query="shape",shape="PackageName,VersionName")`),
+/// and of a command listing filtered on a parameter name outside
+/// `com.amazonaws.iot#CommandParameterName`, `pattern ^[.$a-zA-Z0-9_-]+$`
+/// (`smithy_query(query="shape",shape="CommandParameterName")`), quote those expressions with
+/// both anchors, against the recorded refusals of a command id, a thing name, a
+/// domain-configuration name, a policy version id and a transfer's target account, which
+/// quote theirs with neither. Each row holds for every member targeting a shape that declares
+/// that expression, on every operation and in whatever binding.
+const EXPRESSIONS_PUBLISHED_AS_THE_MODEL_DECLARES_THEM: &[&str] = &[
+    "^[.$a-zA-Z0-9_-]+$",
+    "^[a-zA-Z0-9-_.]+$",
+    "^[a-zA-Z0-9_]+$",
+];
 
 /// The expressions this service publishes with the `^` that OPENS them kept and only the `$`
 /// that closes them dropped.
@@ -306,21 +405,24 @@ const PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
 ];
 
 /// The NUMERIC members whose `@range` clause this service states the rejected number beside:
-/// the page size of a paginated reader, under each of the two names this model gives it.
+/// the row count a paginated reader is asked for, under the one name this model gives that
+/// member.
 ///
 /// Like [`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`], which half of such a clause is
 /// stated is reference data about the member rather than something readable off the request:
 /// this
-/// service's recorded refusal of a listing asked for more rows than its maximum quotes the
-/// number that was asked for, and its recorded refusal of a role alias's credential duration
-/// past its own maximum names the bound alone. A page size is the one numeric member class
-/// every paginated reader of this model carries, as `maxResults` or as `pageSize`
+/// service's recorded refusal of a listing asked for more rows than `maxResults`'s maximum
+/// quotes the number that was asked for, while its recorded refusals of a listing asked for
+/// more than `pageSize`'s maximum and of a role alias's credential duration past its own
+/// maximum name the bound alone. Both page-size members are `@range`-bound integers of the
+/// same width
 /// (`smithy_query(query="shape",shape="RegistryMaxResults,PageSize,MaxResults,TopicRuleDestinationMaxResults")`
-/// are the types those members target, each a `@range`-bound integer), so a row here holds
-/// for every listing operation of every resource family and for either end of whatever bound
-/// its own page-size type declares — and a numeric member no row names keeps the valueless
+/// are the types they target), so neither the class nor the bound tells them apart and the
+/// decision is the member's own: a row here holds for every listing operation of every
+/// resource family that carries that member and for either end of whatever bound its own type
+/// declares — and a numeric member no row names, `pageSize` included, keeps the valueless
 /// clause.
-const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", "pageSize"];
+const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults"];
 
 /// The members whose `@length` clause this service states WITHOUT the text that broke the
 /// bound: the id a certificate is addressed by, the name a policy and the name a certificate
@@ -358,15 +460,18 @@ const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
 
 /// The members whose ENUMERATED-set clause this service states with NO value, each beside the
 /// value set of the enumerated TYPE it is stated that way for: the status a registration of a
-/// certificate PROPOSES, under the one name this model gives it, against the certificate
-/// status type's own set.
+/// certificate PROPOSES and the status an update moves a DOMAIN CONFIGURATION to, each under
+/// the one name this model gives it and against its own type's set.
 ///
 /// The enumerated class is the one whose requirement is a set of admissible values, which
 /// every other member of this service is stated BESIDE the value that was rejected — a log
 /// target type outside its set, a certificate status an update would move a certificate TO
 /// (`newStatus`), a command execution's status a listing filters on, a job execution's status
 /// a listing of a job's or a thing's executions filters on — and this service's
-/// recorded refusal of a `status` outside `CertificateStatus` states the advertised set alone.
+/// recorded refusals of a `status` outside `CertificateStatus` and of a
+/// `domainConfigurationStatus` outside `DomainConfigurationStatus`
+/// (`smithy_query(query="shape",shape="DomainConfigurationStatus")`: `ENABLED`, `DISABLED`)
+/// state the advertised set alone.
 /// Which half such a clause states is therefore the same kind of reference data about the
 /// MEMBER the three lists above hold, held for the member AND the type it targets rather than
 /// for the member name alone: ONE member name is bound to a different enumerated type on
@@ -375,12 +480,19 @@ const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
 /// `smithy_query(query="shape",shape="CertificateStatus,CommandExecutionStatus")`), and ONE
 /// type is carried by members stated differently, so neither half of the key determines the
 /// decision on its own. A row holds for every operation that carries that member at that type
-/// — both registration paths of the certificate plane — and every other member, and the same
+/// — both registration paths of the certificate plane, and every operation that moves a domain
+/// configuration's status — and every other member, and the same
 /// member at another type, keeps the value the request submitted.
-const ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[(&str, &[&str])] = &[(
-    "status",
-    crate::ops::types::shared_types::CERTIFICATE_STATUS_VALUES,
-)];
+const ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[(&str, &[&str])] = &[
+    (
+        "domainConfigurationStatus",
+        crate::ops::types::shared_types::DOMAIN_CONFIGURATION_STATUS_VALUES,
+    ),
+    (
+        "status",
+        crate::ops::types::shared_types::CERTIFICATE_STATUS_VALUES,
+    ),
+];
 
 /// The members an ABSENT-member clause of this service states with NO value, where every
 /// other absent member is stated with the `null` the validating walk read for it.
@@ -410,8 +522,8 @@ fn advertises_the_value_set(declared: &[&str], advertised: &[String]) -> bool {
             .all(|value| advertised.iter().any(|stated| stated == value))
 }
 
-/// The member a violation's path names, with any enclosing structures dropped: the page size
-/// of a reader is bound to the query string and so arrives at the top level, while the walk
+/// The member a violation's path names, with any enclosing structures dropped: a listing's
+/// row count is bound to the query string and so arrives at the top level, while the walk
 /// states a nested member as `<parent>.<member>`, and it is the MEMBER that carries the
 /// reference datum above.
 fn member_of(path: &str) -> &str {
@@ -451,7 +563,7 @@ fn reached_inside_a_carried_shape(path: &str) -> bool {
 /// other way round — the number is withheld except for the members
 /// [`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`] names — and so does the enumerated
 /// class, whose set the framework already states beside the rejected value and which this
-/// service withholds for one member at one enumerated type alone
+/// service withholds for the two members at the two enumerated types it advertises alone
 /// ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]).
 /// This is therefore asked about the VIOLATION and not about its member path alone: one
 /// member path states its value for one requirement and withholds it for another of the very
@@ -489,8 +601,8 @@ fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>
         }
         // A numeric bound already states the interval the value had to lie in, so for most
         // members the number that fell outside it says the same thing twice, exactly as the
-        // text that broke a length bound does. A page size is the member class this
-        // service's recordings state the asked-for number beside.
+        // text that broke a length bound does. The member a listing's row count is asked for
+        // through is the one this service's recordings state the asked-for number beside.
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => {
             !NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE.contains(&member_of(&violation.path))
         }
@@ -547,13 +659,16 @@ mod tests {
     /// either end of its `@length` is stated WITH the text the request submitted, except at
     /// the few members whose recorded refusals name the expression or the bound alone; a
     /// member outside the `@range` of a member this service does not publish with the
-    /// rejected number is stated with NO value, while a page size outside its own bound is
-    /// stated with it; a COLLECTION outside its `@length` is stated with the collection
+    /// rejected number is stated with NO value, while the member a listing's row count is
+    /// asked for through is stated with it; a COLLECTION outside its `@length` is stated with
+    /// the collection
     /// itself where the walk's summary determines it and with no value where nothing can
     /// restore it; every other constraint class states the value the request submitted,
-    /// except the one set this service advertises alone; and a `@pattern` is quoted without
+    /// except the sets this service advertises alone; a `@pattern` is quoted without
     /// the whole-value anchors a model wraps it in, unless what they enclose carries an
-    /// anchor of its own, in which case the model's own text is quoted.
+    /// anchor of its own or the expression is one this service publishes as declared, in which
+    /// case the model's own text is quoted; and the envelope carries the error count except
+    /// over the one member and class stated without it.
     #[test]
     fn each_withheld_class_states_no_value_and_an_absent_nested_member_states_null() {
         // The rows span the classes the framework reports: an absent member the request
@@ -561,10 +676,12 @@ mod tests {
         // the walk's null, and
         // two absent members reached inside a shape it carried (one a
         // structure member, one reached through a list element), a value
-        // outside a pattern (two stated with the text that missed it — one against an
-        // expression that anchors its own branches — and one of a member stated without it),
-        // one past each end of a length bound of a member stated with its text and one of the
-        // member stated without it, one past each end of a range bound of a member stated
+        // outside a pattern (stated with the text that missed it — one against an
+        // expression that anchors its own branches and three against expressions this service
+        // publishes as the model declares them — and one of a member stated without it),
+        // one past each end of a length bound of a member stated with its text, one of the
+        // member stated without it and one of the member stated without the error count, one
+        // past each end of a range bound of a member stated
         // without its value and one of a member stated with it, and one outside an
         // enumerated set.
         let rows = [
@@ -684,10 +801,78 @@ mod tests {
                  constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_-]+",
             ),
             (
+                // The expressions this service publishes as the model declares them, both
+                // anchors kept: the software package catalog's names and the parameter name a
+                // command listing filters on.
+                "a package name outside its expression",
+                violation(
+                    "packageName",
+                    ViolationKind::Pattern("^[a-zA-Z0-9-_.]+$".to_owned()),
+                    Some("probe:package"),
+                ),
+                "1 validation error detected: Value 'probe:package' at 'packageName' failed \
+                 to satisfy constraint: Member must satisfy regular expression pattern: \
+                 ^[a-zA-Z0-9-_.]+$",
+            ),
+            (
+                "a version name outside the very same expression",
+                violation(
+                    "versionName",
+                    ViolationKind::Pattern("^[a-zA-Z0-9-_.]+$".to_owned()),
+                    Some("probe:version"),
+                ),
+                "1 validation error detected: Value 'probe:version' at 'versionName' failed \
+                 to satisfy constraint: Member must satisfy regular expression pattern: \
+                 ^[a-zA-Z0-9-_.]+$",
+            ),
+            (
+                "a command parameter name outside its expression",
+                violation(
+                    "commandParameterName",
+                    ViolationKind::Pattern("^[.$a-zA-Z0-9_-]+$".to_owned()),
+                    Some("probe!level"),
+                ),
+                "1 validation error detected: Value 'probe!level' at 'commandParameterName' \
+                 failed to satisfy constraint: Member must satisfy regular expression \
+                 pattern: ^[.$a-zA-Z0-9_-]+$",
+            ),
+            (
                 "a member past its length maximum",
                 violation("thingName", ViolationKind::MaxLength(128), Some("tttt")),
                 "1 validation error detected: Value 'tttt' at 'thingName' failed to satisfy \
                  constraint: Member must have length less than or equal to 128",
+            ),
+            (
+                // The one member and class this service states under the UNCOUNTED envelope,
+                // at either end of the bound; the SAME member outside its expression, two
+                // rows above, carries the counted one.
+                "a command id past its length maximum",
+                violation(
+                    "commandId",
+                    ViolationKind::MaxLength(64),
+                    Some("cmd-past-the-bound"),
+                ),
+                "Validation error detected: Value 'cmd-past-the-bound' at 'commandId' failed \
+                 to satisfy constraint: Member must have length less than or equal to 64",
+            ),
+            (
+                "a command id short of its length minimum",
+                violation("commandId", ViolationKind::MinLength(1), Some("")),
+                "Validation error detected: Value '' at 'commandId' failed to satisfy \
+                 constraint: Member must have length greater than or equal to 1",
+            ),
+            (
+                // Another member of the SAME plane past its own bound keeps the counted
+                // envelope, so the row above is about the member and not about the plane.
+                "a command parameter name past its length maximum",
+                violation(
+                    "commandParameterName",
+                    ViolationKind::MaxLength(192),
+                    Some("probe-level"),
+                ),
+                "1 validation error detected: Value 'probe-level' at 'commandParameterName' \
+                 failed to satisfy constraint: Member must have length less than or equal to \
+                 192",
             ),
             (
                 // The members the CERTIFICATE and POLICY planes are addressed by are stated
@@ -844,9 +1029,10 @@ mod tests {
                  to 900",
             ),
             (
-                // The page size of a paginated reader is the numeric member class stated
-                // WITH the number that was asked for, under either name the model gives it.
-                "a page size past its range maximum",
+                // The member a listing's row count is asked for through is the one numeric
+                // member class stated WITH the number that was asked for, at either end of
+                // its bound.
+                "a maxResults past its range maximum",
                 violation(
                     "maxResults",
                     ViolationKind::MaxValue("250".to_owned()),
@@ -856,9 +1042,32 @@ mod tests {
                  constraint: Member must have value less than or equal to 250",
             ),
             (
-                "a page size short of its range minimum",
+                "a maxResults short of its range minimum",
+                violation(
+                    "maxResults",
+                    ViolationKind::MinValue("1".to_owned()),
+                    Some("0"),
+                ),
+                "1 validation error detected: Value '0' at 'maxResults' failed to satisfy \
+                 constraint: Member must have value greater than or equal to 1",
+            ),
+            (
+                // The OTHER name this model gives a listing's row count names the bound
+                // alone, at either end of it: the decision is the member's own and not the
+                // class's.
+                "a pageSize past its range maximum",
+                violation(
+                    "pageSize",
+                    ViolationKind::MaxValue("250".to_owned()),
+                    Some("251"),
+                ),
+                "1 validation error detected: Value at 'pageSize' failed to satisfy \
+                 constraint: Member must have value less than or equal to 250",
+            ),
+            (
+                "a pageSize short of its range minimum",
                 violation("pageSize", ViolationKind::MinValue("1".to_owned()), Some("0")),
-                "1 validation error detected: Value '0' at 'pageSize' failed to satisfy \
+                "1 validation error detected: Value at 'pageSize' failed to satisfy \
                  constraint: Member must have value greater than or equal to 1",
             ),
             (
@@ -1013,11 +1222,21 @@ mod tests {
         // (`crate::ops::types::shared_types`), so a model revision moves the rows with it.
         use crate::ops::types::shared_types::{
             CERTIFICATE_STATUS_VALUES as CERTIFICATE_STATUS,
+            DOMAIN_CONFIGURATION_STATUS_VALUES as DOMAIN_CONFIGURATION_STATUS,
             JOB_EXECUTION_STATUS_VALUES as JOB_EXECUTION_STATUS,
             LOG_TARGET_TYPE_VALUES as LOG_TARGET_TYPE,
         };
 
-        let rows: [EnumCase; 5] = [
+        let rows: [EnumCase; 6] = [
+            EnumCase {
+                // The other member whose recorded refusal names the advertised set alone,
+                // at a type of two values against the certificate status type's seven.
+                case: "the status an update moves a domain configuration to",
+                member_path: "domainConfigurationStatus",
+                declared: DOMAIN_CONFIGURATION_STATUS,
+                submitted: "PAUSED",
+                states_the_value: false,
+            },
             EnumCase {
                 // The one member whose recorded refusal names the advertised set alone.
                 case: "the status a certificate registration proposes",

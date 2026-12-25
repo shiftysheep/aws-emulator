@@ -764,15 +764,17 @@ async fn a_projected_table_listing_reports_every_entrys_catalog_and_database_ide
 }
 
 /// A PROJECTED `GetDatabases` page reports, on every entry, the catalog that owns the
-/// database and the id the catalog assigned it — the same rule one level up — while the
-/// definition members the projection did not name stay absent.
+/// database — the same rule one level up — while the definition members the projection did
+/// not name stay absent, and so do the two identity members RECORDED behaviour shows a
+/// listing's elements without (`CatalogIdentifier`, `DatabaseId`, which a single-database read
+/// does answer with).
 ///
 /// The rows differ along the projection asked for (`NAME`, and `NAME` with
 /// `TARGET_DATABASE` in both orders) and whether the page was narrowed by `MaxResults`.
 #[tokio::test]
 async fn a_projected_database_listing_reports_every_entrys_catalog_identity() {
     let router = emulator();
-    let mut expected_ids: Vec<(String, Value)> = Vec::new();
+    let mut made: Vec<String> = Vec::new();
     for database in ["projected_db_one", "projected_db_two"] {
         ok(
             &router,
@@ -787,19 +789,11 @@ async fn a_projected_database_listing_reports_every_entrys_catalog_identity() {
             }),
         )
         .await;
-        let read = ok(&router, "GetDatabase", &json!({ "Name": database })).await;
-        expected_ids.push((
-            database.to_string(),
-            read["Database"]["DatabaseId"].clone(),
-        ));
+        made.push(database.to_string());
     }
     // The database the Data Catalog CARRIES is listed with them and carries the same
     // catalog-written members, so the page is read against it too.
-    let carried = ok(&router, "GetDatabase", &json!({ "Name": "default" })).await;
-    expected_ids.push((
-        "default".to_string(),
-        carried["Database"]["DatabaseId"].clone(),
-    ));
+    made.push("default".to_string());
 
     // (case, the request, how many entries the page holds: the two created databases and
     // the one the catalog carries, unless `MaxResults` narrows the page)
@@ -838,23 +832,19 @@ async fn a_projected_database_listing_reports_every_entrys_catalog_identity() {
                 .as_str()
                 .expect("Database.Name is a string")
                 .to_string();
-            let expected_id = expected_ids
-                .iter()
-                .find(|(database, _)| *database == name)
-                .map(|(_, id)| id.clone())
-                .unwrap_or_else(|| panic!("case {case}: {name} is not a database this test made"));
+            assert!(
+                made.contains(&name),
+                "case {case}: {name} is not a database this test made"
+            );
             assert_eq!(
                 entry["CatalogId"],
                 json!(ACCOUNT_ID),
                 "case {case}: {name} must carry CatalogId {ACCOUNT_ID}, got {:?}",
                 entry["CatalogId"]
             );
-            assert_eq!(
-                entry["DatabaseId"], expected_id,
-                "case {case}: {name} must carry DatabaseId {expected_id:?}, got {:?}",
-                entry["DatabaseId"]
-            );
             for member in [
+                "CatalogIdentifier",
+                "DatabaseId",
                 "Description",
                 "LocationUri",
                 "Parameters",
@@ -863,7 +853,7 @@ async fn a_projected_database_listing_reports_every_entrys_catalog_identity() {
             ] {
                 assert!(
                     entry.get(member).is_none_or(Value::is_null),
-                    "case {case}: {name} must not project {member}, got {:?}",
+                    "case {case}: {name} must not carry {member}, got {:?}",
                     entry[member]
                 );
             }

@@ -1614,9 +1614,11 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// The ONE place the uniqueness of a milestone name is decided — "Milestone names must
     /// be unique within a workload" (`smithy_query(query="shape", shape="MilestoneName")`),
     /// compared the way this service compares a name it meters for uniqueness
-    /// ([`normalize_unique_name`]) — so [`Self::record_milestone`] and every operation that
-    /// meters a name BEFORE it knows whether it will record one under it meter it
-    /// identically, and word the refusal identically ([`milestone_name_conflict`]).
+    /// ([`normalize_unique_name`]) — so every milestone that comes into existence takes its
+    /// name through [`Self::record_milestone`]'s reading of this, and every refusal is worded
+    /// identically ([`milestone_name_conflict`]). Uniqueness is a property of the milestones
+    /// a workload HOLDS, so a name is taken only by a milestone recorded under it: an
+    /// operation that records none — an upgrade with nothing to move — meters none.
     ///
     /// Reads only: a request whose name is taken is refused without anything being written,
     /// and a request whose name is free still has to pass the rest of

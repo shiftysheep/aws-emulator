@@ -281,17 +281,6 @@ fn resume_key(
     }
 }
 
-/// An amount of minor units as the modeled `Amount` shape, in the currency the
-/// attestation is denominated in: this service holds every amount in minor
-/// units of the record's own currency, and [`crate::state::amount`] is the one
-/// rendering of that scale as the modeled decimal string.
-fn amount(currency_code: &str, minor: i64) -> Amount {
-    Amount {
-        currency_code: currency_code.to_string(),
-        currency_amount: crate::state::amount(minor),
-    }
-}
-
 /// One stored attestation as the modeled `InvestmentAttestation` the wire
 /// carries, paired with the id this walk resumes after once it has reported it.
 ///
@@ -325,14 +314,17 @@ fn reported(
             investment_disbursed_at: stored.investment_disbursed_at.map(crate::state::timestamp),
             // "The monetary value attested", in the currency the attested
             // investment is denominated in.
-            attested_value: Some(amount(&stored.currency_code, stored.attested_value_minor)),
+            attested_value: Some(crate::state::modeled_amount(
+                &stored.currency_code,
+                stored.attested_value_minor,
+            )),
             investment_distributions: crate::state::optional_list(
                 stored
                     .distributions
                     .iter()
                     .map(|distribution| InvestmentDistribution {
                         account_id: distribution.account_id.clone(),
-                        investment_amount: amount(
+                        investment_amount: crate::state::modeled_amount(
                             &stored.currency_code,
                             distribution.amount_minor,
                         ),

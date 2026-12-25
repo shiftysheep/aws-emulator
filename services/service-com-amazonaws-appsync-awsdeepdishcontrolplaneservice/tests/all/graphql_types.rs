@@ -162,7 +162,9 @@ pub(crate) struct Row {
     pub(crate) name: &'static str,
     /// The introspection kind the definition's keyword declares.
     pub(crate) kind: &'static str,
-    /// The definition's own description, which is the type's description.
+    /// The description the definition is WRITTEN with in the SDL. AppSync keeps none for a
+    /// type a caller states, so it is what no projection of the type reports — neither the
+    /// `description` member nor the rendered definition carries it.
     pub(crate) description: Option<&'static str>,
 }
 
@@ -367,20 +369,26 @@ fn assert_unnamed_members(row: &Row, api_id: &str, format: &str, reported: &Valu
         "case {row:?} ({source}): expected format {format}, got {:?}",
         reported["format"]
     );
-    // The description is the definition's own description, and a definition that
-    // carries none describes nothing.
-    match row.description {
-        Some(description) => assert_eq!(
-            reported["description"],
-            json!(description),
-            "case {row:?} ({source}, {format}): expected description {description:?}, got {:?}",
-            reported["description"]
-        ),
-        None => assert!(
-            reported["description"].is_null(),
-            "case {row:?} ({source}, {format}): expected no description, got {:?}",
-            reported["description"]
-        ),
+    // AppSync keeps no description for a type a caller states, so no projection of one
+    // carries the member — whatever description the definition was written with, and the
+    // rendered definition carries no trace of it either.
+    assert!(
+        reported["description"].is_null(),
+        "case {row:?} ({source}, {format}): expected no description, got {:?}",
+        reported["description"]
+    );
+    if let Some(description) = row.description {
+        // The SDL a call that STATED a definition answers with is that request's own text,
+        // description and all; every JSON representation is the service's own rendering of
+        // the stored type, which carries no description of the type at all.
+        if format == state::JSON_FORMAT {
+            let definition = reported["definition"].as_str().unwrap_or_default();
+            assert!(
+                !definition.contains(description),
+                "case {row:?} ({source}, {format}): expected the definition to carry no \
+                 description of the type, got {definition:?}"
+            );
+        }
     }
 }
 

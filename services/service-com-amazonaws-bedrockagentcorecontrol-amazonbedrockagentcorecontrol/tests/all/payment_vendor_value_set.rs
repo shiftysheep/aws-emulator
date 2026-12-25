@@ -61,7 +61,10 @@ const API_KEY_SECRET: &str =
     "YWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjZA==";
 const WALLET_SECRET: &str = "Y2RwLXdhbGxldC1zZWNyZXQ=";
 const APP_SECRET: &str = "privy-app-secret-value";
-const PRIVATE_KEY: &str = "privy-authorization-private-key-value";
+/// The Stripe Privy authorization private key is likewise held to the format that vendor
+/// issues it in — the base64 of a PKCS#8 EC P-256 private key
+/// (`tests/all/payment_credential_key_material.rs` owns that fixture).
+const PRIVATE_KEY: &str = crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY;
 
 /// One answer from the emulator: its status, its `x-amzn-errortype` and its parsed body.
 struct Answer {

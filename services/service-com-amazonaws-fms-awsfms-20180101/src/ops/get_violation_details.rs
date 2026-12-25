@@ -11,7 +11,7 @@
 //! the request names, with nothing decided ahead of it, and they are resolved in
 //! the order they narrow: a `PolicyId` naming no stored policy, a `MemberAccount`
 //! the stored policy does not apply to
-//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_scope_accounts`],
+//! ([`crate::state::policy_scope_in_organization`],
 //! the same scope the compliance surfaces enumerate), and a (`ResourceId`,
 //! `ResourceType`) pair the policy's violations in that account do not record
 //! are all the modelled not-found: Firewall Manager holds violation detail only
@@ -173,14 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let store = state.lock();
         // ONE reading of the clock for the whole request: the policy's scope the
         // named account is resolved against is clock-derived (see
-        // [`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_applies_to_account`]).
+        // [`crate::state::policy_applies_to_organization_account`]).
         let now = ::std::time::SystemTime::now();
+        // The accounts AWS Organizations records as belonging to the caller's
+        // organization, read BEFORE this service's store is locked: that read
+        // takes the Organizations store's lock, and this service holds no lock of
+        // its own while it does (see
+        // `crate::state::caller_organization_accounts`).
+        let roster = crate::state::caller_organization_accounts(&*self.engine);
+        let store = state.lock();
         // Nothing of this answer is read off the request's metadata: it is the
         // outcome of resolving the payload's identifiers in this service's own
-        // store.
+        // store and in the organization's roster.
         let _ = ctx;
 
         // "The ID of the Firewall Manager policy that you want the details for":
@@ -199,7 +205,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was never evaluated against this policy, so it holds no violation of it
         // to detail, and the request is the same modelled not-found as an unknown
         // policy.
-        if !store.policy_applies_to_account(&policy.policy, &input.member_account, now) {
+        //
+        // Which accounts a policy that names no `IncludeMap` applies to is the
+        // organization's MEMBERSHIP, and membership of an organization is AWS
+        // Organizations' own state: the scope is resolved against this store's
+        // records together with that service's roster (see
+        // [`crate::state::policy_applies_to_organization_account`]).
+        if !crate::state::policy_applies_to_organization_account(
+            &store,
+            &policy.policy,
+            &input.member_account,
+            roster,
+            now,
+        ) {
             return Err(GetViolationDetailsErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
             )

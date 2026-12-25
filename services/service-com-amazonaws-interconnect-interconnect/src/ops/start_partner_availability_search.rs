@@ -238,10 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Server-owned identity, drawn from the system's randomness in the form
         // `SearchIdentifier` states; a candidate that is already taken is re-rolled a
-        // bounded number of times, so the loop cannot spin.
-        let id = (0..crate::state::ID_ALLOCATION_ATTEMPTS)
-            .map(|_| crate::state::partner_availability::new_search_id())
-            .find(|candidate| !store.searches.contains_key(candidate));
+        // bounded number of times, so the loop cannot spin
+        // (`crate::state::allocate_free_key`).
+        let id = crate::state::allocate_free_key(
+            &store.searches,
+            crate::state::partner_availability::new_search_id,
+        );
         let Some(id) = id else {
             return Err(
                 StartPartnerAvailabilitySearchErrorModeled::InterconnectServerException(

@@ -77,25 +77,26 @@ fn throughput(
 /// resource planes — so a row is fixed here only where that listing shows the service
 /// publishes it as one that cannot be raised.
 ///
-/// That listing also states the quota published under seven codes this catalog had bound to
+/// That listing also states the quota published under nine codes this catalog had bound to
 /// other planes: the PARTITION-KEY size (`L-324B5396`, in bytes, with the sentence it states
 /// for the plane), the data an add-Region operation may restore CONCURRENTLY (`L-7F2EAE05`,
 /// in terabytes, with the sentence it states for it), the concurrent imports from Amazon S3
 /// (`L-FDBA801F`, with the sentence it states for the plane), the published NAME of the
 /// UDT-name length (`L-964C49BD`), the concurrent table restores point-in-time recovery may
-/// run (`L-F41E662B`, four of them) and the TOTAL IMPORT SOURCE size from Amazon S3
-/// (`L-50DCCF0B`, in terabytes). Each of those rows is published under its own code with the
+/// run (`L-F41E662B`, four of them), the TOTAL IMPORT SOURCE size from Amazon S3
+/// (`L-50DCCF0B`, in terabytes, with the sentence it states for the plane), the data
+/// point-in-time recovery may restore (`L-4C49F3DB`, in TERABYTES, at five, with the sentence
+/// it states for it) and the STATIC DATA of one logical partition (`L-5823D982`). Each of
+/// those rows is published under its own code with the
 /// members that listing states for it, and the published members it does not state are the
 /// code's own: a code's sourced `Unit` and adjustability hold whichever plane the row
 /// carries, which is why the partition-key size is published as NOT adjustable under
 /// `L-324B5396` where this catalog had published it as raisable.
 ///
-/// The code the partition-key size vacated (`L-4C49F3DB`) carries the plane that binding
-/// displaced — the tables of a Region — at its OWN code's published adjustability; the
-/// nested-UDT depth, the partition-key column count, the static data of a logical partition
-/// and the simultaneous CQL connections the other bindings displaced name no code any source
-/// available here states, so they are published under no row rather than under another
-/// quota's code.
+/// The nested-UDT depth, the partition-key column count, the simultaneous CQL connections,
+/// the tables of a Region and the columns of one table the other bindings displaced name no
+/// code any source available here states, so they are published under no row rather than
+/// under another quota's code.
 pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
     vec![
         quota("Max clustering key size", 850.0)
@@ -174,35 +175,45 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         quota("Max number of tags per resource", 50.0)
             .code("L-3D8ED127")
             .describe("The maximum number of tags that a keyspace or table can have."),
-        // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
-        // `L-4C49F3DB` — the partition-key size it had carried is published under
-        // `L-324B5396` — so the code carries the plane that binding displaced, the tables of
-        // a Region, at the adjustability its OWN code is published with rather than
-        // resolving to nothing. It is replaced the moment this code's own quota is sourced.
-        quota("Max number of tables per AWS Region", 256.0)
-            .code("L-4C49F3DB")
-            .describe(
-                "The maximum number of tables that can be created per region in this \
-                 account.",
-            ),
-        // The TOTAL IMPORT SOURCE size: the data one import from Amazon S3 may read, which
-        // the recorded listing publishes under THIS code and measures in TERABYTES rather
-        // than in the megabytes the static-data plane this code had carried is measured in.
-        // Its published sentence is not among the data available here, so the row states the
-        // limit its name names in the plain voice this service's other IMPORT rows
-        // (`L-66D0104D` and `L-FDBA801F`) are worded in, and it is replaced the moment that
-        // sentence is sourced. The static data of a logical partition that binding displaced
-        // names no code any source available here states, so it is published under no row.
+        // The data POINT-IN-TIME RECOVERY may restore, which the recorded listing publishes
+        // under THIS code, measures in TERABYTES, publishes at five and words with the
+        // sentence it states for the plane — the window the restore is bounded by included.
+        // The tables of a Region this code had carried name no code any source available here
+        // states, so they are published under no row (see the module header).
+        quota(
+            "Max amount of data restored using Point-in-time Recovery (PITR)",
+            5.0,
+        )
+        .code("L-4C49F3DB")
+        .unit("Terabytes")
+        .describe(
+            "The maximum size of data that can be restored using PITR within 24 hours.",
+        ),
+        // The TOTAL IMPORT SOURCE size: the data an import from Amazon S3 may read, which
+        // the recorded listing publishes under THIS code, measures in TERABYTES rather
+        // than in the megabytes the static-data plane this code had carried is measured in,
+        // and words as the source data of ALL the concurrent import operations of the
+        // account's Region plane. The static data of a logical partition that binding
+        // displaced is published under `L-5823D982`.
         quota("Max total import source size from Amazon S3", 15.0)
             .code("L-50DCCF0B")
             .unit("Terabytes")
             .describe(
-                "The maximum total size of the Amazon S3 source data per import operation.",
+                "The maximum total size of source data across all concurrent import \
+                 operations per account per region.",
             ),
-        quota("Max number of columns per table", 225.0)
+        // The STATIC DATA of ONE LOGICAL PARTITION, which the recorded listing publishes
+        // under THIS code: the aggregate size of a partition's static columns, measured in
+        // MEGABYTES like the row and single-column sizes of the same data model. The columns
+        // of one table this code had carried name no code any source available here states,
+        // so they are published under no row (see the module header).
+        quota("Max static data per logical partition", 1.0)
             .code("L-5823D982")
+            .unit("Megabytes")
             .fixed()
-            .describe("The maximum number of columns that a table can have."),
+            .describe(
+                "The maximum aggregate size of static data in a logical partition.",
+            ),
         // The change-data-capture plane's write ceiling. Keyspaces publishes it OUTSIDE the
         // throughput voice of the table and account planes: its sentence states the capacity
         // of a CDC-enabled table and the one capacity mode the default applies in, and

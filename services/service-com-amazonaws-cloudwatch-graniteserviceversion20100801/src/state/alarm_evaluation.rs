@@ -982,6 +982,17 @@ struct WatchedData {
     /// The COARSEST granularity any datapoint of those series is stored at, in seconds, and
     /// `0.0` for an alarm over series this store holds no datapoint of.
     storage_span: f64,
+    /// The FINEST granularity any datapoint of those series is stored at, in seconds, and
+    /// `None` for an alarm over series this store holds no datapoint of.
+    ///
+    /// A series is only as coarse as its FINEST datapoint: one that holds a high-resolution
+    /// datapoint anywhere has a value at every second inside a period, so the period the clock
+    /// is in has room for values that are not in yet whatever the rest of the series was
+    /// published at. That is what decides whether an evaluation may grade that period
+    /// ([`EvaluationGrid::grading_the_open_period`]), which is why it is read beside the
+    /// coarsest rather than instead of it: the coarsest decides how far BACK the range reaches
+    /// ([`evaluation_range_periods`]), the finest whether its newest period has closed.
+    finest_storage_span: Option<f64>,
     /// The newest instant a datapoint this alarm GRADES has been aggregated into, among the
     /// ones already in the past; `None` where those series hold no such datapoint.
     newest_instant: Option<f64>,
@@ -1562,7 +1573,7 @@ impl State {
         let evaluation_periods = evaluated_periods(alarm)?;
         let read = self.watched_data(alarm, now_secs, budget);
         let grid = EvaluationGrid::of(alarm, now_secs).grading_the_open_period(
-            read.storage_span,
+            read.finest_storage_span.unwrap_or_default(),
             graded_window_secs(alarm),
             read.newest_instant,
             now_secs,
@@ -1742,16 +1753,16 @@ impl State {
         }
         let operator = alarm.comparison_operator.as_deref()?;
         let evaluation_periods = evaluated_periods(alarm)?;
-        // The granularity the series this alarm grades is STORED at, read before the grid: it is
-        // what says whether the period the clock is in can still hold a value the alarm has not
-        // read ([`EvaluationGrid::grading_the_open_period`]), and how far back the range has to
-        // reach to hold the datapoints the look-back asks for.
+        // The granularity the series this alarm grades is STORED at, read before the grid: its
+        // FINEST is what says whether the period the clock is in can still hold a value the alarm
+        // has not read ([`EvaluationGrid::grading_the_open_period`]), and its coarsest how far
+        // back the range has to reach to hold the datapoints the look-back asks for.
         let watched = self.watched_data(alarm, now_secs, budget);
         // The grid this alarm's periods lie on, and whether the period the clock is IN is one
         // this evaluation may grade at all: the whole of what its `EvaluationWindow` decides
         // ([`EvaluationGrid`]).
         let grid = EvaluationGrid::of(alarm, now_secs).grading_the_open_period(
-            watched.storage_span,
+            watched.finest_storage_span.unwrap_or_default(),
             graded_window_secs(alarm),
             watched.newest_instant,
             now_secs,
@@ -1964,7 +1975,11 @@ impl State {
     /// regular resolution" (`MetricDatum$StorageResolution`), which is the span it is aggregated
     /// into ([`super::StoredDatum::aggregated_span`]) and so the shortest interval two of its
     /// datapoints can be apart. The coarsest of them is what the evaluation range has to reach
-    /// back over ([`evaluation_range_periods`]).
+    /// back over ([`evaluation_range_periods`]), and the FINEST of them is what says whether the
+    /// period the clock is in can still hold a value the alarm has not read
+    /// ([`EvaluationGrid::grading_the_open_period`]): a series holding one high-resolution
+    /// datapoint has an instant inside that period for every second of it, however coarsely the
+    /// rest of it was published.
     ///
     /// The newest instant is read over the datapoints this alarm GRADES — a datapoint carrying
     /// another unit than the one the alarm or its query selects is not one it reads at all
@@ -1981,7 +1996,10 @@ impl State {
         let mut found = WatchedData::default();
         let read = |found: &mut WatchedData, series: &[StoredDatum], unit: Option<&str>| {
             for datum in series {
-                found.storage_span = found.storage_span.max(datum.aggregated_span());
+                let span = datum.aggregated_span();
+                found.storage_span = found.storage_span.max(span);
+                found.finest_storage_span =
+                    Some(found.finest_storage_span.map_or(span, |finest| finest.min(span)));
                 if !grades_unit(unit, datum.unit()) {
                     continue;
                 }

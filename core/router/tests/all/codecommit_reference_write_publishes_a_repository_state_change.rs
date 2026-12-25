@@ -923,3 +923,75 @@ async fn a_rule_pinned_to_one_repository_is_handed_that_repositorys_writes_alone
          repository's write, got {nothing:?}"
     );
 }
+
+/// The wait the in-flight consumer below names, in seconds: the longest a long poll may
+/// name ("values: 1 to 20", `ReceiveMessageRequest$WaitTimeSeconds`), so the call is
+/// still waiting whenever the write reaches it and a loaded host cannot end the wait
+/// before the envelope does.
+const IN_FLIGHT_WAIT_TIME_SECONDS: u32 = 20;
+
+/// RULE: a consumer that is ALREADY long-polling the rule's target queue when the write is
+/// made is handed that write's envelope by the receive it already has in flight — a long
+/// poll "waits for a message to arrive in the queue" and "if a message is available, the
+/// call returns sooner than `WaitTimeSeconds`" — so an accepted reference-moving write
+/// becomes observable to the consumer position a client watching a repository is in,
+/// without it having to call again.
+///
+/// This is the one FACE of the chain the sibling legs do not read it from: they poll after
+/// the write, which cannot tell an envelope handed to a waiting consumer from one that only
+/// a later call would find.
+#[tokio::test]
+async fn a_consumer_already_long_polling_is_handed_the_write_it_was_waiting_for() {
+    let case = "a consumer long-polling the rule's target queue when the write is made";
+    let router = router();
+    let repository = "reference-events-in-flight";
+    let (repository_arn, repository_id) = given_repository(&router, case, repository).await;
+    let (queue_url, queue_arn) = given_queue(&router, case, "codecommit-in-flight-events").await;
+    given_rule(
+        &router,
+        case,
+        "codecommit-in-flight-events",
+        &pattern(Some(&repository_arn)),
+        &queue_arn,
+    )
+    .await;
+    let caller = caller_arn(&router, case).await;
+
+    // The receive is started BEFORE the write and is still waiting when the write is made:
+    // `join!` polls it first, so its own look at the queue finds nothing and the wait it
+    // then enters is what the write's publication has to reach.
+    let request = json!({
+        "QueueUrl": &queue_url,
+        "MaxNumberOfMessages": 10,
+        "WaitTimeSeconds": IN_FLIGHT_WAIT_TIME_SECONDS,
+    });
+    let receiving = sqs(&router, case, "ReceiveMessage", &request);
+    let writing = put_file(&router, case, repository, MAIN, None, "seed\n");
+    let (received, commit_id) = ::tokio::join!(receiving, writing);
+
+    let messages = received["Messages"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        messages.len(),
+        1,
+        "case {case:?}: the receive already in flight must be handed the write's envelope, \
+         got {received}"
+    );
+    let body = messages[0]["Body"].as_str().unwrap_or_default();
+    let envelope: Value = serde_json::from_str(body).unwrap_or_else(|error| {
+        panic!("case {case:?}: the message body is not an event envelope ({error}): {body}")
+    });
+    assert_envelope(
+        &envelope,
+        &Expected {
+            case,
+            event: REFERENCE_CREATED,
+            branch: MAIN,
+            commit_id: &commit_id,
+            old_commit_id: None,
+            repository,
+            repository_id: &repository_id,
+            repository_arn: &repository_arn,
+            caller_arn: &caller,
+        },
+    );
+}

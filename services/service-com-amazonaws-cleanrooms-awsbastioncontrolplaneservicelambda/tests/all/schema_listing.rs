@@ -13,9 +13,11 @@
 //! output declares.
 //!
 //! The rows vary what the rule generalises over: how many relations the collaboration holds,
-//! the page size (both published bounds of `maxResults` and one past each), and the filter
+//! the page size (both published bounds of `maxResults` and one past each), the filter
 //! value — every type this model publishes, a type it does not publish, and a published type
-//! spelled in another case, since the value is compared as the request sent it.
+//! spelled in another case, since the value is compared as the request sent it — and WHICH
+//! collaboration the request addresses, since a relation belongs to the one collaboration its
+//! membership joined.
 
 use serde_json::{json, Value};
 
@@ -90,8 +92,18 @@ impl Emulator {
 /// A collaboration joined by one membership, with `aliases` contributed to it in that order:
 /// the collaboration id, the membership id, and the association id of each alias.
 async fn given_relations(emulator: &Emulator, aliases: &[&str]) -> (String, String, Vec<String>) {
+    given_relations_named(emulator, "schema-listing-collab", aliases).await
+}
+
+/// As [`given_relations`], for a collaboration of the given name — so one emulator can hold
+/// MORE THAN ONE collaboration, each with relations of its own.
+async fn given_relations_named(
+    emulator: &Emulator,
+    collaboration_name: &str,
+    aliases: &[&str],
+) -> (String, String, Vec<String>) {
     let (status, created) = emulator
-        .create_collaboration(minimal_collaboration("schema-listing-collab"))
+        .create_collaboration(minimal_collaboration(collaboration_name))
         .await;
     assert_eq!(
         status, 200,
@@ -121,7 +133,7 @@ async fn given_relations(emulator: &Emulator, aliases: &[&str]) -> (String, Stri
     for alias in aliases {
         let (status, table) = emulator
             .create_configured_table(create_body(
-                &format!("{alias}_table"),
+                &format!("{collaboration_name}_{alias}_table"),
                 "GLUE",
                 "DIRECT_QUERY",
                 None,
@@ -438,4 +450,84 @@ async fn deleting_the_association_withdraws_its_relation_from_the_listing() {
         "case {:?}: expected an empty list, got {listed}",
         "no relation left"
     );
+}
+
+/// RULE: a relation reaches a collaboration through a membership IN that collaboration, so a
+/// listing reports the relations of the collaboration the request ADDRESSES and no others —
+/// even where two collaborations each hold a relation under the SAME name, since a name
+/// identifies one relation within ONE collaboration and resolves there to that
+/// collaboration's own association.
+#[tokio::test]
+async fn list_schemas_reports_only_the_addressed_collaborations_relations() {
+    /// A relation name each collaboration below holds one of.
+    const SHARED: &str = "shared_relation";
+
+    let emulator = Emulator::new();
+    // Two collaborations of the same caller, differing in how many relations they hold and
+    // in whether a relation of theirs is named like one of the other's.
+    let (first_id, first_membership, first_associations) =
+        given_relations_named(&emulator, "schema-listing-first", &[SHARED, "only_in_first"]).await;
+    let (second_id, second_membership, second_associations) =
+        given_relations_named(&emulator, "schema-listing-second", &[SHARED]).await;
+
+    for (label, collaboration_id, membership_id, association_ids, expected) in [
+        (
+            "two relations, the first of them shared",
+            &first_id,
+            &first_membership,
+            &first_associations,
+            vec![SHARED, "only_in_first"],
+        ),
+        (
+            "one relation, shared",
+            &second_id,
+            &second_membership,
+            &second_associations,
+            vec![SHARED],
+        ),
+    ] {
+        let (status, listed) = emulator.list_schemas(collaboration_id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected ListSchemas 200, got {status} with {listed}"
+        );
+        assert_eq!(
+            listed_names(&listed),
+            expected
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<String>>(),
+            "case {label:?}: expected only this collaboration's relations, got {listed}"
+        );
+
+        // The shared relation this listing reports is THIS collaboration's own.
+        let summary = listed["schemaSummaries"][0].clone();
+        assert_eq!(
+            summary["collaborationId"].as_str(),
+            Some(collaboration_id.as_str()),
+            "case {label:?}: expected the addressed collaboration, got {summary}"
+        );
+        let own_arn = format!(
+            "arn:aws:cleanrooms:{REGION}:{}:membership/{membership_id}/configuredtableassociation/{}",
+            account_id(),
+            association_ids[0]
+        );
+        assert_eq!(
+            summary["resourceArn"].as_str(),
+            Some(own_arn.as_str()),
+            "case {label:?}: expected this collaboration's own association, got {summary}"
+        );
+
+        // And a read of that name in this collaboration resolves to the same relation.
+        let (status, read) = emulator.read_schema(collaboration_id, SHARED).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected GetSchema 200, got {status} with {read}"
+        );
+        assert_eq!(
+            read["schema"]["resourceArn"].as_str(),
+            Some(own_arn.as_str()),
+            "case {label:?}: expected the read to resolve the listed relation, got {read}"
+        );
+    }
 }

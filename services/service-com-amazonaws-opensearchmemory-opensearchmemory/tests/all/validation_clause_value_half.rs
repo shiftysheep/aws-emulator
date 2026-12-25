@@ -239,7 +239,7 @@ async fn a_tagging_or_pagination_member_is_refused_quoting_its_value() {
                 "resourceArn",
                 &space_arn("sp-gggggggggggg"),
                 "Member must satisfy regular expression pattern: \
-                 arn:aws:osm:[a-z0-9-]+:[0-9]{12}:space/sp-[a-f0-9]{12}",
+                 arn:aws:(ocm|osm):[a-z0-9-]+:[0-9]{12}:space/sp-[a-f0-9]{12}",
             ),
         ),
     ];
@@ -255,8 +255,9 @@ async fn a_tagging_or_pagination_member_is_refused_quoting_its_value() {
 /// A LIST member past its own maximum is refused quoting the list the request carried,
 /// bracketed and in request order, where that member's clause states a value at all —
 /// never the count of its items the framework's own walk renders in place of one. A
-/// constraint one ELEMENT of that list broke is stated at that element, quoting the element
-/// the request sent, because the clause is about the value the constraint was checked on.
+/// constraint one ELEMENT of that list broke is stated at the LIST too, quoting the same
+/// collection and nesting every requirement the element shape declares, so one offending
+/// element and two are one validation error about the member the model declares.
 #[tokio::test]
 async fn a_tag_key_list_is_refused_quoting_its_elements() {
     let emulator = Emulator::new();
@@ -264,7 +265,14 @@ async fn a_tag_key_list_is_refused_quoting_its_elements() {
     let keys: Vec<String> = (0..201).map(|at| format!("unset-key-{at:03}")).collect();
     let rendered = format!("[{}]", keys.join(", "));
     let over_long = "k".repeat(129);
-    let rows: [(&str, Value, String); 2] = [
+    // `TagKey`'s whole declared set (`smithy_query` on `TagKey`: length 1..128), closed by
+    // the presence requirement an element of a list that is not `@sparse` carries.
+    let tag_key_set = format!(
+        "Member must satisfy constraint: [{}, Member must have length greater than or equal \
+         to 1, Member must not be null]",
+        at_most(128)
+    );
+    let rows: [(&str, Value, String); 4] = [
         (
             "a tag key list past its maximum",
             json!({"resourceArn": arn.clone(), "tagKeys": keys}),
@@ -272,8 +280,18 @@ async fn a_tag_key_list_is_refused_quoting_its_elements() {
         ),
         (
             "one tag key of that list past ITS maximum",
-            json!({"resourceArn": arn, "tagKeys": ["team", over_long.clone()]}),
-            quoting("tagKeys.2.member", &over_long, &at_most(128)),
+            json!({"resourceArn": arn.clone(), "tagKeys": ["team", over_long.clone()]}),
+            quoting("tagKeys", &format!("[team, {over_long}]"), &tag_key_set),
+        ),
+        (
+            "the only tag key sent, past ITS maximum",
+            json!({"resourceArn": arn.clone(), "tagKeys": [over_long.clone()]}),
+            quoting("tagKeys", &format!("[{over_long}]"), &tag_key_set),
+        ),
+        (
+            "two tag keys of that list at fault, under each end of the element bounds",
+            json!({"resourceArn": arn, "tagKeys": ["", over_long.clone(), ""]}),
+            quoting("tagKeys", &format!("[, {over_long}, ]"), &tag_key_set),
         ),
     ];
     for (case, body, expected) in rows {
@@ -288,6 +306,60 @@ async fn a_tag_key_list_is_refused_quoting_its_elements() {
                 "case {case:?}: expected no {stand_in:?} stand-in, got {stated:?}"
             );
         }
+    }
+}
+
+/// The expression a clause quotes for a space ARN names BOTH the ARN namespaces this
+/// service's ARNs are accepted in, whichever operation the ARN was addressed to and whichever
+/// part of the ARN is at fault — never the single namespace the model publishes, which would
+/// tell a caller repairing the ARN that the other names no space of this service.
+///
+/// The rows differ along what the rule generalises over: which operation carries the
+/// `resourceArn` (every one of this model that takes a `SpaceArn`) and which segment of the
+/// ARN the value broke the expression at.
+#[tokio::test]
+async fn a_space_arn_clause_quotes_both_arn_namespaces() {
+    let emulator = Emulator::new();
+    // `SpaceArn`'s expression (`smithy_query` on `SpaceArn`) over the namespaces this service
+    // answers for, without the whole-value anchors this service's clauses drop.
+    let expression = "Member must satisfy regular expression pattern: \
+                      arn:aws:(ocm|osm):[a-z0-9-]+:[0-9]{12}:space/sp-[a-f0-9]{12}";
+    let outside_suffix = space_arn("sp-gggggggggggg");
+    let outside_region = "arn:aws:osm:US-WEST-2:000000000000:space/sp-0123456789ab".to_string();
+    let outside_account = "arn:aws:osm:us-west-2:00:space/sp-0123456789ab".to_string();
+    let rows: [(&str, &str, Value, &String); 4] = [
+        (
+            "a listing of a space whose suffix is not hexadecimal",
+            "ListTagsForResource",
+            json!({"resourceArn": outside_suffix}),
+            &outside_suffix,
+        ),
+        (
+            "a tag write to an ARN whose region is upper case",
+            "TagResource",
+            json!({"resourceArn": outside_region, "tags": [{"key": "env", "value": "live"}]}),
+            &outside_region,
+        ),
+        (
+            "an untag of an ARN whose account is too short",
+            "UntagResource",
+            json!({"resourceArn": outside_account, "tagKeys": ["env"]}),
+            &outside_account,
+        ),
+        (
+            "a listing of an ARN of another service",
+            "ListTagsForResource",
+            json!({"resourceArn": "arn:aws:s3:::a-bucket"}),
+            &String::from("arn:aws:s3:::a-bucket"),
+        ),
+    ];
+    for (case, operation, body, submitted) in rows {
+        let stated = emulator.refusal(case, operation, body).await;
+        let expected = quoting("resourceArn", submitted, expression);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
     }
 }
 

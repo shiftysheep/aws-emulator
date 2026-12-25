@@ -132,9 +132,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `GetRegistryCatalogDataRequest` has no members: the registry this request is
         // signed for is the one whose catalog metadata is reported.
         let _ = &input;
-        // This operation is served from every Region ECR Public publishes an endpoint in,
-        // so nothing here reads the Region the request was signed for — see
-        // `crate::state::unsupported_in_region` for the one call that is Region-scoped.
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
         // Authorization comes first: this action takes no resource type, so it is decided
         // against every resource of this account, and a caller whose identity-based
         // policies do not allow it is refused before anything is read.

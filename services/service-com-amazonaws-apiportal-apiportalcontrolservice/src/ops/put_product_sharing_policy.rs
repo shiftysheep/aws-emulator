@@ -229,7 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        policy.policy_document = input.policy_document;
+        // What is STORED is the service's own rendering of the policy, not the bytes the
+        // request carried: the document is parsed and written out again, so the whitespace
+        // between its JSON tokens is gone and a string-or-array element submitted as a
+        // one-element array is kept as that string, while every value the document declares
+        // stays the caller's own. The length bound was judged against the SUBMITTED text by
+        // the boundary validator, so a document on the ceiling is accepted here and read
+        // back in this shorter form.
+        policy.policy_document = crate::state::stored_policy_document(&input.policy_document);
         product.sharing_policy = Some(policy);
 
         Ok(PutProductSharingPolicyOutput)

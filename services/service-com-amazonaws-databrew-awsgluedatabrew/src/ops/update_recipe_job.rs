@@ -218,21 +218,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // This operation "modifies the definition of an existing DataBrew recipe job"
-        // (model: `UpdateRecipeJob`, `PUT /recipeJobs/{Name}`), so the resource it addresses
-        // is the recipe job of that name: a name under which the account holds no recipe
-        // job — none at all, or one of the other job type, which `UpdateProfileJob`
-        // modifies — resolves nothing here, and nothing is written for it.
-        let held = store
-            .jobs
-            .get_mut(&input.name)
-            .filter(|record| record.job_type == crate::state::RECIPE_JOB_TYPE);
-        let Some(record) = held else {
-            return Err(UpdateRecipeJobErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message("Job", &input.name)),
-                },
-            )
-            .into());
+        // (model: `UpdateRecipeJob`, `PUT /recipeJobs/{Name}`), but a job is held under its
+        // name alone, whatever its type: the name is resolved first, and only then judged
+        // against the type this operation's definition belongs to
+        // ([`crate::state::ComAmazonawsDatabrewAwsgluedatabrewState::job_to_update`]). A
+        // name the account holds a PROFILE job under is therefore refused as the mismatch
+        // it is rather than reported absent, and either way nothing is written.
+        let record = match store.job_to_update(&input.name, crate::state::RECIPE_JOB_TYPE) {
+            Ok(record) => record,
+            Err(crate::state::JobUpdateRefusal::NotFound(message)) => {
+                return Err(UpdateRecipeJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            Err(crate::state::JobUpdateRefusal::WrongType(message)) => {
+                return Err(UpdateRecipeJobErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into());
+            }
         };
         record.apply_recipe_update(definition, now, principal);
 

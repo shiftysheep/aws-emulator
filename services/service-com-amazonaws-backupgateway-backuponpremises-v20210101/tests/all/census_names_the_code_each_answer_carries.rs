@@ -108,7 +108,11 @@ pub(crate) fn handler_code(source: &str) -> String {
 /// generated enum (`<Operation>ErrorModeled::<Shape>`) to build a modelled failure, whether it
 /// builds the shape itself or hands the variant to one of `crate::state`'s refusal
 /// constructors, and that operation is implemented in this ONE file.
-fn answers(code: &str, shape: &str) -> bool {
+///
+/// Shared with the sibling suite that holds each entry's STATUS against the answer
+/// (`census_status_is_the_one_the_answer_carries`), so both read one derivation of which
+/// shapes an operation really answers.
+pub(crate) fn answers(code: &str, shape: &str) -> bool {
     code.contains(&format!("Modeled::{shape}"))
 }
 

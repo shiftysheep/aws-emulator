@@ -39,7 +39,9 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, ABSENT_SET_ID};
+use crate::set_delete_terminality::{
+    assert_entity_set_absent, ABSENT_SET_ID, ENTITY_SET_DELETION_STATUSES,
+};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
@@ -281,13 +283,22 @@ impl Family {
         set_id: &str,
         case: &str,
     ) {
-        // A delete takes the record away when it is served, so the FIRST call after it
-        // already sees the absence: the read, the update and a second delete are all
-        // refused. Nothing here waits — a read that still reported the set would be the
-        // defect.
+        // A delete is ACCEPTED when it is served, so the FIRST call after it already
+        // sees the deletion: the read reports it, while the update and a second delete
+        // are refused the set the detector no longer holds. Nothing here waits — a read
+        // that still reported a set in service would be the defect.
         for attempt in 1..=REPEATED_CALLS {
             let (status, body) = self.get(router, detector_id, set_id).await;
-            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, set_id);
+            assert_eq!(
+                status, 200,
+                "case {case:?}: read {attempt} must report the deletion, got {status} {body:?}"
+            );
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                ENTITY_SET_DELETION_STATUSES.contains(&reported),
+                "case {case:?}: read {attempt} must report one of \
+                 {ENTITY_SET_DELETION_STATUSES:?}, got {reported:?} {body:?}"
+            );
 
             let (status, body) = self.update_raw(router, detector_id, set_id).await;
             assert_entity_set_absent(&format!("{case}: update {attempt}"), status, &body, set_id);

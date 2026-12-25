@@ -205,7 +205,7 @@ async fn a_sync_start_answers_the_outcome_the_definition_computed() {
             // service whose wire facts this emulator does not carry, so no call is made
             // for it (`state::integration`) and nothing is faked.
             case: "a Task state whose Resource names no integration call is not run",
-            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#,
+            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}}}"#,
             input: Some(r#"{"first_name":"Alejandro"}"#),
             status: "FAILED",
             output: None,

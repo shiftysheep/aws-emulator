@@ -150,7 +150,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let region = crate::state::request_region(ctx.parts());
-        let store = state.lock();
+        let mut store = state.lock();
+        // The service's own assessment of a job on the automatic release channel became due a
+        // span after the write that put it there, whether or not anybody called, so what the
+        // clock had already reached is materialised before the read
+        // ([`crate::state::JobEntry::begin_due_upgrade_analysis`]).
+        store.begin_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
         // `JobName` is `@required` with `length 1..255`, so an absent or over-long name
         // is refused at the boundary: reaching here, the only question is whether THIS
         // Region holds a job of that name — a job of another Region does not exist here.

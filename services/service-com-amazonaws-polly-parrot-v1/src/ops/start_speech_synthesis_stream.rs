@@ -119,7 +119,7 @@ use super::types::*;
 use crate::service::types_local::*;
 use super::synthesize_speech::{
     audio, billed_characters_of_a_piece, default_sample_rate, lexicon, plan, render,
-    resolve_sample_rate, valid_sample_rates, DEFAULT_TEXT_TYPE, SYNTHESIS_TIME_BUDGET,
+    resolve_sample_rate, valid_sample_rates, Speaker, DEFAULT_TEXT_TYPE, SYNTHESIS_TIME_BUDGET,
 };
 use aws_smithy_eventstream::frame::{read_message_from, write_message_to};
 use aws_smithy_runtime_api::http::{Request, Response};
@@ -446,11 +446,23 @@ impl<Eng: Send + Sync + 'static> StartSpeechSynthesisStream<Eng> {
         // The voice the request named decides the timbre of the speech, read off the
         // same catalog row its engine was checked against.
         let timbre = render::Timbre::for_gender(Some(voice.gender));
+        // WHO speaks the stream, which its samples carry beside the words (the same
+        // declaration `SynthesizeSpeech` writes, `super::synthesize_speech::spoken_pcm`):
+        // the voice the request named, reading the language the request selected for it or
+        // the voice's own.
+        let speaker = Speaker {
+            voice: settings.voice_id.clone(),
+            language: settings
+                .language_code
+                .clone()
+                .or_else(|| Some(voice.language_code.to_string())),
+        };
         frame_stream(
             protocol,
             output_format,
             sample_rate,
             timbre,
+            &speaker,
             &lexicons,
             &events,
         )
@@ -466,6 +478,7 @@ async fn frame_stream(
     output_format: &str,
     sample_rate: u32,
     timbre: render::Timbre,
+    speaker: &Speaker,
     lexicons: &lexicon::Lexicons,
     events: &[ActionEvent],
 ) -> Result<Response, StartSpeechSynthesisStreamError> {
@@ -531,6 +544,7 @@ async fn frame_stream(
                     output_format,
                     sample_rate,
                     timbre,
+                    speaker,
                     lexicons,
                     &mut buffered,
                     max_samples(sample_rate).saturating_sub(rendered),
@@ -546,6 +560,7 @@ async fn frame_stream(
         output_format,
         sample_rate,
         timbre,
+        speaker,
         lexicons,
         &mut buffered,
         max_samples(sample_rate).saturating_sub(rendered),
@@ -592,6 +607,7 @@ async fn flush(
     output_format: &str,
     sample_rate: u32,
     timbre: render::Timbre,
+    speaker: &Speaker,
     lexicons: &lexicon::Lexicons,
     buffered: &mut Vec<(String, String)>,
     budget: usize,
@@ -615,10 +631,19 @@ async fn flush(
 
     let owned_lexicons = lexicons.clone();
     let owned_format = output_format.to_string();
+    let owned_speaker = speaker.clone();
     let produced = match ::tokio::time::timeout(
         SYNTHESIS_TIME_BUDGET,
         ::tokio::task::spawn_blocking(move || {
-            chunk_of_runs(&runs, &owned_format, sample_rate, timbre, &owned_lexicons, budget)
+            chunk_of_runs(
+                &runs,
+                &owned_format,
+                sample_rate,
+                timbre,
+                &owned_speaker,
+                &owned_lexicons,
+                budget,
+            )
         }),
     )
     .await
@@ -685,19 +710,21 @@ enum ChunkFailure {
 /// caller runs it on the blocking pool. `budget` is checked before each run is planned, so
 /// the sample buffer is bounded before it is filled and `render::max_samples` bounds each
 /// run's contribution to it.
+#[allow(clippy::too_many_arguments)]
 fn chunk_of_runs(
     runs: &[(String, String)],
     output_format: &str,
     sample_rate: u32,
     timbre: render::Timbre,
+    speaker: &Speaker,
     lexicons: &lexicon::Lexicons,
     budget: usize,
 ) -> Result<Option<(Vec<u8>, usize)>, ChunkFailure> {
     let mut samples: Vec<f32> = Vec::new();
-    // Where each run begins in the chunk, with the words it speaks: a chunk carries the
-    // runs one after another, so each run's words are written into its own samples (see
+    // Where each run begins in the chunk, with the speech it carries: a chunk carries the
+    // runs one after another, so each run's speech is written into its own samples (see
     // [`super::synthesize_speech::spoken_pcm`], which writes the one-run case).
-    let mut spoken: Vec<(usize, Vec<::service_common::spoken_audio::SpokenWord>)> = Vec::new();
+    let mut spoken: Vec<(usize, ::service_common::spoken_audio::SpokenSpeech)> = Vec::new();
     for (joined, text_type) in runs {
         // The next run cannot be planned, let alone rendered, unless the session can
         // still carry a whole utterance of it: `render::max_samples` is the most one
@@ -712,7 +739,10 @@ fn chunk_of_runs(
         }
         let utterance =
             plan::plan(joined, text_type, lexicons).map_err(|_| ChunkFailure::InvalidSsml)?;
-        spoken.push((samples.len(), utterance.spoken.clone()));
+        spoken.push((
+            samples.len(),
+            super::synthesize_speech::spoken_speech(&utterance, speaker),
+        ));
         samples.extend(render::render(&utterance, sample_rate, timbre));
     }
     if samples.is_empty() {
@@ -721,11 +751,11 @@ fn chunk_of_runs(
     let mut chunk =
         encoded_chunk(output_format, sample_rate, &samples).ok_or(ChunkFailure::Encoding)?;
     if output_format == SAMPLE_CARRYING_FORMAT {
-        for (at, words) in &spoken {
+        for (at, speech) in &spoken {
             let Some(stream) = chunk.get_mut(at * 2..) else {
                 continue;
             };
-            ::service_common::spoken_audio::write_into_pcm16le(stream, words);
+            ::service_common::spoken_audio::write_speech_into_pcm16le(stream, speech);
         }
     }
     Ok(Some((chunk, samples.len())))

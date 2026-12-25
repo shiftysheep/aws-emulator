@@ -33,8 +33,8 @@ use service_com_amazonaws_acm_certificatemanager::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_lifecycle::{
-    call, describe, dispatch_validation_mail_now, hold_pending_validations, request_certificate,
-    router_with_engine,
+    call, describe, dispatch_validation_mail_now, hold_pending_validations,
+    put_validation_configurations_in_effect_now, request_certificate, router_with_engine,
 };
 use crate::certificate_validation_state_machine::make_validation_due_now;
 
@@ -215,6 +215,9 @@ async fn the_dispatched_mail_is_reported_for_every_email_validated_name() {
         // observes the dispatch itself rather than whatever the wall clock has reached.
         hold_pending_validations(&engine);
         dispatch_validation_mail_now(&engine);
+        // The summary publishes the mailboxes ACM used through the configuration IN
+        // EFFECT, so that configuration is put into effect rather than waited for.
+        put_validation_configurations_in_effect_now(&engine);
 
         let detail = describe(&router, &arn).await;
         let listed = listed_validations(&router, &arn).await;
@@ -258,13 +261,23 @@ async fn the_dispatched_mail_is_reported_for_every_email_validated_name() {
                 .unwrap_or_else(|| {
                     panic!("case {case:?}: no listed validation for {name} in {listed:?}")
                 });
-            let challenge = &from_list["RequestedValidationConfiguration"]
-                ["ValidationChallenge"]["EmailValidationChallenge"];
+            let challenge = &from_list["ActiveValidationConfiguration"]["ValidationChallenge"]
+                ["EmailValidationChallenge"];
             assert_eq!(
                 reported_mailboxes(challenge),
                 mailboxes,
                 "case {case:?}: ListCertificateDomainValidations must report the same \
                  mailboxes for {name} as DescribeCertificate, got {from_list}"
+            );
+            // The configuration that was merely REQUESTED names no address ACM used.
+            assert_eq!(
+                from_list["RequestedValidationConfiguration"]["ValidationChallenge"]
+                    ["EmailValidationChallenge"]["ValidationEmails"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(0),
+                "case {case:?}: the requested configuration names no mailbox for {name}, got \
+                 {from_list}"
             );
         }
 

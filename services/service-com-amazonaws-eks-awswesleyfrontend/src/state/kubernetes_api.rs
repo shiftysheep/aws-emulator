@@ -124,6 +124,7 @@ use super::kubernetes_protobuf;
 use super::kubernetes_proxy as proxy;
 use super::kubernetes_rbac::{self as rbac, RbacResource};
 use super::kubernetes_remote_command::{self as remote_command, AgreedUpgrade};
+use super::kubernetes_secrets::{SECRETS_RESOURCE, SECRET_KIND};
 use super::kubernetes_self_subject_review as self_review;
 use super::kubernetes_service_account_tokens as service_account_tokens;
 use super::kubernetes_services::SERVICE_FIELD_SELECTORS;
@@ -2392,6 +2393,53 @@ fn route(
         {
             Ok((200, objects.delete_config_map(namespace, name)?))
         }
+        // The SECRETS of a namespace: the sensitive half of the same configuration
+        // surface, served with the same verbs ([`super::kubernetes_secrets`]). What a
+        // caller may do to one is RBAC's decision, and it is the distinction the
+        // Kubernetes `view` and `admin` roles differ on.
+        (method, ["namespaces", namespace, resource])
+            if *resource == SECRETS_RESOURCE && method == ::http::Method::POST.as_str() =>
+        {
+            let document = read_manifest(content_type, body)?;
+            Ok((201, objects.create_secret(namespace, &document, now)?))
+        }
+        (method, ["namespaces", namespace, resource])
+            if *resource == SECRETS_RESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((
+                200,
+                objects.secret_list_json(
+                    namespace,
+                    &selected(list_request?, &NAMESPACED_FIELD_SELECTORS)?,
+                )?,
+            ))
+        }
+        (method, ["namespaces", namespace, resource, name])
+            if *resource == SECRETS_RESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.secret_json(namespace, name)?))
+        }
+        (method, ["namespaces", namespace, resource, name])
+            if *resource == SECRETS_RESOURCE && method == ::http::Method::PUT.as_str() =>
+        {
+            let document = read_manifest(content_type, body)?;
+            Ok((200, objects.replace_secret(namespace, name, &document)?))
+        }
+        (method, ["namespaces", namespace, resource, name])
+            if *resource == SECRETS_RESOURCE && method == ::http::Method::PATCH.as_str() =>
+        {
+            let patch = read_write_document(method, content_type, body)?;
+            let stored = objects.secret_json(namespace, name)?;
+            Ok((
+                200,
+                objects.replace_secret(namespace, name, &patched(&stored, &patch, content_type))?,
+            ))
+        }
+        (method, ["namespaces", namespace, resource, name])
+            if *resource == SECRETS_RESOURCE && method == ::http::Method::DELETE.as_str() =>
+        {
+            Ok((200, objects.delete_secret(namespace, name)?))
+        }
         // The SERVICES of a namespace: the objects that name a workload inside the
         // cluster, each on an address allocated out of the cluster's own service
         // CIDR ([`super::kubernetes_services`]).
@@ -3308,6 +3356,16 @@ fn core_api_resource_list() -> ::serde_json::Value {
                 "ConfigMap",
                 true,
                 &["cm"],
+                &read_create_update_delete,
+            ),
+            // The sensitive half of the same surface, served with the same verbs
+            // ([`super::kubernetes_secrets`]). The resource is its own plural and
+            // Kubernetes publishes no short name for it.
+            resource(
+                SECRETS_RESOURCE,
+                SECRET_KIND,
+                true,
+                &[],
                 &read_create_update_delete,
             ),
             resource("services", "Service", true, &["svc"], &read_create_delete),

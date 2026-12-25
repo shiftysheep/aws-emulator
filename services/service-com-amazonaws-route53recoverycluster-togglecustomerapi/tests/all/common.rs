@@ -63,6 +63,13 @@ pub fn emulator() -> MultiServiceRouter {
     mounted(None, false).0
 }
 
+/// The same emulator, with the shared engine it is mounted over — so a suite about the
+/// `NextToken`s this service ISSUES reaches the store that authenticates them and mints one
+/// under the very key a page of this emulator is served from.
+pub fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    mounted(None, false)
+}
+
 /// The same emulator with the IAM and STS services mounted beside both ARC planes, plus
 /// the shared engine itself — so a suite about WHO is calling seeds the role, the policies
 /// and the session those services hold, and the gate reads the records their own handlers

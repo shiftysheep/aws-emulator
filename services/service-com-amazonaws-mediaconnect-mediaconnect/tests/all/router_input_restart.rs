@@ -77,9 +77,6 @@ pub(crate) fn make_owed_transitions_due(emulator: &Emulator) {
         }
     }
     for endpoint in store.source_endpoints.values_mut() {
-        if let Some(pending) = endpoint.pending_registration.as_mut() {
-            pending.due_at = past;
-        }
         if let Some(pending) = endpoint.pending_connection.as_mut() {
             pending.due_at = past;
         }
@@ -88,9 +85,6 @@ pub(crate) fn make_owed_transitions_due(emulator: &Emulator) {
         }
     }
     for endpoint in store.destination_endpoints.values_mut() {
-        if let Some(pending) = endpoint.pending_registration.as_mut() {
-            pending.due_at = past;
-        }
         if let Some(pending) = endpoint.pending_connection.as_mut() {
             pending.due_at = past;
         }

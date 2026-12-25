@@ -19,7 +19,7 @@
 
 use crate::harness::{build_router_with_engine, error_code, error_message};
 use crate::resource_metrics_configurations::{
-    given_configuration, read, reported, ACCOUNT, UNSUPPORTED_RESOURCE_TYPE,
+    given_configuration, read, reported, ACCOUNT, MISSING_RESOURCE_TYPE, UNSUPPORTED_RESOURCE_TYPE,
 };
 use serde_json::Value;
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state as cloudwatch;
@@ -118,23 +118,31 @@ async fn the_kind_is_the_service_and_the_type_together() {
 
 /// A resource part naming a covered type with NO resource after it addresses no resource whose
 /// metrics could be collected, so it is a fault of the request rather than a lookup — for every
-/// covered kind, and in both forms a resource part is written in.
+/// covered kind, and in both forms a resource part is written in. A part that carries the type
+/// token ALONE, with no separator after it, states no type at all, so it earns the other half of
+/// the same judgement.
 #[tokio::test]
 async fn a_covered_type_with_no_resource_after_it_is_refused() {
     let (router, _engine) = build_router_with_engine();
     for &(vendor, resource_type) in &cloudwatch::DETAILED_METRIC_RESOURCE_TYPES {
         let cases = [
-            ("the type alone", format!("arn:aws:{vendor}:us-east-1:{ACCOUNT}:{resource_type}")),
+            (
+                "the type alone",
+                format!("arn:aws:{vendor}:us-east-1:{ACCOUNT}:{resource_type}"),
+                MISSING_RESOURCE_TYPE,
+            ),
             (
                 "the type and an empty id",
                 kind_arn(vendor, "us-east-1", resource_type, '/', ""),
+                UNSUPPORTED_RESOURCE_TYPE,
             ),
             (
                 "the type and an empty id, colon form",
                 kind_arn(vendor, "us-east-1", resource_type, ':', ""),
+                UNSUPPORTED_RESOURCE_TYPE,
             ),
         ];
-        for (form, resource_arn) in cases {
+        for (form, resource_arn, expected) in cases {
             let (status, body) = read(&router, &resource_arn).await;
             assert_eq!(
                 status, 400,
@@ -143,7 +151,7 @@ async fn a_covered_type_with_no_resource_after_it_is_refused() {
             );
             assert_eq!(
                 error_message(&body),
-                UNSUPPORTED_RESOURCE_TYPE,
+                expected,
                 "case {vendor:?} with {form:?}: the refusal must say what about the request \
                  cannot be served, got {body}"
             );

@@ -301,7 +301,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The move itself, including everything the account holds ABOUT the user, so a
         // renamed user keeps its identifier, its credentials, its policies, its
         // memberships and its password (`crate::state::rename_user`).
-        store.rename_user(&key, &user_name, &path);
+        store.rename_user(
+            &key,
+            &user_name,
+            &path,
+            crate::state::clock_now(&*self.engine),
+        );
 
         // Audit record for the change: the acting principal, the operation and the name the
         // user now carries, so a state-changing call leaves a local record.

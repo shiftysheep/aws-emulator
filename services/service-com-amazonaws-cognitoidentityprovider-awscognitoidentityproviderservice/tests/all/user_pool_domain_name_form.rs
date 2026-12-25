@@ -338,28 +338,34 @@ async fn a_domain_is_named_by_the_form_of_the_kind_the_request_asks_for() {
     }
 }
 
-/// A delete whose name resolves to no domain of the pool is answered with the one
-/// not-found sentence — a name of NEITHER form included, since the delete names a domain
-/// the pool already has and judges no name at all: an unresolvable name is reported the
-/// same way whatever it is spelled like, which is what lets a teardown read that sentence
-/// as "already gone".
+/// A delete whose name resolves to no domain of the pool is answered by the lookup rather
+/// than by the name's grammar: the delete names a domain the pool already has and judges no
+/// name at all, so a name of NEITHER form earns the sentence for a value that names no
+/// domain and no pool's configuration, and a WELL-FORMED name the pool holds no domain
+/// under earns the sentence about this pool's configuration — both of which a teardown can
+/// read as "already gone", neither of which is a validation refusal.
 #[tokio::test]
 async fn a_delete_addressed_by_a_name_of_neither_form_resolves_no_domain() {
     let router = router();
     let user_pool_id = pool(&router, "domain-form-delete-pool").await;
 
-    // The rows span the ways a name can be outside both forms, beside a WELL-FORMED name
-    // the pool holds no domain under: every one of them resolves nothing, so every one of
-    // them earns the same sentence.
-    for (case, domain) in [
-        ("an underscore", "auth_prefix"),
-        ("upper-case letters", "AuthPrefix"),
-        ("an empty label", "auth..example.com"),
-        ("a trailing hyphen", "auth-"),
-        ("a well-formed prefix the pool holds no domain under", "unheld-prefix"),
+    // The rows span the ways a name can be outside both forms, beside WELL-FORMED names of
+    // either form the pool holds no domain under: a name no domain could have resolves to
+    // nothing, a name a domain could have resolves to this pool's configuration.
+    for (case, domain, expected) in [
+        ("an underscore", "auth_prefix", NO_SUCH_DOMAIN),
+        ("upper-case letters", "AuthPrefix", NO_SUCH_DOMAIN),
+        ("an empty label", "auth..example.com", NO_SUCH_DOMAIN),
+        ("a trailing hyphen", "auth-", NO_SUCH_DOMAIN),
+        (
+            "a well-formed prefix the pool holds no domain under",
+            "unheld-prefix",
+            DOMAIN_NOT_CONFIGURED,
+        ),
         (
             "a well-formed fully-qualified name the pool holds no domain under",
             "unheld.example.com",
+            DOMAIN_NOT_CONFIGURED,
         ),
     ] {
         let (status, payload) = call(
@@ -370,16 +376,20 @@ async fn a_delete_addressed_by_a_name_of_neither_form_resolves_no_domain() {
         .await;
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
-            (400, "InvalidParameterException", NO_SUCH_DOMAIN),
-            "case {case:?}: expected the not-found sentence for {domain:?}, got {status} with \
+            (400, "InvalidParameterException", expected),
+            "case {case:?}: expected {expected:?} for {domain:?}, got {status} with \
              {payload}"
         );
     }
 }
 
-/// The sentence a delete answers every name that resolves to no domain of the pool with.
+/// The sentence a delete answers a name no domain of a user pool could ever have with.
 /// Entirely fixed text: it names neither the pool nor the domain.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
+
+/// The sentence a delete answers a name a domain CAN have that the named pool is not
+/// configured with. Entirely fixed text as well.
+const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
 
 /// A custom domain's hosted authorization server is announced and served at the address this
 /// emulator reports it on, exactly as a prefix domain's is: the endpoints are paths under the

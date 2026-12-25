@@ -24,8 +24,8 @@
 //! took in, because no API here writes the store such a knowledge base names. That is what
 //! makes a result's provenance real:
 //!
-//! * a chunk exists only because an ingestion took its source in, so a knowledge base
-//!   that has ingested nothing retrieves nothing;
+//! * a chunk exists only because something put it in the store the knowledge base keeps its
+//!   content in, so a knowledge base whose store holds nothing retrieves nothing;
 //! * what a retrieval reports is what the store that OWNS the chunks still holds, so a chunk
 //!   taken out of a bound index through its own service's data plane stops being reported,
 //!   and an index taken out of a container this emulator holds is reported as the failed
@@ -40,8 +40,14 @@
 //!   (`vectors_state::vector_distance`), so a retrieval is a real vector search rather
 //!   than a second notion of relevance.
 //!
-//! A vector a caller wrote into a bound index themselves carries none of those fields: it
-//! is not a chunk of this knowledge base, so no retrieval reports it.
+//! What makes a vector of a bound index a CHUNK is the chunk text the store holds it under
+//! (`agent_state::S3_VECTORS_CHUNK_TEXT_METADATA_KEY` in an Amazon S3 Vectors index, the
+//! mapped `textField` of an OpenSearch Serverless one), because the index IS where that
+//! knowledge base's content lives: a vector carrying that text is retrieved whether an
+//! ingestion of this emulator wrote it or a caller put it into the index themselves, and the
+//! provenance above is reported for the vectors that RECORD it. A vector carrying no chunk
+//! text at all — one written for some other purpose — is no chunk of this knowledge base, so
+//! no retrieval reports it.
 //!
 //! # What `userContext` narrows
 //!
@@ -167,10 +173,11 @@ pub fn search_configuration<'request>(
             // without one asks to rerank by a model it never named, which is a bad request
             // whatever a service could rerank with.
             let model_type = managed.reranking_model_type.as_deref();
-            if model_type == Some(RERANKING_MODEL_TYPE_CUSTOM)
-                && managed.reranking_configuration.is_none()
+            if let Some(custom) = model_type
+                .filter(|kind| *kind == RERANKING_MODEL_TYPE_CUSTOM)
+                .filter(|_| managed.reranking_configuration.is_none())
             {
-                return Err(missing_reranking_configuration(&managed_member));
+                return Err(missing_reranking_configuration(custom));
             }
             if managed.reranking_configuration.is_some() {
                 return Err(reranking_refusal(&managed_member));
@@ -212,14 +219,16 @@ fn reranking_refusal(member: &str) -> String {
 /// caller specifies, which travels in `rerankingConfiguration`, so that member is required of
 /// such a request and absent from it.
 ///
-/// The sentence states the requirement the member's own documentation gives and names both
-/// members by the path the request carried them at, so a caller is told which member of its
-/// own request has to carry what.
-fn missing_reranking_configuration(member: &str) -> String {
-    format!(
-        "{member}.rerankingConfiguration is required when {member}.rerankingModelType is \
-         {RERANKING_MODEL_TYPE_CUSTOM}"
-    )
+/// The sentence states the requirement the member's own documentation gives, and states it
+/// the way Amazon Bedrock states it: the two members at fault are named by their BARE (leaf)
+/// names rather than by the path the request carried them at, the rejected
+/// `rerankingModelType` value is the one the request sent, and the sentence terminates with a
+/// period. This wording is the whole of what a caller learns about the fault — a managed
+/// knowledge-base connector relays this very sentence, and nothing structured beside it, to
+/// its own callers — so the sentence is the same whichever request member the configuration
+/// travelled in.
+fn missing_reranking_configuration(model_type: &str) -> String {
+    format!("rerankingConfiguration is required when rerankingModelType is {model_type}.")
 }
 
 /// The `RerankingModelType` that asks for NO reranking, and the one that names the caller's
@@ -315,8 +324,9 @@ pub struct RetrievedChunk {
     pub score: f64,
     /// The chunk's text, exactly as the ingestion recorded it.
     pub text: String,
-    /// Where the chunk's source lives.
-    pub location: RetrievalResultLocation,
+    /// Where the chunk's source lives, as the ingestion that took it in recorded it, and
+    /// `None` for a chunk the store holds no provenance of its source for.
+    pub location: Option<RetrievalResultLocation>,
     /// The metadata of the result: the fields the ingestion recorded about the chunk,
     /// without the two the response carries elsewhere (the chunk's text, which is the
     /// content, and its source URI, which is the location).
@@ -644,16 +654,15 @@ fn page_of_chunks<Candidate>(
 /// `None` for a chunk whose location names neither, so nothing is invented for a document
 /// this plane cannot address.
 pub fn document_identity(chunk: &RetrievedChunk) -> Option<String> {
-    if let Some(uri) = chunk
-        .location
+    let location = chunk.location.as_ref()?;
+    if let Some(uri) = location
         .s3_location
         .as_ref()
         .and_then(|location| location.uri.clone())
     {
         return Some(uri);
     }
-    chunk
-        .location
+    location
         .custom_document_location
         .as_ref()
         .and_then(|location| location.id.clone())
@@ -688,14 +697,18 @@ fn relevance(metric: &str, distance: f32) -> f64 {
     }
 }
 
-/// The chunk one stored vector carries, or `None` when it carries none of what an
-/// ingestion records for a chunk — a vector a caller wrote into the index themselves,
-/// which is no chunk of this knowledge base.
+/// The chunk one stored vector carries, or `None` when it carries no chunk TEXT at all — a
+/// vector written for something other than a knowledge base's content, which is no chunk of
+/// this knowledge base and has nothing to report as a result's content.
+///
+/// The text is what makes the vector a chunk; the PROVENANCE is reported where the vector
+/// records it ([`location_of`]) and left absent where it does not, so a chunk of the
+/// knowledge base's index is retrieved whoever wrote the vector into it.
 ///
 /// `score` is filled by the caller once the ranking is known.
 fn chunk_of(metadata: &Document) -> Option<RetrievedChunk> {
     let text = field(metadata, index_fields::CHUNK_TEXT_METADATA_KEY)?.to_string();
-    let location = location_of(metadata)?;
+    let location = location_of(metadata);
     // Everything the ingestion recorded ABOUT the chunk: the fields the response
     // carries elsewhere are left out, so the metadata map is what the chunk is annotated
     // with and nothing else.
@@ -730,8 +743,8 @@ const PROVENANCE_METADATA_KEYS: [&str; 3] = [
 /// A document is addressed the way its DATA SOURCE addresses one, which is the member of
 /// the modelled `RetrievalResultLocation` that carries the detail: a document read from an
 /// object store by the object it lives at, and a document pushed straight into a custom
-/// data source by the id it was ingested under. `None` for a vector recording neither,
-/// which is no chunk of this knowledge base.
+/// data source by the id it was ingested under. `None` for a vector recording neither, whose
+/// chunk is therefore reported with no location at all rather than with one invented for it.
 fn location_of(metadata: &Document) -> Option<RetrievalResultLocation> {
     if let Some(uri) = field(metadata, agent_state::SOURCE_URI_METADATA_KEY) {
         return s3_location(uri);

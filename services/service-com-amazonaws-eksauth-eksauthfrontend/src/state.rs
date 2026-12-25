@@ -920,37 +920,45 @@ fn is_dns_subdomain(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_SUBDOMAIN && value.split('.').all(is_dns_label)
 }
 
-/// Whether `arn` is the ARN of an IAM role: `arn:<partition>:iam::<account>:role/<path
+/// Whether `value` is the ARN of an IAM role: `arn:<partition>:iam::<account>:role/<path
 /// and name>`, the form EKS requires of a pod identity association's `roleArn`. IAM is a
 /// global service, so the region field is empty, and the account is twelve digits.
-fn is_role_arn(arn: &str) -> bool {
-    let mut fields = arn.split(':');
-    let (
-        Some("arn"),
-        Some(partition),
-        Some("iam"),
-        Some(""),
-        Some(account),
-        Some(resource),
-        None,
-    ) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    )
-    else {
+///
+/// The six fields, the literal `arn` head, the non-empty partition and the `iam` vendor
+/// are read through the workspace's one ARN parse
+/// ([`::service_common::arn::parse_of`]), which is where the same `roleArn` is read on the
+/// way to vending a session ([`role_session`]), so this crate cannot come to disagree with
+/// itself — or with the rest of the tree — about what an ARN is. What is left here is only
+/// what EKS requires ON TOP of a well-formed IAM role ARN: no Region (IAM is
+/// partition-global), an account id in the account field
+/// ([`::service_common::arn::is_account_id`]), and a role path and name that names a role —
+/// non-empty, not a path with no name after it, and written with `/` alone, so a resource
+/// field carrying a colon after the type names no role IAM mints.
+fn is_role_arn(value: &str) -> bool {
+    let vendor = ::service_common::arn::IAM_ROLE.vendor;
+    let Some(parsed) = ::service_common::arn::parse_of(value, vendor) else {
         return false;
     };
-    !partition.is_empty()
-        && account.len() == 12
-        && account.bytes().all(|b| b.is_ascii_digit())
-        && resource
-            .strip_prefix("role/")
-            .is_some_and(|name| !name.is_empty() && !name.ends_with('/'))
+    let Some(path_and_name) = role_path_and_name(parsed.resource) else {
+        return false;
+    };
+    parsed.region.is_empty()
+        && ::service_common::arn::is_account_id(parsed.account)
+        && !path_and_name.is_empty()
+        && !path_and_name.ends_with('/')
+        && !path_and_name.contains(':')
+}
+
+/// The path and name an IAM role ARN's resource field carries: what follows the resource
+/// TYPE the shared requirement for "the ARN of an IAM role" fixes
+/// ([`::service_common::arn::IAM_ROLE`]) and the `/` an IAM path opens with.
+///
+/// `None` when the resource names another type, or names the type and nothing written with
+/// a `/` after it.
+fn role_path_and_name(resource: &str) -> Option<&str> {
+    resource
+        .strip_prefix(::service_common::arn::IAM_ROLE.resource_type?)?
+        .strip_prefix('/')
 }
 
 /// One projected service account token a cluster issued: who it names, what it was

@@ -12,7 +12,7 @@
 
 use crate::ops::types::{AppSyncRuntime, CachingConfig, PipelineConfig, Resolver, SyncConfig};
 
-use super::GraphqlApiRecord;
+use super::{DataSourceRecord, GraphqlApiRecord};
 
 /// The pair a resolver is held under within its API: the type name and the field name
 /// that together address it.
@@ -320,6 +320,10 @@ pub fn pipeline_functions_limit_message() -> String {
 /// * a `runtime` and a mapping template are two definitions of one resolver, so they
 ///   cannot both be supplied ([`super::runtime_templates_refusal`], the same rule the
 ///   function writes carry), and that is decided before the pair rule above.
+///
+/// Whether the resolver states the QUERY it runs is decided where the data source it names
+/// is in hand ([`request_template_refusal`]), because the backend is what says whether
+/// AppSync renders that query itself.
 pub fn resolver_definition_refusal(
     kind: &str,
     data_source_name: Option<&str>,
@@ -348,4 +352,57 @@ pub fn resolver_definition_refusal(
         response_mapping_template,
     )
     .or_else(|| super::code_runtime_refusal(code, runtime))
+}
+
+/// The `DataSourceType` AppSync invokes DIRECTLY, with a request it renders itself rather
+/// than one the resolver states: `AWS_LAMBDA`, "the data source is an Lambda function"
+/// (`DataSource$type`).
+///
+/// A resolver attached to such a data source may leave the mapping templates out altogether
+/// — AppSync hands the function the field's own context and takes its return value as the
+/// result — which is the one way a resolver runs without stating a query of its own, and the
+/// way this crate's own execution path runs it
+/// (`crate::service::graphql_api::execution`).
+pub const DIRECTLY_INVOKED_DATA_SOURCE_TYPE: &str = "AWS_LAMBDA";
+
+/// Whether `data_source` is one AppSync invokes directly
+/// ([`DIRECTLY_INVOKED_DATA_SOURCE_TYPE`]).
+fn invoked_directly(data_source: &DataSourceRecord) -> bool {
+    data_source.r#type == DIRECTLY_INVOKED_DATA_SOURCE_TYPE
+}
+
+/// The refusal text for a resolver that states no query to run against its data source, or
+/// `None` for one that states one (and for a resolver that needs none).
+///
+/// A UNIT resolver "run[s] a GraphQL query against a single data source" (`Resolver$kind`),
+/// and what that query IS comes from exactly one of three places: the `code` the named
+/// `runtime` runs, the `requestMappingTemplate` it is written as in VTL, or — for a data
+/// source AppSync invokes directly ([`DIRECTLY_INVOKED_DATA_SOURCE_TYPE`]) — the request
+/// AppSync renders itself. A resolver with none of the three states no query at all, so it
+/// is refused with the sentence that names the member it was to be written in
+/// (`super::request_template_missing_message`, the one an EMPTY template takes too) before
+/// anything is attached.
+///
+/// A PIPELINE resolver is defined by the functions it invokes rather than by a query of its
+/// own, so it needs none of the three.
+///
+/// The rule is over those members and the data source the resolver resolves against, so it
+/// holds for every operation that writes a resolver (`CreateResolver`, `UpdateResolver`) —
+/// the same reading [`super::max_batch_size_refusal`] makes of the batch size.
+/// `data_source` is that data source as the resolver's own API holds it, and `None` where
+/// the request names none.
+pub fn request_template_refusal(
+    kind: &str,
+    code: Option<&str>,
+    runtime: Option<&AppSyncRuntime>,
+    request_mapping_template: Option<&str>,
+    data_source: Option<&DataSourceRecord>,
+) -> Option<String> {
+    if kind == PIPELINE_KIND || code.is_some() || runtime.is_some() {
+        return None;
+    }
+    if request_mapping_template.is_some_and(|template| !template.is_empty()) {
+        return None;
+    }
+    (!data_source.is_some_and(invoked_directly)).then(super::request_template_missing_message)
 }

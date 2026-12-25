@@ -3,9 +3,10 @@
 //! @op DeleteTags
 //! Removes the named tags from the resource an ARN names.
 //!
-//! A `ResourceArn` that names no resource this service holds is refused with the
-//! modelled `BadRequestException` (HTTP 400) naming the ARN and nothing is removed;
-//! otherwise each key
+//! A `ResourceArn` that addresses a taggable resource of this service's namespace the
+//! service does not hold is refused with the modelled `NotFoundException` (HTTP 404), and
+//! a value that addresses no such resource at all with the modelled `BadRequestException`
+//! (HTTP 400) naming it; nothing is removed either way. Otherwise each key
 //! the request names is removed from that resource and the modelled 204 is answered.
 //!
 //! ## Shape of an operation
@@ -172,19 +173,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = service_state.lock();
-        // The same ARN resolution every tag operation of this service uses: an ARN
-        // naming no resource is refused before any tag is removed, as the bad request
-        // the tagging path states that failure with.
+        // The same ARN resolution every tag operation of this service uses, classified the
+        // same way: an ARN addressing a taggable resource this service does not hold is
+        // refused as that MISSING resource, and a value addressing no such resource as the
+        // bad request it is — before any tag is removed.
         let Some(tags) = store.tags_of_mut(&input.resource_arn) else {
-            return Err(DeleteTagsErrorModeled::BadRequestException(
-                BadRequestException {
-                    error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
-                    message: Some(state::resource_arn_does_not_exist_message(
-                        &input.resource_arn,
-                    )),
-                    resource_share_errors: None,
-                },
-            )
+            return Err(match state::unresolved_resource_arn(&input.resource_arn) {
+                state::UnresolvedResourceArn::NotFound => {
+                    DeleteTagsErrorModeled::NotFoundException(NotFoundException {
+                        error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                        message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                        resource_share_errors: None,
+                    })
+                }
+                state::UnresolvedResourceArn::Malformed => {
+                    DeleteTagsErrorModeled::BadRequestException(BadRequestException {
+                        error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                        message: Some(state::resource_arn_does_not_exist_message(
+                            &input.resource_arn,
+                        )),
+                        resource_share_errors: None,
+                    })
+                }
+            }
             .into());
         };
 

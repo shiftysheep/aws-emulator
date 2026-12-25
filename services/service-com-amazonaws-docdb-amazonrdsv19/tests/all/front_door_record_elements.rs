@@ -396,7 +396,19 @@ const MODEL_PATH: &str = "smithy-model/com-amazonaws-docdb-amazonrdsv19.json";
 const MODELLED_OPERATIONS: usize = 56;
 
 /// The records this front door publishes elements on, as the model names the shapes.
-const PUBLISHED_RECORDS: [&str; 2] = ["DBCluster", "DBInstance"];
+///
+/// The door publishes one element on a DB CLUSTER SNAPSHOT record too, and that one is read
+/// out of the store of the service that took the snapshot rather than off the record; this
+/// view hands the seam no such reader, so its snapshot-answering operations would publish
+/// nothing and are not wired (see `service::published_record_elements`). The shape is left out
+/// of this list for that reason, which is what keeps the rule below exact in both directions.
+const PUBLISHED_RECORDS: [&str; 5] = [
+    "DBCluster",
+    "DBInstance",
+    "DBEngineVersion",
+    "UpgradeTarget",
+    "OrderableDBInstanceOption",
+];
 
 /// Every shape the closure of `shape` reaches, itself included — the structures, lists and maps
 /// a response of that shape can carry.

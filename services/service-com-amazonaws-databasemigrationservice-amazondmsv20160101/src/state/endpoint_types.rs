@@ -94,7 +94,7 @@ pub const ENDPOINT_ENGINES: &[EndpointEngine] = &[
     target("aurora-postgresql", WITH_CDC, None),
     target("aurora-postgresql-serverless", WITH_CDC, None),
     target("aurora-serverless", WITH_CDC, None),
-    source("azure-sql-managed-instance", WITH_CDC, Some("3.4.7")),
+    source("azure-sql-managed-instance", WITH_CDC, Some("3.4.5")),
     // "AWS DMS supports a full load migration only" for Azure SQL Database as a source:
     // the guide publishes no ongoing replication for it.
     source("azuredb", FULL_LOAD_ONLY, None),
@@ -131,7 +131,7 @@ pub const ENDPOINT_ENGINES: &[EndpointEngine] = &[
     target("oracle", WITH_CDC, None),
     source("postgres", WITH_CDC, None),
     target("postgres", WITH_CDC, None),
-    target("redis", WITH_CDC, Some("3.4.6")),
+    target("redis", WITH_CDC, Some("3.4.4")),
     target("redshift", WITH_CDC, None),
     target("redshift-serverless", WITH_CDC, Some("3.5.1")),
     source("s3", WITH_CDC, None),

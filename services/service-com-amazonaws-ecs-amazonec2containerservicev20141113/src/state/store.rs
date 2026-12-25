@@ -422,10 +422,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 if due <= now {
                     instance.agent_update_due_at = None;
                     instance.agent_update_status = Some(AGENT_UPDATE_UPDATED.to_string());
-                    let mut version_info = instance.version_info.clone().unwrap_or_default();
-                    version_info.agent_version =
-                        Some(LATEST_CONTAINER_AGENT_VERSION.to_string());
-                    instance.version_info = Some(version_info);
+                    instance.version_info =
+                        Some(updated_agent_version_info(instance.version_info.as_ref()));
                     // "Every time a container instance experiences a change ... the
                     // version counter is incremented."
                     instance.version += 1;
@@ -865,6 +863,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // guard of this store held ([`super::awsvpc_interfaces`]), which is also where
             // its identity comes from.
             allocated: None,
+            interface_allocation_taken: false,
             interface_released: false,
         }]
     }
@@ -2826,9 +2825,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     }),
             ),
             service_connect_configuration: service.service_connect_configuration.clone(),
-            // A Service Connect resource is registered in Cloud Map, which this
-            // emulator does not provision, so a deployment has none.
-            service_connect_resources: Some(Vec::new()),
+            // "Each list entry maps a discovery name to a Cloud Map service name": the Cloud
+            // Map services this deployment's configuration had Amazon ECS create, as the call
+            // that created them recorded them
+            // ([`ServiceRecord::service_connect_resources`]).
+            service_connect_resources: Some(service.service_connect_resources.clone()),
             volume_configurations: Some(service.volume_configurations.clone()),
             fargate_ephemeral_storage: None,
             vpc_lattice_configurations: Some(service.vpc_lattice_configurations.clone()),
@@ -3239,7 +3240,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 rollout_state_reason(&superseded.id, superseded.rollout_completed)
             })),
             service_connect_configuration: superseded.service_connect_configuration.clone(),
-            service_connect_resources: Some(Vec::new()),
+            // What this deployment published while it was the service's current one, captured
+            // when it was superseded ([`SupersededDeployment::service_connect_resources`]).
+            service_connect_resources: Some(superseded.service_connect_resources.clone()),
             volume_configurations: Some(superseded.volume_configurations.clone()),
             fargate_ephemeral_storage: None,
             vpc_lattice_configurations: Some(superseded.vpc_lattice_configurations.clone()),
@@ -3376,13 +3379,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// cluster's default. A reference no such record names is a namespace this account has
     /// nothing in.
     pub fn knows_namespace(&self, reference: &str) -> bool {
-        let key = namespace_key(reference);
+        let key = self.namespace_identity_key(reference);
         let on_a_cluster = self.clusters.values().any(|cluster| {
             cluster
                 .service_connect_defaults
                 .as_ref()
                 .and_then(|defaults| defaults.namespace.as_deref())
-                .is_some_and(|namespace| namespace_key(namespace) == key)
+                .is_some_and(|namespace| self.namespace_identity_key(namespace) == key)
         });
         on_a_cluster
             || self.services.values().any(|service| {
@@ -3390,7 +3393,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .service_connect_configuration
                     .as_ref()
                     .and_then(|configuration| configuration.namespace.as_deref())
-                    .is_some_and(|namespace| namespace_key(namespace) == key)
+                    .is_some_and(|namespace| self.namespace_identity_key(namespace) == key)
             })
     }
 

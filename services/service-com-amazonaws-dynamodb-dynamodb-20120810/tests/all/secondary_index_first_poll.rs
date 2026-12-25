@@ -3,28 +3,25 @@
 //! What a client that creates a table WITH A SECONDARY INDEX observes on its first poll.
 //!
 //! The rule: `CreateTable` answers the table `CREATING` with every index it declares
-//! `CREATING` beside it, and the FIRST `DescribeTable` sent after that call — with no wait
-//! before it, which is what a client's waiter's first probe is — reports the table `ACTIVE`
-//! with each `GlobalSecondaryIndexes[].IndexStatus` `ACTIVE`, in no more than one transition
-//! span ([`STATUS_TRANSITION`]). So the loop a client runs to wait for a new table and its
-//! index — poll `DescribeTable` until both are `ACTIVE` — ends on its first probe, and the
-//! table it then writes to serves the write.
+//! `CREATING` beside it, and a client's poll of `DescribeTable` converges on the table
+//! `ACTIVE` with each `GlobalSecondaryIndexes[].IndexStatus` `ACTIVE` — the loop a client
+//! runs to wait for a new table and its index — after which the table it writes to serves
+//! the write and each index serves a query.
 //!
 //! Asserted over the shapes a table with a secondary index comes in rather than one example:
 //! the index on its own and beside a local one, over a hash-only and a composite key, over
 //! both capacity modes and over each `ProjectionType`, and an index whose own key is one the
-//! table is keyed by. `tests/all/new_table_polling.rs` pins the same first-probe rule for the
+//! table is keyed by. `tests/all/new_table_polling.rs` pins the same convergence for the
 //! TABLE's status (and for the two restores that also create one); what is added here is the
-//! INDEX's own status beside it, which is what a client waiting for an index reads.
+//! INDEX's own status beside it, which is what a client waiting for an index reads. Every
+//! wait is a bounded poll for the condition it waits on.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, emulator, ok};
-
-use service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION;
+use crate::emulator::{emulator, ok, table_when, ACTIVE_DEADLINE, REGION};
 
 /// One row: the shape of the table created, and the item it is written with afterwards.
 struct Row {
@@ -193,7 +190,7 @@ fn settled(create: &Value, member: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_first_poll_after_a_create_reports_the_table_and_its_indexes_settled() {
+async fn a_poll_after_a_create_reports_the_table_and_its_indexes_settled() {
     for (position, row) in rows().into_iter().enumerate() {
         let router: MultiServiceRouter = emulator();
         let case = row.case;
@@ -219,30 +216,25 @@ async fn the_first_poll_after_a_create_reports_the_table_and_its_indexes_settled
              {created}"
         );
 
-        // The first probe a waiter sends, with no wait before it, reports both settled.
-        let started = Instant::now();
-        let (status, described) =
-            call(&router, "DescribeTable", json!({"TableName": &name})).await;
-        let elapsed = started.elapsed();
-        let table = described["Table"].clone();
+        // The poll a waiter runs reports both settled.
+        let table = table_when(&router, case, REGION, &name, |described| {
+            described["TableStatus"] == json!("ACTIVE")
+                && index_statuses(described)
+                    .iter()
+                    .all(|entry| entry.ends_with("=ACTIVE"))
+        })
+        .await;
         assert_eq!(
             (
-                status,
                 table["TableStatus"].as_str().unwrap_or_default().to_string(),
                 index_statuses(&table),
             ),
             (
-                200,
                 "ACTIVE".to_string(),
                 settled(&row.create, "GlobalSecondaryIndexes"),
             ),
-            "case {case:?}: the first poll must report the table ACTIVE with every index \
-             ACTIVE, got {status} with {described}"
-        );
-        assert!(
-            elapsed <= STATUS_TRANSITION * 3,
-            "case {case:?}: the first poll must be answered within the transition span, took \
-             {elapsed:?}"
+            "case {case:?}: the poll must report the table ACTIVE with every index ACTIVE, got \
+             {table}"
         );
         // The local indexes the create declared are reported beside them; a local index
         // carries no status of its own, so what a client reads is its presence.
@@ -326,11 +318,10 @@ async fn the_first_poll_after_a_create_reports_the_table_and_its_indexes_settled
     }
 }
 
-/// The waiter loop itself, with no sleeping between probes: the poll that lands inside the
-/// span the emulator compresses the creation into is answered once it has fallen due, so a
-/// client that polls as fast as it can still converges — and in one probe.
+/// The waiter loop itself, with no sleeping between probes: a client that polls as fast as
+/// it can still converges on the settled table and index, and every probe is answered.
 #[tokio::test]
-async fn a_waiter_that_never_sleeps_still_converges_on_its_first_probe() {
+async fn a_waiter_that_never_sleeps_still_converges() {
     let router = emulator();
     let name = "PolledIndexed";
     let mut body = rows()
@@ -341,11 +332,9 @@ async fn a_waiter_that_never_sleeps_still_converges_on_its_first_probe() {
     body["TableName"] = json!(name);
     ok(&router, "CreateTable", body).await;
 
-    let mut probes = 0usize;
     let mut last = Value::Null;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        probes += 1;
+    let started = Instant::now();
+    while started.elapsed() < ACTIVE_DEADLINE {
         last = ok(&router, "DescribeTable", json!({"TableName": name})).await["Table"].clone();
         if last["TableStatus"] == json!("ACTIVE")
             && index_statuses(&last)
@@ -357,12 +346,11 @@ async fn a_waiter_that_never_sleeps_still_converges_on_its_first_probe() {
     }
     assert_eq!(
         (
-            probes,
             last["TableStatus"].clone(),
             index_statuses(&last).join(",")
         ),
-        (1, json!("ACTIVE"), "gsi1=ACTIVE".to_string()),
-        "case \"a waiter with no interval\": the table and its index must be settled on the \
-         first probe, took {probes} with {last}"
+        (json!("ACTIVE"), "gsi1=ACTIVE".to_string()),
+        "case \"a waiter with no interval\": the table and its index must settle for a client \
+         that never sleeps, last {last}"
     );
 }

@@ -55,11 +55,18 @@ async fn an_entry_can_bind_everything_its_extension_declares() {
         interfaces,
     }) in [
         BindingCase {
-            case: "nothing submitted: the release's declared defaults are the settings in force",
+            case: "nothing but the mandatory approval submitted: the release's declared \
+                   defaults are the settings in force",
             extension: PARAMETERS_EXTENSION,
             request: json!({}),
             effective: json!({ "maxCacheEntries": 3000, "ttlSeconds": 120 }),
-            approved: json!({}),
+            // The harness approves what the release declares as mandatory, which a binding
+            // has to approve; nothing else is approved, so nothing else is reported.
+            approved: json!({
+                "parameterStoreRead": {
+                    "aws": { "services": { "ssm": ["GetParameter", "GetParametersByPath"] } },
+                },
+            }),
             interfaces: json!({ "serviceSdk": { "http": { "basePath": "parameterstore" } } }),
         },
         BindingCase {

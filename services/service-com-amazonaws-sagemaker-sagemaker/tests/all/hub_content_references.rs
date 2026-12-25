@@ -122,18 +122,37 @@ fn reference_request(hub: &str, source_arn: &str, extra: Value) -> Value {
     body
 }
 
-/// The `ModelReference` rows `ListHubContents` reports for `hub`.
-async fn listed_references(emulator: &Emulator, hub: &str) -> Vec<Value> {
+/// The rows `ListHubContents` reports for `hub` under one `HubContentType`.
+async fn listed_contents(emulator: &Emulator, hub: &str, content_type: &str) -> Vec<Value> {
     let body = emulator
         .ok(
             "ListHubContents",
-            &json!({ "HubName": hub, "HubContentType": REFERENCE_TYPE }),
+            &json!({ "HubName": hub, "HubContentType": content_type }),
         )
         .await;
     body.get("HubContentSummaries")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+/// The `ModelReference` rows `ListHubContents` reports for `hub`.
+async fn listed_references(emulator: &Emulator, hub: &str) -> Vec<Value> {
+    listed_contents(emulator, hub, REFERENCE_TYPE).await
+}
+
+/// `HubContentType`'s members (`smithy_query(query="shape",shape="HubContentType")`).
+const HUB_CONTENT_TYPES: [&str; 5] = ["Model", "Notebook", "ModelReference", "DataSet", "JsonDoc"];
+
+/// Every row `ListHubContents` reports for `hub`, under every modelled `HubContentType`:
+/// the whole of the hub as its own listing reports it, so a call that must release nothing
+/// is checked against the hub rather than against one type of it.
+async fn listed_everything(emulator: &Emulator, hub: &str) -> Vec<(&'static str, Vec<Value>)> {
+    let mut listed = Vec::new();
+    for content_type in HUB_CONTENT_TYPES {
+        listed.push((content_type, listed_contents(emulator, hub, content_type).await));
+    }
+    listed
 }
 
 /// The one listed reference named `name`, or a panic naming the case.
@@ -1107,43 +1126,61 @@ async fn the_published_catalogue_is_bounded() {
 
 /// RULE: `DeleteHubContentReference` releases the `ModelReference` the request names —
 /// every version of it, since the request names none — so the hub no longer lists or
-/// describes it and the hub itself becomes deletable; a hub, a content or a content type
-/// that is no reference of that name is refused with `ResourceNotFound`, and nothing is
-/// released.
+/// describes it and the hub itself becomes deletable; a hub or a name the hub holds no
+/// content under is refused with `ResourceNotFound`, a name it DOES hold addressed under a
+/// type that is no reference with `ValidationException`, and nothing is released.
 #[tokio::test]
 async fn deleting_a_reference_releases_it_and_frees_the_hub() {
     // Rows differ along what the delete names: the reference itself, a name no content of
     // the hub carries, a `HubContentType` that is not a reference (the modelled enum's
-    // other members), and a hub that was never created.
-    let cases: [(&str, &str, &str, &str, Option<&str>); 6] = [
+    // other members) over a name the hub DOES hold, and a hub that was never created.
+    //
+    // One row: the case name, the hub, the `HubContentType`, the `HubContentName`, and the
+    // (error code, message) a refusal must state — `None` for a case the service serves.
+    type DeleteCase<'a> = (&'a str, &'a str, &'a str, &'a str, Option<(&'a str, &'a str)>);
+    let cases: [DeleteCase<'_>; 6] = [
         ("the-reference", PRIVATE_HUB, REFERENCE_TYPE, "deleted-ref", None),
         (
             "unknown-name",
             PRIVATE_HUB,
             REFERENCE_TYPE,
             "no-such-ref",
-            Some("Hub content with name no-such-ref does not exist."),
+            Some((
+                "ResourceNotFound",
+                "Hub content with name no-such-ref does not exist.",
+            )),
         ),
+        // The content is THERE — the reference this case created — so what the request got
+        // wrong is the type it addressed it under, not the content's existence.
         (
             "not-a-reference-type",
             PRIVATE_HUB,
             "Model",
             "deleted-ref",
-            Some("Hub content with name deleted-ref does not exist."),
+            Some((
+                "ValidationException",
+                "Provided HubContentType is not a Reference type.",
+            )),
         ),
         (
             "notebook-type",
             PRIVATE_HUB,
             "Notebook",
             "deleted-ref",
-            Some("Hub content with name deleted-ref does not exist."),
+            Some((
+                "ValidationException",
+                "Provided HubContentType is not a Reference type.",
+            )),
         ),
         (
             "hub-never-created",
             "no-such-hub",
             REFERENCE_TYPE,
             "deleted-ref",
-            Some("Hub with name no-such-hub does not exist."),
+            Some((
+                "ResourceNotFound",
+                "Hub with name no-such-hub does not exist.",
+            )),
         ),
         ("the-reference-again", PRIVATE_HUB, REFERENCE_TYPE, "deleted-ref", None),
     ];
@@ -1169,14 +1206,14 @@ async fn deleting_a_reference_releases_it_and_frees_the_hub() {
         let (status, answered) = emulator.call("DeleteHubContentReference", &body).await;
 
         match refusal {
-            Some(expected) => {
+            Some((expected_code, expected)) => {
                 assert_eq!(
                     status, 400,
                     "case {case}: expected HTTP 400, got {status} {answered}"
                 );
                 assert_eq!(
                     error_code(&answered),
-                    "ResourceNotFound",
+                    expected_code,
                     "case {case}: error code, got {answered:?}"
                 );
                 assert_eq!(
@@ -1237,3 +1274,132 @@ async fn deleting_a_reference_releases_it_and_frees_the_hub() {
         }
     }
 }
+
+/// RULE: `DeleteHubContentReference` works on reference content only, so a request whose
+/// `HubContentType` is not the reference type is refused as a wrong type
+/// (`ValidationException`) whatever the hub holds under the name beside it, while a
+/// reference-typed request is served or refused as absent (`ResourceNotFound`) by what the
+/// hub actually holds. Either refusal releases nothing.
+#[tokio::test]
+async fn deleting_a_reference_refuses_a_type_that_is_not_a_reference() {
+    /// What a refusal has to state: the error code and the message, or `None` for a case
+    /// the service serves.
+    type Refusal<'a> = Option<(&'a str, &'a str)>;
+
+    // The sentence this service states a `HubContentType` that is no reference with
+    // (`state::HUB_CONTENT_TYPE_NOT_A_REFERENCE`), written out here rather than read from
+    // the crate, so the test pins the wording rather than restating the constant.
+    let not_a_reference = (
+        "ValidationException",
+        "Provided HubContentType is not a Reference type.",
+    );
+    let absent = |name: &str| format!("Hub content with name {name} does not exist.");
+
+    // Rows differ along the `HubContentType` the request provides and what the hub holds
+    // under the name beside it: every non-reference member of the modelled enum over content
+    // the hub holds under that very type (one of them with three stored versions), over the
+    // reference it holds, and over a name it holds nothing under at all — then the reference
+    // type over the reference, over a name no content carries, and over a name the hub holds
+    // only as content of another type.
+    let cases: [(&str, &str, &str, Refusal<'_>); 9] = [
+        ("model", "Model", "alpha-model", Some(not_a_reference)),
+        ("notebook", "Notebook", "demo-notebook", Some(not_a_reference)),
+        ("dataset", "DataSet", "demo-dataset", Some(not_a_reference)),
+        ("json-doc", "JsonDoc", "doc-json", Some(not_a_reference)),
+        // The content the hub holds IS a reference, addressed under a type that is not one:
+        // the type the REQUEST provided is what this refusal is about.
+        ("a-reference-addressed-as-a-model", "Model", "ref-model", Some(not_a_reference)),
+        // And a name the hub holds nothing under: the provided type is refused without the
+        // content being resolved at all, so absence never turns this into a not-found.
+        (
+            "a-name-the-hub-holds-nothing-under",
+            "Notebook",
+            "no-such-content",
+            Some(not_a_reference),
+        ),
+        // Addressed as the reference it is: served, so the refusals above never swallow the
+        // work this operation does.
+        ("the-reference", REFERENCE_TYPE, "ref-model", None),
+        (
+            "absent-under-the-reference-type",
+            REFERENCE_TYPE,
+            "no-such-content",
+            Some(("ResourceNotFound", "")),
+        ),
+        // A name the hub holds, but under no reference: there is no reference of that name
+        // for this operation to release, which is what the absence refusal states.
+        (
+            "held-as-another-type-only",
+            REFERENCE_TYPE,
+            "alpha-model",
+            Some(("ResourceNotFound", "")),
+        ),
+    ];
+
+    for (case, content_type, content_name, refusal) in cases {
+        let emulator = Emulator::new();
+        // The hub and one content of every modelled `HubContentType` — a `ModelReference`
+        // among them — straight into the shared store the handler reads.
+        seed(&emulator, PRIVATE_HUB, DEMO_HUB_CONTENTS);
+        let before = listed_everything(&emulator, PRIVATE_HUB).await;
+
+        let (status, answered) = emulator
+            .call(
+                "DeleteHubContentReference",
+                &json!({
+                    "HubName": PRIVATE_HUB,
+                    "HubContentType": content_type,
+                    "HubContentName": content_name,
+                }),
+            )
+            .await;
+
+        match refusal {
+            Some((expected_code, expected_message)) => {
+                // The absence refusal names the content the request named; the type refusal
+                // carries nothing from the request.
+                let expected_message = if expected_message.is_empty() {
+                    absent(content_name)
+                } else {
+                    expected_message.to_string()
+                };
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected HTTP 400, got {status} {answered}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    expected_code,
+                    "case {case}: expected error code {expected_code}, got {answered:?}"
+                );
+                assert_eq!(
+                    message(&answered),
+                    expected_message,
+                    "case {case}: expected message {expected_message:?}, got {answered:?}"
+                );
+                // A refused delete releases nothing: every row the hub listed before the
+                // call, under every modelled type, is still there.
+                assert_eq!(
+                    listed_everything(&emulator, PRIVATE_HUB).await,
+                    before,
+                    "case {case}: a refused delete must release nothing"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected HTTP 200, got {status} {answered}"
+                );
+                assert!(
+                    !listed_contents(&emulator, PRIVATE_HUB, content_type)
+                        .await
+                        .iter()
+                        .any(|row| str_field(row, "HubContentName") == content_name),
+                    "case {case}: the released reference must no longer be listed"
+                );
+            }
+        }
+    }
+}
+
+

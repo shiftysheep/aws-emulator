@@ -465,6 +465,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // What ANOTHER service's clock has already made due for the groups of this store is
+        // handed over before this read decides what there is to report: a client waiting for the
+        // output of work another service performs — the container Amazon ECS brings up for a task
+        // and the line its `awslogs` driver delivers — calls THIS service and nothing else, so
+        // between its reads there is nobody else to materialise that transition
+        // ([`crate::state::hand_over_owed_records`]). What a hand-over then writes arrives through
+        // this service's own `PutLogEvents`, so this read sees it exactly as it sees any other
+        // producer's record — and it is asked with no guard of this store held, as that register
+        // requires.
+        crate::state::hand_over_owed_records(&*self.engine, ctx).await;
+
         // Which of this group's events can still be DECRYPTED, decided before the search
         // runs: an event is held under the customer managed key its group was associated with
         // when it arrived, and serving it means using that key, so a key KMS no longer lets

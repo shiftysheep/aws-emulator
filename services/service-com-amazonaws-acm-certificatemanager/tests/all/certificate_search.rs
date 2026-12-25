@@ -1079,10 +1079,14 @@ async fn a_refusal_names_the_member_and_its_requirement() {
             vec![],
         ),
         (
+            // The one refusal of this operation that names no member: a pagination token
+            // is opaque, so ACM states the fixed sentence for the whole class
+            // (`crate::search_certificates_next_token_message`) and nothing of the token,
+            // the order or the store.
             "a NextToken this service did not issue",
             json!({ "NextToken": "not-a-token" }),
-            vec!["NextToken"],
-            vec![],
+            vec!["Invalid Next Token received"],
+            vec!["not-a-token"],
         ),
     ];
 

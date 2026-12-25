@@ -459,7 +459,7 @@ const ROWS: &[Row] = &[
         availability_zone: "eu-west-3a",
         region: "eu-west-3",
         blueprint_id: "wordpress",
-        blueprint_name: "Wordpress",
+        blueprint_name: "WordPress",
         username: Some("bitnami"),
         bundle_id: "4xlarge_3_0",
         cpu_count: 16,

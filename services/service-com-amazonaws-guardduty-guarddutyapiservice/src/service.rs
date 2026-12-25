@@ -45,6 +45,11 @@
 /// the [`authorization::Gated`] wrapper `override_operation` below resolves.
 pub mod authorization;
 
+/// The detector a request's URI path names, which decides the refusal of a member the
+/// request's body does not carry — the stage that answers the ownership refusal every
+/// detector-scoped operation shares.
+pub mod detector_scope;
+
 /// The refusal sentences this service answers whatever the operation and whatever
 /// made the request unacceptable — the wording that belongs to no one resource
 /// family, beside `override_refusal` below, which words what the request boundary
@@ -64,13 +69,15 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// One [`authorization::Gated`] per operation whose model declares
-    /// `AccessDeniedException`, keyed by the routing key the model names that
-    /// operation by ([`Operation::NAME`], the same key the generated routing table
-    /// uses). Built once here, never per request; each entry carries the operation's
-    /// TYPE and a handle on the one shared engine, so this is a table of names rather
-    /// than a second set of operations.
-    gated: HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// One pre-handler wrapper per operation this service decides something about around
+    /// the modelled walk — [`authorization::Gated`] for an operation whose model declares
+    /// `AccessDeniedException`, [`detector_scope::Scoped`] for one whose URI binds a
+    /// detector label and is not judged — keyed by the routing key the model names that
+    /// operation by ([`Operation::NAME`], the same key the generated routing table uses).
+    /// Built once here, never per request; each entry carries the operation's key and a
+    /// handle on the one shared engine, so this is a table of names rather than a second
+    /// set of operations.
+    wrappers: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -79,10 +86,33 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            gated: gated_table::<Eng>(&engine),
+            wrappers: pre_handler_table::<Eng>(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
+}
+
+/// Every operation this service decides something about around the modelled walk, each
+/// behind the wrapper that decides it.
+///
+/// The two stages are not alternatives: an operation that is both judged by IAM and
+/// addressed to one detector takes the IAM decision FIRST and then reconsiders the
+/// refusal of an absent body member against that detector, which is why
+/// [`authorization::Gated`] does the reconsideration itself and this table adds a
+/// [`detector_scope::Scoped`] wrapper only where no `Gated` one already stands. Every
+/// other key resolves to `None` here exactly as before, so the generated table serves it
+/// unchanged.
+fn pre_handler_table<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
+    let mut wrappers = gated_table::<Eng>(engine);
+    for operation in detector_scope::DETECTOR_SCOPED_OPERATIONS {
+        wrappers.entry(operation).or_insert_with(|| {
+            Box::new(detector_scope::Scoped::new(operation, Arc::clone(engine)))
+                as Box<dyn ErasedOperation>
+        });
+    }
+    wrappers
 }
 
 /// The [`authorization::Gated`] wrapper for every operation whose model declares
@@ -176,15 +206,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — wrapped in
-        // [`authorization::Gated`] so IAM's decision about the action is taken BEFORE
-        // the handler runs, as AWS takes it. Only the operations whose model declares
-        // `AccessDeniedException` are in that table
-        // ([`authorization::GATED_OPERATIONS`]); every other key resolves to `None`
-        // here exactly as it did before, so the generated table serves it unchanged
-        // and the router's routing-error path is untouched.
+        // resolves, and the operation it names is the one served — wrapped so the
+        // decisions this service takes around the modelled walk are taken for it: IAM's
+        // about the action ([`authorization::GATED_OPERATIONS`]) and the detector the
+        // request line addresses, which decides the refusal of an absent body member
+        // ([`detector_scope::DETECTOR_SCOPED_OPERATIONS`]). Every other key resolves to
+        // `None` here exactly as it did before, so the generated table serves it
+        // unchanged and the router's routing-error path is untouched.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        self.gated.get(key).map(::std::convert::AsRef::as_ref)
+        self.wrappers.get(key).map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -272,6 +302,34 @@ mod tests {
             keys, gated,
             "case \"the registered table\": expected exactly the gated operations, got \
              {keys:?} against {gated:?}"
+        );
+    }
+
+    /// RULE: the pre-handler table holds exactly one wrapper per operation this service
+    /// decides something about around the modelled walk — the operations IAM judges and
+    /// the ones whose request line addresses a detector.
+    ///
+    /// Without this, an operation could drop out of the table while its constant still
+    /// said the decision was taken for it, and either the request would reach the walk
+    /// unjudged or the absence of a body member would be refused without resolving the
+    /// detector its path names. The table is built over a stand-in engine type carrying no
+    /// state: this asserts which KEYS are registered, and no request is served.
+    #[test]
+    fn the_pre_handler_table_holds_every_judged_and_detector_scoped_operation() {
+        let registered = pre_handler_table::<()>(&Arc::new(()));
+        let mut keys: Vec<&str> = registered.keys().copied().collect();
+        keys.sort_unstable();
+        let mut expected: Vec<&str> = authorization::GATED_OPERATIONS
+            .iter()
+            .chain(detector_scope::DETECTOR_SCOPED_OPERATIONS)
+            .copied()
+            .collect();
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(
+            keys, expected,
+            "case \"the registered table\": expected exactly the judged and detector-scoped \
+             operations, got {keys:?} against {expected:?}"
         );
     }
 }

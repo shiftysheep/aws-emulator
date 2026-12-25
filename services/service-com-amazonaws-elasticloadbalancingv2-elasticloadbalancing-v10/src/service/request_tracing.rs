@@ -62,21 +62,40 @@ pub(super) fn traces(record: &LoadBalancerRecord) -> bool {
     record.family() == LoadBalancerFamily::Application
 }
 
-/// Stamp the trace of the request `headers` belongs to, as this module's own documentation
-/// states it, for a request being served `at`.
-pub(super) fn stamped(headers: &mut Vec<(String, String)>, at: SystemTime) {
+/// The value the forwarded request's tracing header carries, for a request that arrived
+/// with `headers`, served `at`.
+///
+/// Composed AHEAD of the request leaving for a target, so one request is traced under ONE
+/// identifier wherever that identifier is reported: the chain it names is what the web ACL
+/// in front of the load balancer reports about the request it decided
+/// ([`chain_of`], `super::web_acl`), and stamping the value onto the forwarded request
+/// ([`stamp`]) hands the target the very same one. Minting a second identifier at the
+/// forwarding leg would give one request two traces, and a record naming one of them could
+/// not be joined to the request the target saw.
+pub(super) fn traced_value(headers: &[(String, String)], at: SystemTime) -> String {
     let carried = headers
-        .iter_mut()
+        .iter()
         .find(|(name, _)| name == TRACE_HEADER)
-        .map(|(_, value)| value);
-    let Some(carried) = carried else {
-        headers.push((
-            TRACE_HEADER.to_string(),
-            format!("{ROOT_FIELD}={}", mint_trace_id(at)),
-        ));
-        return;
-    };
-    *carried = traced(carried, at);
+        .map(|(_, value)| value.as_str());
+    match carried {
+        Some(carried) => traced(carried, at),
+        None => format!("{ROOT_FIELD}={}", mint_trace_id(at)),
+    }
+}
+
+/// Put `value` on the request as its one tracing header, replacing the value it arrived
+/// with: a target is handed exactly one trace identifier.
+pub(super) fn stamp(headers: &mut Vec<(String, String)>, value: String) {
+    match headers.iter_mut().find(|(name, _)| name == TRACE_HEADER) {
+        Some((_, carried)) => *carried = value,
+        None => headers.push((TRACE_HEADER.to_string(), value)),
+    }
+}
+
+/// The CHAIN the tracing header `value` names: the trace identifier every hop of the
+/// request carries, which is the id a request served on that chain is reported under.
+pub(super) fn chain_of(value: &str) -> Option<&str> {
+    continued_root(value)
 }
 
 /// The value the forwarded request carries, for a request that arrived carrying `supplied`.
@@ -171,7 +190,8 @@ mod tests {
             if let Some(supplied) = supplied {
                 headers.push((TRACE_HEADER.to_string(), (*supplied).to_string()));
             }
-            stamped(&mut headers, at());
+            let value = traced_value(&headers, at());
+            stamp(&mut headers, value);
             let carried = headers
                 .iter()
                 .filter(|(name, _)| name == TRACE_HEADER)

@@ -1865,13 +1865,13 @@ async fn run_instances_refuses_an_unservable_request() {
             code: "InvalidParameterValue",
         },
         Case {
-            label: "a launch tag key above the documented 127 characters",
+            label: "a launch tag key above the documented maximum length",
             params: vec![
                 p("ImageId", AMI),
                 p("MinCount", "1"),
                 p("MaxCount", "1"),
                 p("TagSpecification.1.ResourceType", "instance"),
-                p("TagSpecification.1.Tag.1.Key", "k".repeat(128)),
+                p("TagSpecification.1.Tag.1.Key", "k".repeat(129)),
                 p("TagSpecification.1.Tag.1.Value", "v"),
             ],
             status: 400,
@@ -2192,7 +2192,7 @@ async fn attribute_and_tag_rules_are_enforced() {
 
     // A count cap is not a byte cap: an over-long key or value is refused too.
     let oversize: [(String, String, &str); 2] = [
-        ("k".repeat(128), "v".to_string(), "key above 127 characters"),
+        ("k".repeat(129), "v".to_string(), "key above 128 characters"),
         ("k".to_string(), "v".repeat(257), "value above 256 characters"),
     ];
     for (key, value, label) in oversize {

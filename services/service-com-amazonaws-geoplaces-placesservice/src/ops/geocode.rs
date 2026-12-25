@@ -24,6 +24,21 @@
 //! own address holds — the code, the postal authority it belongs to and the form it
 //! is written in ([`crate::state::postal_code_details`]).
 //!
+//! `AdditionalFeatures` (TimeZone | Access | SecondaryAddresses | Intersections)
+//! asks for the members a result gates behind it, each reported only when the
+//! request named its value ([`crate::state::RequestedFeatures`]):
+//!
+//! * `TimeZone` and `Access` report the time zone and the access points the
+//!   result's record holds.
+//! * `SecondaryAddresses` reports the places a result is related to by their
+//!   secondary designators ([`crate::state::RelatedPlaces`]): its
+//!   `SecondaryAddresses` for a main address, its `MainAddress` for a result of
+//!   type Secondary Address.
+//! * `Intersections` asks for the streets crossing at the result
+//!   (`Address.Intersection`), which only a place of type Intersection has; this
+//!   catalog holds its streets as the addresses on them rather than as crossings,
+//!   so that member stays absent whether or not it is asked for.
+//!
 //! One request member this catalog cannot distinguish on:
 //!
 //! * `PostalCodeMode` chooses how a postal code that SPANS several localities is
@@ -242,8 +257,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::GEOCODE_MAX_RESULTS.check(input.max_results),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
-            // A free-form query longer than the published ceiling is refused, not
-            // matched: it also bounds the matching work this request asks for.
+            // `GeocodeRequest$QueryText` is modeled `len 1..200`: a query outside
+            // that length — empty as much as longer than the ceiling — is refused,
+            // not matched. The ceiling also bounds the matching work this request
+            // asks for.
             crate::state::check_query_text(input.query_text.as_deref(), "QueryText"),
         ] {
             if let Err(invalid) = invalid {
@@ -390,6 +407,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::PlaceRecord,
             crate::state::Scored,
             Option<TranslationDetails>,
+            crate::state::RelatedPlaces,
         );
         let page: Vec<PagedResult> = crate::state::copied_out(state, |state| {
             crate::state::page_records(state, &candidates)
@@ -400,7 +418,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         political_view.as_deref(),
                         &requested_translations,
                     );
-                    (place, candidate, translations)
+                    // The places each result is RELATED to by their secondary
+                    // designators are records of the catalog too, so they are
+                    // read out beside the result's own and projected below.
+                    let related =
+                        state.related_places(&place, features, political_view.as_deref());
+                    (place, candidate, translations, related)
                 })
                 .collect()
         });
@@ -421,7 +444,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let address_names_mode = input.address_names_mode.as_deref();
         let result_items = page
             .iter()
-            .map(|(place, candidate, translations)| {
+            .map(|(place, candidate, translations, related)| {
                 // How this query matched THIS place, component by component: what
                 // `MatchScores` and `ParsedQuery` report. Neither is gated behind
                 // `AdditionalFeatures` (whose enum is TimeZone | Access |
@@ -431,6 +454,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     place.explain_match(candidate.score, &query, &components, view);
                 let naming =
                     crate::state::AddressNaming::requested(address_names_mode, &explanation);
+                let rendering = crate::state::PlaceRendering::new(
+                    features,
+                    political_view.as_deref(),
+                    language,
+                    naming,
+                );
                 GeocodeResultItem {
                     // The handle identifies the result as it was SERVED: a place a
                     // requested political view reattributes is reported under that
@@ -458,6 +487,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // whole service.
                     access_points: features.access_points(place),
                     time_zone: features.time_zone(place),
+                    // "The main address corresponding to a place of type
+                    // Secondary Address" and "all secondary addresses that are
+                    // associated with a main address": the two directions of one
+                    // relation, both asked for by the same feature.
+                    main_address: related.main_address(rendering),
+                    secondary_addresses: related.secondary_addresses(rendering),
                     political_view: political_view.clone(),
                     match_scores: Some(match_scores(&explanation)),
                     parsed_query: parsed_query(&explanation),

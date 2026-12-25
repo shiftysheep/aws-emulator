@@ -97,12 +97,17 @@ fn error_code(payload: &Value) -> &str {
 /// identity provider, so a row can name it in `SupportedIdentityProviders`: an
 /// app client offers the providers its POOL holds, beside the built-in `COGNITO`
 /// that stands for the pool's own local users
-/// (`writes_refused_before_state_exists.rs`).
+/// (`writes_refused_before_state_exists.rs`), and with one custom attribute, so a
+/// row can name it in an attribute grant: a grant names the attributes the POOL's
+/// schema declares.
 async fn created_pool(router: &MultiServiceRouter) -> String {
     let user_pool_id = ok(
         router,
         "CreateUserPool",
-        &json!({ "PoolName": "update-client-pool" }),
+        &json!({
+            "PoolName": "update-client-pool",
+            "Schema": [{ "Name": "department", "AttributeDataType": "String" }],
+        }),
     )
     .await["UserPool"]["Id"]
         .as_str()

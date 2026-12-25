@@ -50,6 +50,10 @@ use super::template::{self, DeclaredParameter};
 /// rather than decided from the value alone.
 pub mod aws_specific_types;
 
+/// Which `Type` a declaration may name at all, which is asked of the document before any value
+/// of that parameter is judged.
+pub mod declared_types;
+
 /// `Some(message)` when the parameter set a stack operation puts in force does not MATCH the
 /// set the template declares; `None` when the two agree.
 ///

@@ -80,6 +80,24 @@ const INVALID_PARAMETER_VALUE_STATUS: u16 = 400;
 /// The property that names the role the function RUNS AS.
 const ROLE_PROPERTY: &str = "Role";
 
+/// The `Fn::GetAtt` attribute an `AWS::Lambda::Function` publishes the function's SnapStart
+/// setting under, and the two members of it a template reads as
+/// `SnapStartResponse.ApplyOn` and `SnapStartResponse.OptimizationStatus`.
+///
+/// Source: that structure's own members in AWS Lambda's model
+/// (`smithy_query(query="shape", shape="SnapStartResponse")`: `ApplyOn`, of the enum
+/// `SnapStartApplyOn` (`PublishedVersions | None`), and `OptimizationStatus`, of the enum
+/// `SnapStartOptimizationStatus` (`On | Off`)) — the structure `GetFunctionConfiguration`
+/// reports the setting as, so what the stack publishes for the two is what that service
+/// answers for the function ([`snap_start_attributes`]).
+pub(in crate::state) const SNAP_START_ATTRIBUTE: &str = "SnapStartResponse";
+pub(in crate::state) const SNAP_START_APPLY_ON: &str = "ApplyOn";
+pub(in crate::state) const SNAP_START_OPTIMIZATION_STATUS: &str = "OptimizationStatus";
+
+/// The member AWS Lambda reports that structure under on a function (`SnapStart`), which is
+/// the member of its own answer each attribute above is read out of.
+const SNAP_START_MEMBER: &str = "SnapStart";
+
 /// The `State` member Lambda reports a function's lifecycle in: `Pending` while it is
 /// provisioning the function, `Active` once it can be invoked. Read by [`await_settled`],
 /// which is what holds a create and a change open while it is `Pending`, and by [`removal`],
@@ -257,7 +275,30 @@ pub(super) async fn create(
     if let Some(arn) = reported_text(&answered, "FunctionArn") {
         attributes.insert("Arn".to_string(), arn);
     }
+    snap_start_attributes(&answered, &mut attributes);
     Ok(Created::attributes(attributes))
+}
+
+/// The function's SnapStart setting as the two attributes the type publishes it under, read
+/// off the answer AWS Lambda gave for the function itself.
+///
+/// `SnapStartResponse` is a COMPOSITE return value, so each of its members is published under
+/// its own dotted name — the same shape `AWS::RDS::DBInstance` publishes its endpoint's
+/// members under — and the value of each is the one that service reports: a function created
+/// without SnapStart reads `ApplyOn` `None` and `OptimizationStatus` `Off`, exactly as
+/// `GetFunctionConfiguration` reports it, rather than a value computed here. A member the
+/// answer does not carry is left alone, because one answer that omits it is no evidence about
+/// the setting.
+fn snap_start_attributes(answered: &Value, attributes: &mut BTreeMap<String, String>) {
+    let Some(setting) = answered.get(SNAP_START_MEMBER) else {
+        return;
+    };
+    for member in [SNAP_START_APPLY_ON, SNAP_START_OPTIMIZATION_STATUS] {
+        let Some(value) = reported_text(setting, member) else {
+            continue;
+        };
+        attributes.insert(format!("{SNAP_START_ATTRIBUTE}.{member}"), value);
+    }
 }
 
 /// Whether Lambda reports the function this create made ready to be invoked.
@@ -355,6 +396,7 @@ pub(super) async fn update(
     if let Some(arn) = reported_text(&answered, "FunctionArn") {
         attributes.insert("Arn".to_string(), arn);
     }
+    snap_start_attributes(&answered, &mut attributes);
     Ok(Created::attributes(attributes))
 }
 

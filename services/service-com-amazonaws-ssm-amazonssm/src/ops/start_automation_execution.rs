@@ -530,14 +530,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fans out over nothing, so it holds no step of its own either: there is nothing to run
         // for a target set that is empty.
         let rate_controlled = !targets.is_empty() || !target_maps.is_empty();
+        // The children are minted BEFORE the parent's own steps: a fan-out step IS the
+        // invocation of one child, so the child's own execution id is that step's
+        // `StepExecutionId` and a client reading the parent follows a step straight to the run
+        // it began (`crate::state::automation::StepExecutionRecord::fan_out`).
+        let child_ids: Vec<String> = fanned
+            .iter()
+            .map(|_| store.mint_automation_id())
+            .collect();
         let own_steps: Vec<crate::state::automation::StepExecutionRecord> = if rate_controlled {
             fanned
                 .iter()
-                .map(|unit| {
-                    crate::state::automation::StepExecutionRecord::fan_out(
-                        unit,
-                        store.mint_automation_id(),
-                    )
+                .zip(child_ids.iter())
+                .map(|(unit, child_id)| {
+                    crate::state::automation::StepExecutionRecord::fan_out(unit, child_id.clone())
                 })
                 .collect()
         } else {
@@ -632,7 +638,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::automation::rate_count(&record.max_concurrency, fanned.len()).max(1);
         let mut children = Vec::with_capacity(fanned.len());
         for (position, unit) in fanned.iter().enumerate() {
-            let child_id = store.mint_automation_id();
+            let child_id = child_ids[position].clone();
             let child_steps = steps
                 .iter()
                 .map(|definition| {

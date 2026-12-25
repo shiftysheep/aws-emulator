@@ -5,9 +5,12 @@
 //! The rule under test: **a Smithy `@pattern` is an ECMA-262 regular expression, where a `.`
 //! matches every character EXCEPT a line terminator (a line feed, a carriage return, a line
 //! separator or a paragraph separator), so a value carrying one of those does not satisfy an
-//! expression whose `.` would have to match it and is refused in the INPUT-VALIDATION plane —
-//! HTTP 400 `ValidationException`, naming the member and quoting the member's own expression
-//! — before the value reaches the plane that would otherwise interpret it.**
+//! expression whose `.` would have to match it and is refused before the value reaches the
+//! plane that would otherwise interpret it — HTTP 400 `ValidationException`, by the layer that
+//! judges that member: the input-validation plane for a member the constraint report states a
+//! clause about, naming the member and quoting its own expression, and the role-authorization
+//! step for the role a resource operation is carried out under, which is resolved rather than
+//! judged at the door (`role_authorization_step`).**
 //!
 //! Why it matters here: the engines behind this emulator's constraint boundary read that `.`
 //! more widely — the `regex` crate excludes the line feed alone — so a carriage return, a
@@ -157,6 +160,22 @@ fn pattern_clause(value: &str, path: &str, pattern: &str) -> String {
     )
 }
 
+/// How the role-authorization step refuses a `RoleArn` that names no role — the refusal that
+/// member is judged by instead of a constraint clause (`role_authorization_step` holds the
+/// rule).
+fn failed_authorization(value: &str) -> String {
+    format!("Failed to perform authorization on role [{value}]")
+}
+
+/// The refusal `member` states for `value`: the role member's own, and every other member's
+/// constraint clause.
+fn refusal(member: &Member, value: &str) -> String {
+    if member.pattern == ROLE_ARN {
+        return failed_authorization(value);
+    }
+    pattern_clause(value, member.path, member.pattern)
+}
+
 #[tokio::test]
 async fn a_value_carrying_a_line_terminator_is_refused_at_the_member_that_carried_it() {
     let emulator = Emulator::new();
@@ -181,7 +200,7 @@ async fn a_value_carrying_a_line_terminator_is_refused_at_the_member_that_carrie
                 );
                 assert_eq!(
                     message(&body),
-                    pattern_clause(&value, member.path, member.pattern),
+                    refusal(member, &value),
                     "case {case:?}: unexpected wording"
                 );
                 assert!(

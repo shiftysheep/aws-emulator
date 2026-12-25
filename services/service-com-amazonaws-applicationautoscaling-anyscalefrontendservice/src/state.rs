@@ -4106,9 +4106,12 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
 ///
 /// The two shapes carry the same information — an id, either an expression or a series with
 /// its statistic and unit, and whether the query returns the data the alarm grades — so each
-/// member is carried across rather than re-decided. The resolution each series is read at is
-/// the alarm period ([`metric_math_policy::QUERY_PERIOD_SECS`]), which a target-tracking
-/// query set does not state itself.
+/// member is carried across rather than re-decided. The resolution is the one thing a
+/// target-tracking query set does not state ([`metric_math_policy::QUERY_PERIOD_SECS`]), so
+/// this service supplies it on EVERY query: on the `MetricStat` of a query that names a
+/// series, since that is where the series' own resolution lives, and on the query itself for
+/// one that is an expression, since CloudWatch's `MetricDataQuery` carries a period in its own
+/// right and a math query has no `MetricStat` to hold it.
 fn alarm_metric_queries(
     spec: &AlarmSpec,
 ) -> Vec<::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::ops::types::MetricDataQuery>
@@ -4127,9 +4130,13 @@ fn alarm_metric_queries(
             // an unstated one is the same `true`
             // ([`metric_math_policy::returns_data`]).
             return_data: query.return_data,
-            // The resolution a series is read at belongs to the `MetricStat` that names it —
-            // a query carries no period of its own beside one.
-            period: None,
+            // The resolution the query is evaluated at. A query that names a series carries
+            // it on the `MetricStat` that names that series; one that is an expression has no
+            // `MetricStat`, so it carries the same period at the query level.
+            period: query
+                .metric_stat
+                .is_none()
+                .then_some(metric_math_policy::QUERY_PERIOD_SECS),
             metric_stat: query.metric_stat.as_ref().map(|stat| MetricStat {
                 metric: Metric {
                     namespace: stat.metric.namespace.clone(),

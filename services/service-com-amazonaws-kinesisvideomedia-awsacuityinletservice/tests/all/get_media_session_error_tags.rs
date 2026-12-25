@@ -34,7 +34,9 @@ use std::time::{Duration, SystemTime};
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
-use crate::get_media::{read_ebml_element, read_kvs_tags};
+use crate::get_media::{
+    assert_same_media_apart_from_credentials, read_ebml_element, read_kvs_tags,
+};
 use crate::refusal_message_fidelity::message;
 
 /// The two tags a stopped session reports, and the description and integer id the catalog
@@ -405,13 +407,16 @@ async fn a_stopped_session_leaves_the_stream_as_it_was() {
             serde_json::json!({ "StartSelectorType": "EARLIEST" }),
         )
         .await;
-    assert_eq!(
-        after.body(),
+    // The media the log still holds: the fragments the overshoot pushed off its oldest end
+    // are gone, so these are the chunks either read delivers — chunk for chunk, each read's
+    // own resumption credential aside ([`assert_same_media_apart_from_credentials`]).
+    let held: Vec<Vec<u8>> = (OVERSHOOT..ceiling + OVERSHOOT).map(chunk_bytes).collect();
+    let held_media: Vec<&[u8]> = held.iter().map(Vec::as_slice).collect();
+    assert_same_media_apart_from_credentials(
+        "read after",
         before.body(),
-        "case \"read after\": a stopped session must leave the stream's media as it was, \
-         got {} byte(s) where {} were read before",
-        after.body().len(),
-        before.body().len()
+        after.body(),
+        &held_media,
     );
 }
 

@@ -120,7 +120,7 @@ use crate::ops::put_integration::LAMBDA_PROXY_INTEGRATION_TYPE;
 use crate::ops::types::GetIntegrationOutput;
 
 use super::{IntegratedResponse, MethodRequest, UnservedIntegration, API_CONFIGURATION_ERROR,
-            INTEGRATION_TIMEOUT, JSON_CONTENT_TYPE};
+            DEFAULT_5XX, INTEGRATION_TIMEOUT, JSON_CONTENT_TYPE};
 
 /// WHICH INVOCATION of the function the integration asks for, in a file of its own: the
 /// `InvocationType` an integration's own `requestParameters` map onto the integration request
@@ -425,18 +425,23 @@ pub struct ProxyInputs {
 }
 
 /// What performing a method's `AWS_PROXY` integration produced: the method response the
-/// function's answer IS, and — where that answer was no proxy response at all — the
-/// configuration error it was, worded as API Gateway words it
-/// ([`MALFORMED_PROXY_RESPONSE`]).
+/// function's answer IS, the GATEWAY RESPONSE TYPE API Gateway authored that response through
+/// where the response is the gateway's own rather than the function's, and — where the
+/// function's answer was no proxy response at all — the configuration error it was, worded as
+/// API Gateway words it ([`MALFORMED_PROXY_RESPONSE`]).
 ///
-/// The two travel together because the `502` such an answer earns is this module's own
-/// response rather than a gateway response of the api — no gateway response type carries that
-/// status — so nothing a reader of the response holds says why it came, and the execution log
-/// of the request is where API Gateway says so.
+/// The three travel together because none of them can be recovered from the response the caller
+/// holds: the `502` an unusable answer earns and the `500` a refused invocation earns are API
+/// Gateway's OWN answers, so nothing in them says why they came, and a request's trace and its
+/// stage's access-log record are where API Gateway says so.
 #[derive(Debug)]
 pub(super) struct ProxyAnswer {
     /// The method response the call is answered with.
     pub(super) response: IntegratedResponse,
+    /// The `GatewayResponseType` API Gateway authored that response THROUGH, for a response the
+    /// GATEWAY itself worded, and `None` for the function's own answer passed through — which is
+    /// no gateway response of the api at all ([`super::stage_logs::Recorded::answered_through`]).
+    pub(super) authored_through: Option<&'static str>,
     /// The configuration error the function's own answer was, or `None` where it returned a
     /// proxy response API Gateway could read.
     pub(super) configuration_error: Option<&'static str>,
@@ -731,6 +736,7 @@ async fn invoked(
             if refused_by_lambda(&error) {
                 return Ok(ProxyAnswer {
                     response: invocation_failed(),
+                    authored_through: Some(GATEWAY_AUTHORED_FAULT_TYPE),
                     configuration_error: None,
                     exchanged: Some(super::stage_logs::Exchanged {
                         sent,
@@ -757,6 +763,9 @@ async fn invoked(
     if !invocation_type::awaits_the_run(&invocation_made.kind) {
         return Ok(ProxyAnswer {
             response: accepted(),
+            // The function's invocation was ACCEPTED, which is the answer itself rather than a
+            // fault the gateway worded a response for.
+            authored_through: None,
             configuration_error: None,
             exchanged: Some(super::stage_logs::Exchanged {
                 sent,
@@ -780,6 +789,7 @@ async fn invoked(
         );
         return Ok(ProxyAnswer {
             response: bad_gateway(),
+            authored_through: Some(GATEWAY_AUTHORED_FAULT_TYPE),
             configuration_error: None,
             exchanged: Some(super::stage_logs::Exchanged {
                 sent,
@@ -817,6 +827,9 @@ async fn invoked(
             }
             return Ok(ProxyAnswer {
                 response,
+                // The FUNCTION's own answer, passed through: no gateway response of the api
+                // authored it.
+                authored_through: None,
                 configuration_error: None,
                 exchanged: exchanged(sent, returned),
             })
@@ -829,6 +842,7 @@ async fn invoked(
             );
             return Ok(ProxyAnswer {
                 response: bad_gateway(),
+                authored_through: Some(GATEWAY_AUTHORED_FAULT_TYPE),
                 configuration_error: Some(MALFORMED_PROXY_RESPONSE),
                 exchanged: exchanged(sent, returned),
             });
@@ -841,6 +855,8 @@ async fn invoked(
     match read {
         Ok(response) => Ok(ProxyAnswer {
             response,
+            // The FUNCTION's own answer, passed through; see the arm above.
+            authored_through: None,
             configuration_error: None,
             exchanged,
         }),
@@ -851,6 +867,7 @@ async fn invoked(
             );
             Ok(ProxyAnswer {
                 response: bad_gateway(),
+                authored_through: Some(GATEWAY_AUTHORED_FAULT_TYPE),
                 configuration_error: Some(MALFORMED_PROXY_RESPONSE),
                 exchanged,
             })
@@ -889,6 +906,19 @@ fn bounded(bytes: usize) -> Result<(), UnservedIntegration> {
     }
     Ok(())
 }
+
+/// The `GatewayResponseType` API Gateway authors its OWN 5xx answer to a proxy integration
+/// through ([`bad_gateway`], [`invocation_failed`]).
+///
+/// A server-side fault of the CALL's own performance — a function that returned no proxy
+/// response, one the backend refused the gateway's invocation of — is one API Gateway places in
+/// NO specific response type: the type is what a record of the answer reports as the class that
+/// fired (`$context.error.responseType`), so it is the fallback for the whole 5xx class that
+/// names it, exactly as it is for an integration role the gateway could not assume
+/// ([`super::UNASSUMABLE_INTEGRATION_ROLE`]). The answer's own body stays the envelope the
+/// service renders itself; what the type decides is which customization applies to it and what a
+/// record of the call names it by.
+const GATEWAY_AUTHORED_FAULT_TYPE: &str = DEFAULT_5XX;
 
 /// The response API Gateway answers a proxy integration whose function returned no
 /// well-formed proxy response with.

@@ -320,6 +320,47 @@ async fn the_listing_pages_through_every_definition_once() {
     }
 }
 
+/// RULE (the same default rule, through the per-profile reader): `MaxResults` here is "The
+/// maximum number of calculated attributes returned per page"
+/// (`smithy_query(query="doc",shape="ListCalculatedAttributesForProfileRequest",member="MaxResults")`)
+/// and documents no default, so a request that names none is answered every definition the
+/// domain holds in ONE page, with no `NextToken` — including the nine the caller defined, which
+/// sort after the service's own and which a default page size would have withheld.
+#[tokio::test]
+async fn a_listing_that_names_no_page_size_withholds_no_attribute() {
+    let emulator = Emulator::new();
+    let domain = "listcanopagesize";
+    let (first, _) = domain_with_two_profiles(&emulator, domain).await;
+    for statistic in STATISTICS {
+        define_attribute(&emulator, domain, statistic, timestamped_definition(statistic)).await;
+    }
+    ingest_orders(&emulator, domain).await;
+
+    let held = held_names();
+    assert!(
+        held.len() > 20,
+        "case \"no page size\": the fixture must hold more definitions than a default page size \
+         would have cut it at, got {}",
+        held.len()
+    );
+    let (status, body) = list_for_profile(&emulator, domain, &first, "").await;
+    assert_eq!(
+        status, 200,
+        "case \"no page size\": expected 200, got {status} {body:?}"
+    );
+    assert_eq!(
+        listed_names(&body),
+        held,
+        "case \"no page size\": expected every definition the domain holds in one page, got \
+         {body:?}"
+    );
+    assert!(
+        body.get("NextToken").is_none_or(Value::is_null),
+        "case \"no page size\": a page that withheld nothing hands back no NextToken, got {:?}",
+        body.get("NextToken")
+    );
+}
+
 /// RULE: a domain or a profile the service does not hold is refused with
 /// `ResourceNotFoundException` (404) and the service's sentence for it, and a definition the
 /// domain no longer holds is listed by nothing while the ones it still holds keep answering.

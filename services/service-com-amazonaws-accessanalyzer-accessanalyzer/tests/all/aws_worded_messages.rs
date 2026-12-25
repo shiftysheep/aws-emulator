@@ -29,9 +29,9 @@
 //!    with no member path and no error count. The same value carried OUTSIDE the body, and a
 //!    body value outside a requirement of a class that layer states nothing about, keep the
 //!    framework's clause naming the member.
-//! 6. Every refusal this service answers names its error shape in `x-amzn-errortype` in the
-//!    QUALIFIED form its wire names one in — the shape, a `:`, and the locator of the
-//!    namespace that declares it — whichever layer answered it, and carries the modelled
+//! 6. Every refusal this service answers names its error shape in `x-amzn-errortype` as the
+//!    error shape's own name — the whole of the header's value, the token a restJson1 client
+//!    resolves the shape from — whichever layer answered it, and carries the modelled
 //!    `ValidationException`'s `@required` `reason`.
 //! 7. `ValidatePolicy` reports a statement with no `Effect` as the service's FIXED guidance
 //!    for that check class, a sentence with NO variable part — so every statement lacking
@@ -1296,23 +1296,18 @@ async fn a_body_lacking_a_required_property_is_refused_with_the_front_doors_find
     }
 }
 
-/// The locator this service's wire qualifies an error shape with: the separator, the service
-/// stack's locator root, and the namespace that declares the shape
-/// (`com.amazonaws.accessanalyzer`, the namespace every shape id of this model carries).
-/// Written out here rather than read from the implementation, so a row cannot be satisfied by
-/// reading the service's own value back.
-const ERROR_TYPE_LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.accessanalyzer/";
-
-/// RULE 6: every failure this service answers names its error shape in `x-amzn-errortype` in
-/// ONE form — the shape's name, the separator, and the locator of the namespace that declares
-/// it — whichever LAYER answered it, and the shape a client resolves is the text before the
-/// separator.
+/// RULE 6: every failure this service answers names its error shape in `x-amzn-errortype` as
+/// that shape's own name and nothing else — whichever LAYER answered it and whichever
+/// OPERATION was called — which is the token a `restJson1` client resolves the shape from, so
+/// it carries no `:`, no namespace and no locator of one.
 ///
 /// The rows span those layers: the validating layer in front of the handlers, which answers its
-/// own response, a handler's own modelled refusal, a handler's modelled 404, and a refusal that
-/// layer declines, which the framework's envelope renders.
+/// own response, a handler's own modelled refusal, a handler's modelled 404 and 409, and a
+/// refusal that layer declines, which the framework's envelope renders — and they span the
+/// operations and the error shapes those layers answer for, since the token's form is a
+/// property of the protocol rather than of one operation.
 #[tokio::test]
-async fn every_refusal_names_its_error_shape_in_the_qualified_form() {
+async fn every_refusal_names_its_error_shape_in_the_header() {
     let emulator = Emulator::new();
     let created = emulator
         .create_analyzer(json!({"analyzerName": "errortype_probe", "type": "ACCOUNT"}))
@@ -1353,9 +1348,55 @@ async fn every_refusal_names_its_error_shape_in_the_qualified_form() {
             "ValidationException",
         ),
         (
+            "a listing ordered by a direction the modelled enum does not admit",
+            emulator
+                .send(
+                    "POST",
+                    "/finding",
+                    Some(json!({
+                        "analyzerArn": expected_arn("errortype_probe"),
+                        "sort": {"attributeName": "id", "orderBy": "SIDEWAYS"},
+                    })),
+                )
+                .await,
+            "ValidationException",
+        ),
+        (
+            "a scan asked for with an analyzerArn outside the member's pattern",
+            emulator
+                .start_resource_scan(json!({
+                    "analyzerArn": "not-an-analyzer-arn",
+                    "resourceArn": "arn:aws:s3:::a-bucket",
+                }))
+                .await,
+            "ValidationException",
+        ),
+        (
+            "a scan asked for with a resourceArn outside the member's pattern",
+            emulator
+                .start_resource_scan(json!({
+                    "analyzerArn": expected_arn("errortype_probe"),
+                    "resourceArn": "not-an-arn",
+                }))
+                .await,
+            "ValidationException",
+        ),
+        (
+            "a scan asked for with neither member the operation requires",
+            emulator.start_resource_scan(json!({})).await,
+            "ValidationException",
+        ),
+        (
             "an analyzer this account never created",
             emulator.get_analyzer("never_created").await,
             "ResourceNotFoundException",
+        ),
+        (
+            "an analyzer name the account already holds",
+            emulator
+                .create_analyzer(json!({"analyzerName": "errortype_probe", "type": "ACCOUNT"}))
+                .await,
+            "ConflictException",
         ),
         (
             "a body value past its member's length maximum, left to the framework",
@@ -1371,14 +1412,20 @@ async fn every_refusal_names_its_error_shape_in_the_qualified_form() {
             refused.status >= 400,
             "case {case:?}: expected a refusal, got {refused:?}"
         );
-        let expected = format!("{shape}{ERROR_TYPE_LOCATOR}");
         assert_eq!(
             refused.error_type(),
-            expected,
-            "case {case:?}: expected the qualified {expected:?}, got {:?}",
+            shape,
+            "case {case:?}: expected the header to carry {shape:?} alone, got {:?}",
             refused.error_type()
         );
-        // The qualified value still RESOLVES to the shape, which is what an SDK reads.
+        // Nothing qualifies the token: a client comparing the whole header value to the
+        // modelled shape name matches it.
+        assert!(
+            !refused.error_type().contains([':', '/', '#']),
+            "case {case:?}: the error-type token carries no namespace or locator, got {:?}",
+            refused.error_type()
+        );
+        // The value an SDK resolves the shape from is that same token.
         assert_eq!(
             refused.code(),
             shape,

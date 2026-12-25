@@ -25,8 +25,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{serves_region, API_REGION};
 
 use crate::region_gate::{
-    every_region, every_region_spelling, expected_refusal_message, region_spellings,
-    REGION_SCOPED_OPERATION,
+    every_region_spelling, expected_refusal_message, region_spellings, REGION_SCOPED_OPERATION,
 };
 use crate::repository_image_lifecycle::{call_signed_for, service};
 
@@ -174,13 +173,13 @@ async fn the_catalog_write_is_served_for_the_region_that_performs_it_and_refused
 }
 
 #[tokio::test]
-async fn a_name_written_from_the_serving_region_is_read_back_from_every_other() {
+async fn a_name_written_from_the_serving_region_is_read_back_however_that_region_is_spelled() {
     let router = service();
 
-    // One catalog per account: what the write stored is what a read signed for ANY Region
-    // reports — the read is served from this one endpoint whichever Region the client that
-    // reaches it is configured for.
-    let readers = every_region();
+    // One catalog per account: what the write stored is what the companion read reports,
+    // and a Region name is case-insensitive, so every spelling of the Region that performs
+    // these actions reads the same record back.
+    let readers = region_spellings(API_REGION);
     for (name_case, name) in in_range_display_names() {
         let case = format!("{name_case}, written from {API_REGION}");
         let (status, written) = call_signed_for(
@@ -195,21 +194,19 @@ async fn a_name_written_from_the_serving_region_is_read_back_from_every_other() 
             "case {case:?}: expected the write to be served, got {status} with {written}"
         );
 
-        for reader in &readers {
-            for spelling in region_spellings(reader) {
-                let case = format!("{case}, read from {spelling}");
-                let (status, got) =
-                    call_signed_for(&router, "GetRegistryCatalogData", json!({}), &spelling).await;
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: expected the read to be served, got {status} with {got}"
-                );
-                assert_eq!(
-                    display_name(&got, &case).as_deref(),
-                    Some(name.as_str()),
-                    "case {case:?}: the read must report the stored name, got {got}"
-                );
-            }
+        for spelling in &readers {
+            let case = format!("{case}, read from {spelling}");
+            let (status, got) =
+                call_signed_for(&router, "GetRegistryCatalogData", json!({}), spelling).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the read to be served, got {status} with {got}"
+            );
+            assert_eq!(
+                display_name(&got, &case).as_deref(),
+                Some(name.as_str()),
+                "case {case:?}: the read must report the stored name, got {got}"
+            );
         }
     }
 }

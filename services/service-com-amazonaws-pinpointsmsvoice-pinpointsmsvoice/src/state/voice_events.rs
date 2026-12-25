@@ -363,16 +363,20 @@ fn held_to_stream_name_length(name: String) -> String {
     format!("{head}{SHORTENED_STREAM_NAME_MARKER}{digest}")
 }
 
-/// The Region a stream name reports a publication was made in: the Region the send was signed
-/// for read as a `[a-z0-9-]` LABEL, and [`DEFAULT_REGION`] where that value is no label at all.
+/// The Region the send was signed for read as a `[a-z0-9-]` LABEL, and [`DEFAULT_REGION`] where
+/// that value is no label at all: the ONE reading of that value this module holds.
 ///
-/// The same reading [`endpoint_region`] holds the signing Region to, so a stream names the
-/// Region its publication was actually addressed in rather than a second, differently written
-/// value: a region the label grammar does not admit names no Region any endpoint has, so the
-/// publication is made in this service's own [`DEFAULT_REGION`] and the stream says so. The
-/// value needs reading at all because this service's store keeps the signing Region exactly as
-/// signed ([`crate::state::request_region`]), while a stream name is a `LogStreamName`, which
-/// CloudWatch Logs bounds at `^[^:*]*$`.
+/// Both readings of a signing Region are this one. [`endpoint_region`] calls it for the Region a
+/// publication is ADDRESSED in where the destination's ARN names none, and [`log_stream`] calls
+/// it for the Region a record's stream name REPORTS the publication was made in, so a stream
+/// names the Region its publication was actually addressed in rather than a second, differently
+/// written value: a region the label grammar does not admit names no Region any endpoint has, so
+/// the publication is made in this service's own [`DEFAULT_REGION`] and the stream says so.
+/// Stating the fallback once is what keeps the two from drifting apart.
+///
+/// The value needs reading at all because this service's store keeps the signing Region exactly
+/// as signed ([`crate::state::request_region`]), while it reaches both an endpoint URL's
+/// AUTHORITY and a stream name, a `LogStreamName`, which CloudWatch Logs bounds at `^[^:*]*$`.
 ///
 /// [`DEFAULT_REGION`]: crate::state::DEFAULT_REGION
 fn stream_region(signed_for: &str) -> &str {
@@ -464,8 +468,10 @@ pub fn log_group_named(logs: &CloudWatchLogsDest) -> Option<(&str, &str)> {
 /// data, since a value carrying `/`, `@`, `:`, `?` or `#` would re-point or truncate that
 /// authority. BOTH candidates are therefore held to the same `[a-z0-9-]` label grammar, the one
 /// this workspace states once in [`::service_common::arn::region_label`]: the ARN's own field
-/// through [`::service_common::arn::region_of`], and the signing Region through `region_label`
-/// itself — it is read out of the SigV4 credential scope, whose parser admits any non-empty
+/// through [`::service_common::arn::region_of`], and the signing Region through [`stream_region`]
+/// — the one reading of that value this module holds, so the Region a publication is addressed
+/// in and the Region its records' stream name reports cannot be two different readings. The
+/// signing Region is read out of the SigV4 credential scope, whose parser admits any non-empty
 /// field, so this service's store uses it exactly as signed
 /// ([`crate::state::request_region`]) and nothing puts it in an authority unread. A value
 /// outside the grammar names no Region any endpoint has, so the publication is addressed in
@@ -478,9 +484,7 @@ pub fn endpoint_region<'value>(
     vendor: &str,
     signed_for: &'value str,
 ) -> &'value str {
-    ::service_common::arn::region_of(arn, vendor)
-        .or_else(|| ::service_common::arn::region_label(signed_for))
-        .unwrap_or(super::DEFAULT_REGION)
+    ::service_common::arn::region_of(arn, vendor).unwrap_or_else(|| stream_region(signed_for))
 }
 
 /// Publish `events` to every event destination of `destinations` that reports them.

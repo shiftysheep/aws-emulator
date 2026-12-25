@@ -245,6 +245,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.api_id,
             crate::service::graphql_api::caller::IAM_AUTH_TYPE,
         );
+        // Which FAMILY the API belongs to is read here for the same reason: an Event API
+        // holds a data source only of a type its channel namespaces' handlers could invoke
+        // (`crate::state::event_api_data_source_refusal`), so a create naming any other
+        // type is refused before anything is written and the refusal leaves nothing
+        // behind — a later read of that name reports no data source.
+        if guard.event_apis.get(&input.api_id).is_some() {
+            if let Some(message) = crate::state::event_api_data_source_refusal(&input.r#type) {
+                return Err(CreateDataSourceErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(message),
+                    ..Default::default()
+                })
+                .into());
+            }
+        }
 
         // Every member the request carries is kept as it arrived, except
         // `description`: an empty description describes nothing, so the data source

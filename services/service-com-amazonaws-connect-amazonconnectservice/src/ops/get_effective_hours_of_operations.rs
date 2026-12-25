@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetEffectiveHoursOfOperations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetEffectiveHoursOfOperations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The hours an hours of operation is open on each calendar day a request's two dates span.
 //!
-//! What this file DOES state is how the operation reads the two dates its report is bounded by:
-//! a value that is not of the form this plane publishes is refused 400 with that plane's own
-//! fixed sentence (`crate::state::year_month_day_refusal`) under the modelled
+//! A stored `HoursOfOperationConfig` entry says which hours a WEEKDAY is open, so the report is
+//! that schedule read through the calendar: every day from `FromDate` to `ToDate`, both ends
+//! included, carries the spells its weekday is open for, and a day the schedule does not cover
+//! carries none — which is what a closed day is. The calendar step and the projection live
+//! beside the stored schedule (`crate::state::effective_hours_of_operations`), reached from
+//! here, because the dates themselves are read there too.
+//!
+//! How the operation reads the two dates its report is bounded by:
+//! a value that is not of the form this plane publishes, or that is of that form and names no
+//! day of the calendar, is refused 400 with that plane's own
+//! fixed sentence (`crate::state::year_month_day`) under the modelled
 //! `InvalidRequestException`, before anything is resolved. Both members carry
 //! `skip_validation` in `super::types` so that refusal is this operation's to state rather than
 //! the request boundary's, whose envelope names an error shape this operation models nowhere and
 //! quotes the rejected date back to the caller.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetEffectiveHoursOfOperations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -165,35 +165,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (ctx, &self.engine);
+        let _ = ctx;
 
         // The dates this read is bounded by are read HERE, before anything else: both carry
         // `skip_validation` in `super::types`, because this plane answers a date it cannot read
         // with its own fixed sentence (`crate::state::invalid_date`) under the modelled
-        // `InvalidParameterException`, where the request boundary's walk would instead report the
+        // `InvalidRequestException`, where the request boundary's walk would instead report the
         // member path, the expression the value had to match and the value the caller sent. The
-        // form itself is the model's, read once in `crate::state::year_month_day_refusal`, and
+        // form itself is the model's, read once in `crate::state::year_month_day`, and
         // `FromDate` is judged before `ToDate` because the request names them in that order.
-        for date in [&input.from_date, &input.to_date] {
-            if let Some(refusal) = crate::state::year_month_day_refusal(date) {
-                return Err(
-                    GetEffectiveHoursOfOperationsErrorModeled::InvalidRequestException(refusal)
-                        .into(),
-                );
-            }
-        }
+        let read_date = |date: &str| -> Result<::chrono::NaiveDate, Self::Error> {
+            crate::state::year_month_day(date).map_err(|refusal| {
+                GetEffectiveHoursOfOperationsErrorModeled::InvalidRequestException(refusal).into()
+            })
+        };
+        let from_date = read_date(&input.from_date)?;
+        let to_date = read_date(&input.to_date)?;
 
-        // Implement `GetEffectiveHoursOfOperations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetEffectiveHoursOfOperationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetEffectiveHoursOfOperations"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetEffectiveHoursOfOperationsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as an hours lookup. Connect states
+        // ONE not-found sentence for every resource inside an instance
+        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
+        // refusal is the same words whether the instance or the hours of operation inside it is
+        // the resource that resolved to nothing.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            GetEffectiveHoursOfOperationsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        let hours = instance
+            .hours_of_operations
+            .get(&input.hours_of_operation_id)
+            .ok_or_else(|| {
+                GetEffectiveHoursOfOperationsErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+            })?;
+
+        Ok(GetEffectiveHoursOfOperationsOutput {
+            // The schedule of the hours of operation that was addressed, read through the
+            // calendar: nothing here is taken from the request but the two ends of the span,
+            // which are what decide how many days this report covers and are held to the bound
+            // on that before a day of it is built.
+            effective_hours_of_operation_list: Some(
+                crate::state::effective_hours_of_operations(&hours.config, from_date, to_date)
+                    .map_err(|refusal| -> Self::Error {
+                        GetEffectiveHoursOfOperationsErrorModeled::InvalidRequestException(refusal)
+                            .into()
+                    })?,
+            ),
+            // The overrides that CONTRIBUTED to the hours above. An override is only minted by
+            // `CreateHoursOfOperationOverride`, which is still a scaffold in this emulator, so
+            // no stored override can bear on any day of the span and the list this read reports
+            // is empty rather than invented.
+            effective_override_hours_list: Some(Vec::new()),
+            // The zone the hours above are stated in is the stored resource's own.
+            time_zone: Some(hours.time_zone.clone()),
+        })
     }
 }

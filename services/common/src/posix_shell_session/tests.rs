@@ -2584,9 +2584,16 @@ fn an_extended_test_answers_the_question_it_carries() {
         ("two integers compared", "[[ 3 -gt 2 ]]", statuses.success),
         ("integers that compare the other way", "[[ 2 -gt 3 ]]", statuses.failure),
         ("a file the tree does not hold", "[[ -f staged.txt ]]", statuses.failure),
+        // A file this environment can RUN is a file the tree holds, since these files keep no
+        // permission bits, so a path it holds nothing at answers false.
+        ("a program the tree does not hold", "[[ -x staged.txt ]]", statuses.failure),
         // A predicate about an attribute this environment's files do not carry is a question
         // this session does not read, so the command did not run.
-        ("a predicate this session does not read", "[[ -x staged.txt ]]", statuses.could_not_run),
+        (
+            "a predicate this session does not read",
+            "[[ -O staged.txt ]]",
+            statuses.could_not_run,
+        ),
     ];
     for (case, line, status) in rows {
         let mut held = bash_session();
@@ -2613,6 +2620,7 @@ fn an_extended_test_answers_the_question_it_carries() {
     for (case, line, expected) in [
         ("a word from the session's variables", "[[ $WORD == matched ]]", statuses.success),
         ("a file the tree holds", "[[ -f staged.txt ]]", statuses.success),
+        ("a program the tree holds", "[[ -x staged.txt ]]", statuses.success),
         ("a file with something in it", "[[ -s staged.txt ]]", statuses.success),
         (
             "the test as a condition of a command list",

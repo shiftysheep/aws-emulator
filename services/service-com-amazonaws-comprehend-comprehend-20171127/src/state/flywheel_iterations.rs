@@ -182,8 +182,8 @@ impl FlywheelIteration {
         FlywheelIterationProperties {
             flywheel_arn: Some(self.flywheel_arn.clone()),
             flywheel_iteration_id: Some(self.flywheel_iteration_id.clone()),
-            creation_time: Some(::aws_smithy_types::DateTime::from(self.creation_time)),
-            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            creation_time: Some(reported_instant(self.creation_time)),
+            end_time: self.end_time.map(reported_instant),
             status: Some(self.status.clone()),
             message: self.message.clone(),
             evaluated_model_arn: self.evaluated_model_arn.clone(),

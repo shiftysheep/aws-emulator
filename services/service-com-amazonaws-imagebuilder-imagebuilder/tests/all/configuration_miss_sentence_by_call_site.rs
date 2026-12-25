@@ -13,14 +13,16 @@
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and WHICH sentence that
 //! refusal carries follows the CALL SITE:
 //!
-//! * a CONFIGURATION's own READ — the route whose whole subject is the single ARN the request
-//!   carries, which resolves nothing else (`GetDistributionConfiguration` and
-//!   `GetInfrastructureConfiguration` each take one required `@httpQuery` ARN and no other
+//! * the INFRASTRUCTURE configuration's own READ — the route whose whole subject is the single
+//!   ARN the request
+//!   carries, which resolves nothing else (`GetInfrastructureConfiguration` takes one required
+//!   `@httpQuery` ARN and no other
 //!   member,
-//!   `smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`)
+//!   `smithy_query(query="operation",operation="GetInfrastructureConfiguration")`)
 //!   — quotes that ARN by itself and names no kind: "The resource ARN '<arn>' was not found.";
-//! * a call that resolves the SAME configuration as a REQUIRED REFERENCE held by another subject
-//!   — a pipeline's reference to it, the target of an update, a tagging write — reports it as the
+//! * a call that resolves a configuration as a REQUIRED REFERENCE held by another subject
+//!   — a pipeline's reference to it, the target of an update, a tagging write — and the
+//!   DISTRIBUTION configuration's own read report it as the
 //!   required resource it is, naming the kind its ARN identifies: "The following required
 //!   resource '<Kind>' cannot be found: '<arn>'."
 //!
@@ -53,7 +55,8 @@ const REGION: &str = "us-west-2";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every minted ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence a configuration's own READ carries. Spelled out here rather than taken from the
+/// The sentence the infrastructure configuration's own READ carries. Spelled out here rather
+/// than taken from the
 /// crate, so a reworded refusal fails.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
@@ -110,6 +113,9 @@ struct Family {
     /// The read under test, and the delete that clears one.
     read: &'static str,
     delete: &'static str,
+    /// Whether this family's own READ names the kind its ARN identifies; the infrastructure
+    /// family's read is the one recorded quoting that ARN alone.
+    read_names_kind: bool,
     /// The update that MUTATES one, and the members it requires beside the ARN and the token.
     update: &'static str,
     /// The body a create of `name` carries.
@@ -162,6 +168,7 @@ const DISTRIBUTION: Family = Family {
     member: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
+    read_names_kind: true,
     update: "/UpdateDistributionConfiguration",
     create_body: distribution_create,
     update_members: distribution_update_members,
@@ -176,10 +183,20 @@ const INFRASTRUCTURE: Family = Family {
     member: "infrastructureConfigurationArn",
     read: "/GetInfrastructureConfiguration?infrastructureConfigurationArn=",
     delete: "/DeleteInfrastructureConfiguration?infrastructureConfigurationArn=",
+    read_names_kind: false,
     update: "/UpdateInfrastructureConfiguration",
     create_body: infrastructure_create,
     update_members: infrastructure_update_members,
 };
+
+/// The sentence `family`'s own READ carries for `arn`.
+fn read_sentence(family: Family, arn: &str) -> String {
+    if family.read_names_kind {
+        kind_sentence(family.kind, arn)
+    } else {
+        arn_sentence(arn)
+    }
+}
 
 /// The ARN a configuration of `family` named `name` carries in [`REGION`] under `account`.
 fn arn_of(family: Family, account: &str, name: &str) -> String {
@@ -264,11 +281,13 @@ async fn rows_of(router: &MultiServiceRouter, family: Family) -> Vec<(String, St
     ]
 }
 
-/// RULE, first half: a CONFIGURATION's own read — either family's — reports an ARN the calling
-/// Region resolves nothing under by quoting that ARN alone, whatever the reason it resolves to
+/// RULE, first half: a CONFIGURATION's own read reports an ARN the calling
+/// Region resolves nothing under in the sentence recorded for that family's read — the kind its
+/// ARN identifies for the distribution family, the ARN alone for the infrastructure family —
+/// whatever the reason it resolves to
 /// nothing and whatever form the ARN takes, and the ARN is the sentence's only variable part.
 #[tokio::test]
-async fn a_configuration_read_quotes_the_arn_it_could_not_resolve() {
+async fn a_configuration_read_reports_the_arn_it_could_not_resolve() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
         let router = emulator();
         let rows = rows_of(&router, family).await;
@@ -281,14 +300,14 @@ async fn a_configuration_read_quotes_the_arn_it_could_not_resolve() {
                 "GET",
                 &format!("{}{arn}", family.read),
                 None,
-                &arn_sentence(arn),
+                &read_sentence(family, arn),
             )
             .await;
 
             // Two rows differ in the ARN alone, so their sentences differ in the ARN alone:
             // strip the ARN out and what is left is one and the same fixed text.
             let skeleton = message.replace(arn.as_str(), "<arn>");
-            let fixed = arn_sentence("<arn>");
+            let fixed = read_sentence(family, "<arn>");
             assert_eq!(
                 skeleton, fixed,
                 "case {case:?}: expected the fixed text {fixed:?}, got {skeleton:?}"
@@ -303,7 +322,7 @@ async fn a_configuration_read_quotes_the_arn_it_could_not_resolve() {
             "GET",
             &format!("{}{arn}", family.read),
             None,
-            &arn_sentence(arn),
+            &read_sentence(family, arn),
         )
         .await;
     }
@@ -379,15 +398,15 @@ async fn a_lookup_that_resolves_a_configuration_as_a_reference_names_its_kind() 
             )
             .await;
 
-            // And the read of that very ARN, in the same store, still quotes it alone: the two
-            // sentences hold at once, selected by the call site.
+            // And the read of that very ARN, in the same store, carries that route's own
+            // sentence: the two sentences hold at once, selected by the call site.
             assert_reports_missing(
                 &router,
                 &format!("{} read on {row}", family.label),
                 "GET",
                 &format!("{}{arn}", family.read),
                 None,
-                &arn_sentence(arn),
+                &read_sentence(family, arn),
             )
             .await;
         }

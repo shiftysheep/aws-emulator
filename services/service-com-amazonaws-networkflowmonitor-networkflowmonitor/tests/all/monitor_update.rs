@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use service_com_amazonaws_networkflowmonitor_networkflowmonitor::state::MAX_MONITOR_RESOURCES;
 
-use crate::harness::{client_token, Emulator, PAST_PROVISIONING};
+use crate::harness::{await_condition, client_token, Emulator, REGION};
 
 /// A monitor resource list as the wire carries it: one `{type, identifier}` entry
 /// per pair. The types are the ones the model declares for
@@ -138,11 +138,11 @@ fn rows() -> Vec<Row> {
             local: vec![
                 ("AWS::EC2::VPC", "vpc-1"),
                 ("AWS::EC2::Subnet", "subnet-2"),
-                ("AWS::Region", "eu-west-1"),
+                ("AWS::Region", REGION),
             ],
             remote: vec![],
             update: json!({ "localResourcesToRemove": resources(&[("AWS::EC2::Subnet", "subnet-2")]) }),
-            expect_local: vec![("AWS::EC2::VPC", "vpc-1"), ("AWS::Region", "eu-west-1")],
+            expect_local: vec![("AWS::EC2::VPC", "vpc-1"), ("AWS::Region", REGION)],
             expect_remote: vec![],
             changes_record: true,
         },
@@ -150,11 +150,11 @@ fn rows() -> Vec<Row> {
             case: "every remote resource removed: the list empties",
             name: "remove-all-remote",
             local: vec![("AWS::EC2::VPC", "vpc-1")],
-            remote: vec![("AWS::AWSService", "S3"), ("AWS::Region", "us-east-2")],
+            remote: vec![("AWS::AWSService", "S3"), ("AWS::Region", REGION)],
             update: json!({
                 "remoteResourcesToRemove": resources(&[
                     ("AWS::AWSService", "S3"),
-                    ("AWS::Region", "us-east-2"),
+                    ("AWS::Region", REGION),
                 ])
             }),
             expect_local: vec![("AWS::EC2::VPC", "vpc-1")],
@@ -238,7 +238,7 @@ fn rows() -> Vec<Row> {
                     ("AWS::EC2::Subnet", "subnet-00"),
                     ("AWS::EC2::Subnet", "subnet-11"),
                 ]),
-                "localResourcesToAdd": resources(&[("AWS::Region", "ap-south-1")]),
+                "localResourcesToAdd": resources(&[("AWS::Region", REGION)]),
             }),
             expect_local: vec![
                 ("AWS::EC2::Subnet", "subnet-01"),
@@ -251,7 +251,7 @@ fn rows() -> Vec<Row> {
                 ("AWS::EC2::Subnet", "subnet-08"),
                 ("AWS::EC2::Subnet", "subnet-09"),
                 ("AWS::EC2::Subnet", "subnet-10"),
-                ("AWS::Region", "ap-south-1"),
+                ("AWS::Region", REGION),
             ],
             expect_remote: vec![],
             changes_record: true,
@@ -359,10 +359,15 @@ async fn modified_at_moves_exactly_when_the_record_changed() {
             "case {:?}: the monitor under test must be created, got {} with body {}",
             row.case, created.status, created.body
         );
-        // Past the provisioning transition, so the only thing that can move
-        // `modifiedAt` from here on is the update itself.
-        tokio::time::sleep(PAST_PROVISIONING).await;
-        let settled = emulator.get_monitor(&name).await;
+        // Past the provisioning transition — looked for rather than waited out — so
+        // the only thing that can move `modifiedAt` from here on is the update
+        // itself.
+        let settled = await_condition(
+            || emulator.get_monitor(&name),
+            |read| read.text("monitorStatus") == "ACTIVE",
+            row.case,
+        )
+        .await;
         let before = settled.number("modifiedAt");
 
         let updated = emulator.update_monitor(&name, row.update.clone()).await;
@@ -422,13 +427,22 @@ async fn one_client_token_applies_one_update() {
         "the monitor under test must be created, got {} with body {}",
         created.status, created.body
     );
-    tokio::time::sleep(PAST_PROVISIONING).await;
+    // Settled before anything is compared, by looking again until the status the
+    // clock owes has arrived rather than by waiting a span of it: the replays
+    // below compare one record against itself, so the lifecycle must not be what
+    // makes two reads differ.
+    await_condition(
+        || emulator.get_monitor("idempotent-updates"),
+        |read| read.text("monitorStatus") == "ACTIVE",
+        "the monitor under test",
+    )
+    .await;
 
     // Three distinct tokens, each adding one remote resource, then each REPLAYED:
     // the replay must neither re-apply the addition nor move `modifiedAt`.
     let additions = [
         ("AWS::AWSService", "S3"),
-        ("AWS::Region", "us-east-2"),
+        ("AWS::Region", REGION),
         ("AWS::EC2::Subnet", "subnet-remote"),
     ];
     for (index, addition) in additions.iter().enumerate() {
@@ -634,9 +648,11 @@ async fn a_create_stores_its_resource_lists_as_sets() {
             vec![("AWS::EC2::VPC", "vpc-1"), ("AWS::EC2::Subnet", "subnet-2")],
         ),
         (
+            // One identifier naming the current Region: admissible under BOTH
+            // types, which is what lets the row be about the set key alone.
             "one identifier under two types: two different resources",
-            resources(&[("AWS::EC2::VPC", "shared-id"), ("AWS::Region", "shared-id")]),
-            vec![("AWS::EC2::VPC", "shared-id"), ("AWS::Region", "shared-id")],
+            resources(&[("AWS::EC2::VPC", REGION), ("AWS::Region", REGION)]),
+            vec![("AWS::EC2::VPC", REGION), ("AWS::Region", REGION)],
         ),
     ];
     for (index, (case, list, want)) in rows.into_iter().enumerate() {
@@ -739,20 +755,20 @@ async fn a_resource_list_cannot_grow_past_the_store_s_ceiling() {
     let refusals = [
         (
             "one addition onto a full list",
-            json!({ "localResourcesToAdd": distinct_resources("AWS::Region", "us-west", 1) }),
+            json!({ "localResourcesToAdd": resources(&[("AWS::Region", REGION)]) }),
         ),
         (
             "two additions against one removal: a net overflow of one",
             json!({
                 "localResourcesToRemove": distinct_resources("AWS::EC2::Subnet", "subnet", 1),
-                "localResourcesToAdd": distinct_resources("AWS::Region", "region", 2),
+                "localResourcesToAdd": distinct_resources("AWS::EC2::VPC", "vpc-new", 2),
             }),
         ),
         (
             "an addition list longer than the ceiling, onto an empty list",
             json!({
                 "remoteResourcesToAdd":
-                    distinct_resources("AWS::Region", "region", MAX_MONITOR_RESOURCES + 1)
+                    distinct_resources("AWS::EC2::VPC", "vpc-remote", MAX_MONITOR_RESOURCES + 1)
             }),
         ),
     ];
@@ -836,7 +852,7 @@ async fn a_resource_list_cannot_grow_past_the_store_s_ceiling() {
             "at-the-ceiling",
             json!({
                 "localResourcesToRemove": distinct_resources("AWS::EC2::Subnet", "subnet", 1),
-                "localResourcesToAdd": distinct_resources("AWS::Region", "region", 1),
+                "localResourcesToAdd": resources(&[("AWS::Region", REGION)]),
             }),
         )
         .await;

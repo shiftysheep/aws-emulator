@@ -21,6 +21,10 @@
 //!   so a read of the domain is still `EntityNotFound` (HTTP 404) afterwards, and the
 //!   identical request that asks CloudFront to validate the domain is then accepted.
 //!
+//! Every certificate ARN named here is one CloudFront could present, so the DOMAIN is what
+//! every refusal below is about; whether the certificate itself can be presented is judged
+//! EARLIER, and is [`crate::tenant_customization_certificate`]'s rule.
+//!
 //! The rows differ along everything the rule generalises over: which proof the request
 //! carries (none, a certificate customization only, a certificate request, a domain this
 //! service resolves), which CloudFront resource a resolvable domain is (a connection
@@ -58,10 +62,12 @@ const MISSING_CERTIFICATE_SENTENCE: &str =
     "There must be at least one certificate in the distribution tenant or distribution, or \
      there must be a managed certificate request";
 
-/// The sentence the same create is refused with when a certificate IS attached — one named by
-/// ARN, which validates no domain this service can see — so what the refusal is about is the
-/// domain rather than the certificate. A literal here for the same reason.
-const INVALID_DOMAIN_SENTENCE: &str = "The request contains an invalid domain name.";
+/// The sentence the same create is refused with when a certificate IS attached that CloudFront
+/// can present — one named by ARN, which validates no domain this service can see — so what the
+/// refusal is about is the domain rather than the certificate. A literal here for the same
+/// reason.
+const UNVALIDATED_DOMAIN_SENTENCE: &str = "The specified domain isn't valid. Specify a domain \
+     that was previously validated and try again.";
 
 // ---------------------------------------------------------------------------
 // Calling the reads that say what the create persisted
@@ -108,8 +114,13 @@ const TENANT_NOT_FOUND_MESSAGE: &str = "The specified distribution tenant doesn'
 /// Amazon Resource Name (ARN) of the ACM certificate"
 /// (`smithy_query(query="shape",shape="Certificate")`). Naming one is not proof of anything
 /// about the domain, which is what the rows carrying one assert.
-fn certificate_arn(region: &str, id: &str) -> String {
-    format!("arn:aws:acm:{region}:000000000000:certificate/{id}")
+///
+/// The Region is the one CloudFront presents an ACM certificate from in every row, because a
+/// certificate held anywhere else is refused about the CERTIFICATE before the domain is judged
+/// at all ([`crate::tenant_customization_certificate`]); the rows vary the account and the id
+/// instead.
+fn certificate_arn(account: &str, id: &str) -> String {
+    format!("arn:aws:acm:us-east-1:{account}:certificate/{id}")
 }
 
 /// One row: a distribution tenant create, and whether the rule admits it.
@@ -178,22 +189,22 @@ async fn case_table(router: &MultiServiceRouter) -> Vec<Case> {
 
     vec![
         Case {
-            case: "a certificate ARN for a domain nothing proves",
+            case: "a certificate ARN of another account, which proves no domain",
             name: "admission-certificate-only".to_string(),
             domains: vec!["unproven.example.com".to_string()],
             certificate_arn: Some(certificate_arn(
-                "us-west-2",
+                "111122223333",
                 "11111111-2222-3333-4444-555555555555",
             )),
             certificate_request: false,
             admitted: false,
         },
         Case {
-            case: "a certificate ARN in the region CloudFront serves from, still no proof",
+            case: "a certificate ARN of this account, still no proof",
             name: "admission-certificate-east".to_string(),
             domains: vec!["unproven-east.example.com".to_string()],
             certificate_arn: Some(certificate_arn(
-                "us-east-1",
+                "000000000000",
                 "66666666-7777-8888-9999-aaaaaaaaaaaa",
             )),
             certificate_request: false,
@@ -297,7 +308,7 @@ async fn case_table(router: &MultiServiceRouter) -> Vec<Case> {
                 "requested-two.example.com".to_string(),
             ],
             certificate_arn: Some(certificate_arn(
-                "us-east-1",
+                "000000000000",
                 "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
             )),
             certificate_request: true,
@@ -402,7 +413,7 @@ async fn a_tenant_is_bound_only_to_a_domain_the_account_has_proven() {
             answer.raw
         );
         let expected = if row.certificate_arn.is_some() {
-            INVALID_DOMAIN_SENTENCE
+            UNVALIDATED_DOMAIN_SENTENCE
         } else {
             MISSING_CERTIFICATE_SENTENCE
         };

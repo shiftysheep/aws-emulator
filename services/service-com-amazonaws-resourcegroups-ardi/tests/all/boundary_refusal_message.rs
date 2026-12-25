@@ -19,10 +19,12 @@
 //!   (`smithy_query(query="shape",shape="BadRequestException")`), carrying the AWS
 //!   constraint envelope: `N validation error(s) detected:` over one clause per violation,
 //!   each naming the member path as the API spells it and the requirement the value failed
-//!   — where a `@pattern` requirement quotes the expression the SERVICE validates against,
-//!   without the whole-value anchors the model writes it with and with a top-level
-//!   alternation left grouped, and NO clause of any class quotes the value the request
-//!   carried (nor the `null` token the framework writes for an absent member).
+//!   — where a `@pattern` requirement quotes the expression the SERVICE publishes for the
+//!   member's shape, which for every expression in this suite is the model's text without
+//!   the whole-value anchors it writes it with and with a top-level alternation left grouped
+//!   (the expressions this service publishes as the model declares them are the sibling
+//!   `published_pattern_expression` suite's), and NO clause of any class quotes the value the
+//!   request carried (nor the `null` token the framework writes for an absent member).
 //!
 //! A boundary refusal is the one error class whose body the framework renders from a
 //! synthetic shape of its own, so this is where that body is judged to be this service's.

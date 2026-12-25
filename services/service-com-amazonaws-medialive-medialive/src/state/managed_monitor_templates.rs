@@ -36,14 +36,18 @@
 //! * The GROUP NAMES are the catalog's own: these are the groups MediaLive
 //!   publishes, one per media workflow it ships monitoring for, and a client
 //!   resolves a published group by exactly these names.
-//! * A published TEMPLATE's NAME is the name the catalog publishes that alarm
-//!   under, which is DERIVED rather than stored: the `AWS-` prefix, the metric
-//!   the alarm watches followed by the direction a breach of it lies in, then
-//!   the workflow family of the group publishing it
-//!   (`AWS-<Metric><High|Low>-<Workflow>Workflows`, see
-//!   [`PublishedTemplate::name`]). A client resolves a published template by
-//!   that name as readily as by its id (`Identifier`: "Can be either be its id
-//!   or current name"), so the form matters as much as the id's does.
+//! * A published TEMPLATE's NAME and DESCRIPTION are the catalog's own wording.
+//!   Where a recording of the catalog reports the wording of a row, that text is
+//!   carried as DATA for that row ([`PUBLISHED_NAMES`], [`PUBLISHED_DESCRIPTIONS`]),
+//!   because published prose is a property of the catalog entry and nothing in
+//!   the model derives it. Where no recording reports it, the name is derived
+//!   from the row — the `AWS-` prefix, the metric the alarm watches followed by
+//!   the direction a breach of it lies in, then the workflow family of the group
+//!   publishing it (`AWS-<Metric><High|Low>-<Workflow>Workflows`, see
+//!   [`PublishedTemplate::name`]) — and the description reads the row's own
+//!   settings out. A client resolves a published template by its name as readily
+//!   as by its id (`Identifier`: "Can be either be its id or current name"), so
+//!   the form matters as much as the id's does.
 //! * A template's `MetricName` is a metric the service named by its
 //!   `TargetResourceType` publishes to CloudWatch, which is what
 //!   `MetricName` requires ("Must be compatible with targetResourceType").
@@ -60,11 +64,12 @@
 //!   for the rest the published ids are paired with the rows in the order this
 //!   table lists them, because no recording discloses that pairing.
 //! * The alarm settings (period, evaluation periods, datapoints, threshold,
-//!   missing-data treatment) and the prose of a template's `Description` are
-//!   likewise CHOSEN, as the [`super::offerings`] catalog's prices are: no AWS
-//!   document gives them machine-readably. Each is a pure function of the row, so
-//!   two reads of one published template report the same settings, but nothing
-//!   should read them as AWS's published alarm thresholds.
+//!   missing-data treatment) are the catalog's where a recording of it reports
+//!   them for a row, and CHOSEN for every other row, as the
+//!   [`super::offerings`] catalog's prices are: no AWS document gives them
+//!   machine-readably. A chosen setting is a pure function of the row, so two
+//!   reads of one published template report the same settings, but nothing
+//!   should read a chosen one as AWS's published alarm threshold.
 //! * `CreatedAt`/`ModifiedAt` are the instant the catalog publishes THAT ENTRY
 //!   at ([`PublishedGroup::published_at_millis`]) rather than the instant the
 //!   store came up: a published catalog's timestamps are a property of the
@@ -286,6 +291,13 @@ pub struct PublishedGroup {
     /// minutes of each other on one day, and a group the catalog gained later
     /// carries its own later instant.
     pub published_at_millis: u64,
+    /// The group's optional `Description`, as the catalog publishes it: carried
+    /// for the groups a recording of this catalog reports a description for, and
+    /// ABSENT for the rest, which the catalog publishes under their name alone.
+    /// Never derived from the group's name or from the alarms inside it —
+    /// `Description` is "A resource's optional description", so a group the
+    /// catalog publishes without one reports none.
+    pub description: Option<&'static str>,
     pub templates: &'static [PublishedTemplate],
 }
 
@@ -402,12 +414,61 @@ pub mod treat_missing_data {
 /// shape="CloudWatchAlarmTemplateTargetResourceType")`).
 pub mod target_resource_type {
     pub const CLOUDFRONT_DISTRIBUTION: &str = "CLOUDFRONT_DISTRIBUTION";
+    pub const ELEMENTAL_INFERENCE_FEED: &str = "ELEMENTAL_INFERENCE_FEED";
     pub const MEDIACONNECT_FLOW: &str = "MEDIACONNECT_FLOW";
     pub const MEDIALIVE_CHANNEL: &str = "MEDIALIVE_CHANNEL";
     pub const MEDIALIVE_MULTIPLEX: &str = "MEDIALIVE_MULTIPLEX";
     pub const MEDIAPACKAGE_CHANNEL: &str = "MEDIAPACKAGE_CHANNEL";
     pub const MEDIAPACKAGE_ORIGIN_ENDPOINT: &str = "MEDIAPACKAGE_ORIGIN_ENDPOINT";
     pub const MEDIATAILOR_PLAYBACK_CONFIGURATION: &str = "MEDIATAILOR_PLAYBACK_CONFIGURATION";
+}
+
+/// The `Name` the catalog publishes a template under, by the id of the template
+/// it is published for, for the rows a recording of this catalog reports the
+/// name of.
+///
+/// Published prose is CATALOG DATA: the service publishes an alarm under a name
+/// of its own choosing, and nothing in the model derives it, so where a recording
+/// of the catalog reports that name it is carried here rather than rebuilt from
+/// the row's settings — a client that resolves a published template by the name
+/// it read off AWS reaches the same template here. A row this table says nothing
+/// about is named by the derivation [`PublishedTemplate::name`] states.
+const PUBLISHED_NAMES: &[(&str, &str)] = &[(
+    "aws-0165772",
+    "AWS-GetMetadataErrors-ElementalInferenceFeedWorkflows",
+)];
+
+/// The `Description` the catalog publishes a template under, by the id of the
+/// template it is published for, for the rows a recording of this catalog
+/// reports the description of.
+///
+/// The catalog's description of an alarm EXPLAINS THE METRIC the alarm watches —
+/// it is the prose a console shows a human — so it cannot be computed from the
+/// alarm's own thresholds, and where a recording of the catalog reports it, that
+/// text is carried here. A row this table says nothing about reads its own
+/// settings out ([`PublishedTemplate::description`]).
+const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
+    (
+        "aws-0165772",
+        "Failed requests for Elemental Inference results, such as crop points and subtitles. \
+         Creates one alarm for 4xx and one for 5xx.",
+    ),
+    (
+        "aws-0253256",
+        "The number of seconds in which the channel input contained one or more unrecoverable \
+         packets. For a channel that implements automatic input failover we recommend that you \
+         choose the dimension set that includes the ActiveInputFailoverLabel dimension so that \
+         you get data for only one input.",
+    ),
+];
+
+/// The text `table` publishes for the template `id`, or `None` when the catalog
+/// discloses none for it.
+fn published_text(table: &[(&str, &'static str)], id: &str) -> Option<&'static str> {
+    table
+        .iter()
+        .find(|(published_for, _)| *published_for == id)
+        .map(|(_, text)| *text)
 }
 
 /// The published catalog, written in the order the groups' names sort in.
@@ -431,6 +492,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:15:25.342Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_325_342,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-0799931",
@@ -459,11 +521,81 @@ pub const CATALOG: &[PublishedGroup] = &[
         ],
     },
     PublishedGroup {
+        id: "aws-9837364",
+        name: "AWS-ElementalInferenceFeedWorkflows",
+        // No recording of this catalog reports this group's `createdAt`, so the
+        // instant below is this emulator's own rather than the catalog's: a
+        // round instant after the groups above, because the catalog gained this
+        // group later than them. It is still a property of the entry — the same
+        // value on every call, in every region and in every process.
+        published_at_millis: 1_749_600_000_000,
+        description: Some(
+            "Recommended alarms for AWS Elemental Inference feeds associated with a MediaLive \
+             channel",
+        ),
+        templates: &[
+            // The one template of this group a recording of the catalog
+            // identifies: its published id, every alarm setting that recording
+            // reports, and the name and prose it is published under (see
+            // [`PUBLISHED_NAMES`] and [`PUBLISHED_DESCRIPTIONS`]), are carried as
+            // that recording reports them.
+            PublishedTemplate {
+                id: "aws-0165772",
+                target_resource_type: target_resource_type::ELEMENTAL_INFERENCE_FEED,
+                metric_name: "GetMetadataRequestCount",
+                comparison_operator: comparison_operator::GREATER_THAN,
+                statistic: statistic::SUM,
+                period: 60,
+                evaluation_periods: 1,
+                datapoints_to_alarm: 1,
+                threshold: 0.0,
+                treat_missing_data: treat_missing_data::NOT_BREACHING,
+            },
+            PublishedTemplate {
+                id: "aws-0679389",
+                target_resource_type: target_resource_type::ELEMENTAL_INFERENCE_FEED,
+                metric_name: "GetMetadataLatency",
+                comparison_operator: comparison_operator::GREATER_THAN,
+                statistic: statistic::AVERAGE,
+                period: 60,
+                evaluation_periods: 3,
+                datapoints_to_alarm: 2,
+                threshold: 1000.0,
+                treat_missing_data: treat_missing_data::NOT_BREACHING,
+            },
+            PublishedTemplate {
+                id: "aws-5577633",
+                target_resource_type: target_resource_type::ELEMENTAL_INFERENCE_FEED,
+                metric_name: "GetMetadataRequestCount",
+                comparison_operator: comparison_operator::LESS_THAN,
+                statistic: statistic::SUM,
+                period: 300,
+                evaluation_periods: 3,
+                datapoints_to_alarm: 3,
+                threshold: 1.0,
+                treat_missing_data: treat_missing_data::NOT_BREACHING,
+            },
+            PublishedTemplate {
+                id: "aws-8249348",
+                target_resource_type: target_resource_type::ELEMENTAL_INFERENCE_FEED,
+                metric_name: "FeedActive",
+                comparison_operator: comparison_operator::LESS_THAN,
+                statistic: statistic::MINIMUM,
+                period: 60,
+                evaluation_periods: 3,
+                datapoints_to_alarm: 3,
+                threshold: 1.0,
+                treat_missing_data: treat_missing_data::BREACHING,
+            },
+        ],
+    },
+    PublishedGroup {
         id: "aws-4336130",
         name: "AWS-MediaConnectArqProtocolWorkflows",
         // 2024-04-09T16:14:38.003Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_278_003,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-1006000",
@@ -533,6 +665,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:14:51.413Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_291_413,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-1914959",
@@ -578,6 +711,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:15:00.425Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_300_425,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-2603472",
@@ -659,6 +793,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:14:26.701Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_266_701,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-4376304",
@@ -716,6 +851,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:14:06.146Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_246_146,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-4769925",
@@ -821,6 +957,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:13:38.831Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_218_831,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-6316420",
@@ -870,9 +1007,10 @@ pub const CATALOG: &[PublishedGroup] = &[
                 threshold: 1000.0,
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
-            // One of the two published templates a recording of the catalog
-            // identifies: its published id, and the metric, period and statistic
-            // it reports, are carried as that recording reports them.
+            // One of the published templates a recording of the catalog
+            // identifies: its published id, and the metric, period, statistic
+            // and missing-data treatment it reports, are carried as that
+            // recording reports them.
             PublishedTemplate {
                 id: "aws-0563153",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
@@ -883,7 +1021,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 evaluation_periods: 1,
                 datapoints_to_alarm: 1,
                 threshold: 0.0,
-                treat_missing_data: treat_missing_data::NOT_BREACHING,
+                treat_missing_data: treat_missing_data::MISSING,
             },
             PublishedTemplate {
                 id: "aws-6720654",
@@ -965,6 +1103,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:13:16.138Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_196_138,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-7475089",
@@ -1014,9 +1153,10 @@ pub const CATALOG: &[PublishedGroup] = &[
                 threshold: 0.0,
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
-            // One of the two published templates a recording of the catalog
-            // identifies: its published id and every setting that recording
-            // reports are carried as it reports them.
+            // One of the published templates a recording of the catalog
+            // identifies: its published id, every alarm setting that recording
+            // reports and the prose it is published with (see
+            // [`PUBLISHED_DESCRIPTIONS`]) are carried as it reports them.
             PublishedTemplate {
                 id: "aws-0253256",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
@@ -1085,6 +1225,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // 2024-04-09T16:15:16.296Z, the instant the recordings of this catalog
         // report this group's `createdAt` as.
         published_at_millis: 1_712_679_316_296,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-8755167",
@@ -1131,6 +1272,7 @@ pub const CATALOG: &[PublishedGroup] = &[
         // report this group's `createdAt` as — months after the first groups
         // above, which is what shows the catalog was published incrementally.
         published_at_millis: 1_739_903_489_397,
+        description: None,
         templates: &[
             PublishedTemplate {
                 id: "aws-9344639",
@@ -1198,10 +1340,7 @@ pub const CATALOG: &[PublishedGroup] = &[
 
 /// The published groups of `region`, as the records a region's partition is
 /// seeded with: one per row of [`CATALOG`], in catalog order, each carrying the
-/// instant the catalog publishes it at.
-///
-/// `Description` is absent: the catalog publishes a group under its name, and
-/// nothing derives a description for one.
+/// instant the catalog publishes it at and the description it is published with.
 pub fn published_groups(region: &str) -> Vec<CloudWatchAlarmTemplateGroupRecord> {
     CATALOG
         .iter()
@@ -1213,7 +1352,7 @@ pub fn published_groups(region: &str) -> Vec<CloudWatchAlarmTemplateGroupRecord>
                 id,
                 region: region.to_string(),
                 name: group.name.to_string(),
-                description: None,
+                description: group.description.map(ToString::to_string),
                 tags: HashMap::new(),
                 created_at: published,
                 modified_at: published,
@@ -1238,8 +1377,12 @@ pub fn published_templates(region: &str) -> Vec<CloudWatchAlarmTemplateRecord> {
                 id,
                 region: region.to_string(),
                 group_id: group.id.to_string(),
-                name: template.name(group.name),
-                description: Some(template.description()),
+                name: published_text(PUBLISHED_NAMES, template.id)
+                    .map_or_else(|| template.name(group.name), ToString::to_string),
+                description: Some(
+                    published_text(PUBLISHED_DESCRIPTIONS, template.id)
+                        .map_or_else(|| template.description(), ToString::to_string),
+                ),
                 comparison_operator: template.comparison_operator.to_string(),
                 datapoints_to_alarm: Some(template.datapoints_to_alarm),
                 evaluation_periods: template.evaluation_periods,

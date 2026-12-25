@@ -185,10 +185,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are both bounded even though the model states neither bound, so an entry outside
         // those windows is refused before anything is minted
         // (`crate::state::tag_entry_bounds`, the one place every writer of a tag collection of
-        // this service reads them from).
+        // this service reads them from), as is a key in the reserved `aws:` namespace a caller
+        // may not write at all (`crate::state::tag_key_bound`, which owns that namespace and
+        // the path it is open on).
         if let Err(message) = crate::state::tag_entry_bounds::validate_tag_entries(
             crate::state::tag_key_bound::TAGS_MEMBER,
             input.tags.as_ref(),
+            crate::state::tag_key_bound::tag_key_origin(ctx),
         ) {
             return Err(bad_request(&message));
         }
@@ -386,14 +389,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ::service_common::published_data_planes::PublishedPlanes::of(&*self.engine).as_ref(),
             crate::state::EXECUTE_API_LABEL,
         );
-        // WHAT the record publishes for its endpoint: the `host:port` of the socket it is served
-        // on, which is the address a client that was handed the value dials, and the name minted
-        // for the endpoint only where this emulator could open none
-        // (`crate::state::published_api_gateway_domain_name`).
-        let api_gateway_domain_name = crate::state::published_api_gateway_domain_name(
-            served_at.as_deref(),
-            &minted_endpoint_host,
-        );
+        // WHAT the record publishes for its endpoint: the NAME minted for it above. The member is
+        // a domain NAME — what a caller does with it is point a `CNAME` or a Route 53 ALIAS at it,
+        // or hand it to another service as an origin's host, and neither a DNS record's target nor
+        // an origin host may carry a port or an address literal — so the socket's own `host:port`
+        // is never the value published here. That address is what the name STANDS FOR: it is held
+        // on the record's transport and announced beside the name above, which is where a resolver
+        // of this emulator reads what a record pointed at the name resolves to.
+        let api_gateway_domain_name = minted_endpoint_host.clone();
         let record = crate::state::DomainName {
             domain_name_arn: crate::state::domain_name_arn(&input.domain_name, &region),
             api_gateway_domain_name,

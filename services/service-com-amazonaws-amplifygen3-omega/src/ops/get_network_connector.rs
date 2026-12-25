@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetNetworkConnector
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetNetworkConnector`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetNetworkConnector::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the network connector its `NetworkConnectorName` addresses as it
+//! stands in [`crate::state::ComAmazonawsAmplifygen3OmegaState::network_connectors`],
+//! including the status the clock has already made due, and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetNetworkConnector` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetNetworkConnectorErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetNetworkConnector"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // A READ: it reports the connector as it stands, including the status the clock
+        // has already made due, and writes nothing.
+        let now = crate::state::now();
+        let store = state.lock();
+        let Some(connector) = store.network_connector(&input.network_connector_name) else {
+            return Err(not_found(
+                crate::state::network_connector_not_found_message(&input.network_connector_name),
+            ));
+        };
+
+        Ok(GetNetworkConnectorOutput {
+            network_connector_name: connector.network_connector_name.clone(),
+            network_connector_arn: connector.network_connector_arn.clone(),
+            subnet_ids: connector.subnet_ids.clone(),
+            security_group_ids: connector.security_group_ids.clone(),
+            network_connector_role_arn: connector.network_connector_role_arn.clone(),
+            status: connector.reported_status(now),
+            // "The reason for the status": carried by the `*_FAILED` statuses, and this
+            // connector is in none of them, so there is no reason to report.
+            status_reason: None,
+            created_at: crate::state::wire_timestamp(connector.created_at),
+            // Absent until something changes the connector, which is what the member being
+            // optional while `CreatedAt` is `@required` allows.
+            updated_at: connector.updated_at.map(crate::state::wire_timestamp),
+        })
     }
+}
+
+/// The 404 for a name this account holds no network connector under.
+fn not_found(message: String) -> GetNetworkConnectorError {
+    GetNetworkConnectorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message,
+    })
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> GetNetworkConnectorError {
+    GetNetworkConnectorErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

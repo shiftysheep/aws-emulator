@@ -6,10 +6,10 @@
 //! The rule these cases assert, one level above the recorded case (one domain name, one
 //! mapping, one stage, invoked at the domain's root):
 //!
-//! > A custom domain name publishes the ADDRESS of the endpoint that serves it
+//! > A custom domain name publishes the NAME of the endpoint that serves it
 //! > (`DomainNameConfiguration$ApiGatewayDomainName`, "the domain name associated with the
-//! > regional endpoint for this custom domain name"), and the socket at that address serves
-//! > the record: a request made there is routed by
+//! > regional endpoint for this custom domain name"), and the socket at the address that name
+//! > stands for serves the record: a request made there is routed by
 //! > the api mapping whose `ApiMappingKey` the request's path begins with — the LONGEST such
 //! > key, with the mapping carrying no key answering every path no
 //! > other mapping claims — to the `{ApiId, Stage}` that mapping binds, which then serves the
@@ -131,11 +131,11 @@ pub(crate) async fn control(
 
 /// Create the custom domain name and answer the ADDRESS this emulator serves it at.
 ///
-/// The record PUBLISHES that address
-/// (`DomainNameConfiguration$ApiGatewayDomainName`): the `host:port` of the socket the create
-/// opened for it, which is what the store holds
-/// (`crate::api_lifecycle::served_domain_name_authority`) — read back from both here, so a case
-/// dials exactly the value a client of the member was handed.
+/// The record publishes the NAME of that endpoint
+/// (`DomainNameConfiguration$ApiGatewayDomainName`), and the address that name stands for is the
+/// `host:port` of the socket the create opened for it, which is what the store holds
+/// (`crate::api_lifecycle::served_domain_name_authority`) — both are read back here, so a case
+/// dials exactly what a client of the member was handed resolves to.
 pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -186,17 +186,17 @@ pub(crate) async fn given_domain_name_in_mode(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The member is what a caller DIALS: the `host:port` of the socket this emulator serves the
-    // record at.
+    // The member is what a caller points DNS or an origin at: the NAME of the endpoint serving
+    // the record, which stands for the `host:port` this emulator serves it at.
     assert!(
-        crate::api_lifecycle::publishes_an_endpoint_address(&published),
-        "case {case:?}: expected the endpoint's own dialable address, got {published:?}"
+        crate::api_lifecycle::names_an_endpoint_host(&published),
+        "case {case:?}: expected the endpoint's own DNS host name, got {published:?}"
     );
     let served_at = crate::api_lifecycle::served_domain_name_authority(engine, domain);
-    assert_eq!(
-        published, served_at,
-        "case {case:?}: expected the published value to be the address this emulator serves the \
-         record at, got {published:?}"
+    assert!(
+        crate::api_lifecycle::publishes_an_endpoint_address(&served_at),
+        "case {case:?}: expected the published name to stand for the address this emulator serves \
+         the record at, got {served_at:?}"
     );
     served_at
 }

@@ -6,6 +6,12 @@
 //! the caller asked for, and appends the change to the pull request's event log
 //! (`DescribePullRequestEvents`) attributed to the calling identity.
 //!
+//! The call is IDEMPOTENT in the state it asks for: a request naming the status the
+//! pull request already holds — rules already set aside, or already in force — is
+//! answered with the same empty 200 the call that established that state carried, and
+//! records nothing, so `OverrideAlreadySetException` is not what a repeated override
+//! is answered with.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -308,22 +314,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let overridden = requested == crate::state::OVERRIDE_STATUS_OVERRIDE;
         if pull_request.approval_rules_overridden() == overridden {
-            // Setting rules aside that are already set aside is the one of the two
-            // the model names an error for. Asking for requirements that already
-            // apply is the state the pull request already holds, so it is accepted
-            // and changes NOTHING — no event, because the log records only changes
-            // that happened, and so no move of "the day and time of the last user or
-            // system activity on the pull request" either.
-            if overridden {
-                return Err(
-                    OverridePullRequestApprovalRulesErrorModeled::OverrideAlreadySetException(
-                        OverrideAlreadySetException {
-                            message: Some(crate::state::OVERRIDE_ALREADY_SET_MESSAGE.to_string()),
-                        },
-                    )
-                    .into(),
-                );
-            }
+            // A request asking for the state the pull request ALREADY holds — either
+            // status — is accepted and changes NOTHING: no event, because the log
+            // records only changes that happened, and so no move of "the day and time
+            // of the last user or system activity on the pull request" either. The
+            // empty 200 is the same answer the call that MADE that state carried, so a
+            // client retrying one it already made, or asking again for requirements
+            // that already apply, reads one outcome rather than a typed refusal of a
+            // call that asks for nothing.
             return Ok(OverridePullRequestApprovalRulesOutput);
         }
 

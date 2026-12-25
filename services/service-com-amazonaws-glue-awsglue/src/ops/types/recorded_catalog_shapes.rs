@@ -12,7 +12,7 @@
 //! | Shape | What the overlay adds |
 //! |---|---|
 //! | `Table` | `CatalogIdentifier`, `DatabaseId`, `IsRowFilteringEnabled` — the catalog and database identity the Data Catalog attributes every table it answers with to, and the row-filtering flag it reports beside the table's row-level security policy |
-//! | `Database` | `CatalogIdentifier`, `DatabaseId` — the same attribution on a database |
+//! | `Database` | `CatalogIdentifier`, `DatabaseId` — the same attribution on a database, which the read of ONE database carries and a database LISTING does not ([`crate::state::DatabaseEntry::to_listed_database`]) |
 //! | `Catalog` | `CatalogIdentifier`, `CatalogType` — the catalog a read is served from, under both the id a client keys on and the KIND of catalog it is |
 //! | `Blueprint` | `Version` — the version of the definition a registration holds |
 //! | `JobRun` | `ExecutionArguments` — the arguments the run's START supplied, which every read of a run answers with beside the job's own |

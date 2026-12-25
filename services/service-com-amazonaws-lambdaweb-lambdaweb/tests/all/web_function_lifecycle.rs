@@ -94,7 +94,7 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     pub(crate) fn new() -> Self {
-        Self::assembled(false, false)
+        Self::assembled(false, false, false)
     }
 
     /// This service with the emulator's own Amazon S3 mounted beside it on ONE engine —
@@ -102,17 +102,25 @@ impl Emulator {
     /// on the owner of objects (a revision's build fetches its deployment package from
     /// it).
     pub(crate) fn with_object_store() -> Self {
-        Self::assembled(true, false)
+        Self::assembled(true, false, false)
+    }
+
+    /// The same, with the emulator's own Amazon CloudWatch Logs mounted beside both: for a
+    /// suite whose behaviour depends on the owner of LOG GROUPS — a web function "sends logs
+    /// to" one (`LoggingConfig$logGroup`), and that they arrive can only be driven end to end
+    /// with the service that holds them on the same engine.
+    pub(crate) fn with_object_store_and_log_groups() -> Self {
+        Self::assembled(true, false, true)
     }
 
     /// The same, with the emulator's own AWS KMS mounted beside both: for a suite whose
     /// behaviour depends on the owner of KEYS — what a revision's `kmsKeyArn` names, and
     /// the material its code is sealed under and opened again with.
     pub(crate) fn with_object_store_and_key_service() -> Self {
-        Self::assembled(true, true)
+        Self::assembled(true, true, false)
     }
 
-    fn assembled(object_store: bool, key_service: bool) -> Self {
+    fn assembled(object_store: bool, key_service: bool, log_groups: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signatures are not what these tests are about; the router still routes by
@@ -128,6 +136,13 @@ impl Emulator {
         if key_service {
             router.register_service(
                 service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+            );
+        }
+        if log_groups {
+            router.register_service(
+                service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
             );
         }
         Self { router, engine }

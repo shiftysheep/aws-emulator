@@ -31,7 +31,7 @@ use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 
 use crate::ops::types::{
     InvalidParameterException, CLUSTER_VERSION_STATUS_VALUES, CONNECTOR_CONFIG_PROVIDER_VALUES,
-    LOG_TYPE_VALUES,
+    LOG_TYPE_VALUES, VERSION_STATUS_VALUES,
 };
 use crate::state;
 
@@ -102,8 +102,15 @@ pub fn refusal_message(violations: &[Violation]) -> Option<String> {
     // member-named sentences below cannot reach.
     if let ViolationKind::EnumValue(declared) = &violation.kind {
         let value = violation.value.as_deref().unwrap_or_default();
-        // The cluster-version catalog's support-status filter.
-        if same_value_set(declared, CLUSTER_VERSION_STATUS_VALUES) {
+        // The cluster-version catalog's support-status filter, in EITHER of the two
+        // spellings the model gives it: the deprecated `status`, judged against
+        // `ClusterVersionStatus`, and its replacement `versionStatus`, judged against
+        // `VersionStatus`. Both name the same lifecycle state of a published Kubernetes
+        // version, and this API states the one sentence for a value outside it whichever
+        // member carried it — the sentence names the rejected status, not the member.
+        if same_value_set(declared, CLUSTER_VERSION_STATUS_VALUES)
+            || same_value_set(declared, VERSION_STATUS_VALUES)
+        {
             return Some(state::cluster_version_status_message(value));
         }
         // One control-plane log type of a cluster's logging configuration.
@@ -206,11 +213,16 @@ pub fn refusal_message(violations: &[Violation]) -> Option<String> {
 ///
 /// WHICH sentence is a fact about the operation, not about the member: this API words the
 /// page-size bound one way on the listings of a cluster and of the resources inside one
-/// ([`state::max_results_range_message`]) and another on the access-management and Pod
-/// Identity reads ([`state::max_results_number_range_message`]), over the same modelled
-/// bound. That is why it is worded HERE, where the served operation is known, rather than in
-/// the per-service message seam, which is handed violations and no operation identity (see
-/// [`crate::service::EmulatedService::override_refusal`]).
+/// ([`state::max_results_range_message`]), another on the access-management and Pod
+/// Identity reads ([`state::max_results_number_range_message`]), a third on the
+/// published cluster-version calendar ([`state::cluster_versions_max_results_message`]) and
+/// a fourth, value-bearing one on the EKS Anywhere subscription listing
+/// ([`state::max_results_above_maximum_message`]), over the same modelled bound. That is why
+/// it is worded HERE, where the served operation is known, rather than in the per-service
+/// message seam, which is handed violations and no operation identity (see
+/// [`crate::service::EmulatedService::override_refusal`]). The reads that state a contract of
+/// their own never reach this seam at all: their page size is answered before dispatch
+/// ([`page_size_contract`]).
 pub fn page_size_refusal(
     operation: &str,
     violations: &[Violation],
@@ -238,6 +250,44 @@ pub fn page_size_refusal(
     })
 }
 
+/// The page-size contract one operation of this API states for itself: the page sizes it
+/// ACCEPTS, and how it words a refusal of one outside them (see [`page_size_contract`]).
+pub type PageSizeContract = (::std::ops::RangeInclusive<i64>, PageSizeWording);
+
+/// How an operation that states a page-size contract of its own WORDS a refusal of a page
+/// size outside the range it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageSizeWording {
+    /// The access-management and EKS Pod Identity reads'
+    /// ([`state::max_results_number_range_message`]).
+    NumberRange,
+    /// The published cluster-version calendar's
+    /// ([`state::cluster_versions_max_results_message`]).
+    ClusterVersions,
+    /// The EKS Anywhere subscription listing's, which states the ONE bound the value broke
+    /// and the page size the request asked for
+    /// ([`state::max_results_above_maximum_message`] and
+    /// [`state::max_results_below_minimum_message`]).
+    BrokenBound,
+}
+
+impl PageSizeWording {
+    /// The sentence this wording states for a page size of `asked`, outside the range the
+    /// operation accepts.
+    pub fn sentence(self, asked: i64) -> String {
+        match self {
+            Self::NumberRange => state::max_results_number_range_message(),
+            Self::ClusterVersions => state::cluster_versions_max_results_message(),
+            // The bound the value broke, one end at a time: a page size past the maximum is
+            // reported against the maximum, and one below the minimum against the minimum.
+            Self::BrokenBound if asked > state::MAX_LIST_MAX_RESULTS => {
+                state::max_results_above_maximum_message(asked)
+            }
+            Self::BrokenBound => state::max_results_below_minimum_message(asked),
+        }
+    }
+}
+
 /// The listings that state the page-size bound in the access-management family's own
 /// sentence ([`state::max_results_number_range_message`]): the reads of this API's access
 /// entries and access policies, and of its EKS Pod Identity associations. Every other
@@ -249,11 +299,61 @@ const NUMBER_RANGE_PAGE_SIZE_READS: &[&str] = &[
     "ListPodIdentityAssociations",
 ];
 
-/// Whether `operation` is one of those reads — the question
-/// [`super::page_size_sentence`] asks before it reads the page size off the request line.
+/// Whether `operation` is one of those reads.
 pub fn states_the_number_range_page_size(operation: &str) -> bool {
     NUMBER_RANGE_PAGE_SIZE_READS.contains(&operation)
 }
+
+/// The page-size contract `operation` states for itself: the page sizes it ACCEPTS and
+/// how it words a refusal of one outside them — and `None` for an operation whose
+/// page size is judged by the modelled bound and worded by the seams above.
+///
+/// Three readings sit here, all facts about the OPERATION rather than about the member:
+///
+/// * the access-management and EKS Pod Identity reads accept the modelled range and word
+///   the refusal their own way ([`state::max_results_number_range_message`]);
+/// * the published cluster-version calendar accepts a WIDER range than its member
+///   declares — a page size of [`state::MIN_CLUSTER_VERSIONS_MAX_RESULTS`] asks for no
+///   page limit and is answered the whole calendar — and states its own sentence for one
+///   outside it ([`state::cluster_versions_max_results_message`]). Its page size carries
+///   no modelled `@range` at all (`smithy-model/LOCAL-ADDITIONS.md`), so this contract is
+///   the only bound it is held to and no second check can refuse what it accepts;
+/// * the EKS Anywhere subscription listing accepts the modelled range and words the refusal
+///   with the page size the request asked for and the ONE bound that value broke
+///   ([`PageSizeWording::BrokenBound`]), which is why a wording is rendered from the asked-for
+///   page size rather than stated as fixed text.
+///
+/// Read by [`super::page_size_sentence`], which answers such a request before dispatch
+/// from the page size on the REQUEST LINE.
+pub fn page_size_contract(operation: &str) -> Option<PageSizeContract> {
+    if states_the_number_range_page_size(operation) {
+        return Some((
+            state::MIN_LIST_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+            PageSizeWording::NumberRange,
+        ));
+    }
+    if operation == CLUSTER_VERSIONS_LISTING {
+        return Some((
+            state::MIN_CLUSTER_VERSIONS_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+            PageSizeWording::ClusterVersions,
+        ));
+    }
+    if operation == EKS_ANYWHERE_SUBSCRIPTIONS_LISTING {
+        return Some((
+            state::MIN_LIST_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+            PageSizeWording::BrokenBound,
+        ));
+    }
+    None
+}
+
+/// The operation whose page size is held to a range of its own (see
+/// [`page_size_contract`]).
+const CLUSTER_VERSIONS_LISTING: &str = "DescribeClusterVersions";
+
+/// The operation whose page-size refusal states the page size the request asked for (see
+/// [`page_size_contract`]).
+const EKS_ANYWHERE_SUBSCRIPTIONS_LISTING: &str = "ListEksAnywhereSubscriptions";
 
 /// The page-size sentence `operation` states.
 pub fn page_size_message(operation: &str) -> String {
@@ -312,6 +412,9 @@ mod tests {
     /// the account's clusters and of the resources inside one, and the number-range wording
     /// on the access-management and Pod Identity reads — whichever end of the range the
     /// value lay outside; a bound that is not the published one earns neither.
+    ///
+    /// The operations that state a page-size CONTRACT of their own never reach this seam:
+    /// their page size is answered before dispatch, which the table below this one covers.
     #[test]
     fn the_page_size_sentence_is_the_one_the_served_operation_states() {
         // (case, the operation, the sentence it states)
@@ -327,8 +430,8 @@ mod tests {
                 state::max_results_range_message(),
             ),
             (
-                "the published cluster-version calendar",
-                "DescribeClusterVersions",
+                "a listing of one cluster's add-ons",
+                "ListAddons",
                 state::max_results_range_message(),
             ),
             (
@@ -395,6 +498,93 @@ mod tests {
                 refused.is_none(),
                 "case {case:?}: expected the framework's report, got {refused:?}"
             );
+        }
+    }
+
+    /// RULE: an operation that states a page-size contract of its own holds the page size to
+    /// the range IT accepts and words a refusal in ITS sentence — which, where that sentence
+    /// is value-bearing, states the page size the request asked for and the one bound that
+    /// value broke.
+    ///
+    /// The rows span what the rule generalises over: which operation stated the contract (one
+    /// of each wording, and one that states none), which end of its range the value lay
+    /// outside, and how far outside it lay.
+    #[test]
+    fn an_operation_with_its_own_contract_words_the_page_size_it_was_asked_for() {
+        // (case, the operation, the page sizes it accepts, the sentence per asked-for size)
+        type Sentence = fn(i64) -> String;
+        let number_range: Sentence = |_| state::max_results_number_range_message();
+        let cluster_versions: Sentence = |_| state::cluster_versions_max_results_message();
+        let rows: Vec<(&str, &str, ::std::ops::RangeInclusive<i64>, Sentence)> = vec![
+            (
+                "a read of one cluster's access entries",
+                "ListAccessEntries",
+                state::MIN_LIST_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+                number_range,
+            ),
+            (
+                "a read of one cluster's pod identity associations",
+                "ListPodIdentityAssociations",
+                state::MIN_LIST_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+                number_range,
+            ),
+            (
+                "the published cluster-version calendar",
+                "DescribeClusterVersions",
+                state::MIN_CLUSTER_VERSIONS_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+                cluster_versions,
+            ),
+            (
+                "the account's EKS Anywhere subscriptions",
+                "ListEksAnywhereSubscriptions",
+                state::MIN_LIST_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+                broken_bound_sentence,
+            ),
+        ];
+
+        for (case, operation, accepted, sentence) in rows {
+            let contract = page_size_contract(operation)
+                .unwrap_or_else(|| panic!("case {case:?}: {operation} states a contract"));
+            assert_eq!(
+                contract.0, accepted,
+                "case {case:?} ({operation}): expected the range {accepted:?}, got {:?}",
+                contract.0
+            );
+            // Every page size outside that range, at both ends and at two distances from
+            // each: the wording renders the value it was asked about.
+            for asked in [
+                contract.0.start() - 1,
+                contract.0.start() - 10 * state::MAX_LIST_MAX_RESULTS,
+                contract.0.end() + 1,
+                10 * contract.0.end(),
+            ] {
+                let expected = sentence(asked);
+                let stated = contract.1.sentence(asked);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?} ({operation}, maxResults={asked}): expected {expected:?}, \
+                     got {stated:?}"
+                );
+            }
+        }
+
+        // An operation that states no contract of its own is judged by the modelled bound
+        // and worded by the seams above.
+        for operation in ["ListClusters", "ListNodegroups", "DescribeAddonVersions"] {
+            assert!(
+                page_size_contract(operation).is_none(),
+                "case {operation}: expected no contract of its own"
+            );
+        }
+    }
+
+    /// The sentence the value-bearing wording states for `asked`: the ONE bound that value
+    /// broke, with the value itself.
+    fn broken_bound_sentence(asked: i64) -> String {
+        if asked > state::MAX_LIST_MAX_RESULTS {
+            state::max_results_above_maximum_message(asked)
+        } else {
+            state::max_results_below_minimum_message(asked)
         }
     }
 
@@ -489,27 +679,50 @@ mod tests {
     }
 
     /// RULE: the catalog's support-status filter earns EKS's own sentence naming the
-    /// rejected value; so does a control-plane log type, wherever it sits; another
-    /// enum member earns the sentence naming it and the values it accepts.
+    /// rejected value, in either modelled spelling of that filter; so does a control-plane
+    /// log type, wherever it sits; another enum member earns the sentence naming it and the
+    /// values it accepts.
     #[test]
     fn an_out_of_set_status_filter_earns_the_status_sentence() {
         // The walk states the value set in the MODEL's order, which is not the order
-        // the generated constant holds; both are the same set.
-        let declared: Vec<String> = ["unsupported", "standard-support", "extended-support"]
-            .iter()
-            .map(|value| (*value).to_string())
-            .collect();
-        for value in ["standard_support", "STANDARD-SUPPORT", "", "bogus"] {
-            let refused = refusal_message(&[violation(
+        // the generated constant holds; both are the same set. The rows span the two
+        // spellings the model gives this filter, each with its own value set
+        // (`smithy_query(query="shape", shape="ClusterVersionStatus,VersionStatus")`).
+        let spellings: [(&str, Vec<String>); 2] = [
+            (
                 "status",
-                ViolationKind::EnumValue(declared.clone()),
-                Some(value),
-            )]);
-            assert_eq!(
-                refused.as_deref(),
-                Some(state::cluster_version_status_message(value).as_str()),
-                "case {value:?}: expected the status sentence, got {refused:?}"
-            );
+                ["unsupported", "standard-support", "extended-support"]
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+            ),
+            (
+                "versionStatus",
+                ["UNSUPPORTED", "STANDARD_SUPPORT", "EXTENDED_SUPPORT"]
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+            ),
+        ];
+        for (member, declared) in spellings {
+            for value in [
+                "standard_support",
+                "STANDARD-SUPPORT",
+                "RETIRED_SUPPORT",
+                "",
+                "bogus",
+            ] {
+                let refused = refusal_message(&[violation(
+                    member,
+                    ViolationKind::EnumValue(declared.clone()),
+                    Some(value),
+                )]);
+                assert_eq!(
+                    refused.as_deref(),
+                    Some(state::cluster_version_status_message(value).as_str()),
+                    "case {member}={value:?}: expected the status sentence, got {refused:?}"
+                );
+            }
         }
 
         // A log type is judged inside two nested lists, so its sentence has to hold

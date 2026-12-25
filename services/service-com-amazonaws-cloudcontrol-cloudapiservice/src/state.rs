@@ -39,6 +39,7 @@ mod reported_instants;
 /// ([`request_hooks`]).
 pub mod request_hooks;
 mod request_listing;
+mod role_authorization;
 /// The resources ANOTHER API of this emulator created, read back out of the service that owns
 /// them ([`stack_provisioned`]).
 pub mod stack_provisioned;
@@ -60,6 +61,9 @@ pub use reported_instants::reported_instant;
 pub use request_listing::{
     decode_request_page_token, request_page_token, RequestFilter, RequestPosition,
     INVALID_NEXT_TOKEN,
+};
+pub use role_authorization::{
+    failed_authorization, names_a_role, reads_as_a_single_line, ROLE_ARN_PATTERN,
 };
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1652,37 +1656,70 @@ pub fn parse_properties(member: &str, desired_state: &str) -> Result<Value, Stri
 /// resource type's schema or the patch reader to judge.
 pub const MIN_DOCUMENT_CHARACTERS: usize = 1;
 
-/// The most characters such a member may carry: the maximum length the model declares on
-/// those same shapes (`@length(max: 262144)`).
+/// The most characters a `PatchDocument` may carry: the maximum length the model declares on
+/// that shape (`@length(max: 262144)`).
 ///
-/// The declared length is applied at the request boundary in FULL, both bounds of it, so a
-/// document of exactly this many characters is read and judged by what it DESCRIBES —
-/// padding one (with whitespace, or with values of properties the call does not turn on)
-/// never decides the call — while one character past it is refused for its length alone,
-/// before anything the request names is resolved. What a document describes is held to
-/// [`MAX_PROPERTIES_CHARACTERS`] separately, wherever this service has to REPORT the model
-/// back ([`properties_within_bound`], [`apply_patch`]), which is the length the `Properties`
-/// shape carries on the way out: ONE modelled number, so this names that constant rather
-/// than repeating its value.
-pub const MAX_DOCUMENT_CHARACTERS: usize = MAX_PROPERTIES_CHARACTERS;
+/// This bound IS applied to the document on the wire — RECORDED behaviour: a patch document
+/// past it is refused for its length alone, before anything the request names is resolved.
+/// The structured-data MODEL members do not share that: a `DesiredState` or a `ResourceModel`
+/// past the maximum their own shape declares is SERVED ([`document_refusal`]), so the two are
+/// stated apart rather than from one number.
+pub const MAX_PATCH_DOCUMENT_CHARACTERS: usize = 262_144;
 
-/// The refusal the FRONT DOOR states for the document member `member` carrying a document
-/// outside the length the model declares for it ([`MIN_DOCUMENT_CHARACTERS`] to
-/// [`MAX_DOCUMENT_CHARACTERS`]), or `None` for one inside it.
+/// The refusal the FRONT DOOR states for the structured-data MODEL member `member`
+/// (`CreateResource$DesiredState`, `ListResources$ResourceModel` — both targeting
+/// `Properties`) carrying no document at all ([`MIN_DOCUMENT_CHARACTERS`]), or `None` for one
+/// carrying any document whatever its length.
+///
+/// Only the MINIMUM of the length those members declare is applied to the document on the
+/// wire: recorded behaviour shows a model document PAST the declared maximum SERVED rather
+/// than refused, so the SIZE of such a document is not judged at the door at all. What a
+/// document DESCRIBES is held to [`MAX_PROPERTIES_CHARACTERS`] instead, wherever this service
+/// has to REPORT the model back ([`properties_within_bound`], [`apply_patch`]) — the length
+/// the `Properties` shape carries on the way out — so padding a document (with whitespace, or
+/// with values of properties the call does not turn on) never decides the call, however far
+/// the padding reaches. A `PatchDocument`, whose declared maximum the door DOES apply, is
+/// stated by [`patch_document_refusal`].
 ///
 /// Worded by the framework's own constraint machinery over the bound the model declares:
 /// the clause, the spelling of the member's path and the envelope are all the boundary
-/// walk's, so each bound is stated exactly as that walk would have stated it, and a member
+/// walk's, so the bound is stated exactly as that walk would have stated it, and a member
 /// whose shape is `@sensitive` quotes no document.
 pub fn document_refusal(member: &str, document: &str) -> Option<String> {
+    if document.chars().count() >= MIN_DOCUMENT_CHARACTERS {
+        return None;
+    }
+    Some(stated_bound(
+        member,
+        ::smithy_server_runtime::ViolationKind::MinLength(MIN_DOCUMENT_CHARACTERS as i64),
+    ))
+}
+
+/// The refusal that same door states for a `PatchDocument` outside the length the model
+/// declares for it ([`MIN_DOCUMENT_CHARACTERS`] to [`MAX_PATCH_DOCUMENT_CHARACTERS`]), or
+/// `None` for one inside it.
+///
+/// BOTH bounds of that length are applied to the document on the wire, which is what sets a
+/// patch apart from the model documents [`document_refusal`] states: a patch carrying nothing
+/// describes no patch, and one past the declared maximum is refused for that length alone,
+/// before anything the request names is resolved. A patch INSIDE it is read by the RFC 6902
+/// reader whatever its size and judged by what it describes.
+pub fn patch_document_refusal(document: &str) -> Option<String> {
     let characters = document.chars().count();
     let kind = if characters < MIN_DOCUMENT_CHARACTERS {
         ::smithy_server_runtime::ViolationKind::MinLength(MIN_DOCUMENT_CHARACTERS as i64)
-    } else if characters > MAX_DOCUMENT_CHARACTERS {
-        ::smithy_server_runtime::ViolationKind::MaxLength(MAX_DOCUMENT_CHARACTERS as i64)
+    } else if characters > MAX_PATCH_DOCUMENT_CHARACTERS {
+        ::smithy_server_runtime::ViolationKind::MaxLength(MAX_PATCH_DOCUMENT_CHARACTERS as i64)
     } else {
         return None;
     };
+    Some(stated_bound("PatchDocument", kind))
+}
+
+/// One broken bound of a document member's declared length, stated as the boundary walk would
+/// have stated it: the framework's own clause and envelope, with the member's path spelled the
+/// way that walk spells one.
+fn stated_bound(member: &str, kind: ::smithy_server_runtime::ViolationKind) -> String {
     let violation = ::smithy_server_runtime::Violation {
         path: ::aws_smithy_schema_server::constraints::path::member(member),
         kind,
@@ -1692,10 +1729,8 @@ pub fn document_refusal(member: &str, document: &str) -> Option<String> {
         sensitive: true,
     };
     let stated = violation.message();
-    Some(
-        ::service_common::validation_message::envelope_over(::std::slice::from_ref(&stated))
-            .unwrap_or(stated),
-    )
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&stated))
+        .unwrap_or(stated)
 }
 
 /// How an operation words a document describing a resource model longer than one this
@@ -1989,9 +2024,12 @@ pub fn apply_patch(properties: &mut Value, patch: &::json_patch::Patch) -> Resul
     }
     for operation in &patch.0 {
         // What this step actually does to the model: the operation as the document spells it,
-        // or — for a `move` whose source the model does not carry — the one thing such a move
-        // can do ([`absent_source_move`]).
-        let step = absent_source_move(properties, operation)
+        // or — for a `move` or a `copy` whose source the model does not carry
+        // ([`absent_source_read`]), and for a `remove` of a member an object the model does
+        // carry does not hold ([`absent_member_removal`]) — the one thing such an operation can
+        // do.
+        let step = absent_source_read(properties, operation)
+            .or_else(|| absent_member_removal(properties, operation))
             .unwrap_or_else(|| ::json_patch::Patch(vec![operation.clone()]));
         ::json_patch::patch(properties, &step).map_err(|error| {
             let (named, path) = operation_description(operation);
@@ -2034,38 +2072,70 @@ pub fn apply_patch(properties: &mut Value, patch: &::json_patch::Patch) -> Resul
     Ok(())
 }
 
-/// The step a `move` whose SOURCE the model does not carry actually performs, or `None` for
-/// every other operation and for a move whose source is there.
+/// The step a `move` or a `copy` whose SOURCE the model does not carry actually performs, or
+/// `None` for every other operation and for one whose source is there.
 ///
-/// RFC 6902 states a `move` as the removal of the value at `from` followed by an `add` of that
-/// value at `path`. Where the model carries nothing at `from` there is nothing to remove and no
-/// value to write, so what the operation leaves behind is the member it names WITHOUT a value:
-/// the member is dropped where the model carried one and nothing is put there where it did not.
-/// The document is not refused for it — what the member then holds (or does not) is judged by
-/// the resource's own validation, which is where a refusal about a VALUE belongs, and the
-/// document's later operations apply exactly as they were written.
+/// Both operations READ the value at `from` and write it at `path` — RFC 6902 states a `move`
+/// as the removal of that value followed by an `add` of it, and a `copy` as the `add` alone. A
+/// `from` the model does not carry resolves to NO VALUE, so what the `add` writes at `path` is a
+/// null, and the member the operation names is left holding one whether or not the model carried
+/// a value there before. The document is not refused for it: what the member then holds is judged
+/// by the resource's own validation, which is where a refusal about a VALUE belongs, and the
+/// document's later operations apply exactly as they were written. A resource type whose schema
+/// types that member therefore refuses the model for the null, naming the member, rather than
+/// for the operation.
 ///
-/// A `copy` is not the same: it READS a value to duplicate, so a source the model does not
-/// carry is a pointer that resolved to nothing and the document is refused for it.
-fn absent_source_move(
+/// What is NOT read this way is the pointer an operation WRITES through: a `path` the model
+/// cannot take is the reader's own verdict about the document and is refused as one
+/// ([`PatchRefusal::NoSuchPath`]), which is what `replace`, `test` and an `add` under an absent
+/// parent are refused by.
+fn absent_source_read(
     properties: &Value,
     operation: &::json_patch::PatchOperation,
 ) -> Option<::json_patch::Patch> {
-    let ::json_patch::PatchOperation::Move(moved) = operation else {
-        return None;
+    let (from, path) = match operation {
+        ::json_patch::PatchOperation::Move(moved) => (&moved.from, &moved.path),
+        ::json_patch::PatchOperation::Copy(copied) => (&copied.from, &copied.path),
+        _ => return None,
     };
-    if properties.pointer(moved.from.as_str()).is_some() {
+    if properties.pointer(from.as_str()).is_some() {
         return None;
     }
-    let steps = match properties.pointer(moved.path.as_str()) {
-        Some(_) => vec![::json_patch::PatchOperation::Remove(
-            ::json_patch::RemoveOperation {
-                path: moved.path.clone(),
-            },
-        )],
-        None => Vec::new(),
+    Some(::json_patch::Patch(vec![
+        ::json_patch::PatchOperation::Add(::json_patch::AddOperation {
+            path: path.clone(),
+            value: Value::Null,
+        }),
+    ]))
+}
+
+/// The step a `remove` of a member an OBJECT the model carries does not hold performs —
+/// nothing — or `None` for every other operation and for a removal the model can carry out.
+///
+/// A `remove` names the member to take out of the object that holds it, and an object that
+/// does not hold it is already in the state the operation asks for: the member is gone, so the
+/// document is not refused and the model is left as it was. What a `remove` IS refused for is a
+/// pointer whose containing object the model does not carry at all — the parent resolved to
+/// nothing, so there is no object the operation could be about — and an index past the end of a
+/// list, which names a position rather than a member.
+///
+/// RECORDED behaviour: a document removing a property no read of the resource reports is
+/// answered as an accepted resource operation request, where one REPLACING it is refused for
+/// the pointer: the two operations differ in exactly this, because a replacement needs the
+/// value it replaces and a removal needs only the absence it leaves.
+fn absent_member_removal(
+    properties: &Value,
+    operation: &::json_patch::PatchOperation,
+) -> Option<::json_patch::Patch> {
+    let ::json_patch::PatchOperation::Remove(removed) = operation else {
+        return None;
     };
-    Some(::json_patch::Patch(steps))
+    let member = removed.path.tokens().last()?.decoded().into_owned();
+    let (parent, _) = removed.path.as_str().rsplit_once('/')?;
+    if properties.pointer(parent)?.as_object()?.contains_key(&member) {
+        return None;
+    }
+    Some(::json_patch::Patch(Vec::new()))
 }
 
 /// Whether `properties` nests no deeper than [`MAX_PROPERTIES_DEPTH`].
@@ -2437,6 +2507,21 @@ pub fn unreadable_identifier(
     native.provider(type_name)?.unreadable_reference(identifier)
 }
 
+/// The same question for the operation that PATCHES a resource, which resolves the reference
+/// through the type's UPDATE handler: that handler makes the owning service's calls the read
+/// makes and may name the resource on a member of its own
+/// ([`native::NativeResourceProvider::unreadable_update_reference`]), so a reference it cannot
+/// carry is refused in the words of the member that carried it.
+pub fn unreadable_update_identifier(
+    native: &NativeResources,
+    type_name: &str,
+    identifier: &str,
+) -> Option<native::UnreadableReference> {
+    native
+        .provider(type_name)?
+        .unreadable_update_reference(identifier)
+}
+
 /// The `Message` a resource-level operation refuses such a reference with: the handler
 /// envelope ([`handler_failure_message`]) around the owning service's own answer to the
 /// refused call, under the `HandlerErrorCode` that handler failed with.
@@ -2605,6 +2690,30 @@ const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         &["KeyName", "KeyType", "KeyFormat", "PublicKeyMaterial"],
     ),
     ("AWS::EC2::VPC", &["CidrBlock", "Ipv4IpamPoolId"]),
+    // A thing's NAME is its identity: "You can't change a thing's name after you create it"
+    // (`iot:CreateThing$thingName`), so a patch that would change it asks for a different
+    // thing.
+    ("AWS::IoT::Thing", &["ThingName"]),
+    // Everything a job template deploys and the configuration it deploys it under are settled
+    // when AWS IoT makes the template: that service publishes no call that changes one, so a
+    // patch that would change any of them asks for a different template.
+    (
+        "AWS::IoT::JobTemplate",
+        &[
+            "JobTemplateId",
+            "JobArn",
+            "Description",
+            "Document",
+            "DocumentSource",
+            "TimeoutConfig",
+            "JobExecutionsRolloutConfig",
+            "AbortConfig",
+            "PresignedUrlConfig",
+            "JobExecutionsRetryConfig",
+            "MaintenanceWindows",
+            "DestinationPackageVersions",
+        ],
+    ),
     ("AWS::Kinesis::Stream", &["Name"]),
     ("AWS::Logs::LogGroup", &["LogGroupName"]),
     ("AWS::S3::Bucket", &["BucketName", "ObjectLockEnabled"]),
@@ -2684,8 +2793,14 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     ("AWS::DynamoDB::Table", &["Arn", "StreamArn"]),
     ("AWS::EC2::KeyPair", &["KeyPairId", "KeyFingerprint"]),
     ("AWS::IAM::ManagedPolicy", &["PolicyArn", "PolicyId", "AttachmentCount", "CreateDate", "DefaultVersionId", "IsAttachable", "PermissionsBoundaryUsageCount", "UpdateDate"]),
+    // A thing's own ARN and the id AWS IoT minted for it, neither of which a caller supplies
+    // ([`native::things`]).
+    ("AWS::IoT::Thing", &["Arn", "Id"]),
+    // A job template's own ARN, which AWS IoT builds from the Region and the id
+    // ([`native::job_templates`]).
+    ("AWS::IoT::JobTemplate", &["Arn"]),
     ("AWS::Lambda::Function", &["Arn", "SnapStartResponse"]),
-    ("AWS::Logs::LogGroup", &["Arn", "LogGroupArn"]),
+    ("AWS::Logs::LogGroup", &["Arn"]),
     ("AWS::S3::Bucket", &["Arn", "DomainName", "DualStackDomainName", "RegionalDomainName", "WebsiteURL"]),
     ("AWS::SecretsManager::Secret", &["Id"]),
     ("AWS::SNS::Topic", &["TopicArn"]),

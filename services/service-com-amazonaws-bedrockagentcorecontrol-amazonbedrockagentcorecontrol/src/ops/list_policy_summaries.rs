@@ -8,6 +8,17 @@
 //! `GetPolicySummary` reports one at a time. A reporting operation: it writes nothing
 //! beyond the removals the clock already made due.
 //!
+//! It ANSWERS A PAGE for whatever id it is asked about: this projection "does not require
+//! access to the customer's KMS key" and is "suitable for resource discovery, inventory,
+//! and integration scenarios where only metadata is needed", so it reports the summary rows
+//! held for that id rather than resolving the engine the id names, and an id holding no row
+//! — one whose policies are all gone, one the scope filter keeps nothing of, one this
+//! account holds no engine for at all — is the modelled empty page rather than a refusal
+//! (`crate::state`'s `policy_summary_rows` states the rule and its evidence). The reads
+//! that ADDRESS a resource — `GetPolicyEngine`, `GetPolicySummary`, the full `ListPolicies`
+//! that reads the policies themselves — resolve it and refuse a missing one with the
+//! modelled 404.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -180,9 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The token is opaque on the wire: it carries the policy id the previous
         // page ended on, and the next page starts strictly after it. It is read
-        // BEFORE the engine the page is OF is resolved: a continuation token this
-        // service never issued is a fault of the REQUEST, which this control plane
-        // reports whether or not the resource the page would be of exists.
+        // BEFORE the rows the page is made of: a continuation token this service
+        // never issued is a fault of the REQUEST, which this control plane reports
+        // whatever the id the page would be of holds.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -192,18 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?),
         };
 
-        // A policy is addressed only THROUGH the engine that evaluates it, so a
-        // listing for an engine this account does not hold is the modelled 404 —
-        // never an empty page, which would say the engine is there and holds
-        // nothing.
-        let engine = store
-            .policy_engines
-            .get(&input.policy_engine_id)
-            .ok_or_else(|| {
-                ListPolicySummariesErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_engine_not_found(&input.policy_engine_id),
-                )
-            })?;
+        // A metadata-only projection reports the summary rows held FOR the id the
+        // path names, and an id that names no engine of this account holds none:
+        // the answer is a page — empty when nothing is held or nothing the filter
+        // keeps — rather than a refusal, because this operation does not resolve
+        // the engine it is asked about. The rows come from `crate::state`, whose
+        // `policy_summary_rows` states that rule once, with its evidence.
+        let rows = store.policy_summary_rows(&input.policy_engine_id);
 
         // `maxResults` is "the maximum number of policy summaries to return in a
         // single response" and documents no default, so an absent one stands for
@@ -218,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // consumes no page slot.
         let scope = input.target_resource_scope.as_deref();
         let (policies, next_token) = crate::state::page_over(
-            &engine.policies,
+            rows,
             resume_after.as_deref(),
             page_size,
             |policy| {

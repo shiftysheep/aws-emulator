@@ -269,12 +269,14 @@ pub(super) async fn settle_instance_signals(
             let Some(stack) = store.resolve_mut(region, &stack_id) else {
                 continue;
             };
-            stack.schedule_resource_events(&deleted.transitions);
-            stack.record_materialised_resources(deleted.resources);
             // A resource whose owning service accepted the delete and still holds it holds
             // this rollback open: it is not reported complete while a resource it removed is
-            // still there.
+            // still there. Written down BEFORE the events, so the removal's own terminal event
+            // is held back until that service answers
+            // ([`crate::state::StoredStack::schedule_resource_events`]).
             stack.record_stabilisations(&deleted.removing, SystemTime::now());
+            stack.schedule_resource_events(&deleted.transitions);
+            stack.record_materialised_resources(deleted.resources);
             if let Some(failure) = deleted.failure {
                 // Reported once this teardown has asked about every resource it still can
                 // ([`crate::state::StoredStack::hold_teardown_failure`]).

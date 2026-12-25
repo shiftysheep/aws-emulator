@@ -29,6 +29,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::project_build_lifecycle::{call, create_project, emulator, error_type};
 
+/// What CodeBuild answers a request that asked for a compute `ComputeType` does not declare:
+/// one fixed sentence naming the kind of value it could not read, quoting neither the rejected
+/// value, the member it arrived on nor the set the type admits (`service::refusal`).
+const INVALID_COMPUTE_TYPE_MESSAGE: &str = "Invalid compute type provided";
+
 /// A build environment that asks for `environment_type` on `compute_type`, with the image
 /// and the compute configuration a project of this service is created with otherwise.
 ///
@@ -153,9 +158,12 @@ fn listed_set<'a>(stated: &'a str, prefix: &str) -> Vec<&'a str> {
 }
 
 /// RULE: a value the model does NOT declare for one of those members is refused with 400
-/// `InvalidInputException`, naming the position, quoting the value as the request wrote it
-/// and listing the set the member admits — which is the set the model declares, so the
-/// listing can neither omit a value the service takes nor offer one it refuses.
+/// `InvalidInputException`. The environment TYPE is refused through the shared constraint
+/// envelope, naming the position, quoting the value as the request wrote it and listing the
+/// set the member admits — which is the set the model declares, so the listing can neither
+/// omit a value the service takes nor offer one it refuses. The COMPUTE is refused through
+/// the one sentence CodeBuild states for a compute it cannot read
+/// ([`INVALID_COMPUTE_TYPE_MESSAGE`]), which quotes nothing of the request at all.
 ///
 /// The rows span both members, crossed with the forms an undeclared value takes: a token of
 /// the right shape, a declared value in the wrong case, a declared value with a trailing
@@ -164,13 +172,14 @@ fn listed_set<'a>(stated: &'a str, prefix: &str) -> Vec<&'a str> {
 async fn a_value_outside_the_declared_set_is_refused_listing_that_set() {
     let router = emulator();
 
-    // (the member's position, the rejected value, the set the clause must list)
-    let mut rows: Vec<(&str, String, &[&str])> = Vec::new();
+    // (the member's position, the rejected value, the set the clause must list — `None` where
+    // CodeBuild states its own sentence rather than the envelope)
+    let mut rows: Vec<(&str, String, Option<&[&str]>)> = Vec::new();
     for rejected in ["BOGUS", "arm_lambda_microvm", "ARM_LAMBDA_MICROVM ", "ARM", ""] {
         rows.push((
             "environment.type",
             rejected.to_string(),
-            ENVIRONMENT_TYPE_VALUES,
+            Some(ENVIRONMENT_TYPE_VALUES),
         ));
     }
     for rejected in [
@@ -180,11 +189,7 @@ async fn a_value_outside_the_declared_set_is_refused_listing_that_set() {
         "BUILD_MICROVM_BASE_512",
         "",
     ] {
-        rows.push((
-            "environment.computeType",
-            rejected.to_string(),
-            COMPUTE_TYPE_VALUES,
-        ));
+        rows.push(("environment.computeType", rejected.to_string(), None));
     }
 
     for (position, rejected, declared) in rows {
@@ -213,6 +218,13 @@ async fn a_value_outside_the_declared_set_is_refused_listing_that_set() {
             "case {case:?}: expected InvalidInputException, got {answer}"
         );
         let stated = answer["message"].as_str().unwrap_or_default().to_string();
+        let Some(declared) = declared else {
+            assert_eq!(
+                stated, INVALID_COMPUTE_TYPE_MESSAGE,
+                "case {case:?}: expected {INVALID_COMPUTE_TYPE_MESSAGE:?}, got {stated:?}"
+            );
+            continue;
+        };
         let prefix = format!(
             "1 validation error detected: Value '{rejected}' at '{position}' failed to \
              satisfy constraint: Member must satisfy enum value set: ["

@@ -688,6 +688,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(role) = role else {
             return Err(refused(ASSUME_ROLE_ACTION));
         };
+        // ... with ONE exception, which is where a trust-policy refusal has a DECISION worth
+        // reading rather than a document the caller can amend: the grant it could not find is
+        // beyond that caller's reach — narrowed by a `Condition` over the calling credential's
+        // MULTI-FACTOR claim while the request answers no value for that claim, or written in a
+        // trust document the account cannot write at all, which a role the identity service
+        // linked to a service carries. Neither is reachable by changing the request or a document
+        // of the account's own, so AWS hands that caller the pointer at the authorization detail
+        // of the decision instead of leaving it the sentence alone
+        // (`crate::state::authorization_details`).
+        let refused_by_the_trust_policy = |action: &str| -> Self::Error {
+            let sentence = not_authorized_message(&caller.identity.arn, action, &input.role_arn);
+            let points_at_its_detail = crate::state::authorization_details::points_at_its_detail(
+                &role,
+                action,
+                &principals,
+                multi_factor_auth_present,
+            );
+            match iam.as_ref().filter(|_| points_at_its_detail) {
+                // The id is minted and the detail filed through the one writer of such a
+                // record, so the pointer the caller is handed resolves.
+                Some(iam) => crate::scaffolded::Scaffolded::access_denied(format!(
+                    "{sentence}{}",
+                    crate::state::authorization_details::pointer_at_the_filed_detail(
+                        iam,
+                        &caller,
+                        action,
+                        &role.arn,
+                        &condition_context,
+                    )
+                )),
+                None => crate::scaffolded::Scaffolded::access_denied(sentence),
+            }
+        };
         // An explicit `Deny` in the documents in force on the CALLER refuses this mint
         // whatever the target role's trust policy says: a deny "overrides any allow" (AWS,
         // *Policy evaluation logic*), and for a session of a role those documents are the
@@ -746,7 +779,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &condition_context,
             &published,
         ) {
-            return Err(refused(if refused_source_identity {
+            return Err(refused_by_the_trust_policy(if refused_source_identity {
                 SET_SOURCE_IDENTITY_ACTION
             } else {
                 ASSUME_ROLE_ACTION
@@ -769,7 +802,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &published,
             )
         {
-            return Err(refused(TAG_SESSION_ACTION));
+            return Err(refused_by_the_trust_policy(TAG_SESSION_ACTION));
         }
 
         // SETTING a source identity on the new session is what its own grant is about, and
@@ -796,7 +829,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &published,
             )
         {
-            return Err(refused(
+            return Err(refused_by_the_trust_policy(
                 if input.source_identity.is_some() || refused_source_identity {
                     SET_SOURCE_IDENTITY_ACTION
                 } else {

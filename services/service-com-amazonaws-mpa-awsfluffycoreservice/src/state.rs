@@ -46,9 +46,13 @@
 //!   source is `CREATING` until it comes due and `ACTIVE` afterwards, which is what
 //!   `IdentitySourceStatus`' non-terminal `CREATING` token stands for. The approval
 //!   portal of the IAM Identity Center instance the source is associated with is
-//!   recorded when that activation is materialised ([`IdentitySource::activate`],
-//!   [`approval_portal_url`]), so a source reports a portal exactly once its
-//!   association is live.
+//!   recorded when the source LEAVES `CREATING` — when that activation is materialised
+//!   ([`IdentitySource::activate`]), or when a deletion started inside the activation
+//!   window takes the source out of `CREATING` instead
+//!   ([`IdentitySource::begin_deletion`]), both of them through
+//!   [`IdentitySource::associate_with_instance`] and [`approval_portal_url`] — so a
+//!   source reports no portal while it is still `CREATING` and the portal of its own
+//!   instance from the first instant it is not.
 //! * The removal of an identity source whose deletion `DeleteIdentitySource` started
 //!   ([`IDENTITY_SOURCE_DELETION_DELAY`]). The source is reported `DELETING` — the
 //!   model's other non-terminal `IdentitySourceStatus` token — until the removal comes
@@ -2021,8 +2025,10 @@ pub struct IdentitySource {
     /// belongs to this source's IAM Identity Center instance ([`approval_portal_url`]).
     ///
     /// The portal exists once the association with the instance does, so it is recorded
-    /// when this source's activation comes due ([`IdentitySource::activate`]) and is
-    /// `None` for as long as the source is still `CREATING`. Reading it off the record
+    /// when this source leaves `CREATING` ([`IdentitySource::associate_with_instance`],
+    /// reached from [`IdentitySource::activate`] and from
+    /// [`IdentitySource::begin_deletion`]) and is `None` for as long as the source is
+    /// still `CREATING` and for no longer. Reading it off the record
     /// rather than recomputing it per request is what makes every read of one source
     /// report the same URL.
     pub approval_portal_url: Option<String>,
@@ -2076,15 +2082,29 @@ impl IdentitySource {
         })
     }
 
-    /// Materialise the activation the clock owes this source: it becomes `ACTIVE`, and
-    /// the approval portal of the IAM Identity Center instance it is associated with is
-    /// recorded on the record ([`approval_portal_url`]), so every later read reports the
-    /// same portal for this source.
-    pub fn activate(&mut self) {
-        self.status = IdentitySourceStatus::Active;
+    /// Establish this source's association with the IAM Identity Center instance it
+    /// names: the portal of that instance is recorded on the record
+    /// ([`approval_portal_url`]) and nothing is owed on the activation any more.
+    ///
+    /// This is what LEAVING `CREATING` does, whichever transition takes the source out of
+    /// it — the activation the clock owes ([`IdentitySource::activate`]) or a deletion
+    /// started inside the activation window ([`IdentitySource::begin_deletion`]) — so the
+    /// portal is absent while a source is `CREATING` and reported from the first instant
+    /// it is not, whatever status it is then in. The portal belongs to the INSTANCE, so
+    /// recording it again for a source that already carries one records the same URL.
+    fn associate_with_instance(&mut self) {
         self.activation_due = None;
         self.approval_portal_url =
             Some(approval_portal_url(&self.instance_arn, &self.instance_region));
+    }
+
+    /// Materialise the activation the clock owes this source: it becomes `ACTIVE`, and
+    /// its association with the IAM Identity Center instance it names is established
+    /// ([`IdentitySource::associate_with_instance`]), so every later read reports the
+    /// same portal for this source.
+    pub fn activate(&mut self) {
+        self.status = IdentitySourceStatus::Active;
+        self.associate_with_instance();
     }
 
     /// Put this source into `DELETING` and record the instant its removal comes due
@@ -2096,8 +2116,13 @@ impl IdentitySource {
     /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`]).
     ///
     /// A source whose deletion has started is no longer waiting to become `ACTIVE`, so
-    /// its activation is dropped: the clock owes exactly one transition from here, the
-    /// removal. Idempotent — a repeat delete keeps the due instant the first one
+    /// the clock owes exactly one transition from here, the removal. This is the OTHER
+    /// way a source leaves `CREATING`, so it establishes the association with the IAM
+    /// Identity Center instance the pending activation would have established
+    /// ([`IdentitySource::associate_with_instance`]): the portal is absent only while a
+    /// source is still `CREATING`, so a source kept in `DELETING` by the in-use rule
+    /// reports its instance's portal like every other source that has left `CREATING`.
+    /// Idempotent — a repeat delete keeps the due instant the first one
     /// recorded, so asking twice does not postpone the removal.
     ///
     /// Answers whether this source is now `DELETING` with its removal scheduled. The
@@ -2114,7 +2139,7 @@ impl IdentitySource {
             return false;
         };
         self.status = IdentitySourceStatus::Deleting;
-        self.activation_due = None;
+        self.associate_with_instance();
         self.deletion_due = Some(deletion_due);
         true
     }

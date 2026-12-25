@@ -557,14 +557,12 @@ async fn a_subscription_request_is_recorded_and_read_back() {
             });
         assert_eq!(
             item_forms,
-            Some(crate::subscribed_listing_forms::subscribed_forms_document(
-                &case.expect_listing_name,
-                &case.expect_listing_description,
+            crate::subscribed_listing_forms::subscribed_forms_document(
                 case.expect_listing_forms.as_ref(),
-            )),
+            ),
             "case {:?}: a subscribed listing reports the published listing revision's form \
-             output — the service's own form for the entity beside the forms that revision \
-             captured, got {reported:?}",
+             output — the forms that revision captured, keyed by form name, and no document \
+             at all where it captured none, got {reported:?}",
             case.label
         );
         // Nothing narrowed the access asked for, so neither member is reported.

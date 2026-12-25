@@ -1336,28 +1336,30 @@ impl DbInstanceRecord {
     /// `BackupRetentionPeriod` property."
     ///
     /// The lower bound is the retention period measured back from the published recovery point
-    /// ([`Self::latest_restorable_time`]) — the span the automated backups cover, which is
-    /// what the refusal of an earlier instant attributes the bound to
-    /// ([`restore_time_before_the_window_message`]). The upper bound is that published point
-    /// itself: "you can restore to any point in time BEFORE the time identified by the
-    /// LatestRestorableTime property", so an instant the point has not reached yet is outside
-    /// the window however recent the data this service holds is
-    /// ([`restore_time_after_the_window_message`]).
+    /// ([`Self::latest_restorable_time`]) — the span the retention period buys, and the whole
+    /// of what decides the bound: a restore reaches "a point up to the number of days specified
+    /// by the BackupRetentionPeriod property" however long the instance itself has existed and
+    /// however far back the recovery points it holds reach, which is what the refusal of an
+    /// earlier instant attributes the bound to
+    /// ([`restore_time_before_the_window_message`]: the sentence states that bound AND the
+    /// period it follows from, so a bound read off anything else would contradict the period it
+    /// is named beside). The upper bound is that published point itself: "you can restore to
+    /// any point in time BEFORE the time identified by the LatestRestorableTime property", so
+    /// an instant the point has not reached yet is outside the window however recent the data
+    /// this service holds is ([`restore_time_after_the_window_message`]).
     ///
     /// `None` for an instance that keeps no continuous backup, which is the case
-    /// `RestoreDBInstanceToPointInTime` answers `PointInTimeRestoreNotEnabled` for, and for one
-    /// whose backups cover no span yet: the window reaches back no further than the instant the
-    /// instance was created — the earliest instant its backups hold any data from, the same
-    /// bound a RETAINED backup's window is held to
-    /// ([`super::instance_automated_backups::restore_window`]) — so an instance whose published
-    /// point has not moved past its own creation can be restored to no instant at all.
+    /// `RestoreDBInstanceToPointInTime` answers `PointInTimeRestoreNotEnabled` for.
+    ///
+    /// What the instance's automated BACKUP reports as the span it holds data from is the
+    /// narrower reading ([`Self::covered_backup_window`]): the window a restore may TARGET is
+    /// the one the retention period states, while the span a backup HOLDS reaches back no
+    /// further than the instance it was taken of.
     pub fn restorable_window(
         &self,
     ) -> Option<(::aws_smithy_types::DateTime, ::aws_smithy_types::DateTime)> {
         let published = self.latest_restorable_time()?;
-        let retention = f64::from(self.backup_retention_period) * 24.0 * 60.0 * 60.0;
-        let earliest =
-            (published.as_secs_f64() - retention).max(self.instance_create_time.as_secs_f64());
+        let earliest = published.as_secs_f64() - self.retention_span_seconds();
         // A window whose two ends are one instant covers nothing, so there is no instant to
         // restore to rather than a span a caller could target.
         if earliest >= published.as_secs_f64() {
@@ -1367,6 +1369,42 @@ impl DbInstanceRecord {
             ::aws_smithy_types::DateTime::from_secs_f64(earliest),
             published,
         ))
+    }
+
+    /// The span this instance's automated backup HOLDS data from: the restore window the
+    /// retention period states ([`Self::restorable_window`]), reaching back no further than the
+    /// instance's own creation — the earliest instant the backup holds any data from, the same
+    /// bound a RETAINED backup's window is held to
+    /// ([`super::instance_automated_backups::restore_window`]).
+    ///
+    /// `None` for an instance that keeps no continuous backup and for one whose backup covers
+    /// no span yet, whose published point has not moved past its own creation: the window
+    /// member such a backup publishes carries neither instant rather than a span whose two ends
+    /// are one instant.
+    pub fn covered_backup_window(
+        &self,
+    ) -> Option<(::aws_smithy_types::DateTime, ::aws_smithy_types::DateTime)> {
+        let (earliest, latest) = self.restorable_window()?;
+        let covered = earliest
+            .as_secs_f64()
+            .max(self.instance_create_time.as_secs_f64());
+        if covered >= latest.as_secs_f64() {
+            return None;
+        }
+        Some((
+            ::aws_smithy_types::DateTime::from_secs_f64(covered),
+            latest,
+        ))
+    }
+
+    /// The retention period as a span of seconds: `BackupRetentionPeriod` is a number of days
+    /// ("the number of days for which automated backups are retained"), which is what both
+    /// readings of the window measure back from the published point — and what the continuous
+    /// backup itself drops a point it can no longer be restored to by
+    /// ([`super::data_plane::continuous_backup`]), so the three cannot disagree about how long a
+    /// day is.
+    pub(crate) fn retention_span_seconds(&self) -> f64 {
+        f64::from(self.backup_retention_period) * 24.0 * 60.0 * 60.0
     }
 
     /// Project the stored record onto the modelled `DBInstance` output shape.

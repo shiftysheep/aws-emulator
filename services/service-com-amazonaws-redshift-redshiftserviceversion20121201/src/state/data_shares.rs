@@ -242,14 +242,20 @@ pub async fn resolve_namespace(
     }
 }
 
-impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
-    /// The stored datashare with this `DataShareArn`, if any.
-    pub fn data_share(&self, data_share_arn: &str) -> Option<&StoredDataShare> {
-        self.data_shares
-            .iter()
-            .find(|held| held.data_share_arn.as_deref() == Some(data_share_arn))
-    }
+/// What a datashare change that did not ASK for write operations recorded about
+/// them.
+///
+/// `AuthorizeDataShareMessage$AllowWrites` and
+/// `AssociateDataShareConsumerMessage$AllowWrites` are each "if set to true,
+/// allows write operations for a datashare", and the association states
+/// "whether write operations WERE allowed" during that authorization or
+/// association (`DataShareAssociation$ProducerAllowedWrites`,
+/// `DataShareAssociation$ConsumerAcceptedWrites`) — so a call that asked for
+/// none allowed none, and the association answers that question rather than
+/// leaving it unanswered.
+const WRITES_UNASKED_FOR: bool = false;
 
+impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
     /// Apply one change to the datashare `data_share_arn` holds, and answer the
     /// datashare as it stands afterwards — or `None` when this account holds no
     /// datashare under that ARN, which is what every datashare operation answers
@@ -287,14 +293,18 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
                     .or_else(|| association.consumer_region.clone());
                 match change {
                     // "Specifies whether write operations were allowed during
-                    // data share authorization": the producer's decision.
+                    // data share authorization": the producer's decision, which
+                    // a request that asked for none decided in the negative.
                     DataShareChange::Authorize { allow_writes } => {
-                        association.producer_allowed_writes = allow_writes;
+                        association.producer_allowed_writes =
+                            Some(allow_writes.unwrap_or(WRITES_UNASKED_FOR));
                     }
                     // "Specifies whether write operations were allowed during
-                    // data share association": the consumer's.
+                    // data share association": the consumer's, decided the same
+                    // way.
                     DataShareChange::Associate { allow_writes } => {
-                        association.consumer_accepted_writes = allow_writes;
+                        association.consumer_accepted_writes =
+                            Some(allow_writes.unwrap_or(WRITES_UNASKED_FOR));
                     }
                     DataShareChange::Deauthorize
                     | DataShareChange::Reject
@@ -304,37 +314,82 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
         }
         Some(held.clone())
     }
+}
 
-    /// The datashares whose `ProducerArn` is `producer_arn`, in the order the
-    /// store holds them.
-    pub fn data_shares_of_producer(&self, producer_arn: &str) -> Vec<&StoredDataShare> {
-        self.data_shares
-            .iter()
-            .filter(|held| held.producer_arn.as_deref() == Some(producer_arn))
-            .collect()
-    }
+/// The datashare of `shares` with this `DataShareArn`, if any.
+///
+/// A free function over the records rather than a method on the store, because a
+/// datashare READ answers from the account's datashares as a whole — the ones
+/// this store holds and the ones the producer databases hold
+/// ([`super::account_data_shares`]) — and must resolve an ARN against exactly
+/// what it reports.
+#[must_use]
+pub fn data_share_of<'a>(
+    shares: &'a [StoredDataShare],
+    data_share_arn: &str,
+) -> Option<&'a StoredDataShare> {
+    shares
+        .iter()
+        .find(|held| held.data_share_arn.as_deref() == Some(data_share_arn))
+}
 
-    /// The datashares one of whose associations names `consumer_arn`, in the
-    /// order the store holds them.
-    ///
-    /// A datashare reaches a consumer through its associations
-    /// (`DataShare$DataShareAssociations`), each of which names the consumer it is
-    /// an association with — so the consumer's own view is read off those rather
-    /// than held beside them.
-    pub fn data_shares_of_consumer(&self, consumer_arn: &str) -> Vec<&StoredDataShare> {
-        self.data_shares
-            .iter()
-            .filter(|held| {
-                held.data_share_associations
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|association| {
-                        association.consumer_identifier.as_deref() == Some(consumer_arn)
-                    })
-            })
-            .collect()
+/// Whether the datashare `share` is produced by the namespace `producer_arn`.
+/// The one rule the producer's read filters by, wherever the records come from.
+#[must_use]
+pub fn is_produced_by(share: &StoredDataShare, producer_arn: &str) -> bool {
+    share.producer_arn.as_deref() == Some(producer_arn)
+}
+
+/// Whether the datashare `share` reaches the consumer namespace `consumer_arn`:
+/// one of its associations names that namespace
+/// ([`association_names_consumer`]). The one rule the consumer's read filters by
+/// — a datashare reaches a consumer through its associations
+/// (`DataShare$DataShareAssociations`), each of which names the consumer it is an
+/// association with, so the consumer's own view is read off those rather than
+/// held beside them.
+#[must_use]
+pub fn reaches_consumer(share: &StoredDataShare, consumer_arn: &str) -> bool {
+    share
+        .data_share_associations
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|association| {
+            association
+                .consumer_identifier
+                .as_deref()
+                .is_some_and(|identifier| association_names_consumer(identifier, consumer_arn))
+        })
+}
+
+/// Whether the association identifier `identifier` names the consumer namespace
+/// `consumer_arn`.
+///
+/// A consumer namespace is named three ways, and an association recorded under
+/// any of them is an association that namespace reads the datashare through:
+///
+/// * by its own ARN, which is how `AssociateDataShareConsumer$ConsumerArn` names
+///   it;
+/// * by the namespace identifier that ARN ends with, which is how a `GRANT USAGE
+///   ON DATASHARE … TO NAMESPACE` on the producer's database names it;
+/// * by the ACCOUNT the namespace belongs to —
+///   `AssociateDataShareConsumerMessage$AssociateEntireAccount` is "a value that
+///   specifies whether the datashare is associated with the entire account", so
+///   an association with the account is an association with every namespace of
+///   it, and `AuthorizeDataShareMessage$ConsumerIdentifier` is "an Amazon Web
+///   Services account ID" for the same reason.
+#[must_use]
+pub fn association_names_consumer(identifier: &str, consumer_arn: &str) -> bool {
+    if identifier == consumer_arn {
+        return true;
     }
+    let mut fields = consumer_arn.splitn(6, ':');
+    let account = fields.nth(4).unwrap_or_default();
+    let token = consumer_arn.rsplit([':', '/']).next().unwrap_or_default();
+    if token.is_empty() || !consumer_arn.starts_with("arn:") {
+        return false;
+    }
+    identifier.eq_ignore_ascii_case(token) || (!account.is_empty() && identifier == account)
 }
 
 /// The association of a datashare with `consumer`, moved to `status` at `now` —
@@ -412,7 +467,7 @@ impl DataShareChange {
         match self {
             Self::Authorize { .. } => Some(DATA_SHARE_AUTHORIZED),
             Self::Deauthorize => Some("DEAUTHORIZED"),
-            Self::Associate { .. } => Some("ACTIVE"),
+            Self::Associate { .. } => Some(DATA_SHARE_ACTIVE),
             Self::Reject => Some("REJECTED"),
             Self::Disassociate => None,
         }

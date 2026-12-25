@@ -427,6 +427,21 @@ pub fn snapshot_job_not_found_message() -> String {
     "Requested dashboard snapshot job could not be found.".to_string()
 }
 
+/// What a call on the snapshot-job surface is refused with when the `DashboardId` its path
+/// addresses holds no dashboard of the account.
+///
+/// A snapshot job is addressed UNDER the dashboard it snapshots, so this path's parent label
+/// is resolved first and the dashboard is the resource a miss on it names — whatever job id
+/// follows it.
+///
+/// RECORDED behaviour: the snapshot path states this one as a fixed sentence about the
+/// dashboard, naming neither the id the path carried nor the dashboard's ARN — unlike the
+/// `"<Kind> <arn> is not found"` a dashboard-keyed call reports
+/// ([`dashboard_not_found_message`]).
+pub fn snapshot_dashboard_not_found_message() -> String {
+    "Dashboard does not exist.".to_string()
+}
+
 /// What a start refuses with when the `SnapshotJobId` it names is still taken by a job of
 /// that dashboard.
 ///

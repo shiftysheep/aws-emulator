@@ -4,7 +4,17 @@
 //!
 //! IMPLEMENTED: merges the members this request names into the environment stored under
 //! this app and name, so the next `GetEnvironment` reports what was set rather than what
-//! the environment was created with.
+//! the environment was created with, and answers with the merged environment's own
+//! representation — the member set a read of that environment reports.
+//!
+//! ## Output
+//!
+//! The updated environment as this service reports it (`crate::state::Environment::reported`):
+//! `AppName`, `EnvironmentName`, `EnvironmentArn`, `Type`, `EnvironmentRoleArn`,
+//! `EnvironmentRolePermissionMode`, `SourceConfig`, `WafLogConfigs`, `GradualRolloutConfig`,
+//! `Web`, `Backend`, `NetworkConfig`, `CreatedAt` and `UpdatedAt`. The model's own
+//! `UpdateEnvironmentResponse` declares no members, so the shape serialized through is the
+//! one that models that representation, `GetEnvironmentResponse`.
 //!
 //! ## Shape of an operation
 //!
@@ -148,12 +158,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for UpdateEnvironment<Eng>
 {
     type Input = UpdateEnvironmentInput;
-    type Output = UpdateEnvironmentOutput;
+    // The updated environment's representation, which is the shape that models it.
+    type Output = GetEnvironmentOutput;
     type Error = UpdateEnvironmentError;
 
     const NAME: &'static str = "UpdateEnvironment";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_ENVIRONMENT_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_ENVIRONMENT_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_ENVIRONMENT_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -277,7 +288,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports as its last update from here on.
         environment.updated_at = now;
 
-        Ok(UpdateEnvironmentOutput {})
+        // The environment AS MERGED, derived in `crate::state` like every other report of
+        // it, so a caller reads the same representation here and from `GetEnvironment`
+        // without a second round trip.
+        Ok(environment.reported())
     }
 }
 

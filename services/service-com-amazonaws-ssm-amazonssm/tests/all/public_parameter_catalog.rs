@@ -22,6 +22,7 @@
 //! Linux and Windows AMI aliases), every name form in those namespaces, each page size the
 //! model allows, and both halves of the namespace split.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -200,6 +201,17 @@ pub(super) fn names_an_image(name: &str) -> bool {
     name.ends_with("/image_id")
         || name.ends_with("/ami-id")
         || name.starts_with("/aws/service/ami-")
+}
+
+/// The same question asked of a name of the WHOLE published catalog `published`: a name an
+/// `image_id` leaf is published under is the metadata DOCUMENT of the image that leaf names —
+/// which is how a service that recommends a build publishes it inside an AMI alias namespace —
+/// so it carries a document rather than an id.
+pub(super) fn names_an_image_in(name: &str, published: &[String]) -> bool {
+    names_an_image(name)
+        && !published
+            .iter()
+            .any(|held| *held == format!("{name}/image_id"))
 }
 
 /// The hierarchy one level above `name` (`/a/b/c` -> `/a/b`).
@@ -419,7 +431,7 @@ async fn a_published_name_resolves_through_every_read() {
             version >= 1,
             "case {case}: expected a server-assigned version of at least 1, got {single}"
         );
-        if names_an_image(name) {
+        if names_an_image_in(name, &published) {
             assert!(
                 is_ami_id(&value),
                 "case {case}: expected the value to be an AMI id, got {value:?}"
@@ -470,15 +482,50 @@ async fn a_published_name_resolves_through_every_read() {
             "case {case}: expected only the unpublished name to be reported invalid, got \
              {batch}"
         );
+    }
+}
 
-        // The hierarchy read of the name's OWN level reports it, without recursion.
-        let parent = parent_path(name);
-        let at_level = names(&listing(&router, &case, &parent, false).await);
-        assert!(
-            at_level.contains(name),
-            "case {case}: expected a one-level listing of {parent} to report it, got \
-             {at_level:?}"
-        );
+/// RULE (the same rule through the reads that walk a name's HIERARCHY and its HISTORY): every
+/// name the published catalog holds is reported by a one-level read of its own level, carries
+/// exactly the one published version in its history, and resolves under a selector naming that
+/// version — while a selector naming a version nothing published is the modelled miss.
+///
+/// A test of its own rather than more reads inside the one above, so neither has to walk the
+/// whole catalog through six reads of every name.
+#[tokio::test]
+async fn a_published_names_hierarchy_and_history_report_its_one_version() {
+    let router = emulator();
+    let catalog = recursive_listing(&router, "the whole published catalog", PUBLISHED_ROOT).await;
+    let published = names(&catalog);
+    assert!(
+        published.len() > 1,
+        "the catalog must publish more than one name for this table to span, got {published:?}"
+    );
+
+    // The one-level read of each LEVEL the catalog publishes at reports every name published
+    // at it: read once per level rather than once per name, the page a level reports being
+    // the same whichever of its names is being asked about.
+    let mut levels: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for name in &published {
+        levels.entry(parent_path(name)).or_default().push(name.clone());
+    }
+    for (parent, held) in &levels {
+        let case = format!("the level {parent}");
+        let at_level = names(&listing(&router, &case, parent, false).await);
+        for name in held {
+            assert!(
+                at_level.contains(name),
+                "case {case}: expected a one-level listing of {parent} to report {name}, got \
+                 {at_level:?}"
+            );
+        }
+    }
+
+    for name in &published {
+        let case = format!("published name {name}");
+        let single = read_published(&router, name).await;
+        let value = single["Value"].as_str().unwrap_or_default().to_string();
+        let version = single["Version"].as_i64().unwrap_or_default();
 
         // The history read reports the published version of it, and only that one.
         let (status, history) =
@@ -644,11 +691,12 @@ async fn a_published_parameter_is_read_only() {
 async fn a_published_alias_resolves_to_an_image_ec2_describes() {
     let router = emulator();
     let catalog = recursive_listing(&router, "the catalog to describe", PUBLISHED_ROOT).await;
+    let published = names(&catalog);
     let mut described = 0usize;
 
     for parameter in &catalog {
         let name = parameter["Name"].as_str().unwrap_or_default().to_string();
-        if !names_an_image(&name) {
+        if !names_an_image_in(&name, &published) {
             continue;
         }
         described += 1;

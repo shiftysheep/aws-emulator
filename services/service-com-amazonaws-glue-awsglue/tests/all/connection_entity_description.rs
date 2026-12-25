@@ -487,15 +487,23 @@ async fn the_description_of_an_entity_follows_its_source() {
         "an object created in the source must be describable, got {added}"
     );
 
-    // And one deleted there is gone, so the read is of the source and not of a copy. The
-    // delete is answered before the source's own clock has made the removal due, so the
-    // condition is polled for rather than waited out.
-    client
-        .delete_table()
-        .table_name("ledger")
-        .send()
-        .await
-        .expect("the staged object must be deletable");
+    // And one deleted there is gone, so the read is of the source and not of a copy. A table
+    // that service has not finished CREATING is one it refuses to delete ("You tried to delete
+    // a table currently in the CREATING state"), so the delete is retried until it is
+    // accepted, and the removal is then polled for rather than waited out.
+    let deadline = SystemTime::now() + CONDITION_DEADLINE;
+    loop {
+        match client.delete_table().table_name("ledger").send().await {
+            Ok(_) => break,
+            Err(error) => {
+                assert!(
+                    SystemTime::now() < deadline,
+                    "the staged object must become deletable, last answer {error:?}"
+                );
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        }
+    }
     let deadline = SystemTime::now() + CONDITION_DEADLINE;
     let refusal = loop {
         let (status, answer) = call(

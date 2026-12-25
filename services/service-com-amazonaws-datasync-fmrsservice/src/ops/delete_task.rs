@@ -132,7 +132,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteTaskErrorModeled::InternalException(InternalException {
                 message: Some(
@@ -143,20 +142,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let mut store = state.lock();
-        store.advance_clock(crate::state::clock_now(&*self.engine));
-        let Some(task) = store.tasks.remove(&input.task_arn) else {
-            return Err(DeleteTaskErrorModeled::InvalidRequestException(
-                crate::state::task_not_found(&input.task_arn),
-            )
-            .into());
+        // The locked section: the task and the executions that cannot outlive it. Bound to a
+        // block, so the guard is released at its end and the cross-service hop below — which
+        // awaits — runs with no lock of this service held.
+        let interface_arns: Vec<String> = {
+            let mut store = state.lock();
+            store.advance_clock(crate::state::clock_now(&*self.engine));
+            let Some(task) = store.tasks.remove(&input.task_arn) else {
+                return Err(DeleteTaskErrorModeled::InvalidRequestException(
+                    crate::state::task_not_found(&input.task_arn),
+                )
+                .into());
+            };
+            // An execution cannot outlive the task it belongs to: its ARN is nested under
+            // the task's, so nothing could resolve it again.
+            for execution_arn in &task.execution_arns {
+                store.task_executions.remove(execution_arn);
+            }
+            task.source_network_interface_arns
+                .iter()
+                .chain(task.destination_network_interface_arns.iter())
+                .cloned()
+                .collect()
         };
-        // An execution cannot outlive the task it belongs to: its ARN is nested under
-        // the task's, so nothing could resolve it again.
-        for execution_arn in &task.execution_arns {
-            store.task_executions.remove(execution_arn);
-        }
-        drop(store);
+
+        // Neither can the network interfaces DataSync created for this task: they exist for
+        // the task to reach its locations through the account's own network, so a deleted
+        // task leaves none of them behind in Amazon EC2
+        // ([`crate::state::network_interfaces`]). Removed after the task itself is gone, so a
+        // second delete of the same task is refused as a task that does not exist rather than
+        // removing anything twice.
+        crate::state::network_interfaces::delete_interfaces(ctx.callback(), &interface_arns).await;
 
         Ok(DeleteTaskOutput {})
     }

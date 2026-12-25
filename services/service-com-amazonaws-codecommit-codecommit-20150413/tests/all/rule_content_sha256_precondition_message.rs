@@ -6,20 +6,20 @@
 //!
 //! The rule under test: a content signature a request carries is a PRECONDITION on
 //! the content being replaced, so a value that is not the stored content's signature
-//! is refused at the status the model gives that class with ONE sentence group —
-//! fixed text whose single slot is the signature the CALLER supplied, closed by the
-//! read that reports the current signature. The signature the store holds is never
-//! disclosed, and nothing about the request other than the supplied value appears in
-//! the text: not the resource's name, and not which of the many ways the value failed
-//! to be the stored signature.
+//! is refused at the status the model gives that class with ONE sentence group — the
+//! sentence the model documents for the shape, closed by the read that reports the
+//! current signature of THAT resource. Nothing of the request appears in the text:
+//! neither signature (the stored one is never disclosed, and the supplied one is a
+//! value the caller already holds), not the resource's name, and not which of the many
+//! ways the value failed to be the stored signature.
 //!
 //! The table therefore spans that class rather than one recorded request: the stored
 //! document's shape and size vary, and so does the FORM of the failing signature —
 //! the digest of another document, the digest of the replacement, a well-formed digest
 //! of nothing stored, a digest one hex character short and one too long, a string of
 //! the right length that is not hex, prose, an empty value, and a stale digest in the
-//! other hex case. Every row must answer the same template with its own value in the
-//! slot, and must leave the stored template exactly as it was.
+//! other hex case. Every row must answer the same sentence, and must leave the stored
+//! template exactly as it was.
 //!
 //! The sibling suite `approval_rule_template_content_update.rs` owns which ERROR this
 //! precondition raises and that a matching signature applies; this one owns the TEXT,
@@ -83,14 +83,11 @@ fn content_sha256(content: &str) -> String {
 }
 
 /// The sentence group CodeCommit answers this class with, written here independently
-/// of the service: fixed text whose one slot is the signature the request carried,
-/// then the read that reports the current signature.
-fn expected_message(supplied: &str) -> String {
-    format!(
-        "The SHA-256 hash for the current rule content does not match the hash you provided: \
-         {supplied}. Use GetApprovalRuleTemplate to get the SHA-256 of the current approval rule."
-    )
-}
+/// of the service: the sentence the exception shape documents, then the read that
+/// reports the current signature of the resource this update names.
+const EXPECTED_MESSAGE: &str =
+    "The SHA-256 hash signature for the rule content is not valid. You can retrieve the \
+     signature for this template by using GetApprovalRuleTemplate.";
 
 /// The documents a row's template is created with, spanning the shape and size of an
 /// approval rule document: the minimum one, a pool of several ARNs, and one at the
@@ -137,7 +134,7 @@ fn failing_signatures(stored: &str, replacement: &str) -> Vec<(&'static str, Str
 }
 
 #[tokio::test]
-async fn a_signature_that_is_not_the_stored_one_is_refused_with_the_caller_s_hash_echoed() {
+async fn a_signature_that_is_not_the_stored_one_is_refused_with_the_class_s_sentence() {
     let router = emulator();
     let replacement = document(2, &["arn:aws:iam::111122223333:user/reviewer"]);
 
@@ -175,21 +172,21 @@ async fn a_signature_that_is_not_the_stored_one_is_refused_with_the_caller_s_has
                 "case {case:?}: expected {EXPECTED_CODE}, got {code:?}"
             );
             assert_eq!(
-                message,
-                expected_message(&supplied),
-                "case {case:?}: expected the class's sentence with {supplied:?} in its slot, \
-                 got {message:?}"
+                message, EXPECTED_MESSAGE,
+                "case {case:?}: expected the class's sentence, got {message:?}"
             );
-            // The stored signature is not the caller's to read off a refusal: the
-            // sentence tells it which read reports it instead. The equality above
-            // already pins the whole sentence; this states what it is for, on every
-            // row whose own value does not embed that digest.
+            // Neither signature is the caller's to read off a refusal: the sentence
+            // tells it which read reports the stored one instead, and the one it sent
+            // it already holds. The equality above already pins the whole sentence;
+            // this states what it is for.
             let stored_digest = content_sha256(&stored);
-            if !supplied.contains(&stored_digest) {
+            for signature in [stored_digest.as_str(), supplied.as_str()] {
+                if signature.is_empty() {
+                    continue;
+                }
                 assert!(
-                    !message.contains(&stored_digest),
-                    "case {case:?}: the refusal must not disclose the stored signature \
-                     {stored_digest:?}, got {message:?}"
+                    !message.contains(signature),
+                    "case {case:?}: the refusal must name no signature, got {message:?}"
                 );
             }
             assert!(

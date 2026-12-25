@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The AUTOSCALING THRESHOLD a DB instance may be given: how far above its allocated storage
-//! `MaxAllocatedStorage` has to sit.
+//! The AUTOSCALING THRESHOLD a DB instance may be given: where `MaxAllocatedStorage` has to sit
+//! relative to the storage the instance ends up with, and what setting it to that storage does.
 //!
 //! THE RULE: `MaxAllocatedStorage` is "the upper limit in gibibytes (GiB) to which Amazon RDS can
-//! automatically scale the storage of the DB instance", and the threshold must be at least 10
-//! percent above the storage the instance ends up with (Amazon RDS User Guide, "Managing capacity
-//! automatically with Amazon RDS storage autoscaling", the page the member points at). A value
-//! that leaves less headroom than that is refused with `InvalidParameterCombination` (HTTP 400)
-//! and the fixed sentence Amazon RDS answers — which names neither the value nor the allocation,
-//! because the one way out is a higher threshold — and the refused call stores nothing.
+//! automatically scale the storage of the DB instance", so a threshold BELOW the allocation is no
+//! upper limit of it at all and is refused with `InvalidParameterCombination` (HTTP 400) and the
+//! fixed sentence Amazon RDS answers — which names neither the threshold nor the allocation — with
+//! the refused call storing nothing. A threshold at or above the allocation is accepted: a create
+//! keeps what it was given, including a threshold EQUAL to the allocation, and
+//! `DescribeDBInstances` reports it; while a MODIFICATION that sets the threshold to the storage
+//! the instance has turns autoscaling off, which the instance carries by holding no threshold at
+//! all ("To turn off autoscaling, set the maximum storage threshold to the currently allocated
+//! storage", Amazon RDS User Guide, "Managing capacity automatically with Amazon RDS storage
+//! autoscaling", the page the member points at) — and it does so at once, even where the request
+//! asks for no immediate application.
 //!
 //! One rule, held wherever the pair is carried: the create that provisions the instance and the
 //! modification that re-aims it are both tables below. The rows span what the rule generalises
-//! over: the size of the allocation (a small volume and two larger ones), and where the threshold
-//! sits relative to the headroom it has to clear — below the allocation, at it, inside the
-//! headroom, exactly at the bound, and well above it — plus an allocation whose tenth is not a
-//! whole number of gibibytes, where the bound rounds UP because the member counts whole GiB.
+//! over: the size of the allocation (a small volume and three larger ones), and where the
+//! threshold sits relative to it — far below, one GiB below, exactly at it, one GiB above, and
+//! well above — plus a create that asks for no autoscaling at all.
 //!
 //! Every call goes over the wire through the harness `db_instances.rs` keeps, and every accepted
 //! threshold is read back through `DescribeDBInstances`, so a row that passes passes because the
@@ -25,14 +29,14 @@
 use crate::db_instances::{call, emulator, expect_error, expect_ok, optional_text, text};
 use crate::lifecycle_poll_loops::poll_until;
 
-/// The code a threshold that does not clear the headroom is refused with: the pair of members
-/// cannot hold together, which is this Query API's `InvalidParameterCombination`.
+/// The code a threshold below the allocation is refused with: the pair of members cannot hold
+/// together, which is this Query API's `InvalidParameterCombination`.
 const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
 
 /// The whole sentence that refusal carries, written out here rather than read off the crate
 /// under test: the wording is part of what this suite pins, so a drift away from it must fail.
 /// It has no variable part at all.
-const HEADROOM_MESSAGE: &str = "The maximum allocated storage must be increased by at least 10 percent.";
+const BELOW_ALLOCATION_MESSAGE: &str = "Max storage size must be greater than storage size";
 
 /// One row of the create table: the storage the instance asks for, the threshold it asks for,
 /// and whether that pair is one Amazon RDS accepts.
@@ -48,36 +52,35 @@ struct ThresholdRow {
 }
 
 /// The rows span the classes the rule generalises over: where the threshold sits relative to the
-/// bound (below the allocation, at it, inside the headroom, one GiB short of the bound, exactly
-/// at it, far above it), the size of the allocation, an allocation whose tenth is a fraction of a
-/// gibibyte, and a create that names no threshold at all.
+/// allocation (far below, one GiB below, exactly at it, one GiB above, far above), the size of
+/// the allocation, and a create that names no threshold at all.
 const CREATE_ROWS: &[ThresholdRow] = &[
     ThresholdRow {
-        case: "a threshold below the allocation",
+        case: "a threshold one GiB below the allocation",
         identifier: "emu-maxstore-below",
         allocated: 20,
         threshold: Some(19),
         accepted: false,
     },
     ThresholdRow {
-        case: "a threshold equal to the allocation",
-        identifier: "emu-maxstore-equal",
-        allocated: 20,
-        threshold: Some(20),
-        accepted: false,
-    },
-    ThresholdRow {
-        case: "a threshold five percent above the allocation",
-        identifier: "emu-maxstore-five",
-        allocated: 20,
+        case: "a threshold far below the allocation",
+        identifier: "emu-maxstore-far-below",
+        allocated: 100,
         threshold: Some(21),
         accepted: false,
     },
     ThresholdRow {
-        case: "a threshold exactly ten percent above the allocation",
-        identifier: "emu-maxstore-ten",
+        case: "a threshold equal to the allocation, which a create keeps",
+        identifier: "emu-maxstore-equal",
         allocated: 20,
-        threshold: Some(22),
+        threshold: Some(20),
+        accepted: true,
+    },
+    ThresholdRow {
+        case: "a threshold one GiB above the allocation",
+        identifier: "emu-maxstore-one-above",
+        allocated: 20,
+        threshold: Some(21),
         accepted: true,
     },
     ThresholdRow {
@@ -88,47 +91,40 @@ const CREATE_ROWS: &[ThresholdRow] = &[
         accepted: true,
     },
     ThresholdRow {
-        case: "a larger allocation one GiB short of its bound",
+        case: "a larger allocation one GiB short of itself",
         identifier: "emu-maxstore-large-short",
         allocated: 100,
-        threshold: Some(109),
+        threshold: Some(99),
         accepted: false,
     },
     ThresholdRow {
-        case: "a larger allocation exactly at its bound",
-        identifier: "emu-maxstore-large-bound",
+        case: "a larger allocation whose threshold is one GiB above it",
+        identifier: "emu-maxstore-large-above",
         allocated: 100,
-        threshold: Some(110),
+        threshold: Some(101),
         accepted: true,
     },
     ThresholdRow {
-        // A tenth of 21 GiB is 2.1 GiB, so the bound is 24 GiB: the member counts whole
-        // gibibytes, and 23 GiB does not clear 23.1.
-        case: "an allocation whose tenth is a fraction of a gibibyte, short of the bound",
-        identifier: "emu-maxstore-fraction-short",
-        allocated: 21,
-        threshold: Some(23),
-        accepted: false,
-    },
-    ThresholdRow {
-        case: "an allocation whose tenth is a fraction of a gibibyte, at the bound",
-        identifier: "emu-maxstore-fraction-bound",
+        // The old emulator rule asked for a tenth of headroom, so a threshold a few GiB above
+        // the allocation was refused: it is accepted, and the instance carries it.
+        case: "an allocation whose threshold is three GiB above it",
+        identifier: "emu-maxstore-three-above",
         allocated: 21,
         threshold: Some(24),
         accepted: true,
     },
     ThresholdRow {
-        case: "a four-hundred gibibyte allocation one GiB short of its bound",
+        case: "a four-hundred gibibyte allocation one GiB short of itself",
         identifier: "emu-maxstore-400-short",
         allocated: 400,
-        threshold: Some(439),
+        threshold: Some(399),
         accepted: false,
     },
     ThresholdRow {
-        case: "a four-hundred gibibyte allocation at its bound",
-        identifier: "emu-maxstore-400-bound",
+        case: "a four-hundred gibibyte allocation at its own size",
+        identifier: "emu-maxstore-400-equal",
         allocated: 400,
-        threshold: Some(440),
+        threshold: Some(400),
         accepted: true,
     },
     ThresholdRow {
@@ -159,7 +155,7 @@ async fn create(
 }
 
 #[tokio::test]
-async fn a_create_holds_the_autoscaling_threshold_to_the_published_headroom() {
+async fn a_create_refuses_a_threshold_below_the_allocation_and_keeps_every_other() {
     let router = emulator();
 
     for row in CREATE_ROWS {
@@ -169,7 +165,7 @@ async fn a_create_holds_the_autoscaling_threshold_to_the_published_headroom() {
             let body = expect_error(case, answer, 400, INVALID_PARAMETER_COMBINATION);
             let message = text(&body, "Message");
             assert_eq!(
-                message, HEADROOM_MESSAGE,
+                message, BELOW_ALLOCATION_MESSAGE,
                 "case {case:?}: expected the published refusal, got {message:?}"
             );
             // The refusal is a refusal: nothing it named came into existence, so the
@@ -188,7 +184,8 @@ async fn a_create_holds_the_autoscaling_threshold_to_the_published_headroom() {
             continue;
         }
         expect_ok(case, answer);
-        // An accepted threshold is the one the instance really carries.
+        // An accepted threshold is the one the instance really carries — the create keeps what
+        // it was given, a threshold equal to the allocation included.
         let body = expect_ok(
             case,
             call(
@@ -228,32 +225,51 @@ struct ModifyRow {
 const MODIFIED_ALLOCATION: i32 = 20;
 
 /// The same classes as the create table, against the allocation the instance already has: the
-/// rule is the instance's, not the call's.
+/// rule is the instance's, not the call's. The accepted rows walk the threshold up, back down to
+/// the allocation — which turns autoscaling off — and up again, so the clearing is observed in
+/// the middle of a sequence rather than only at its end.
 const MODIFY_ROWS: &[ModifyRow] = &[
     ModifyRow {
-        case: "a modification to a threshold below the allocation",
-        threshold: 19,
-        accepted: false,
-    },
-    ModifyRow {
-        case: "a modification to a threshold five percent above the allocation",
-        threshold: 21,
-        accepted: false,
-    },
-    ModifyRow {
-        case: "a modification to a threshold exactly ten percent above the allocation",
-        threshold: 22,
+        case: "a modification to a threshold one GiB above the allocation",
+        threshold: MODIFIED_ALLOCATION + 1,
         accepted: true,
+    },
+    ModifyRow {
+        case: "a modification to a threshold one GiB below the allocation",
+        threshold: MODIFIED_ALLOCATION - 1,
+        accepted: false,
+    },
+    ModifyRow {
+        case: "a modification to a threshold far below the allocation",
+        threshold: 1,
+        accepted: false,
     },
     ModifyRow {
         case: "a modification to a threshold far above the allocation",
         threshold: 500,
         accepted: true,
     },
+    ModifyRow {
+        case: "a modification to the allocation itself, which turns autoscaling off",
+        threshold: MODIFIED_ALLOCATION,
+        accepted: true,
+    },
+    ModifyRow {
+        case: "a modification that asks for autoscaling again",
+        threshold: MODIFIED_ALLOCATION + 2,
+        accepted: true,
+    },
 ];
 
+/// The threshold an instance whose storage is `MODIFIED_ALLOCATION` carries after an accepted
+/// modification to `threshold`: the threshold itself, or none at all where it names no room
+/// above the allocation and so turns autoscaling off.
+fn carried_after(threshold: i32) -> Option<i32> {
+    (threshold > MODIFIED_ALLOCATION).then_some(threshold)
+}
+
 #[tokio::test]
-async fn a_modification_holds_the_threshold_to_the_headroom_over_the_stored_allocation() {
+async fn a_modification_refuses_a_threshold_below_the_allocation_and_clears_one_equal_to_it() {
     let router = emulator();
     let identifier = "emu-maxstore-modified";
     expect_ok(
@@ -296,17 +312,18 @@ async fn a_modification_holds_the_threshold_to_the_headroom_over_the_stored_allo
         .await;
         if row.accepted {
             expect_ok(case, answer);
-            carried = Some(row.threshold);
+            carried = carried_after(row.threshold);
         } else {
             let body = expect_error(case, answer, 400, INVALID_PARAMETER_COMBINATION);
             let message = text(&body, "Message");
             assert_eq!(
-                message, HEADROOM_MESSAGE,
+                message, BELOW_ALLOCATION_MESSAGE,
                 "case {case:?}: expected the published refusal, got {message:?}"
             );
         }
-        // Whatever the answer, the instance carries the last threshold a modification was
-        // allowed to set — a refused modification stores nothing.
+        // Whatever the answer, the instance carries what the last accepted modification left it
+        // with — a refused modification stores nothing, and one that named the allocation
+        // itself left it with no threshold.
         let body = expect_ok(
             case,
             call(
@@ -324,4 +341,70 @@ async fn a_modification_holds_the_threshold_to_the_headroom_over_the_stored_allo
              {body}"
         );
     }
+}
+
+/// RULE (the other half of the clearing): turning autoscaling off applies AT ONCE, even where
+/// the request asks for no immediate application — the threshold bounds what Amazon RDS may grow
+/// the storage to rather than changing the volume the instance runs on, so there is nothing for
+/// a maintenance window to apply.
+#[tokio::test]
+async fn setting_the_threshold_to_the_allocation_clears_it_without_apply_immediately() {
+    let router = emulator();
+    let identifier = "emu-maxstore-off-deferred";
+    expect_ok(
+        "the instance autoscaling is turned off on",
+        create(
+            &router,
+            &ThresholdRow {
+                case: "the instance autoscaling is turned off on",
+                identifier,
+                allocated: MODIFIED_ALLOCATION,
+                threshold: Some(MODIFIED_ALLOCATION * 5),
+                accepted: true,
+            },
+        )
+        .await,
+    );
+    let read = [("DBInstanceIdentifier", identifier)];
+    poll_until(
+        "the instance autoscaling is turned off on",
+        "the instance",
+        || call(&router, "DescribeDBInstances", &read),
+        |status, body| status == 200 && text(body, "DBInstanceStatus") == "available",
+    )
+    .await;
+    let body = expect_ok(
+        "the instance autoscaling is turned off on",
+        call(&router, "DescribeDBInstances", &read).await,
+    );
+    assert_eq!(
+        optional_text(&body, "MaxAllocatedStorage"),
+        Some((MODIFIED_ALLOCATION * 5).to_string()),
+        "case the instance autoscaling is turned off on: it must carry the threshold it was \
+         created with, got {body}"
+    );
+
+    expect_ok(
+        "turning autoscaling off without ApplyImmediately",
+        call(
+            &router,
+            "ModifyDBInstance",
+            &[
+                ("DBInstanceIdentifier", identifier.to_string()),
+                ("MaxAllocatedStorage", MODIFIED_ALLOCATION.to_string()),
+                ("ApplyImmediately", "false".to_string()),
+            ],
+        )
+        .await,
+    );
+    let body = expect_ok(
+        "turning autoscaling off without ApplyImmediately",
+        call(&router, "DescribeDBInstances", &read).await,
+    );
+    assert_eq!(
+        optional_text(&body, "MaxAllocatedStorage"),
+        None,
+        "case turning autoscaling off without ApplyImmediately: the instance must report no \
+         threshold from this answer on, got {body}"
+    );
 }

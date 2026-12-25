@@ -4,12 +4,13 @@
 //! configuration, over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.ListCertificateDomainValidations`, awsJson1_1).
 //!
-//! RULE: every summary carries exactly `DomainName` plus
-//! `RequestedValidationConfiguration` — the method the certificate was requested with,
-//! the status that validation stands at, and the challenge naming the evidence that
-//! method asks for — and no `ActiveValidationConfiguration`, which is the configuration
-//! "currently in effect" and differs from the requested one only for a domain MIGRATED
-//! onto another validation method, something no operation this service models performs.
+//! RULE: every summary carries `DomainName` plus `RequestedValidationConfiguration` — the
+//! method the certificate was requested with, the status that validation stands at, and the
+//! challenge NAMING the evidence that method asks for, carrying none of it — and carries
+//! `ActiveValidationConfiguration`, the configuration "currently in effect", exactly while one
+//! is: not on a read that follows the request straight away, and from the instant the
+//! requested configuration takes effect on, where it is the member that carries the evidence
+//! ACM published.
 //!
 //! The table spans what the rule generalises over: every modelled `ValidationMethod`
 //! and the absence of one, a public request (whose names nobody can prove control of)
@@ -27,12 +28,13 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::certificate_domain_validations::{
-    assert_summary_matches_record, described_validations, names, summaries,
-    CONFIGURATION_MEMBER, DEFAULT_VALIDATION_METHOD, FAILED, PENDING_VALIDATION, PRIVATE_CA_ARN,
-    UNREPORTED_CONFIGURATION_MEMBER, VALIDATION_METHODS,
+    assert_summary_matches_record, described_validations, names, reported_mailboxes, summaries,
+    ACTIVE_CONFIGURATION_MEMBER, CONFIGURATION_MEMBER, DEFAULT_VALIDATION_METHOD, FAILED,
+    PENDING_VALIDATION, PRIVATE_CA_ARN, VALIDATION_METHODS,
 };
 use crate::certificate_lifecycle::{
-    hold_pending_validations, request_certificate, router_with_engine,
+    hold_pending_validations, put_validation_configurations_in_effect_now, request_certificate,
+    router_with_engine,
 };
 use crate::certificate_validation_state_machine::make_validation_due_now;
 
@@ -79,68 +81,103 @@ async fn paged_summaries(
     }
 }
 
-/// Assert the member rule on one summary: exactly `DomainName` plus the requested
-/// configuration, no configuration in effect beside it, and the method, status and
-/// challenge arm the stored record implies.
-fn assert_configuration_member(case: &str, summary: &Value, method: &str, status: &str) {
+/// Assert the member rule on one summary: `DomainName` plus the requested configuration,
+/// the configuration in effect beside it exactly while one is (`in_effect`), and the method,
+/// status and challenge arm the stored record implies — with the evidence ACM published
+/// carried by the configuration in effect and by neither the requested one nor the summary
+/// itself.
+fn assert_configuration_member(
+    case: &str,
+    summary: &Value,
+    method: &str,
+    status: &str,
+    in_effect: bool,
+) {
+    let mut expected = BTreeSet::from(["DomainName".to_string(), CONFIGURATION_MEMBER.to_string()]);
+    if in_effect {
+        expected.insert(ACTIVE_CONFIGURATION_MEMBER.to_string());
+    }
     assert_eq!(
         members(summary),
-        BTreeSet::from(["DomainName".to_string(), CONFIGURATION_MEMBER.to_string()]),
-        "case {case}: expected exactly DomainName and {CONFIGURATION_MEMBER}, got {summary}"
-    );
-    assert!(
-        summary[UNREPORTED_CONFIGURATION_MEMBER].is_null(),
-        "case {case}: {UNREPORTED_CONFIGURATION_MEMBER} belongs to a domain migrated onto \
-         another method, which nothing here did, got {summary}"
+        expected,
+        "case {case}: expected exactly {expected:?}, got {summary}"
     );
 
-    let configuration = &summary[CONFIGURATION_MEMBER];
-    assert_eq!(
-        configuration["ValidationMethod"].as_str(),
-        Some(method),
-        "case {case}: expected the requested ValidationMethod {method}, got {summary}"
-    );
-    assert_eq!(
-        configuration["ValidationStatus"].as_str(),
-        Some(status),
-        "case {case}: expected ValidationStatus {status}, got {summary}"
-    );
-
-    // The challenge lives under the arm of that same requested configuration, never
-    // beside it.
-    let challenge = &configuration["ValidationChallenge"];
-    match method {
-        "EMAIL" => assert!(
-            challenge["EmailValidationChallenge"].is_object(),
-            "case {case}: an email-validated domain carries the EmailValidationChallenge \
-             arm, got {summary}"
-        ),
-        "DNS" => {
-            // The arm carries the CNAME ACM created for the name — `DnsValidationChallenge`
-            // "contains the CNAME record that you must add to your DNS configuration to
-            // validate domain ownership" — which is the record the certificate's own detail
-            // publishes at `DomainValidationOptions[*].ResourceRecord` too.
-            let arm = &challenge["DnsValidationChallenge"];
-            assert_eq!(
-                arm["ResourceRecord"]["Type"].as_str(),
-                Some("CNAME"),
-                "case {case}: a DNS-validated domain's arm carries the CNAME to publish, got \
-                 {summary}"
-            );
-            assert!(
-                !arm["ResourceRecord"]["Name"].as_str().unwrap_or_default().is_empty()
-                    && !arm["ResourceRecord"]["Value"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .is_empty(),
-                "case {case}: both halves of that CNAME are reported, got {summary}"
-            );
+    for (member, published) in [
+        (CONFIGURATION_MEMBER, false),
+        (ACTIVE_CONFIGURATION_MEMBER, true),
+    ] {
+        let configuration = &summary[member];
+        if configuration.is_null() {
+            continue;
         }
-        "HTTP" => assert!(
-            challenge.is_null(),
-            "case {case}: the challenge union models no HTTP member, got {summary}"
-        ),
-        other => panic!("case {case}: the table named an unmodelled method {other}"),
+        assert_eq!(
+            configuration["ValidationMethod"].as_str(),
+            Some(method),
+            "case {case}: expected {member} to report the ValidationMethod {method}, got {summary}"
+        );
+        assert_eq!(
+            configuration["ValidationStatus"].as_str(),
+            Some(status),
+            "case {case}: expected {member} to report ValidationStatus {status}, got {summary}"
+        );
+
+        // The challenge lives under the arm of that same configuration, never beside it,
+        // and carries the evidence ACM published only where that configuration is the one
+        // in effect.
+        let challenge = &configuration["ValidationChallenge"];
+        match method {
+            "EMAIL" => {
+                let arm = &challenge["EmailValidationChallenge"];
+                assert!(
+                    arm.is_object(),
+                    "case {case}: an email-validated domain carries the EmailValidationChallenge \
+                     arm under {member}, got {summary}"
+                );
+                if !published {
+                    assert_eq!(
+                        reported_mailboxes(&arm["ValidationEmails"]),
+                        Vec::<String>::new(),
+                        "case {case}: {member} names no mailbox ACM wrote to, got {summary}"
+                    );
+                }
+            }
+            "DNS" => {
+                // The arm carries the CNAME ACM created for the name — `DnsValidationChallenge`
+                // "contains the CNAME record that you must add to your DNS configuration to
+                // validate domain ownership" — which is the record the certificate's own detail
+                // publishes at `DomainValidationOptions[*].ResourceRecord` too; the requested
+                // configuration names the arm and carries no record at all.
+                let record = &challenge["DnsValidationChallenge"]["ResourceRecord"];
+                assert!(
+                    challenge["DnsValidationChallenge"].is_object(),
+                    "case {case}: a DNS-validated domain names the DNS arm under {member}, got \
+                     {summary}"
+                );
+                if !published {
+                    assert!(
+                        record.is_null(),
+                        "case {case}: {member} publishes no record, got {summary}"
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    record["Type"].as_str(),
+                    Some("CNAME"),
+                    "case {case}: {member} carries the CNAME to publish, got {summary}"
+                );
+                assert!(
+                    !record["Name"].as_str().unwrap_or_default().is_empty()
+                        && !record["Value"].as_str().unwrap_or_default().is_empty(),
+                    "case {case}: both halves of that CNAME are reported, got {summary}"
+                );
+            }
+            "HTTP" => assert!(
+                challenge.is_null(),
+                "case {case}: the challenge union models no HTTP member, got {summary}"
+            ),
+            other => panic!("case {case}: the table named an unmodelled method {other}"),
+        }
     }
 }
 
@@ -199,10 +236,10 @@ fn member_cases() -> Vec<MemberCase<'static>> {
     cases
 }
 
-/// RULE: every summary carries its configuration under
-/// `RequestedValidationConfiguration` and no `ActiveValidationConfiguration`, in the
-/// transient status and in the terminal one alike, whatever the method and wherever in
-/// a page the summary falls.
+/// RULE: every summary carries its requested configuration without the evidence ACM
+/// published, and carries the configuration in effect — the member that does carry it —
+/// exactly while one is in effect, in the transient status and in the terminal one alike,
+/// whatever the method and wherever in a page the summary falls.
 #[tokio::test]
 async fn every_summary_reports_the_requested_configuration() {
     for (case, body, expected_names, method, terminal) in member_cases() {
@@ -229,11 +266,26 @@ async fn every_summary_reports_the_requested_configuration() {
                 summary,
                 method,
                 PENDING_VALIDATION,
+                false,
+            );
+        }
+
+        // Once the requested configuration has taken effect it is reported beside it, with
+        // the evidence ACM published under it.
+        put_validation_configurations_in_effect_now(&engine);
+        for summary in &paged_summaries(&router, &arn, 1).await {
+            let domain = summary["DomainName"].as_str().unwrap_or_default();
+            assert_configuration_member(
+                &format!("{case}/{domain}/in effect"),
+                summary,
+                method,
+                PENDING_VALIDATION,
+                true,
             );
         }
 
         // Once the stored instant has passed the outcome is owed whether or not anybody
-        // polled, and it is reported at the very same path.
+        // polled, and it is reported at the very same paths.
         make_validation_due_now(&engine);
         let settled = paged_summaries(&router, &arn, 2).await;
         assert_eq!(
@@ -256,14 +308,14 @@ async fn every_summary_reports_the_requested_configuration() {
             } else {
                 terminal
             };
-            assert_configuration_member(&row, summary, method, status);
+            assert_configuration_member(&row, summary, method, status, true);
 
             // The other reader of the same stored record reports the same values, so
             // the member cannot be carrying a projection of its own.
             let record = described
                 .get(domain)
                 .unwrap_or_else(|| panic!("case {row}: {domain} is not a described domain"));
-            assert_summary_matches_record(&row, summary, record, method);
+            assert_summary_matches_record(&row, summary, record, method, true);
         }
     }
 }

@@ -331,6 +331,9 @@ impl ClusterObjects {
             ("", "pods") => held.pods.values().filter(|pod| pod.holds_quota()).count(),
             ("", "services") => held.services.len(),
             ("", "configmaps") => held.config_maps.len(),
+            // The Secrets of the namespace, which Kubernetes defines an older
+            // object-count spelling for too ([`super::kubernetes_secrets`]).
+            ("", super::kubernetes_secrets::SECRETS_RESOURCE) => held.secrets.len(),
             ("", "serviceaccounts") => held.service_accounts.len(),
             ("", "resourcequotas") => held.resource_quotas.len(),
             // The claims on persistent storage the namespace holds, which is the
@@ -563,10 +566,11 @@ impl QuotaLimit {
 /// static strings the limit is keyed by — so one spelling of a resource is one key,
 /// whichever form the limit was written in.
 fn object_limit(resource: &str, api_group: &str) -> Option<QuotaLimit> {
-    const CORE_RESOURCES: [&str; 5] = [
+    const CORE_RESOURCES: [&str; 6] = [
         "pods",
         "services",
         "configmaps",
+        "secrets",
         "serviceaccounts",
         "resourcequotas",
     ];

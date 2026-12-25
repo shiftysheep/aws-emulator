@@ -3,15 +3,16 @@
 //! Tagging a resource of this service by ARN, driven over the wire.
 //!
 //! RULE: every operation that takes a `ResourceArn` resolves it against the resources
-//! this service holds. An ARN that resolves to nothing is a BAD REQUEST on the tagging
-//! path, not a missing resource: a tag MUTATION (`CreateTags`, `DeleteTags`) is refused
-//! with the modelled `BadRequestException` — HTTP 400, `x-amzn-errortype:
-//! BadRequestException`, `errorAttribute` naming the ARN member, and the sentence naming
-//! the ARN the request sent — before anything is written, while a tag READ (`ListTags`)
-//! reports the tags this service holds for that ARN, which is an empty map. An ARN that
-//! resolves is served, whichever kind of resource it names: the tags are recorded on
-//! (or removed from) that resource, so the next read reports exactly what the writes
-//! left behind.
+//! this service holds. An ARN that addresses a broker or a configuration of this
+//! service's namespace the service does not hold is a MISSING RESOURCE on every tag
+//! operation, read and write alike: the modelled `NotFoundException` — HTTP 404,
+//! `x-amzn-errortype: NotFoundException` and the fixed sentence "Resource was not
+//! found" — refused before anything is written, while a value addressing no taggable
+//! resource of this service at all stays the modelled `BadRequestException` (HTTP 400,
+//! `errorAttribute` naming the ARN member, the sentence naming the value the request
+//! sent). An ARN that resolves is served, whichever kind of resource it names: the tags
+//! are recorded on (or removed from) that resource, so the next read reports exactly
+//! what the writes left behind.
 //!
 //! The tables span what the rule generalises over: the forms an ARN that names nothing
 //! can take (a resource type this service holds no record of, an id that was never
@@ -29,7 +30,9 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-use service_com_amazonaws_mq_mq::state::{resource_arn_does_not_exist_message, MAX_TAGS};
+use service_com_amazonaws_mq_mq::state::{
+    resource_arn_does_not_exist_message, MAX_TAGS, RESOURCE_NOT_FOUND_MESSAGE,
+};
 
 use crate::broker_lifecycle::{create_body, string_at, Mq};
 use crate::configuration_name::configuration_body;
@@ -131,12 +134,13 @@ async fn create_taggable(
     (arn, describe_path)
 }
 
-/// RULE, refusal half: on every operation that MUTATES tags, an ARN that names no
-/// resource of this service is answered `BadRequestException` naming the ARN the request
-/// sent; the READ answers an empty tag map; and the resource that DOES exist is left
-/// alone.
+/// RULE, refusal half: on EVERY tag operation — the two mutations and the read — an ARN
+/// addressing a broker or a configuration of this service that the service does not hold
+/// is answered `NotFoundException` with the fixed not-found sentence, a value addressing
+/// no taggable resource of this service at all is answered `BadRequestException` naming
+/// that value, and the resource that DOES exist is left alone.
 #[tokio::test]
-async fn an_arn_naming_no_resource_is_refused_on_every_tag_mutation() {
+async fn an_arn_naming_no_resource_is_refused_on_every_tag_operation() {
     let mq = Mq::new("us-east-1");
     let (arn, _) = create_taggable(&mq, Taggable::Broker, "tags-absent-arn", &[("kept", "yes")])
         .await;
@@ -145,8 +149,9 @@ async fn an_arn_naming_no_resource_is_refused_on_every_tag_mutation() {
     // does resolve or from a resource this test created rather than copied from one
     // recorded request: a resource type this service holds no record of, an id that was
     // never minted, the ARN of a resource that was deleted — of both kinds this service
-    // tags — the same resource in another Region and in another account, and a string
-    // that is no ARN at all.
+    // tags — the same resource in another Region and in another account, and the values
+    // that address no taggable resource of this service at all (a string that is no ARN,
+    // another vendor's ARN, an ARN of a kind this service tags nothing of).
     let unknown_configuration =
         "arn:aws:mq:us-east-1:000000000000:configuration:c-00000000-0000-0000-0000-000000000000";
     let unknown_broker = "arn:aws:mq:us-east-1:000000000000:broker:never-created:\
@@ -155,33 +160,50 @@ async fn an_arn_naming_no_resource_is_refused_on_every_tag_mutation() {
     let other_account = arn.replace("000000000000", "123456789012");
     let deleted_configuration = deleted_resource(&mq, Taggable::Configuration, "tags-deleted-c").await;
     let deleted_broker = deleted_resource(&mq, Taggable::Broker, "tags-deleted-b").await;
-    let arns: Vec<&str> = vec![
-        unknown_configuration,
-        unknown_broker,
-        &deleted_configuration,
-        &deleted_broker,
-        &other_region,
-        &other_account,
-        "not-an-arn",
+    // Each row carries the class the rule puts that value in: a taggable resource of this
+    // service that is not held is MISSING, anything else is the request's own fault.
+    let rows: Vec<(&str, bool)> = vec![
+        (unknown_configuration, true),
+        (unknown_broker, true),
+        (&deleted_configuration, true),
+        (&deleted_broker, true),
+        (&other_region, true),
+        (&other_account, true),
+        ("not-an-arn", false),
+        ("arn:aws:somethingelse:us-east-1:000000000000:broker:b-0", false),
+        ("arn:aws:mq:us-east-1:000000000000:user:b-0:admin", false),
     ];
 
-    for resource_arn in arns {
-        let mutations: Vec<(&str, (u16, String, Value))> = vec![
+    for (resource_arn, addresses_a_taggable_resource) in rows {
+        // What EVERY tag operation of this service must answer for that value: the
+        // missing resource it names, or the bad request the value itself is.
+        let (expected_status, expected_code, expected_message) = if addresses_a_taggable_resource {
+            (404, "NotFoundException", RESOURCE_NOT_FOUND_MESSAGE.to_string())
+        } else {
+            (
+                400,
+                "BadRequestException",
+                resource_arn_does_not_exist_message(resource_arn),
+            )
+        };
+
+        let refusals: Vec<(&str, (u16, String, Value))> = vec![
             (
                 "CreateTags",
                 mq.create_tags(resource_arn, tag_object(&[("k", "v")])).await,
             ),
             ("DeleteTags", mq.delete_tags(resource_arn, &["k"]).await),
+            ("ListTags", mq.list_tags(resource_arn).await),
         ];
-        for (operation, (status, code, answer)) in mutations {
+        for (operation, (status, code, answer)) in refusals {
             let case = format!("{operation} on {resource_arn:?}");
             assert_eq!(
-                status, 400,
-                "case {case:?}: expected 400, got {status} {answer:?}"
+                status, expected_status,
+                "case {case:?}: expected {expected_status}, got {status} {answer:?}"
             );
             assert_eq!(
-                code, "BadRequestException",
-                "case {case:?}: expected BadRequestException, got {code:?} {answer:?}"
+                code, expected_code,
+                "case {case:?}: expected {expected_code}, got {code:?} {answer:?}"
             );
             assert_eq!(
                 answer.pointer("/errorAttribute").and_then(Value::as_str),
@@ -190,23 +212,10 @@ async fn an_arn_naming_no_resource_is_refused_on_every_tag_mutation() {
             );
             assert_eq!(
                 string_at(&answer, "/message"),
-                resource_arn_does_not_exist_message(resource_arn),
-                "case {case:?}: the sentence must name the ARN the request sent, got {answer:?}"
+                expected_message,
+                "case {case:?}: expected the sentence {expected_message:?}, got {answer:?}"
             );
         }
-
-        // The READ of the same ARN is served: this service holds no tag for it.
-        let (status, code, listed) = mq.list_tags(resource_arn).await;
-        let case = format!("ListTags on {resource_arn:?}");
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200, got {status} {code:?} {listed:?}"
-        );
-        assert_eq!(
-            tags_of(&listed),
-            BTreeMap::new(),
-            "case {case:?}: expected an empty tag map, got {listed:?}"
-        );
     }
 
     // A refused tag operation changed nothing on the resource that does exist.

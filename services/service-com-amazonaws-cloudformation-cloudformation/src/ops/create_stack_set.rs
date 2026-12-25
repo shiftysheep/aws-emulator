@@ -293,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if submitted_body.is_none() && input.stack_id.is_none() {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                "Either TemplateBody or TemplateURL must be specified",
+                crate::state::ONE_TEMPLATE_SOURCE,
             ));
         }
         // A submitted body is held to the same rules every operation that takes one holds
@@ -402,7 +402,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // that reaches here, and the refusal is repeated rather than assumed away.
             (None, None) => {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
-                    "Either TemplateBody or TemplateURL must be specified",
+                    crate::state::ONE_TEMPLATE_SOURCE,
                 ))
             }
         };

@@ -5,18 +5,21 @@
 //! front door a client uses.
 //!
 //! RULE 1: the blue/green configuration and the deployment style of a deployment
-//! group carry no cross-precondition. Every option the configuration holds reads as
-//! an option of a blue/green deployment (when the replacement environment starts
-//! taking traffic, how it is provisioned, what becomes of the original one), and the
-//! deployment type is what says whether the group runs such a deployment — but a
-//! call that states a type other than BLUE_GREEN while carrying a blue/green
-//! configuration is SERVED (recorded behaviour): the configuration is stored as
-//! given and read back as given, and the modelled
-//! `InvalidBlueGreenDeploymentConfigurationException` is not what such a group
-//! earns. The preconditions a group's STYLE is judged against — the style its
-//! compute platform can run, and the load balancer that style requires — are
-//! asserted in `deployment_style_precondition.rs` and
-//! `deployment_group_role_and_target_group_names.rs`.
+//! group carry no cross-precondition about the configuration being carried at all.
+//! Every option the configuration holds reads as an option of a blue/green
+//! deployment (when the replacement environment starts taking traffic, how it is
+//! provisioned, what becomes of the original one), and the deployment type is what
+//! says whether the group runs such a deployment — but a call that states a type
+//! other than BLUE_GREEN while carrying a blue/green configuration is SERVED
+//! (recorded behaviour): the configuration is stored as given and read back as
+//! given, and the modelled `InvalidBlueGreenDeploymentConfigurationException` is not
+//! what such a group earns. The one option the type IS judged against — what becomes
+//! of the original environment, which a blue/green group has to state — has its own
+//! suite, `blue_green_termination_and_load_balancing_writes.rs`, so the rows here
+//! state it wherever their group runs that deployment. The preconditions a group's
+//! STYLE is judged against — the style its compute platform can run, and the load
+//! balancer that style requires — are asserted in `deployment_style_precondition.rs`
+//! and `deployment_group_role_and_target_group_names.rs`.
 //!
 //! RULE 2: the configuration's options all describe a FLEET OF INSTANCES, so the
 //! member is scoped by compute platform: a group of a platform that has no such
@@ -75,6 +78,18 @@ fn provisioning_config() -> Value {
     })
 }
 
+/// Those options beside what becomes of the ORIGINAL environment, which a group
+/// running a BLUE_GREEN deployment has to state — its own rule, with its own suite
+/// (`blue_green_termination_and_load_balancing_writes`). Carried by the rows whose
+/// group runs that deployment, so what they are about stays the STORAGE of the
+/// member rather than that precondition.
+fn blue_green_provisioning_config() -> Value {
+    let mut config = provisioning_config();
+    config["terminateBlueInstancesOnDeploymentSuccess"] =
+        terminating_config()["terminateBlueInstancesOnDeploymentSuccess"].clone();
+    config
+}
+
 /// Create an application on `platform`.
 async fn given_application(emulator: &Emulator, name: &str, platform: &str) {
     emulator
@@ -125,7 +140,7 @@ async fn a_blue_green_configuration_is_stored_whatever_style_the_call_states() {
             // rows here state the supported pair.
             "blue/green with traffic control, carrying the provisioning options",
             json!({"deploymentType": "BLUE_GREEN", "deploymentOption": "WITH_TRAFFIC_CONTROL"}),
-            provisioning_config(),
+            blue_green_provisioning_config(),
             "BLUE_GREEN",
         ),
         (
@@ -394,10 +409,12 @@ async fn a_blue_green_configuration_is_scoped_by_compute_platform() {
             false,
         ),
         (
+            // The Amazon ECS platform runs the blue/green deployment alone, so its
+            // group states what becomes of the original task set as well.
             "an ECS group carrying the provisioning options",
             "ECS",
             Value::Null,
-            provisioning_config(),
+            blue_green_provisioning_config(),
             false,
         ),
     ];

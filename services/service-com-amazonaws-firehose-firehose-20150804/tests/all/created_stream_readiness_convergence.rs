@@ -47,10 +47,13 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Where the stream's own status sits in a `DescribeDeliveryStream` body.
-const STATUS_PATH: &str = "DeliveryStreamDescription/DeliveryStreamStatus";
+///
+/// `pub(crate)` with the two items below so a sibling suite reads the same paths and the same
+/// description rather than carrying a second copy of either.
+pub(crate) const STATUS_PATH: &str = "DeliveryStreamDescription/DeliveryStreamStatus";
 
 /// Where the stream's SSE status sits in the same body.
-const ENCRYPTION_STATUS_PATH: &str =
+pub(crate) const ENCRYPTION_STATUS_PATH: &str =
     "DeliveryStreamDescription/DeliveryStreamEncryptionConfiguration/Status";
 
 /// One just-created stream: how it was created, and what its description has to report
@@ -212,8 +215,9 @@ fn readiness_cases() -> Vec<ReadinessCase> {
     ]
 }
 
-/// The `DeliveryStreamDescription` the wire reports for `stream`.
-async fn described(emulator: &Emulator, stream: &str, case: &str) -> Value {
+/// The `DescribeDeliveryStream` body the wire reports for `stream`, with the two statuses it
+/// carries checked against the value sets the model declares for them.
+pub(crate) async fn described(emulator: &Emulator, stream: &str, case: &str) -> Value {
     let (status, body) = emulator
         .call(
             "DescribeDeliveryStream",

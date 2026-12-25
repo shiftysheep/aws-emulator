@@ -168,9 +168,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // This operation is served from every Region ECR Public publishes an endpoint in,
-        // so nothing here reads the Region the request was signed for — see
-        // `crate::state::unsupported_in_region` for the one call that is Region-scoped.
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
         // Authorization comes first: an action the caller's identity-based policies do not
         // allow is refused before this handler reads or writes anything, so a refused call
         // leaves the registry exactly as it was.
@@ -198,43 +198,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // "If you do not specify a registry, the default public registry is assumed"
-        // (`registryId`), and the only registry this emulator serves is its own — named
-        // either by account id or by registry alias, which is what `RegistryIdOrAlias`
-        // admits.
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                return Err(InitiateLayerUploadErrorModeled::RegistryNotFoundException(
-                    RegistryNotFoundException {
-                        message: Some(format!(
-                            "The registry with id or alias '{registry_id}' does not exist"
-                        )),
-                    },
-                )
-                .into());
-            }
-        }
-
         // A layer is uploaded INTO a repository, so there has to be one: an upload
         // against a repository this registry does not hold is refused rather than opened.
         // Which repository that is includes the tier the request selected
         // (`crate::state::selected_repository_type`): a name held in the other tier is not
         // the repository this call asked for.
+        //
+        // WHERE it is looked for is what `registryId` says, and nothing more: "if you do
+        // not specify a registry, the default public registry is assumed" (`registryId`),
+        // and `RegistryIdOrAlias` is constrained by length alone, so a value it admits
+        // states a registry rather than a parameter to validate. A registry this service
+        // does not serve holds no repository of any name, so a request naming one resolves
+        // to nothing and is answered by this same repository-level miss — naming the
+        // registry the request asked about verbatim
+        // (`crate::state::...::repository_not_found_in`), exactly as every other operation
+        // of this service answers a repository it cannot resolve.
+        let requested_registry = input.registry_id.as_deref();
         let registry_id = store.registry_id.clone();
         let repository_type =
             crate::state::selected_repository_type(input.repository_type.as_deref()).to_string();
-        if store
-            .repository_in(&input.repository_name, &repository_type)
-            .is_none()
+        if !store.serves_requested_registry(requested_registry)
+            || store
+                .repository_in(&input.repository_name, &repository_type)
+                .is_none()
         {
             return Err(
                 InitiateLayerUploadErrorModeled::RepositoryNotFoundException(
                     RepositoryNotFoundException {
-                        message: Some(format!(
-                            "The repository with name '{}' does not exist in the registry with \
-                             id '{registry_id}'",
-                            input.repository_name
-                        )),
+                        message: Some(
+                            store
+                                .repository_not_found_in(&input.repository_name, requested_registry),
+                        ),
                     },
                 )
                 .into(),

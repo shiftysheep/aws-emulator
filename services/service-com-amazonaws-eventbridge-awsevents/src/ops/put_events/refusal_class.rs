@@ -23,6 +23,12 @@
 //! Either way the `ERROR_MESSAGE` beside the class carries the refusal in full, so
 //! the two attributes are built in one place and a consumer of a dead-letter queue
 //! keys its alarms off the same few classes whichever service the target lives in.
+//!
+//! Neither attribute is a function of the DELIVERY: both come from the documents in
+//! force over the TARGET and the one answer its service gave, so a target that is
+//! allowed no retry at all, one allowed the published maxima and one failing beside
+//! a sibling target the same rule delivered to are all classified the same way
+//! (`tests/all/withheld_delivery_class_ignores_the_retry_configuration.rs`).
 
 use super::*;
 

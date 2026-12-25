@@ -176,9 +176,9 @@ struct Addressing {
     /// Whether that client resolves nothing but the endpoint it reached, which is what decides
     /// the form of the address the minted api announces.
     reaches_only_the_emulator: bool,
-    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] names in
-    /// its tokens: the pool's provider name, the documented regional host of its Region,
-    /// which is the value `JWTConfiguration$Issuer` records.
+    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] records in
+    /// an authorizer's `JWTConfiguration$Issuer`: the pool's documented provider name, the
+    /// documented regional host of its Region.
     issuer_authority: &'static str,
 }
 
@@ -838,15 +838,17 @@ async fn the_jwt_surface_at(addressing: &Addressing) {
     let admitted_token = access_tokens[0].clone();
     let second_client_token = access_tokens[1].clone();
 
-    // The issuer the pool names in its tokens: its own provider name, which is the value
-    // `JWTConfiguration$Issuer` records.
+    // The issuer the pool names in its tokens: the base this emulator publishes that pool's
+    // OpenID Connect documents under, which is the endpoint the create reached. Its documented
+    // PROVIDER NAME, which `JWTConfiguration$Issuer` records, names the same provider.
     let issuer = format!("https://{}/{pool_id}", addressing.issuer_authority);
+    let minted_issuer = format!("https://{}/{pool_id}", addressing.cognito_host);
     let (header, claims) = parts_of(&admitted_token);
     assert_eq!(
         claims.get("iss").and_then(Value::as_str),
-        Some(issuer.as_str()),
-        "case {case:?}: the pool's access token must name the pool's own issuer, got \
-         {claims}"
+        Some(minted_issuer.as_str()),
+        "case {case:?}: the pool's access token must name the base its documents are served \
+         at, got {claims}"
     );
     // An ACCESS token names its client in `client_id` rather than in `aud`, which is the
     // audience a JWT authorizer of a user pool matches.
@@ -1136,9 +1138,9 @@ async fn the_jwt_surface_at(addressing: &Addressing) {
                     // decision, as `requestContext.authorizer.jwt` carries it.
                     assert_eq!(
                         reported.get("iss").and_then(Value::as_str),
-                        Some(issuer.as_str()),
+                        Some(minted_issuer.as_str()),
                         "case {full_case:?}: the event must carry the accepted token's issuer \
-                         {issuer:?}, got {}",
+                         {minted_issuer:?}, got {}",
                         answered.summary()
                     );
                     assert_eq!(

@@ -438,6 +438,7 @@ fn put(
     }
     tasks
         .perform(&call, &request, None)
+        .0
         .map(|_answered| ())
         .map_err(|refused| {
             failed(

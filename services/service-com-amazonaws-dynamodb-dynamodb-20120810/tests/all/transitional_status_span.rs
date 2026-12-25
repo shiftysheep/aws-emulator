@@ -11,11 +11,11 @@
 //! throughout, rather than have the removal fall due between two of its own calls and turn
 //! the conflict into a not-found.
 //!
-//! The span is observed through the calls that report the state AS IT STANDS. The reader a
-//! waiter POLLS is not one of them: `DescribeTable` answers a poll once the transition the
-//! clock owes has fallen due (see that handler), which is how a client observes the delete
-//! completing at all, so this suite reads the span off the retried delete and the settled
-//! state off that reader.
+//! The span is observed through the calls that report the state AS IT STANDS, which
+//! `DescribeTable` is one of: it reports the status the clock holds when the request
+//! arrives and never waits a transition out (see that handler), so this suite reads the
+//! span off the retried delete and off the reader alike, and the settled state off that
+//! same reader once the clock has made the transition due.
 //!
 //! The property is asserted over the ROUND TRIPS themselves — every retry inside the span
 //! must conflict, and at least several must fit — so it holds for whatever the span is
@@ -29,7 +29,8 @@
 use serde_json::json;
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION;
 
-use crate::emulator::{call, describe_when_active, emulator, error_code, ok};
+use crate::emulator::{call, describe_when_active, emulator, error_code, ok, table_when,
+                      table_when_gone};
 
 /// How long the loop below pauses between a caller's round trips.
 const BETWEEN_ROUND_TRIPS: std::time::Duration = std::time::Duration::from_millis(50);
@@ -80,13 +81,14 @@ async fn a_deleting_table_outlasts_the_callers_own_requests() {
         STATUS_TRANSITION / 2
     );
 
-    // And the clock does settle it: the poll is answered once the removal has fallen due,
-    // so the read is a not-found rather than a conflict.
-    let (gone_status, gone) = call(&router, "DescribeTable", json!({"TableName": name})).await;
+    // And the clock does settle it: the reader reports the table `DELETING` while the
+    // removal is still owed and answers the not-found a completed delete is observed by once
+    // it has fallen due, which is what a client's teardown waiter polls for.
+    let gone = table_when_gone(&router, "settled", name).await;
     assert_eq!(
-        (gone_status, error_code(&gone).as_str()),
-        (400, "ResourceNotFoundException"),
-        "case settled: the removed table answers a not-found, got {gone_status} with {gone}"
+        error_code(&gone).as_str(),
+        "ResourceNotFoundException",
+        "case settled: the removed table answers a not-found, got {gone}"
     );
 }
 
@@ -170,37 +172,33 @@ async fn a_delete_inside_any_transition_conflicts_and_changes_nothing() {
              with {body}"
         );
         // The refusal changed nothing: the transition the starting call opened is still the
-        // one the clock settles, and `DescribeTable` answers a poll once it has fallen due
-        // (see that handler) — so for a create and a capacity move the table is still THERE,
-        // and for a delete the refused retry left the accepted removal to complete, which is
-        // the not-found a completed delete is observed by.
+        // one the clock settles, and the reader reports the status it holds — so for a create
+        // and a capacity move the table is still THERE in the transient status it was left
+        // in, and for a delete the refused retry left the accepted removal to complete, which
+        // is the not-found a completed delete is observed by.
         match starts {
             Starts::Delete => {
-                let (status, body) =
-                    call(&router, "DescribeTable", json!({"TableName": name})).await;
+                let gone = table_when_gone(&router, case, name).await;
                 assert_eq!(
-                    (status, error_code(&body).as_str()),
-                    (400, "ResourceNotFoundException"),
+                    error_code(&gone).as_str(),
+                    "ResourceNotFoundException",
                     "case {case}: the refused retry left the accepted delete to complete, got \
-                     {status} with {body}"
+                     {gone}"
                 );
             }
             Starts::Create | Starts::CapacityMove => {
                 let described = ok(&router, "DescribeTable", json!({"TableName": name})).await;
-                let still = match starts {
-                    // A table whose transition was the create reports the settled status,
-                    // because that poll is answered once the creation has fallen due — what
-                    // matters is that it is still THERE. A table that is being updated goes
-                    // on serving, so nothing is gated on that span and it is reported as it
-                    // stands.
-                    Starts::Create => json!("ACTIVE"),
-                    _ => json!(expected),
-                };
                 assert_eq!(
-                    described["Table"]["TableStatus"], still,
+                    described["Table"]["TableStatus"],
+                    json!(expected),
                     "case {case}: the refused delete left the table where it was, got \
                      {described}"
                 );
+                // ...and the clock still settles it, which is what the waiter polls for.
+                table_when(&router, case, crate::emulator::REGION, name, |table| {
+                    table["TableStatus"] == json!("ACTIVE")
+                })
+                .await;
             }
         }
     }

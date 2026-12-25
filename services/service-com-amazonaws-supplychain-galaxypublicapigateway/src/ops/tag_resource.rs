@@ -11,7 +11,9 @@
 //! not hold is a `ResourceNotFoundException` (404), and a write that would push the resource
 //! past
 //! [`crate::state::MAX_TAGS_PER_RESOURCE`] is refused `ValidationException` (400) — the
-//! one class this operation declares for an input the service cannot satisfy.
+//! one class this operation declares for an input the service cannot satisfy, worded in the
+//! one constraint envelope of this service ([`crate::service::validation`]), since that cap
+//! is the `tags` member's own modelled `@length` maximum.
 //!
 //! ## Shape of an operation
 //!
@@ -243,11 +245,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|key| !tags.contains_key(*key))
             .count();
         if tags.len() + grown > crate::state::MAX_TAGS_PER_RESOURCE {
+            // The cap IS the model's own `TagMap` `@length` maximum
+            // ([`crate::state::MAX_TAGS_PER_RESOURCE`]), so the refusal is worded where every
+            // constraint refusal of this service is worded ([`crate::service::validation`]):
+            // the same `tags` clause, in the same counted envelope, that the boundary walk
+            // answers a single over-sized write with — one modelled bound, one sentence,
+            // whichever of the two established it.
             return Err(TagResourceErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(format!(
-                        "the number of tags on this resource has reached the quota of {}",
-                        crate::state::MAX_TAGS_PER_RESOURCE
+                    message: Some(crate::service::validation::max_length_message(
+                        crate::service::validation::TAGS,
+                        crate::state::MAX_TAGS_PER_RESOURCE,
                     )),
                 },
             )

@@ -1005,7 +1005,12 @@ fn decode_next_token(
     token: &str,
     order: &ResultOrder,
 ) -> Result<Cursor, SearchCertificatesError> {
-    let invalid = || validation_exception("NextToken is not a token this service issued");
+    // One sentence for the whole class, and the FIXED text of it: whatever was wrong with
+    // the token — an encoding this operation did not write, a position naming no
+    // certificate, an ordering the token was not cut in — the caller holds an opaque value
+    // it cannot repair, so this operation states that the token cannot be resumed from and
+    // nothing of the token, the order or the store.
+    let invalid = || validation_exception(crate::state::INVALID_NEXT_TOKEN_RECEIVED);
     let bytes = hex::decode(token).map_err(|_| invalid())?;
     let decoded = String::from_utf8(bytes).map_err(|_| invalid())?;
     // The order the token was cut in comes first, then the sorted-on value and the
@@ -1022,10 +1027,7 @@ fn decode_next_token(
         return Err(invalid());
     }
     if sort_by != order.sort_by || direction != order.direction() {
-        return Err(validation_exception(
-            "NextToken was issued for a different SortBy or SortOrder; page with the \
-             SortBy and SortOrder the token came from",
-        ));
+        return Err(invalid());
     }
     Ok(Cursor {
         sort_value: sort_value.to_string(),

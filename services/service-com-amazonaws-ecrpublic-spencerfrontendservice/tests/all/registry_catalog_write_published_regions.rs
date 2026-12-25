@@ -10,8 +10,10 @@
 //! Region — so `PutRegistryCatalogData` is served only from that Region and refused from
 //! every other, including the second Region this API publishes an endpoint in. A served
 //! write stores `displayName` verbatim into the account-singleton catalog and
-//! `GetRegistryCatalogData` reports it whatever Region the reader signed for; a refused one
-//! leaves the stored name alone.
+//! `GetRegistryCatalogData` reports it; a refused one leaves the stored name alone. A
+//! Region that does not perform these actions offers neither call: the read is refused
+//! there as well, which is why every read below is signed for the Region that performs
+//! them.
 //!
 //! The sibling suite in `registry_catalog_write_regions.rs` drives the same rule through the
 //! crate's `serves_region`, so it follows that function wherever it goes. This table is
@@ -37,28 +39,39 @@ use crate::repository_image_lifecycle::{call_signed_for, service};
 const REFUSAL_REGION: &str = "us-east-1";
 
 /// Every Region in the table, with whether this account-global control action is performed
-/// in it.
+/// in it, and whether this API publishes an endpoint there at all.
 ///
 /// Source: the one Region AWS performs the ECR Public registry-catalog write in
 /// (`us-east-1`); `us-west-2` publishes an `api.ecr-public` endpoint but does not perform
 /// this action, and every other Region name below carries no ECR Public endpoint at all.
 /// The letter case of a Region name is not part of it, so each Region appears in upper and
 /// mixed case as well.
-fn region_table() -> Vec<(&'static str, bool)> {
+fn region_table() -> Vec<(&'static str, bool, bool)> {
     vec![
-        ("us-east-1", true),
-        ("US-EAST-1", true),
-        ("Us-East-1", true),
-        ("us-west-2", false),
-        ("US-WEST-2", false),
-        ("Us-West-2", false),
-        ("us-east-2", false),
-        ("eu-central-1", false),
-        ("ap-northeast-1", false),
-        ("sa-east-1", false),
-        ("cn-northwest-1", false),
-        ("us-gov-east-1", false),
+        ("us-east-1", true, true),
+        ("US-EAST-1", true, true),
+        ("Us-East-1", true, true),
+        ("us-west-2", false, true),
+        ("US-WEST-2", false, true),
+        ("Us-West-2", false, true),
+        ("us-east-2", false, false),
+        ("eu-central-1", false, false),
+        ("ap-northeast-1", false, false),
+        ("sa-east-1", false, false),
+        ("cn-northwest-1", false, false),
+        ("us-gov-east-1", false, false),
     ]
+}
+
+/// The Region a READ of the catalog is signed for while probing `region`: that Region
+/// itself when it is the one these actions are performed in, and that Region otherwise —
+/// every operation of this API, the read included, is refused outside it.
+fn reader_region(region: &str, performs: bool) -> &str {
+    if performs {
+        region
+    } else {
+        REFUSAL_REGION
+    }
 }
 
 /// Display names inside the modelled `RegistryDisplayName` length
@@ -89,14 +102,15 @@ async fn the_catalog_write_is_offered_only_in_the_region_that_performs_it() {
     let router = service();
     let refusal_message = expected_refusal_message(REGION_SCOPED_OPERATION, REFUSAL_REGION);
 
-    for (region, performs) in region_table() {
+    for (region, performs, _published) in region_table() {
         for (name_case, name) in display_names() {
             let case = format!("{name_case}, written from {region}");
 
-            // What a refused write must leave in place. The read is not Region-scoped, so
-            // it is signed for the Region under test.
+            // What a refused write must leave in place, read back where the read itself is
+            // served ([`reader_region`]).
+            let reader = reader_region(region, performs);
             let (status, before) =
-                call_signed_for(&router, "GetRegistryCatalogData", json!({}), region).await;
+                call_signed_for(&router, "GetRegistryCatalogData", json!({}), reader).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the read to be served, got {status} with {before}"
@@ -129,7 +143,7 @@ async fn the_catalog_write_is_offered_only_in_the_region_that_performs_it() {
                     "case {case:?}: expected {refusal_message:?}, got {said:?}"
                 );
                 let (status, after) =
-                    call_signed_for(&router, "GetRegistryCatalogData", json!({}), region).await;
+                    call_signed_for(&router, "GetRegistryCatalogData", json!({}), reader).await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected the read to be served, got {status} with {after}"
@@ -154,9 +168,13 @@ async fn the_catalog_write_is_offered_only_in_the_region_that_performs_it() {
                 "case {case:?}: the write must report the name it stored, got {written}"
             );
 
-            // One catalog per account: the write is read back through the companion read
-            // signed for a DIFFERENT Region than the one that wrote it.
-            for (reader, _) in region_table() {
+            // One catalog per account: the write is read back through the companion read,
+            // which is served in the one Region these actions are performed in — the other
+            // published Region is refused the read as well.
+            for (reader, performs, _published) in region_table() {
+                if !performs {
+                    continue;
+                }
                 let case = format!("{case}, read from {reader}");
                 let (status, got) =
                     call_signed_for(&router, "GetRegistryCatalogData", json!({}), reader).await;
@@ -181,7 +199,7 @@ async fn a_name_past_the_modelled_bound_is_refused_in_the_region_that_performs_t
 
     // The modelled bound is a property of the member, so it answers in the Region that
     // serves the write — and it answers before anything is stored.
-    for (region, performs) in region_table() {
+    for (region, performs, _published) in region_table() {
         if !performs {
             continue;
         }

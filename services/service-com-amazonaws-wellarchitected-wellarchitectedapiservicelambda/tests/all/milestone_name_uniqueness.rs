@@ -10,12 +10,12 @@
 //! `ConflictException` scoped to that workload, it consumes no milestone number, and the
 //! SAME name is still free in a different workload.
 //!
-//! The rule is metered on EVERY request that names a milestone of a workload, whichever
-//! operation names it: `CreateMilestone`, which exists to record one, and the upgrades that
-//! keep the review as it stood before they move it (`UpgradeProfileVersion`,
-//! `UpgradeLensReview`) — and for those, whether or not the upgrade has a version to move,
-//! because the name is metered when the request is served rather than when a milestone is
-//! written under it.
+//! Uniqueness is a property of the milestones a workload HOLDS, so a name is taken only by a
+//! milestone recorded under it: the rule is metered wherever one is RECORDED, whichever
+//! operation records it — `CreateMilestone`, which exists to record one, and the upgrades
+//! that keep the review as it stood before they move it (`UpgradeProfileVersion`,
+//! `UpgradeLensReview`) — and an upgrade with nothing to move records none, so it takes no
+//! name and is served under a name the workload already holds.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do
@@ -371,20 +371,22 @@ async fn workload_holding_a_milestone(
     (workload_id, profile_arn, pinned)
 }
 
-/// An upgrade that names a milestone its workload already holds is refused the same way
-/// `CreateMilestone` is, and the refusal is decided BEFORE the upgrade: the association
-/// stays where it was and the workload keeps the one milestone it had.
+/// An upgrade meters the `MilestoneName` it names exactly where it RECORDS a milestone under
+/// it: an upgrade with a version to move keeps the association as it stood, so a name the
+/// workload already holds is refused the same way `CreateMilestone` is and the refusal is
+/// decided BEFORE the upgrade — the association stays where it was and the workload keeps the
+/// one milestone it had — while an upgrade with nothing to move records nothing under the
+/// name, so the same name is served.
 ///
-/// The rows differ along whether the upgrade has a version to move at all — the name is
-/// metered when the request is served, not when a milestone is written under it — and along
-/// how the taken name is respelled.
+/// The rows differ along whether the upgrade has a version to move at all, and along how the
+/// taken name is respelled.
 #[tokio::test]
-async fn an_upgrade_is_refused_a_milestone_name_its_workload_already_holds() {
+async fn an_upgrade_meters_a_milestone_name_only_where_it_records_one() {
     let client = Client::new();
 
-    for (index, (moving, latest)) in [
-        ("with a version to move", Some("2")),
-        ("with nothing to move", None),
+    for (index, (moving, latest, records_a_milestone)) in [
+        ("with a version to move", Some("2"), true),
+        ("with nothing to move", None, false),
     ]
     .into_iter()
     .enumerate()
@@ -400,19 +402,32 @@ async fn an_upgrade_is_refused_a_milestone_name_its_workload_already_holds() {
             let (workload_id, profile_arn, pinned) =
                 workload_holding_a_milestone(&client, &slug, latest).await;
 
-            let refused =
+            let answer =
                 upgrade_profile_version(&client, &workload_id, &profile_arn, &submitted).await;
-            assert_name_conflict(&case, &refused, &submitted, &workload_id, 1);
+            if records_a_milestone {
+                assert_name_conflict(&case, &answer, &submitted, &workload_id, 1);
+            } else {
+                assert_eq!(
+                    (answer.status, answer.error_code.as_str()),
+                    (200, ""),
+                    "case {case:?}: an upgrade with nothing to move records no milestone, so \
+                     the name is not taken by it and the request is served, got {answer:?}"
+                );
+            }
 
+            let listed = list_milestones(&client, &workload_id).await;
             assert_eq!(
-                list_milestones(&client, &workload_id).await.len(),
+                listed.len(),
                 1,
-                "case {case:?}: a refused upgrade records no milestone"
+                "case {case:?}: no second milestone is recorded, got {listed:?}"
             );
+            // Either way the association is still pinned where it was: a refused upgrade is
+            // refused before the move, and an upgrade with nothing to move has nothing to
+            // re-pin.
             assert_eq!(
                 profiles_of(&client, &workload_id, &case).await,
                 vec![pinned_profile(&profile_arn, &pinned, &slug)],
-                "case {case:?}: a refused upgrade must leave the association where it was"
+                "case {case:?}: the association must stay where it was"
             );
         }
     }
@@ -459,23 +474,31 @@ async fn an_upgrade_under_a_free_milestone_name_is_served() {
 
 /// The same rule, through the other operation that keeps a milestone before it moves a
 /// review: `UpgradeLensReview` of a review that is already at its lens's only version has
-/// nothing to move, and is still refused a `MilestoneName` the workload holds — while a free
-/// name is served and, with nothing to move, records nothing.
+/// nothing to move, so it records no milestone and takes no name — a `MilestoneName` the
+/// workload already holds is served rather than refused, however it is respelled, and so is a
+/// free one. (`super::workload_lens_review_upgrade` pins the refusal where such an upgrade
+/// DOES move a review and so does record a milestone under the name.)
 #[tokio::test]
-async fn a_lens_review_upgrade_is_refused_a_milestone_name_its_workload_already_holds() {
+async fn a_lens_review_upgrade_with_nothing_to_move_takes_no_milestone_name() {
     let client = Client::new();
 
     for (spelling, submitted) in respellings() {
         let slug = format!("lens-upg-{spelling}");
         let (workload_id, _, _) = workload_holding_a_milestone(&client, &slug, None).await;
 
-        let refused =
-            upgrade_lens_review(&client, &workload_id, FRAMEWORK_LENS, &submitted).await;
-        assert_name_conflict(spelling, &refused, &submitted, &workload_id, 1);
+        let served = upgrade_lens_review(&client, &workload_id, FRAMEWORK_LENS, &submitted).await;
         assert_eq!(
-            list_milestones(&client, &workload_id).await.len(),
+            (served.status, served.error_code.as_str()),
+            (200, ""),
+            "case {spelling:?}: an upgrade with nothing to move records no milestone, so the \
+             name the workload holds is not taken by it, got {served:?}"
+        );
+        let listed = list_milestones(&client, &workload_id).await;
+        assert_eq!(
+            listed.len(),
             1,
-            "case {spelling:?}: a refused upgrade records no milestone"
+            "case {spelling:?}: an upgrade with nothing to move records no milestone, got \
+             {listed:?}"
         );
     }
 

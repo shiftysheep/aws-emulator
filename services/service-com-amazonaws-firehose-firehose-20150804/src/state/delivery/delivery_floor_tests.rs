@@ -81,6 +81,7 @@ fn the_floor_decides_only_a_buffer_nothing_else_is_holding() {
             hints.as_ref(),
             buffered,
             None,
+            false,
             DeliveryFloor::HeldForThePut,
         );
         let for_a_later_request = destination_due_with(
@@ -89,6 +90,7 @@ fn the_floor_decides_only_a_buffer_nothing_else_is_holding() {
             hints.as_ref(),
             buffered,
             None,
+            false,
             DeliveryFloor::SpentByALaterRequest,
         );
         if floor_decides {
@@ -126,6 +128,7 @@ fn the_floor_decides_only_a_buffer_nothing_else_is_holding() {
         None,
         1,
         None,
+        false,
         DeliveryFloor::SpentByALaterRequest,
     );
     assert_eq!(

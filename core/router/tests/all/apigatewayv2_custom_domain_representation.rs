@@ -5,19 +5,19 @@
 //!
 //! RULE: **every `DomainNameConfigurations` entry a reader of a custom domain name reports
 //! carries the Route 53 hosted zone id AWS publishes for that KIND of endpoint beside an
-//! `ApiGatewayDomainName` that is the ADDRESS this emulator answers the record at — while the
-//! NAME that endpoint is known by, kept beside it, is what an ALIAS a caller writes in its OWN
+//! `ApiGatewayDomainName` that is the NAME of the endpoint this emulator answers the record at —
+//! which is what an ALIAS a caller writes in its OWN
 //! zone targets, so that alias resolves to the interface the endpoint is answered on, and a pair
 //! whose zone holds another service's names is refused as an alias target outside the zone it was
 //! declared under.**
 //!
 //! `DomainNameConfiguration$HostedZoneId` is "the Amazon Route 53 Hosted Zone ID of the
-//! endpoint", `$ApiGatewayDomainName` is "a domain name for the API" — the value a caller is
-//! handed to REACH the record, which this emulator publishes as the `host:port` of the socket it
-//! serves the record on, since nothing on a client's machine resolves a name of this emulator's
-//! own — and `AliasTarget$HostedZoneId` fixes the CloudFront zone ("CloudFront
+//! endpoint", `$ApiGatewayDomainName` is "a domain name for the API" — the value a caller points
+//! its own record at, which this emulator publishes as the NAME of the endpoint serving the
+//! record, that name standing for the `host:port` of the socket it serves the record on — and
+//! `AliasTarget$HostedZoneId` fixes the CloudFront zone ("CloudFront
 //! distribution: Specify `Z2FDTNDATAQYW2`"). An alias target carries neither a port nor an
-//! address literal, so what a caller points its own record at is the endpoint's NAME. Two crates
+//! address literal, which is what the published name is for. Two crates
 //! have to agree for the rule to hold (API
 //! Gateway v2 publishes the pair and answers the name, Route 53 holds the record a caller writes
 //! from it and resolves it), so the suite lives here rather than in either of them.
@@ -28,7 +28,7 @@
 //!
 //! What the OWNING crate's own suites pin and this one does not restate: the account-less ARN,
 //! the `tags` member, the per-Region hosted-zone catalog in full, the form of the published
-//! address and the refusals around a configuration list
+//! host and the refusals around a configuration list
 //! (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/custom_domain_hosted_zone.rs`,
 //! `.../tests/all/domain_name_lifecycle.rs`,
 //! `.../tests/all/custom_domain_published_host_is_served.rs`).
@@ -76,9 +76,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 /// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
 /// `host:port` this emulator SERVES a custom domain name at.
 ///
-/// What API Gateway PUBLISHES for the record is the ADDRESS of its endpoint
-/// (`DomainNameConfiguration$ApiGatewayDomainName`); the NAME that endpoint is known by is kept
-/// beside it in the store, which the suite reads so a case can write an alias from it.
+/// What API Gateway PUBLISHES for the record is the NAME of its endpoint
+/// (`DomainNameConfiguration$ApiGatewayDomainName`); the ADDRESS that name stands for is held in
+/// the store, which the suite reads so a case can check what an alias resolves to.
 fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -94,7 +94,7 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// The `host:port` this emulator SERVES the custom domain name `domain` at, read out of the
 /// shared engine's own store, where the handle that keeps that socket open is held — which is the
-/// address the record PUBLISHES for its endpoint.
+/// address the NAME the record publishes for its endpoint stands for.
 fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
     let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
         .expect("the engine carries API Gateway v2's store");
@@ -110,9 +110,11 @@ fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> Strin
 /// for the record, its Region, and the zone an emulator reached in process announces its own names
 /// in.
 ///
-/// No operation of this model reports it — the control plane publishes the ADDRESS a client
-/// dials — so a caller writing a Route 53 ALIAS, whose target may carry neither a port nor an
-/// address literal, targets this name, which this emulator announces as one it answers at.
+/// This is what the control plane PUBLISHES for the endpoint, and it is read here independently of
+/// the answer under test, so a case asserts the published value against the record's own parts
+/// rather than against itself. A caller writing a Route 53 ALIAS, whose target may carry neither a
+/// port nor an address literal, targets this name, which this emulator announces as one it answers
+/// at.
 fn endpoint_name(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
     let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
         .expect("the engine carries API Gateway v2's store");
@@ -354,16 +356,16 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
             .position(|endpoint_type| *endpoint_type == REGIONAL)
             .unwrap_or_else(|| panic!("case {case:?}: every aliased row carries a regional entry"));
         let (hosted_zone_id, published) = pairs[regional].clone();
-        // The published value is the ADDRESS of the endpoint serving the record — what a client
-        // DIALS — and the NAME that endpoint is known by is what an alias target may carry: a
-        // portless, multi-label name and never an address literal.
+        // The published value is the NAME of the endpoint serving the record — what an alias
+        // target may carry: a portless, multi-label name and never an address literal — and it
+        // stands for the address this emulator serves the record at.
         let served = served_authority(&engine, row.domain);
-        assert_eq!(
-            published, served,
-            "case {case:?}: expected apiGatewayDomainName to be the address this emulator serves \
-             the record at, got {published:?}"
-        );
         let endpoint_host = endpoint_name(&engine, row.domain);
+        assert_eq!(
+            published, endpoint_host,
+            "case {case:?}: expected apiGatewayDomainName to be the name of the endpoint this \
+             emulator serves the record at, got {published:?}"
+        );
         assert!(
             !endpoint_host.contains(':') && endpoint_host.parse::<std::net::IpAddr>().is_err(),
             "case {case:?}: expected the endpoint's own name to be a DNS name an alias target may \

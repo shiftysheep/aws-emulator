@@ -19,7 +19,11 @@
 //!   a function of the stored due instant and the clock
 //!   ([`crate::state::terminal_status`]) and that instant is the create's own
 //!   ([`crate::state::CREATE_SPAN`]): a read reports a transition the clock has already
-//!   made due and writes nothing;
+//!   made due and writes nothing. The ONE stage AWS documents as taking time of its own is
+//!   the bulk import — "Importing takes time. You must wait until the status shows as
+//!   ACTIVE before training a model using the dataset" — so that job is due its terminal
+//!   status a span after its submission ([`import_completes_at`]) and reports the
+//!   documented transient statuses until then;
 //! * a stage that depends on an earlier one becomes ready only once that one is
 //!   ([`due_after`]), so a campaign is never served before the solution version it
 //!   deploys has finished training;
@@ -38,7 +42,7 @@ use crate::ops::types::{
     SolutionUpdateConfig, SolutionUpdateSummary, SolutionVersion, SolutionVersionSummary, Tag,
 };
 use crate::state::{
-    active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE,
+    active_at, creation_status, terminal_status, timestamp_of, work_status, STATUS_ACTIVE,
     STATUS_CREATE_STOPPED, STATUS_CREATE_STOPPING,
 };
 
@@ -82,8 +86,8 @@ pub struct RecipeEntry {
     /// Unix time) that the recipe was created"
     /// (`smithy_query(query="shape", shape="RecipeSummary")`). A recipe is published by
     /// the service rather than created by a caller, so the instant is the catalog ENTRY's
-    /// own and entries added in different releases report different instants (the release
-    /// constants below).
+    /// own: entries added to the catalog together report one instant, and entries added
+    /// apart report different ones.
     pub published_seconds_since_epoch: u64,
 }
 
@@ -114,7 +118,7 @@ impl RecipeEntry {
 
     /// The instant this recipe reports as its creation: when its entry was added to the
     /// catalog ([`Self::published_seconds_since_epoch`]), so two reads of one recipe
-    /// however far apart agree and two recipes added in different releases do not.
+    /// however far apart agree and two entries added to the catalog apart do not.
     pub fn creation_date_time(&self) -> SystemTime {
         catalog_instant(self.published_seconds_since_epoch)
     }
@@ -135,26 +139,35 @@ const SERVICE_CATALOG_ARN_PREFIX: &str = "arn:aws:personalize:::";
 
 /// When the published catalog itself was created, which every entry it has carried since
 /// reports as its creation: Amazon Personalize's own general availability,
-/// 2019-06-10T00:00:00Z. Those are the recipes the service launched with and the Domain
-/// dataset group use cases, whose entries the catalog carries from its creation rather
-/// than from the release that made them selectable in a recommender.
+/// 2019-06-10T00:00:00Z. Those are the recipes whose entries the catalog has carried from
+/// its creation — the ones the service launched with, the Domain dataset group use cases,
+/// and the recipes whose entry was backfilled onto the catalog's own creation rather than
+/// onto the release that made them selectable.
 const PUBLISHED_AT_GENERAL_AVAILABILITY: u64 = 1_560_124_800;
 
-/// When the User-Personalization recipe was added to the catalog, which trains on the
-/// temporal order of the interactions rather than on their counts alone:
-/// 2020-11-16T00:00:00Z.
-const PUBLISHED_WITH_USER_PERSONALIZATION: u64 = 1_605_484_800;
+/// When the Item-Affinity user-segmentation entry was added to the catalog:
+/// 2021-07-15T00:00:00Z.
+const PUBLISHED_ITEM_AFFINITY: u64 = 1_626_307_200;
 
-/// When the user-segmentation recipes and the Similar-Items recipe were added to the
-/// catalog: 2021-11-29T00:00:00Z.
-const PUBLISHED_WITH_USER_SEGMENTATION: u64 = 1_638_144_000;
+/// When the Item-Attribute-Affinity user-segmentation entry was added to the catalog:
+/// 2021-08-25T00:00:00Z. The two user-segmentation entries belong to one release of the
+/// service and still report DIFFERENT instants, because the instant is the ENTRY's own
+/// rather than the release's.
+const PUBLISHED_ITEM_ATTRIBUTE_AFFINITY: u64 = 1_629_849_600;
 
-/// When Trending-Now, Next-Best-Action and the `-v2` recipes were added to the catalog:
-/// 2023-11-27T00:00:00Z.
-const PUBLISHED_WITH_V2_RECIPES: u64 = 1_701_043_200;
+/// When the Trending-Now entry was added to the catalog, the release that introduced
+/// trend-based recommendations: 2023-11-01T00:00:00Z. Its own entry's instant, shared with
+/// no other entry — the catalog gained it between the user-segmentation entries and the
+/// next-generation ones.
+const PUBLISHED_TRENDING_NOW: u64 = 1_698_796_800;
 
-/// When the Semantic-Similarity recipe was added to the catalog: 2024-12-02T00:00:00Z.
-const PUBLISHED_WITH_SEMANTIC_SIMILARITY: u64 = 1_733_097_600;
+/// When the next-generation entries — the two `-v2` recipes and Next-Best-Action — were
+/// added to the catalog: 2024-01-01T00:00:00Z. These entries were added together, so they
+/// do report one instant.
+const PUBLISHED_WITH_NEXT_GENERATION_RECIPES: u64 = 1_704_067_200;
+
+/// When the Semantic-Similarity entry was added to the catalog: 2024-05-07T00:00:00Z.
+const PUBLISHED_SEMANTIC_SIMILARITY: u64 = 1_715_040_000;
 
 /// When the published catalog ITSELF was last revised, which is what every entry reports
 /// as `lastUpdatedDateTime`, "The date and time (in Unix time) that the recipe was last
@@ -194,17 +207,20 @@ pub fn recipe_catalog_last_updated() -> SystemTime {
 /// that asks for one is refused where the recipe is resolved rather than left to fail at
 /// inference time.
 ///
-/// It is also the catalog `ListRecipes` reports and `DescribeRecipe` resolves one entry
-/// of, so it holds the Domain dataset group USE CASES too — the recipes
+/// It is also the catalog `DescribeRecipe` resolves one entry of and `ListRecipes`
+/// enumerates ([`RECIPES_THE_LISTING_DOES_NOT_ENUMERATE`] is the one difference between
+/// the two), so it holds the Domain dataset group USE CASES too — the recipes
 /// `ListRecipes$domain` filters by, published under the same ARN prefix with the per-domain
 /// names ("aws-ecomm-…", "aws-vod-…") the Amazon Personalize domain use-case documentation
-/// gives them. One catalog, so a recipe a listing reports is exactly one a describe
-/// resolves and one a create may name.
+/// gives them.
 ///
 /// Each entry carries the description the published catalog gives that recipe and the
-/// release it was published in, because both are reported per RECIPE: a catalog-wide
-/// description or a catalog-wide creation instant would be a property the service does not
-/// have. Only `lastUpdatedDateTime` is the catalog's own
+/// instant its own entry was added, because both are reported per RECIPE: a catalog-wide
+/// description, or one creation instant shared by every entry, would be a property the
+/// service does not have. Entries added to the catalog together do report one instant
+/// (the Domain dataset group use cases, the next-generation recipes), and entries added
+/// apart report different ones even when one release made them all selectable. Only
+/// `lastUpdatedDateTime` is the catalog's own
 /// ([`RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH`]).
 pub const RECIPES: &[RecipeEntry] = &[
     RecipeEntry {
@@ -216,7 +232,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       model the temporal order of user-item interactions.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: true,
-        published_seconds_since_epoch: PUBLISHED_WITH_USER_PERSONALIZATION,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-personalization-v2",
@@ -227,7 +243,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       temporal order of user-item interactions.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: true,
-        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
+        published_seconds_since_epoch: PUBLISHED_WITH_NEXT_GENERATION_RECIPES,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-popularity-count",
@@ -247,7 +263,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       interactions against each item in the user-item interactions dataset.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
+        published_seconds_since_epoch: PUBLISHED_TRENDING_NOW,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-similar-items",
@@ -258,7 +274,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       metadata.",
         served_by: Some(runtime::RecipeType::RelatedItems),
         supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-sims",
@@ -278,7 +294,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       of their item metadata.",
         served_by: Some(runtime::RecipeType::RelatedItems),
         supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_SEMANTIC_SIMILARITY,
+        published_seconds_since_epoch: PUBLISHED_SEMANTIC_SIMILARITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-personalized-ranking",
@@ -299,7 +315,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       interactions.",
         served_by: Some(runtime::RecipeType::PersonalizedRanking),
         supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
+        published_seconds_since_epoch: PUBLISHED_WITH_NEXT_GENERATION_RECIPES,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-next-best-action",
@@ -309,7 +325,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       interactions with actions and on action metadata.",
         served_by: Some(runtime::RecipeType::PersonalizedActions),
         supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
+        published_seconds_since_epoch: PUBLISHED_WITH_NEXT_GENERATION_RECIPES,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-item-affinity",
@@ -319,7 +335,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       specify.",
         served_by: None,
         supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
+        published_seconds_since_epoch: PUBLISHED_ITEM_AFFINITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-item-attribute-affinity",
@@ -329,17 +345,7 @@ pub const RECIPES: &[RecipeEntry] = &[
                       attributes you specify.",
         served_by: None,
         supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
-    },
-    RecipeEntry {
-        arn: "arn:aws:personalize:::recipe/aws-user-segmentation",
-        recipe_type: "USER_SEGMENTATION",
-        domain: None,
-        description: "Creates segments of users based on their affinity for the items and \
-                      item attributes you specify.",
-        served_by: None,
-        supports_update: false,
-        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
+        published_seconds_since_epoch: PUBLISHED_ITEM_ATTRIBUTE_AFFINITY,
     },
     // The DOMAIN use cases. A recipe of a Domain dataset group is a use case rather than a
     // recipe a solution trains with, so it is deployed in a recommender
@@ -452,6 +458,19 @@ pub fn recipe(arn: &str) -> Option<&'static RecipeEntry> {
     RECIPES.iter().find(|entry| entry.arn == arn)
 }
 
+/// The entries of [`RECIPES`] the published listing does NOT enumerate, though the service
+/// still resolves their ARNs.
+///
+/// What `ListRecipes` reports — "a list of available recipes" — is the catalog's published
+/// LISTING, and that listing is not every recipe ARN Amazon Personalize resolves: a recipe
+/// it keeps resolving for the solutions that name it, while no longer offering it in the
+/// listing a client discovers recipes through, is describable and nameable without being
+/// enumerated. So this is subtractive: an entry named here is reported by no page of any
+/// listing, while [`recipe`] still resolves it, `DescribeRecipe` still describes it and
+/// `CreateSolution` may still name it.
+pub const RECIPES_THE_LISTING_DOES_NOT_ENUMERATE: &[&str] =
+    &["arn:aws:personalize:::recipe/aws-next-best-action"];
+
 /// What an operation resolving a `recipeArn` answers when the ARN names none of the
 /// recipes the service publishes: the ARN the caller asked for is the sentence's one
 /// variable part.
@@ -480,9 +499,15 @@ pub fn unsupported_recipe_message(arn: &str) -> String {
 ///
 /// The order is the ARNs' own, so it is stable across calls and a page can resume after
 /// the ARN the page before it ended on.
+///
+/// Whatever the `domain`, the recipes a listing may report are the catalog's ENUMERATED
+/// entries: one the published listing leaves out
+/// ([`RECIPES_THE_LISTING_DOES_NOT_ENUMERATE`]) is reported by no listing, undomained or
+/// not.
 pub fn recipes_for_domain(domain: Option<&str>) -> Vec<&'static RecipeEntry> {
     let mut selected: Vec<&'static RecipeEntry> = RECIPES
         .iter()
+        .filter(|entry| !RECIPES_THE_LISTING_DOES_NOT_ENUMERATE.contains(&entry.arn))
         .filter(|entry| domain.is_none_or(|domain| entry.domain == Some(domain)))
         .collect();
     selected.sort_by_key(|entry| entry.arn);
@@ -662,6 +687,31 @@ pub fn filter_arn(region: &str, name: &str) -> String {
 /// answers — is due at its own create instant.
 pub fn due_after(created_at: SystemTime, dependency: SystemTime) -> SystemTime {
     active_at(created_at.max(dependency))
+}
+
+/// The instant the clock owes a dataset import job SUBMITTED at `submitted_at`, into a
+/// dataset due at `dataset_active_at`, its terminal status.
+///
+/// The import itself takes time (`crate::state::import::IMPORT_RUNS_FOR`), so the job is
+/// due that span after the submission — and never before the dataset it imports into is
+/// due ([`due_after`]).
+pub fn import_completes_at(
+    submitted_at: SystemTime,
+    dataset_active_at: SystemTime,
+) -> SystemTime {
+    due_after(submitted_at, dataset_active_at) + crate::state::import::IMPORT_RUNS_FOR
+}
+
+/// The status a read reports for the dataset import job `record`, and the ONE derivation
+/// of it: the documented transient statuses while the import is still outstanding, then
+/// `ACTIVE`, or `CREATE FAILED` carrying the reason the run recorded
+/// ([`crate::state::work_status`]).
+pub fn import_job_status(record: &DatasetImportJobRecord) -> &'static str {
+    work_status(
+        record.creation_date_time,
+        record.active_at,
+        record.failure_reason.as_deref(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -876,7 +926,7 @@ pub const MAX_RETAINED_CATALOG_ENTRIES: usize = 50_000;
 
 /// The `DatasetImportJob` `DescribeDatasetImportJob` returns for a stored record.
 pub fn dataset_import_job_of(record: &DatasetImportJobRecord) -> DatasetImportJob {
-    let status = terminal_status(record.active_at, record.failure_reason.as_deref());
+    let status = import_job_status(record);
     DatasetImportJob {
         job_name: Some(record.job_name.clone()),
         dataset_import_job_arn: Some(record.dataset_import_job_arn.clone()),

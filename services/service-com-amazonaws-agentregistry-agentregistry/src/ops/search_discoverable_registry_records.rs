@@ -404,9 +404,12 @@ const SEARCH_TYPE_HYBRID: &str = "HYBRID";
 ///   query" — one ranking of the whole registry, in which every record is a result, walked
 ///   a page of `maxResults` at a time as far as the total this operation answers one search
 ///   with ([`SearchMode::total_results`]).
-/// * `HYBRID` "[c]ombines keyword ranking and semantic ranking": the records the query's
-///   terms match, ordered by the keyword ranking first and by similarity within it, walked
-///   a page at a time as far as that same total.
+/// * `HYBRID` "[c]ombines keyword ranking and semantic ranking", so a record EITHER half
+///   ranks is a result: the records the query's terms match, in the keyword ranking's own
+///   bands and by similarity within each of them, and then the records only the similarity
+///   ranking admits ([`UNMATCHED_BY_EVERY_TERM_RANK`]), ordered by similarity alone —
+///   walked a page at a time as far as that same total, which the operation documents for
+///   this method and `SEMANTIC` together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchMode {
     Keyword,
@@ -474,9 +477,13 @@ impl SearchMode {
             Self::Keyword => (keyword_rank(&searchable, terms)?, 0.0),
             // Every record is a result, ranked by how similar its text is to the query.
             Self::Semantic => (SIMILARITY_ONLY_RANK, similarity(&searchable, search_query)),
-            // Both rankings: the keyword match first, the closest to the query within it.
+            // Both rankings combined, so a record either of them ranks is a result: the
+            // keyword half puts a record whose text the query's terms match in the band of
+            // the most specific field they matched, and a record it matches none of is the
+            // similarity half's, ranked behind every one of those bands and ordered by its
+            // similarity alone.
             Self::Hybrid => (
-                keyword_rank(&searchable, terms)?,
+                keyword_rank(&searchable, terms).unwrap_or(UNMATCHED_BY_EVERY_TERM_RANK),
                 similarity(&searchable, search_query),
             ),
         };
@@ -512,6 +519,13 @@ fn last_updated(record: &RegistryRecord) -> (i64, u32) {
 /// The single band a similarity-only ranking puts every record in, so the ordering within
 /// it is the similarity alone.
 const SIMILARITY_ONLY_RANK: usize = 0;
+
+/// The band a COMBINED ranking puts the records only its similarity half admits in: the one
+/// after every band the keyword half ranks a match into. Those bands are the positions of
+/// the [`SEARCHABLE_FIELDS`] a term can occur in, so this is the first band past them — a
+/// record the query's terms do not all match is ranked behind every record they do match,
+/// and the records in this band are separated by their similarity alone.
+const UNMATCHED_BY_EVERY_TERM_RANK: usize = SEARCHABLE_FIELDS;
 
 /// How deep a `$and`/`$or` nesting a metadata filter may reach before it is
 /// refused. A document arrives from the request, so the recursion that walks it is

@@ -520,7 +520,7 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
     (
         "sns",
-        "L-01EACE54",
+        "L-21C7FFA6",
         "GetDataProtectionPolicy Transactions per Second",
     ),
     ("sns", "L-A30AD1BE", "FIFO Topics per Account"),

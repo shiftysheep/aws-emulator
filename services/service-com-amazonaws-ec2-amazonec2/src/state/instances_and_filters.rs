@@ -371,10 +371,18 @@ impl ComAmazonawsEc2Amazonec2State {
         // capacity for one: "Capacity Reservations … reserve capacity for your On-Demand
         // Instances" (the `CapacityReservation` doc's own terms), and a Spot launch is left
         // in none.
+        //
+        // A launch that TARGETED a Capacity Reservation group is left in none as well when no
+        // member of that group could hold it: it named where it wanted to run, so it is not
+        // placed in some other account-wide `open` reservation instead.
         if record.detail.capacity_reservation_id.is_none()
             && record.detail.capacity_reservation_preference
                 == CAPACITY_RESERVATION_PREFERENCE_OPEN
             && record.spot_instance_request_id.is_none()
+            && record
+                .detail
+                .capacity_reservation_resource_group_arn
+                .is_none()
         {
             let platform = self.instance_platform_details(record.image_id.as_deref());
             record.detail.capacity_reservation_id = self.open_capacity_reservation_for_launch(
@@ -3670,11 +3678,16 @@ pub fn instance_payload_bytes(record: &InstanceRecord) -> usize {
         + record.kernel_id.as_ref().map_or(0, String::len)
         + record.ramdisk_id.as_ref().map_or(0, String::len)
         + record.placement_az.len()
-        // The one caller-chosen string of the instance's own detail: every other member of
+        // The caller-chosen strings of the instance's own detail: every other member of
         // it is a `&'static str` out of a modelled catalog or a number.
         + record
             .detail
             .placement_group_name
+            .as_ref()
+            .map_or(0, String::len)
+        + record
+            .detail
+            .capacity_reservation_resource_group_arn
             .as_ref()
             .map_or(0, String::len)
         + record

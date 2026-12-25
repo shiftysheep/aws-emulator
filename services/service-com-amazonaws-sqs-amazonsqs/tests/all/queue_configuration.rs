@@ -455,9 +455,16 @@ async fn an_unbounded_attribute_value_is_refused_past_the_documented_ceiling() {
     // Each row builds a value of an exact byte length: a JSON document for the policy
     // attributes, plain text for the key id. The rows differ along the attribute, its
     // kind, and whether the length is at the ceiling or one byte past it.
-    let json_of = |len: usize| {
-        let overhead = r#"{"Pad":""}"#.len();
-        format!(r#"{{"Pad":"{}"}}"#, "p".repeat(len - overhead))
+    // A `RedriveAllowPolicy` names one of the three permission types its own member
+    // publishes, so a row of an exact length pads a member of its own: only the VALUE's
+    // length is at issue here, and what the document itself must carry is
+    // `redrive_allow_policy_document_rules`'s table.
+    let allow_json_of = |len: usize| {
+        let document = |pad: &str| {
+            json!({"redrivePermission": "allowAll", "Pad": pad}).to_string()
+        };
+        let overhead = document("").len();
+        document(&"p".repeat(len - overhead))
     };
     // A `RedrivePolicy` names a dead-letter queue there is and carries the two members the
     // attribute documents, so a row of an exact length pads a member of its own: only the
@@ -505,8 +512,8 @@ async fn an_unbounded_attribute_value_is_refused_past_the_documented_ceiling() {
         ("Policy", policy_json_of(CEILING + 1), false),
         ("RedrivePolicy", redrive_json_of(CEILING), true),
         ("RedrivePolicy", redrive_json_of(CEILING + 1), false),
-        ("RedriveAllowPolicy", json_of(CEILING), true),
-        ("RedriveAllowPolicy", json_of(CEILING + 1), false),
+        ("RedriveAllowPolicy", allow_json_of(CEILING), true),
+        ("RedriveAllowPolicy", allow_json_of(CEILING + 1), false),
         ("KmsMasterKeyId", "k".repeat(CEILING), true),
         ("KmsMasterKeyId", "k".repeat(CEILING + 1), false),
     ];

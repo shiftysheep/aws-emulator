@@ -15,8 +15,9 @@
 //! > at, its payload after the integration's request transformation, that the request was
 //! > carried there, the status the answer carried beside the latency of the call, the answer's
 //! > headers, and its payload before the integration response mapped it. An integration
-//! > answered from the api's OWN RECORDS reaches no endpoint, so it states only the two
-//! > transformation points it did cross and no step of a call that was never made.
+//! > answered from the api's OWN RECORDS put no request on a wire, so it states neither the
+//! > endpoint it was addressed at nor that one was sent there — and states every other step,
+//! > the ANSWER it gave included, because the integration was performed.
 //!
 //! What the rows span: the integration the simulation performs (a `MOCK` answered from the
 //! api's records, an `HTTP_PROXY` whose answer IS the method response, and a standard `HTTP`
@@ -185,8 +186,9 @@ async fn method_with(
     resource
 }
 
-/// RULE: an integration performed against an ENDPOINT states that call's own steps, in the
-/// order the call crossed them; one answered from the api's own records states none of them.
+/// RULE: an integration performed against an ENDPOINT states the two steps about carrying the
+/// request there; one answered from the api's own records states neither, and states the answer
+/// it gave like any other performed integration.
 #[tokio::test]
 async fn the_log_states_the_endpoint_call_only_where_the_integration_addressed_one() {
     // The rows span the integration types that reach an endpoint — the proxy one, whose answer
@@ -261,11 +263,20 @@ async fn the_log_states_the_endpoint_call_only_where_the_integration_addressed_o
              {stated:?}"
         );
         if !*addresses_endpoint {
-            // Nothing was put on a wire, so the log states no step of a call: no endpoint was
-            // addressed, no request was sent to one and no answer came back from one.
-            for absent in [ENDPOINT_URI, SENDING, RECEIVED, ENDPOINT_RESPONSE_HEADERS] {
+            // Nothing was put on a wire, so the log states neither of the two steps about
+            // carrying a request to an endpoint: none was addressed and nothing was sent to
+            // one. The ANSWER is stated like any other performed integration's, between the
+            // request it answered and the payload the integration response mapped.
+            for absent in [ENDPOINT_URI, SENDING] {
                 none_of(&stated, absent, case);
             }
+            let answered = at(&stated, RECEIVED, case);
+            let answered_headers = at(&stated, ENDPOINT_RESPONSE_HEADERS, case);
+            assert!(
+                sent < answered && answered < answered_headers && answered_headers < received,
+                "case {case}: expected the answer's status and headers between the request's \
+                 payload and the answer's, got {stated:?}"
+            );
             continue;
         }
         // The steps of the call that WAS made, in the order it crossed them.

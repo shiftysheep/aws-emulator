@@ -28,7 +28,7 @@ use serde_json::json;
 
 use super::group_tags::{group_arn, stored_tags, tag, tag_json};
 use super::group_untag::untag;
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 
 /// One row of the character table: a tag text, and whether the modelled pattern
 /// admits every character of it.
@@ -171,7 +171,7 @@ async fn tagging_admits_exactly_the_characters_the_modelled_pattern_admits() {
             admitted,
         } = row;
         let name = format!("chars-{index}");
-        emulator.ok("/groups", &json!({ "Name": name })).await;
+        emulator.ok("/groups", &queried_group(&name)).await;
         let arn = group_arn("us-east-1", &name);
         let mut expected: BTreeMap<String, String> = BTreeMap::new();
 
@@ -246,12 +246,9 @@ async fn create_group_judges_a_tag_key_by_the_same_class() {
             admitted,
         } = row;
         let name = format!("created-chars-{index}");
-        let (status, body) = emulator
-            .call(
-                "/groups",
-                &json!({ "Name": name, "Tags": tag_json(&[(text.to_string(), "created".to_string())]) }),
-            )
-            .await;
+        let mut request = queried_group(&name);
+        request["Tags"] = tag_json(&[(text.to_string(), "created".to_string())]);
+        let (status, body) = emulator.call("/groups", &request).await;
         if !admitted {
             assert_eq!(
                 (status, error_code(&body)),
@@ -293,7 +290,7 @@ async fn create_group_judges_a_tag_key_by_the_same_class() {
 async fn untagging_judges_a_key_by_the_same_class() {
     let emulator = Emulator::new();
     emulator
-        .ok("/groups", &json!({ "Name": "untag-chars" }))
+        .ok("/groups", &queried_group("untag-chars"))
         .await;
     let arn = group_arn("us-east-1", "untag-chars");
 

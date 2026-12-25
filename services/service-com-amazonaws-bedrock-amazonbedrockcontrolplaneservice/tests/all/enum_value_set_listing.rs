@@ -26,14 +26,16 @@
 //!
 //! Every expected set is cited from the model (`smithy_query(query="shape",shape=...)`), and
 //! each row also asserts the invariant that holds whatever the order is: the values stated
-//! are the ones the row's source names, none added and none dropped. For all but one enum
-//! that source is the model; the one exception is
-//! `AutomatedReasoningPolicyBuildWorkflowType`, whose published set holds a value the live
-//! service accepts and the checked-in model does not declare — the set in this clause is how
+//! are the ones the row's source names, none added and none dropped. For all but two enums
+//! that source is the model; the exceptions are
+//! `AutomatedReasoningPolicyBuildWorkflowType` and `ApplicationType`, whose published sets
+//! each hold a value the live service accepts and the checked-in model does not declare — the
+//! set in this clause is how
 //! a caller discovers what the service accepts, so what it states is the service's set.
 //!
-//! Three of the enums here are published in an order of the SERVICE's rather than the
-//! model's: `DataRetentionMode`, `SortOrder` and `GuardrailFilterStrength`, each pinned below
+//! Five of the enums here are published in an order of the SERVICE's rather than the
+//! model's: `DataRetentionMode`, `SortOrder`, `GuardrailFilterStrength`, `ApplicationType`
+//! and `EvaluationJobStatus`, each pinned below
 //! beside the membership the model declares for it.
 use std::collections::BTreeSet;
 
@@ -62,7 +64,8 @@ const DATA_RETENTION_MODE: &[&str] = &[
 /// `SortOrder` (`query="shape"`, shape `SortOrder` declares `Ascending, Descending`) — an
 /// enum whose LISTING is published, which is the order below: the two values the other way
 /// round, and no order the model carries. Its refusals are stated by the member's position
-/// alone wherever it is reached, so the rows below quote nothing.
+/// alone wherever it is reached, except on an operation this service is recorded QUOTING,
+/// whose refusals quote every member of its input.
 const SORT_ORDER: &[&str] = &["Descending", "Ascending"];
 
 /// The same two values as the MODEL declares them, which the membership of a `SortOrder`
@@ -73,8 +76,21 @@ const SORT_ORDER_DECLARED: &[&str] = &["Ascending", "Descending"];
 /// two distinct enums the model declares over the same single value.
 const CREATION_TIME: &[&str] = &["CreationTime"];
 
-/// `EvaluationJobStatus` (`query="shape"`, shape `EvaluationJobStatus`), six values.
+/// `EvaluationJobStatus` (`query="shape"`, shape `EvaluationJobStatus` declares `InProgress,
+/// Completed, Failed, Stopping, Stopped, Deleting`, the job's own lifecycle order) — an enum
+/// whose LISTING is published, which is the order below and no order the model carries.
 const EVALUATION_JOB_STATUS: &[&str] = &[
+    "Deleting",
+    "Completed",
+    "Stopped",
+    "InProgress",
+    "Stopping",
+    "Failed",
+];
+
+/// The same six values as the MODEL declares them, which the membership of an
+/// `EvaluationJobStatus` clause must match however it is ordered.
+const EVALUATION_JOB_STATUS_DECLARED: &[&str] = &[
     "InProgress",
     "Completed",
     "Failed",
@@ -110,8 +126,10 @@ const CUSTOM_MODEL_DEPLOYMENT_STATUS: &[&str] = &["Creating", "Active", "Failed"
 /// `CustomModelDeploymentStatus` in the model's own other order.
 const MODEL_STATUS: &[&str] = &["Active", "Creating", "Failed"];
 
-/// `ApplicationType` (`query="shape"`, shape `ApplicationType`).
-const APPLICATION_TYPE: &[&str] = &["ModelEvaluation", "RagEvaluation"];
+/// `ApplicationType` (`query="shape"`, shape `ApplicationType` declares `ModelEvaluation,
+/// RagEvaluation`) — the second enum whose PUBLISHED set is not the checked-in model's: the
+/// recorded refusal advertises `AgentEvaluation` beside those two, in this order.
+const APPLICATION_TYPE: &[&str] = &["AgentEvaluation", "ModelEvaluation", "RagEvaluation"];
 
 /// `ModelCustomization` (`query="shape"`, shape `ModelCustomization`).
 const MODEL_CUSTOMIZATION: &[&str] = &["FINE_TUNING", "CONTINUED_PRE_TRAINING", "DISTILLATION"];
@@ -277,7 +295,10 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             path: "/evaluation-jobs?sortOrder=sideways".to_string(),
             body: None,
             member: "sortOrder",
-            quoted: None,
+            // The evaluation-job listing is one of the operations this service is recorded
+            // QUOTING, whatever member and class it refuses (`src/service/validation.rs`,
+            // `VALUE_QUOTING_OPERATIONS`), which leaves this row's own subject the SET.
+            quoted: Some("sideways"),
             listed: SORT_ORDER,
         },
         Row {
@@ -435,6 +456,8 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             SORT_ORDER_DECLARED
         } else if row.listed == GUARDRAIL_FILTER_STRENGTH {
             GUARDRAIL_FILTER_STRENGTH_DECLARED
+        } else if row.listed == EVALUATION_JOB_STATUS {
+            EVALUATION_JOB_STATUS_DECLARED
         } else {
             row.listed
         };
@@ -467,9 +490,8 @@ async fn every_enum_clause_of_one_refusal_states_its_own_enums_listing() {
     for (member, quoted, listed) in [
         ("statusEquals", Some("Pending"), EVALUATION_JOB_STATUS),
         ("applicationTypeEquals", Some("Model"), APPLICATION_TYPE),
-        // `SortOrder` is stated by the member's position alone wherever it is reached, so
-        // this clause of the same refusal quotes nothing while its neighbours do.
-        ("sortOrder", None, SORT_ORDER),
+        // The same listing wherever `SortOrder` is reached, beside its neighbours' own.
+        ("sortOrder", Some("sideways"), SORT_ORDER),
     ] {
         let clause = clause_for(quoted, member, listed);
         assert!(

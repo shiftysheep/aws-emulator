@@ -274,12 +274,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let retention = object.retention.as_ref();
         let event_hold = object.event_hold;
+        // The date the period runs to, as every reader of this version reports it: the one the
+        // retention names, or the end of the event hold holding it open
+        // ([`crate::state::Object::reported_retain_until`]).
+        let retain_until = object.reported_retain_until(::std::time::SystemTime::now());
 
         Ok(GetObjectRetentionOutput {
             retention: Some(ObjectLockRetention {
                 mode: retention.map(|retention| retention.mode.clone()),
-                retain_until_date: retention
-                    .map(|retention| ::aws_smithy_types::DateTime::from(retention.retain_until)),
+                retain_until_date: retain_until.map(::aws_smithy_types::DateTime::from),
                 // The EVENT HOLD the same version carries — "the event hold status for the
                 // object" with "the event hold duration for the object"
                 // (`ObjectLockRetention$EventHold` / `$EventHoldDuration`) — reported from

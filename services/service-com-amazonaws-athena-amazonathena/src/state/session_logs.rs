@@ -37,15 +37,14 @@
 //!
 //! Two things, and nothing besides:
 //!
-//! * the driver's own records of the session coming up ([`driver_start_records`]) — the
-//!   workgroup it is running in, the engine version the workgroup selected, the coordinator it
-//!   acquired with its data processing units, the concurrency its engine configuration gave it,
-//!   its working directory and the notebook it serves. Every one of them is read off the
-//!   session's own record, so a record in the group states something that really happened to
-//!   that session, in the same relation to it as the platform records a function's run leaves in
-//!   its own log group, and the engine's records are stamped and levelled exactly as the other
-//!   Spark service of this workspace stamps and levels its own (the EMR Serverless crate's
-//!   job-run driver log).
+//! * the driver's own records of the session coming up, which are the Apache Spark framework's
+//!   OWN logging ([`crate::state::spark_driver_log`]) — the release the driver runs, the
+//!   application it was submitted as, the executors it registered with their data processing
+//!   units, the concurrency its engine configuration gave it, its warehouse path and the
+//!   notebook it serves, each record named with the `org.apache.spark` logger of the component
+//!   it happened in. Every one of them is read off the session's own record, so a record in the
+//!   group states something that really happened to that session, in the same relation to it as
+//!   the platform records a function's run leaves in its own log group.
 //! * what a CALCULATION submitted into the session really WROTE
 //!   ([`crate::state::calculation_engine`] runs the code block): its standard output goes to the
 //!   driver's `stdout` stream and its standard error to the `stderr` one, line for line. Nothing
@@ -87,10 +86,14 @@ pub const DRIVER_STDERR_LOG_TYPE: &str = "stderr";
 pub const DEFAULT_DRIVER_LOG_TYPES: &[&str] = &[DRIVER_STDOUT_LOG_TYPE, DRIVER_STDERR_LOG_TYPE];
 
 /// The segment of a driver stream's name that names the WORKGROUP the session runs in.
-const WORK_GROUPS_SEGMENT: &str = "workgroups";
+///
+/// Shared with the keying the same output's objects carry where a session publishes them to
+/// Amazon S3 ([`super::session_s3_logs`]), so one session's driver output is keyed by the same
+/// segments wherever it is delivered.
+pub(crate) const WORK_GROUPS_SEGMENT: &str = "workgroups";
 
 /// The segment that names the SESSION, see [`WORK_GROUPS_SEGMENT`].
-const SESSIONS_SEGMENT: &str = "sessions";
+pub(crate) const SESSIONS_SEGMENT: &str = "sessions";
 
 /// The member one delivered log event carries the container's line under: the line is the
 /// `log` of the record, which is how the container's output is delivered.
@@ -229,7 +232,11 @@ pub fn log_record(line: &str, log_type: &str, at: SystemTime) -> String {
 
 /// `at` as a container log record states it: the date and time, read off the one timestamp
 /// rendering this workspace has rather than computed here.
-fn instant(at: SystemTime) -> String {
+///
+/// Shared with the records the driver's own log carries
+/// ([`crate::state::spark_driver_log::spark_log_record`]), so an event's envelope and the record
+/// inside it state one instant in one form.
+pub(crate) fn instant(at: SystemTime) -> String {
     ::aws_smithy_types::DateTime::from(at)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .unwrap_or_default()
@@ -247,79 +254,6 @@ pub fn log_lines(text: &str) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
-
-/// What the driver of `session` writes on each console stream as the session COMES UP at `at`,
-/// as `(standard output, standard error)` lines.
-///
-/// Every line states something that really happened to this session, read off its own record:
-/// which workgroup it runs in, the engine version its workgroup had selected, the coordinator it
-/// acquired with the data processing units that coordinator runs on, the concurrency its engine
-/// configuration gave it, where its working directory is and which notebook it serves. Nothing is
-/// composed for a value the session does not hold: a session whose workgroup selected no engine
-/// version, that serves no notebook or that resolved no working directory states no line about
-/// it.
-///
-/// The ENGINE's records go on the driver's standard error, where a Spark driver logs, each
-/// stamped with the instant it reports and levelled — this service stamps and levels its OWN
-/// lines, and neither stamps nor re-words a line a CELL of the session wrote
-/// ([`deliver_driver_output`] delivers those as the cell wrote them). The line a client reads the
-/// session's readiness from is the driver's own console output, so it stands on the standard
-/// output stream as the driver printed it.
-#[must_use]
-pub fn driver_start_records(
-    session: &SessionRecord,
-    at: SystemTime,
-) -> (Vec<String>, Vec<String>) {
-    let engine_version = session.engine_version.as_deref().unwrap_or_default();
-    let mut stated = vec![format!(
-        "Starting the Spark driver of session {} in workgroup {}",
-        session.id, session.work_group
-    )];
-    if !engine_version.is_empty() {
-        stated.push(format!("Engine version: {engine_version}"));
-    }
-    for executor in &session.executors {
-        stated.push(format!(
-            "Registered {} executor {} with {} DPU",
-            executor.executor_type, executor.id, executor.size_dpus
-        ));
-    }
-    if let Some(engine_configuration) = session.engine_configuration.as_ref() {
-        if let Some(concurrent) = engine_configuration.max_concurrent_dpus {
-            stated.push(format!("Running on at most {concurrent} concurrent DPU"));
-        }
-        if let Some(executor_size) = engine_configuration.default_executor_dpu_size {
-            stated.push(format!("Each executor runs on {executor_size} DPU"));
-        }
-    }
-    if let Some(working_directory) = session.configuration.working_directory.as_deref() {
-        stated.push(format!("Working directory: {working_directory}"));
-    }
-    if let Some(notebook_id) = session.notebook_id.as_deref() {
-        stated.push(format!("Serving notebook {notebook_id}"));
-    }
-    stated.push(format!(
-        "Session {} is ready to accept calculations",
-        session.id
-    ));
-    let stamped = stated
-        .into_iter()
-        .map(|line| format!("{} {LOG_LEVEL_INFO} {line}", instant(at)))
-        .collect();
-    let ready = if engine_version.is_empty() {
-        format!("Spark session {} is ready", session.id)
-    } else {
-        format!(
-            "Spark session {} is ready, running {engine_version}",
-            session.id
-        )
-    };
-    (vec![ready], stamped)
-}
-
-/// The severity the driver's own records carry: a session coming up is informational, which is
-/// everything this driver states about itself.
-const LOG_LEVEL_INFO: &str = "INFO";
 
 /// Deliver `stdout` and `stderr` — the lines the session's driver wrote on each console stream
 /// — to the streams `delivery` names.
@@ -726,70 +660,6 @@ mod tests {
                          under {LOG_RECORD_TIME_MEMBER}, got {record:?}"
                     );
                 }
-            }
-        }
-    }
-
-    /// RULE: the records a driver writes as its session comes up state that session's own
-    /// facts — its id, its workgroup, the engine version it was started on and the coordinator
-    /// it acquired — on both of its console streams, the engine's own records stamped with the
-    /// instant they report and levelled.
-    #[test]
-    fn the_start_records_state_the_sessions_own_facts() {
-        // The instant the session's resources came up, which the engine's records are stamped
-        // with: 2026-12-31T23:59:59Z.
-        let came_up = SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1_798_761_599);
-        // (case, the engine version the workgroup selected)
-        let rows: &[(&str, Option<&str>)] = &[
-            ("a session on the PySpark line", Some("PySpark engine version 3")),
-            ("a session on the Apache Spark line", Some("Apache Spark version 3.5")),
-            ("a session whose workgroup selected no version", None),
-        ];
-        for (case, engine_version) in rows {
-            let mut session = session_with(
-                "spark",
-                "s-0123456789abcdef",
-                Some(enabled(Some("/aws/athena/sessions"))),
-            );
-            session.engine_version = engine_version.map(str::to_string);
-            let (stdout, stderr) = driver_start_records(&session, came_up);
-            assert!(
-                !stdout.is_empty() && !stderr.is_empty(),
-                "case {case:?}: expected both console streams to carry a line, got \
-                 {stdout:?} and {stderr:?}"
-            );
-            for line in stdout.iter().chain(stderr.iter()) {
-                assert!(
-                    !line.trim().is_empty(),
-                    "case {case:?}: expected no empty line, got {line:?}"
-                );
-            }
-            for line in &stderr {
-                assert!(
-                    line.starts_with(&format!("2026-12-31T23:59:59Z {LOG_LEVEL_INFO} ")),
-                    "case {case:?}: expected the engine's record stamped with the instant it \
-                     reports and levelled, got {line:?}"
-                );
-            }
-            let whole = format!("{}\n{}", stdout.join("\n"), stderr.join("\n"));
-            assert!(
-                whole.contains(&session.id) && whole.contains(&session.work_group),
-                "case {case:?}: expected the session and its workgroup named, got {whole:?}"
-            );
-            let coordinator = session
-                .executors
-                .first()
-                .map(|executor| executor.id.clone())
-                .unwrap_or_default();
-            assert!(
-                whole.contains(&coordinator),
-                "case {case:?}: expected the coordinator {coordinator:?} named, got {whole:?}"
-            );
-            if let Some(version) = engine_version {
-                assert!(
-                    whole.contains(version),
-                    "case {case:?}: expected the engine version {version:?} named, got {whole:?}"
-                );
             }
         }
     }

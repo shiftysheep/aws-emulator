@@ -128,6 +128,9 @@ pub mod origin_access;
 /// `src/ops/types_local/mod.rs`.
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
+/// The members of this API whose TEXT is carried verbatim, protected from the XML reader's
+/// layout trim.
+pub mod verbatim_text;
 /// The WAFv2 web ACL a distribution's configuration puts in front of it, and what the edge
 /// answers a viewer request that web ACL does not let through.
 pub mod web_acl;

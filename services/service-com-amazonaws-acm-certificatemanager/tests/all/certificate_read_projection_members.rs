@@ -7,7 +7,7 @@
 //!
 //! 1. `ListCertificateDomainValidations` reports the evidence a domain's validation
 //!    stands under, read off the same stored record the certificate detail projects: the
-//!    DNS arm NAMES the method and CARRIES the CNAME, the one
+//!    DNS arm NAMES the method and the configuration IN EFFECT CARRIES the CNAME, the one
 //!    `CertificateDetail$DomainValidationOptions[*].ResourceRecord` reports for that
 //!    name, and the email arm's `ValidationDomain` is the covered name the summary is
 //!    about, while the mail SUFFIX ACM writes to for that name is the detail's
@@ -16,8 +16,9 @@
 //!    validation emails" (`smithy_query(query="doc",
 //!    shape="com.amazonaws.acm#DomainValidation", member="ValidationEmails")`), so an
 //!    email-validated name reports the EMPTY list until a dispatch has used an address
-//!    and those addresses afterwards, through both projections, and a name ACM mails
-//!    nothing for reports no such member at all.
+//!    and those addresses afterwards — through the detail, and through the configuration in
+//!    effect of the summary — and a name ACM mails nothing for reports no such member at
+//!    all.
 //! 3. `CertificateDetail$DomainValidationOptions` carries one entry per name the
 //!    certificate covers; for a certificate whose material came from outside ACM the
 //!    entry carries that name alone, since ACM validated nothing for it.
@@ -41,11 +42,14 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::certificate_domain_validations::summaries;
+use crate::certificate_domain_validations::{
+    summaries, ACTIVE_CONFIGURATION_MEMBER, CONFIGURATION_MEMBER,
+};
 use crate::certificate_import::{generate, import, import_body, Blueprint};
 use crate::certificate_lifecycle::{
-    call, describe, dispatch_validation_mail_now, hold_pending_validations, request_certificate,
-    router, router_with_engine, KEY_ALGORITHMS,
+    call, describe, dispatch_validation_mail_now, hold_pending_validations,
+    put_validation_configurations_in_effect_now, request_certificate, router, router_with_engine,
+    KEY_ALGORITHMS,
 };
 
 /// The mailbox local-parts ACM's dispatch writes to: "ACM sends email to the the
@@ -88,9 +92,14 @@ fn described(case: &str, detail: &Value, domain: &str) -> Value {
         .unwrap_or_else(|| panic!("case {case}: no validation for {domain} in {detail}"))
 }
 
-/// One `ListCertificateDomainValidations` summary's requested configuration for
-/// `domain`.
-async fn configuration(router: &MultiServiceRouter, case: &str, arn: &str, domain: &str) -> Value {
+/// One `ListCertificateDomainValidations` summary's `member` configuration for `domain`.
+async fn configuration(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    domain: &str,
+    member: &str,
+) -> Value {
     let (list, _next) = summaries(router, &json!({ "CertificateArn": arn })).await;
     list.iter()
         .find(|summary| {
@@ -98,7 +107,7 @@ async fn configuration(router: &MultiServiceRouter, case: &str, arn: &str, domai
                 .as_str()
                 .is_some_and(|name| name.eq_ignore_ascii_case(domain))
         })
-        .map(|summary| summary["RequestedValidationConfiguration"].clone())
+        .map(|summary| summary[member].clone())
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"))
 }
 
@@ -167,8 +176,9 @@ fn reported_mailboxes(carrier: &Value) -> Option<Vec<String>> {
 }
 
 /// RULE 1: for every DNS-validated name, the summary's challenge is the DNS arm, which names
-/// the kind of evidence the method asks for and carries the CNAME to publish — the same record
-/// the detail of the same certificate reports for that name.
+/// the kind of evidence the method asks for, and the configuration IN EFFECT carries the CNAME
+/// to publish — the same record the detail of the same certificate reports for that name,
+/// which the configuration that was merely requested carries no copy of.
 #[tokio::test]
 async fn the_dns_challenge_and_the_detail_report_one_cname() {
     // Rows differ along the number of names covered (one, an apex with a `www.` name,
@@ -204,13 +214,26 @@ async fn the_dns_challenge_and_the_detail_report_one_cname() {
         let (router, engine) = router_with_engine();
         let arn = request_certificate(&router, body).await;
         // The row is about the record the request created, so the transitions the clock
-        // owes it are held out.
+        // owes it are held out, and the configuration it asked for is put into effect
+        // rather than waited for.
         hold_pending_validations(&engine);
+        // The configuration the request asked for is put into effect rather than waited for,
+        // once for the whole row: the requested configuration publishes no record either way,
+        // and the configuration in effect is the one the rows below read the CNAME from.
+        put_validation_configurations_in_effect_now(&engine);
         let detail = describe(&router, &arn).await;
 
         for name in *names {
             let row = format!("{case}/{name}");
-            let configuration = configuration(&router, &row, &arn, name).await;
+            let requested =
+                configuration(&router, &row, &arn, name, CONFIGURATION_MEMBER).await;
+            assert!(
+                requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"]
+                    .is_null(),
+                "case {row}: the requested configuration publishes no record, got {requested}"
+            );
+            let configuration =
+                configuration(&router, &row, &arn, name, ACTIVE_CONFIGURATION_MEMBER).await;
             let challenge = &configuration["ValidationChallenge"]["DnsValidationChallenge"];
 
             // The arm carries the CNAME ACM creates for the name, which is the record the
@@ -306,7 +329,8 @@ async fn a_mailbox_list_is_reported_only_for_a_dispatch_that_happened() {
                 mails.then(Vec::new),
                 "case {row}: ACM has used no address yet, got {unmailed}"
             );
-            let configuration = configuration(&router, &row, &arn, name).await;
+            let configuration =
+                configuration(&router, &row, &arn, name, CONFIGURATION_MEMBER).await;
             let challenge = &configuration["ValidationChallenge"]["EmailValidationChallenge"];
             assert_eq!(
                 reported_mailboxes(challenge),
@@ -331,8 +355,10 @@ async fn a_mailbox_list_is_reported_only_for_a_dispatch_that_happened() {
 
         // The dispatch the clock owed then falls due: every name ACM mails reports the
         // five addresses at its own suffix, through both readers, and a name ACM mails
-        // nothing for still reports none.
+        // nothing for still reports none. The summary reports them through the
+        // configuration in EFFECT, never through the one that was merely requested.
         dispatch_validation_mail_now(&engine);
+        put_validation_configurations_in_effect_now(&engine);
         let mailed = describe(&router, &arn).await;
         for (name, suffix) in *names {
             let row = format!("{case}/{name}/after the dispatch");
@@ -343,7 +369,16 @@ async fn a_mailbox_list_is_reported_only_for_a_dispatch_that_happened() {
                 expected,
                 "case {row}: expected {expected:?}, got {entry}"
             );
-            let configuration = configuration(&router, &row, &arn, name).await;
+            let requested =
+                configuration(&router, &row, &arn, name, CONFIGURATION_MEMBER).await;
+            assert_eq!(
+                reported_mailboxes(&requested["ValidationChallenge"]["EmailValidationChallenge"]),
+                (!suffix.is_empty()).then(Vec::new),
+                "case {row}: the requested configuration names no address ACM used, got \
+                 {requested}"
+            );
+            let configuration =
+                configuration(&router, &row, &arn, name, ACTIVE_CONFIGURATION_MEMBER).await;
             let challenge = &configuration["ValidationChallenge"]["EmailValidationChallenge"];
             assert_eq!(
                 reported_mailboxes(challenge),

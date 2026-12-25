@@ -192,10 +192,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ARN is classified BEFORE the store is reached, as every operation taking one
-        // does: a value that is not written as an ARN at all is a fault in that parameter's
-        // VALUE, refused with the format an ARN has (`sqs::arn_format_message`), while a
-        // well-formed ARN of another account, another service or another region names a
-        // resource that simply does not exist here.
+        // does: a value that is not WRITTEN as an Amazon SQS queue ARN is a fault in that
+        // parameter's VALUE, refused with the format an ARN has (`sqs::arn_format_message`),
+        // while one that IS written as one names a resource — and an ARN of another account
+        // or another region names a resource that simply does not exist here.
         let source_name = match sqs::parse_queue_arn(&input.source_arn, &region) {
             sqs::QueueArn::OfThisRegion(name) => name.to_string(),
             sqs::QueueArn::OfAnotherRegion { .. } | sqs::QueueArn::Elsewhere => {

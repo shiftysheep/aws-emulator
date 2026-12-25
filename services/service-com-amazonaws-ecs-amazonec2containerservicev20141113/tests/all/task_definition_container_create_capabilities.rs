@@ -9,12 +9,12 @@
 //! The rules under test:
 //!
 //! > 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//! >    your task") carries one entry per capability a FEATURE the revision declares needs, and
-//! >    NOTHING a revision declares no feature for — the container-runtime API version the
-//! >    CONTAINER-CREATE call Amazon ECS makes for a task's containers is served at included,
-//! >    which a revision needs where it declares a feature that call carries or attaches its
-//! >    containers to the EC2 network stack, and for no other: a revision that declares none of
-//! >    them carries it for nothing, whichever launch type the registration pins.
+//! >    your task") carries one entry per capability a FEATURE the revision declares needs,
+//! >    and, beside them, the container-runtime API version the CONTAINER-CREATE call Amazon
+//! >    ECS makes for a task's containers is served at — every container of a task is created
+//! >    through that call, so EVERY revision carries that entry, once, whatever its containers
+//! >    declare, whichever network mode its task runs in and whichever launch type the
+//! >    registration pins; a revision that declares no other feature carries it alone.
 //! > 2. A container the agent PROBES (`ContainerDefinition$healthCheck` "maps to
 //! >    `HealthCheck` in the docker container create command") needs the API version that
 //! >    carries the probe it is created with beside the capability the agent publishes for
@@ -184,12 +184,12 @@ const ROWS: &[Row] = &[
     Row {
         case: "bridge, with no feature declared",
         request: plain_bridge,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "no networkMode member at all",
         request: plain_default_mode,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "host, whose task uses the instance's own network stack",
@@ -199,7 +199,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "none, whose task has no external connectivity",
         request: plain_none,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "awsvpc pinned to Fargate, whose task has an interface of its own",
@@ -207,9 +207,9 @@ const ROWS: &[Row] = &[
         expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     Row {
-        case: "three containers declaring nothing require nothing",
+        case: "three containers declaring nothing require the create-call version once",
         request: three_plain_containers,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "a namespaced kernel parameter, which needs its own version of the API",
@@ -223,10 +223,10 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE 1: a revision requires one attribute per capability a feature of it needs, and nothing
-/// it declares no feature for — so a revision that declares none requires no attribute at all,
-/// and the version the container-create call is served at is required exactly where a feature
-/// that call carries, or the EC2 network stack, asks for it.
+/// RULE 1: a revision requires one attribute per capability a feature of it needs, and the
+/// version the container-create call is served at beside them — once per revision, whatever
+/// the revision declares, so a revision that declares no other feature requires that entry
+/// alone.
 #[tokio::test]
 async fn a_revision_requires_only_what_its_features_need() {
     let router = service();
@@ -249,10 +249,9 @@ async fn a_revision_requires_only_what_its_features_need() {
                 .filter(|name| name.as_str() == DOCKER_1_21)
                 .count();
             assert_eq!(
-                carried,
-                usize::from(row.expected.contains(&DOCKER_1_21)),
-                "case {case:?}: {source} expected the {DOCKER_1_21} entry exactly where its \
-                 features call for it, got {carried} in {definition}"
+                carried, 1,
+                "case {case:?}: {source} expected the {DOCKER_1_21} entry exactly once, got \
+                 {carried} in {definition}"
             );
         }
     }
@@ -328,7 +327,7 @@ const PROBE_ROWS: &[ProbeRow] = &[
     ProbeRow {
         case: "a container that is neither probed nor waited on",
         containers: unprobed,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     ProbeRow {
         case: "a probed container",
@@ -356,6 +355,197 @@ const PROBE_ROWS: &[ProbeRow] = &[
         ],
     },
 ];
+
+/// One row of the base-entry table: a registration body, and whether its containers declare a
+/// feature of their own (a row that declares none requires the base entry ALONE).
+struct BaseRow {
+    case: &'static str,
+    /// The registration body, without `family`.
+    request: fn() -> Value,
+    /// Whether any container of the revision declares a feature with a capability of its own.
+    declares_a_feature: bool,
+}
+
+/// A revision pinned to the launch type the caller's own capacity serves.
+fn pinned_to_ec2() -> Value {
+    json!({
+        "networkMode": "bridge",
+        "requiresCompatibilities": ["EC2"],
+        "containerDefinitions": [container("app", json!({}))],
+    })
+}
+
+/// One pinned to the on-premises instances of the external launch type.
+fn pinned_to_external() -> Value {
+    json!({
+        "networkMode": "bridge",
+        "requiresCompatibilities": ["EXTERNAL"],
+        "containerDefinitions": [container("app", json!({}))],
+    })
+}
+
+/// A revision sized at the TASK level, as a registration pinned to capacity Amazon ECS runs
+/// itself is.
+fn task_sized_awsvpc() -> Value {
+    json!({
+        "networkMode": "awsvpc",
+        "cpu": TASK_CPU,
+        "memory": TASK_MEMORY,
+        "containerDefinitions": [container("app", json!({}))],
+    })
+}
+
+/// A revision whose only declared feature is an authorisation the agent needs against ANOTHER
+/// service: the driver it ships one container's output to.
+fn log_driver_only() -> Value {
+    json!({
+        "networkMode": "bridge",
+        "containerDefinitions": [container(
+            "app",
+            json!({ "logConfiguration": { "logDriver": "splunk" } }),
+        )],
+    })
+}
+
+/// A revision declaring SEVERAL features at once, across two containers.
+fn several_features() -> Value {
+    json!({
+        "networkMode": "host",
+        "containerDefinitions": [
+            container(
+                "app",
+                json!({
+                    "healthCheck": { "command": ["CMD-SHELL", "exit 0"] },
+                    "systemControls": [{ "namespace": "net.core.somaxconn", "value": "1024" }],
+                }),
+            ),
+            container("sidecar", json!({ "privileged": true })),
+        ],
+    })
+}
+
+const BASE_ROWS: &[BaseRow] = &[
+    BaseRow {
+        case: "bridge, declaring nothing",
+        request: plain_bridge,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "no networkMode member at all",
+        request: plain_default_mode,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "none, whose task has no external connectivity",
+        request: plain_none,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "host, on the instance's own network stack",
+        request: plain_host,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "awsvpc pinned to Fargate",
+        request: plain_awsvpc_fargate,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "pinned to the EC2 launch type",
+        request: pinned_to_ec2,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "pinned to the external launch type",
+        request: pinned_to_external,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "sized at the task level",
+        request: task_sized_awsvpc,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "three containers declaring nothing",
+        request: three_plain_containers,
+        declares_a_feature: false,
+    },
+    BaseRow {
+        case: "one container the agent may restart in place",
+        request: restart_policy,
+        declares_a_feature: true,
+    },
+    BaseRow {
+        case: "one probed container",
+        request: probed_bridge,
+        declares_a_feature: true,
+    },
+    BaseRow {
+        case: "a log driver and nothing else",
+        request: log_driver_only,
+        declares_a_feature: true,
+    },
+    BaseRow {
+        case: "several features across two containers",
+        request: several_features,
+        declares_a_feature: true,
+    },
+];
+
+/// A single probed container in the documented default network mode.
+fn probed_bridge() -> Value {
+    json!({ "networkMode": "bridge", "containerDefinitions": probed() })
+}
+
+/// RULE 1, from the other side: the version the CONTAINER-CREATE call is served at is carried
+/// by EVERY revision, exactly once — whichever network mode its task runs in, whichever launch
+/// type the registration pins, however many containers it declares and whatever those
+/// containers declare — and a revision that declares no feature of its own requires that one
+/// attribute alone.
+#[tokio::test]
+async fn every_revision_requires_the_container_create_api_version_once() {
+    let router = service();
+
+    for (index, row) in BASE_ROWS.iter().enumerate() {
+        let case = row.case;
+        let family = format!("basecap{index}");
+        for (source, definition) in
+            register_and_read(&router, &family, (row.request)(), case).await
+        {
+            let actual = required_attributes(&definition, case);
+            let carried = actual
+                .iter()
+                .filter(|name| name.as_str() == DOCKER_1_21)
+                .count();
+            assert_eq!(
+                carried, 1,
+                "case {case:?}: {source} expected the {DOCKER_1_21} entry exactly once, got \
+                 {carried} in {definition}"
+            );
+            if !row.declares_a_feature {
+                assert_eq!(
+                    actual,
+                    required_without_features(&actual),
+                    "case {case:?}: {source} expected a revision declaring no feature to \
+                     require the create-call version and its network stack's attributes \
+                     alone, got {actual:?} in {definition}"
+                );
+            }
+        }
+    }
+}
+
+/// What a revision declaring no feature of its own may require: the create-call version, and
+/// the attributes the network stack its containers are created on asks for — nothing else.
+fn required_without_features(actual: &[String]) -> Vec<String> {
+    actual
+        .iter()
+        .filter(|name| {
+            [DOCKER_1_21, DOCKER_1_18, TASK_ENI].contains(&name.as_str())
+        })
+        .cloned()
+        .collect()
+}
 
 /// RULE 2: a revision that declares a probe requires the version that carries it, once and
 /// last, and a revision that declares none requires no such version.

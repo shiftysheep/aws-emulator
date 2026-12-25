@@ -23,6 +23,12 @@
 //! its reads spell an opaque token hexadecimal, so [`mint`] and [`payload`] are that one
 //! rendering of them.
 //!
+//! What the authenticated bytes SAY is framed one way too ([`framed`], [`framed_payload`]):
+//! a version tag, then the fields of the position, separated. Both reads frame through it,
+//! so the tag and the field layout are stated once — which is what lets either read tell its
+//! own position from the other's by the number of fields it un-frames, rather than by a
+//! shape the other module declares.
+//!
 //! The same distinction decides which modelled refusal a `nextToken` that names no page
 //! draws, so both reads answer one class of mistake in one shape ([`not_issued`],
 //! [`not_resumable`]): a string this service never issued is no position at all and cannot be
@@ -72,6 +78,65 @@ pub fn not_resumable(rule: &str) -> ValidationException {
 /// computes over it and the payload itself, hexadecimal.
 pub fn mint(key: &PageTokenKey, payload: &str) -> String {
     ::hex::encode(key.mint(payload))
+}
+
+/// The version tag every payload of this service opens with, so a string framed in any
+/// other shape names no position of any read of it rather than being misread as one.
+///
+/// Declared ONCE, here, because it is the framing BOTH reads mint and parse under: a read
+/// tells its own position from the sibling read's by the number of fields the framing
+/// carries ([`framed_payload`]), which holds only while the two agree on this tag.
+const TOKEN_PREFIX: &str = "v1:";
+
+/// What separates the fields of a framed payload. No field either read writes can carry
+/// it — a registry id and a record id are modelled alphanumeric, a count and an instant are
+/// decimal, and a search digest is hexadecimal — so framing and un-framing are inverses.
+const FIELD_SEPARATOR: &str = ":";
+
+/// A string that frames no position of the read it arrived at: it is in no shape this
+/// service mints, or it carries no authenticator this store's key accepts.
+///
+/// Each read carries this one verdict in its own refusal type, because what a read answers
+/// beside it — a position of another walk, of another search, of an expired one — is its
+/// own; the verdict itself is this module's, so neither read decides it by the shape the
+/// other one writes ([`not_issued`] is how it is worded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotIssued;
+
+/// The `nextToken` a paginated read hands back for the position `fields` name: the version
+/// tag, then the fields in order, minted as every opaque token of this service is
+/// ([`mint`]).
+pub fn framed(key: &PageTokenKey, fields: &[&str]) -> String {
+    mint(key, &format!("{TOKEN_PREFIX}{}", fields.join(FIELD_SEPARATOR)))
+}
+
+/// The `FIELDS` fields of the position `token` names, or [`NotIssued`] for every value that
+/// frames none: one this store did not mint, one under another version tag, and one
+/// carrying any other number of fields — the position of this service's OTHER paginated
+/// read included, which is what tells the two apart.
+///
+/// The authenticator is checked first ([`payload`]), so what is un-framed below is a
+/// payload this store wrote and never a string a caller assembled.
+pub fn framed_payload<const FIELDS: usize>(
+    key: &PageTokenKey,
+    token: &str,
+) -> Result<[String; FIELDS], NotIssued> {
+    // The work is done once, for any field count, so the framing is one body rather than a
+    // copy per read.
+    let fields = framed_fields(key, token, FIELDS).ok_or(NotIssued)?;
+    fields.try_into().map_err(|_| NotIssued)
+}
+
+/// The fields of the position `token` frames when it frames exactly `fields` of them, or
+/// `None`: the whole framing rule, in one place and over one field count.
+fn framed_fields(key: &PageTokenKey, token: &str, fields: usize) -> Option<Vec<String>> {
+    let decoded = payload(key, token)?;
+    let position = decoded.strip_prefix(TOKEN_PREFIX)?;
+    let framed: Vec<String> = position
+        .split(FIELD_SEPARATOR)
+        .map(ToString::to_string)
+        .collect();
+    (framed.len() == fields).then_some(framed)
 }
 
 /// The payload `token` carries, or `None` for any value this store did not mint: one that
@@ -172,6 +237,89 @@ mod tests {
                 "case {case:?}: expected no payload, got {:?}",
                 payload(&key, case)
             );
+        }
+    }
+
+    /// A framed position un-frames to exactly the fields it was framed over, and to nothing
+    /// under any other field count: the rule both paginated reads of this service frame and
+    /// un-frame their positions by.
+    ///
+    /// The rows span what the framing generalises over — how many fields a position carries
+    /// (the two forms the reads mint, and the edge forms either side of them) and what each
+    /// field spells (a registry and a record of it, an expiry, a count and a digest, and
+    /// empty fields).
+    #[test]
+    fn a_position_un_frames_only_under_the_field_count_it_was_framed_over() {
+        let key = PageTokenKey::new();
+        // (case, the fields of the position) — the list read's position, the search read's,
+        // one field, positions whose fields are empty, and one longer than either read
+        // mints.
+        let cases: [(&str, &[&str]); 5] = [
+            ("a list position", &["abc123def456", "rec000000001"]),
+            (
+                "a search position",
+                &["1800000000", "5", "0123456789abcdef"],
+            ),
+            ("one field", &["abc123def456"]),
+            ("two empty fields", &["", ""]),
+            ("four fields", &["a", "b", "c", "d"]),
+        ];
+        for (case, fields) in cases {
+            let token = framed(&key, fields);
+            assert_eq!(
+                framed_fields(&key, &token, fields.len()).as_deref(),
+                Some(
+                    fields
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .as_slice()
+                ),
+                "case {case:?}: expected the fields back, got {:?}",
+                framed_fields(&key, &token, fields.len())
+            );
+            // No other field count un-frames it, which is what tells one read's position
+            // from the other's.
+            for other in (0..=5).filter(|count| *count != fields.len()) {
+                assert_eq!(
+                    framed_fields(&key, &token, other),
+                    None,
+                    "case {case:?}: {other} fields must name no position, got {:?}",
+                    framed_fields(&key, &token, other)
+                );
+            }
+            // And the position is framed, not spelled bare: the payload inside the token
+            // opens with this service's version tag.
+            let inside = payload(&key, &token)
+                .unwrap_or_else(|| panic!("case {case:?}: a framed token carries a payload"));
+            assert!(
+                inside.starts_with(TOKEN_PREFIX),
+                "case {case:?}: expected a framed payload, got {inside:?}"
+            );
+        }
+    }
+
+    /// A payload that is not framed by this service names no position, whatever its field
+    /// count: the version tag is part of the framing, so a payload under another tag (or
+    /// none) is refused rather than un-framed.
+    #[test]
+    fn a_payload_under_another_version_tag_frames_no_position() {
+        let key = PageTokenKey::new();
+        for case in [
+            "abc123def456:rec000000001",
+            "v2:abc123def456:rec000000001",
+            "v1abc123def456:rec000000001",
+            "",
+        ] {
+            let token = mint(&key, case);
+            for fields in 0..=5 {
+                assert_eq!(
+                    framed_fields(&key, &token, fields),
+                    None,
+                    "case {case:?}: at {fields} fields, expected no position, got {:?}",
+                    framed_fields(&key, &token, fields)
+                );
+            }
         }
     }
 }

@@ -3,19 +3,18 @@
 //! How `DeleteItem` states a refusal about the legacy `Expected` map it guards the delete
 //! with, driven end to end.
 //!
-//! The rule under test: a refusal about one `Expected` entry is stated in the form THIS
-//! operation words it in — the COMPARISON an entry names (that it has operands at all, how many
-//! it takes and of which types) is COUNTED in the `<N> validation error(s) detected: ` envelope,
-//! as it is on every write that carries the map, while the EXPECTATION it states (`Value`
-//! beside `Exists`) is a refusal of the parameter's SEMANTICS and this delete states it as the
-//! bare sentence.
+//! The rule under test: `Expected` is the member this write states its CONDITION through, so
+//! every refusal about one of its entries — the EXPECTATION it states (`Value` beside `Exists`)
+//! as much as the COMPARISON it names (that it has operands at all, how many it takes and of
+//! which types) — is COUNTED in the `<N> validation error(s) detected: ` envelope, exactly as it
+//! is on every other write that carries the map.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
 //! * both families — the members an expectation is stated through, and the operands of a
-//!   comparison it named — so the two forms are read side by side in one emulator;
+//!   comparison it named — so one form is read over both in one emulator;
 //! * every clause of each family, each keyed by its own attribute name, so a clause that
-//!   hard-codes one name or states the wrong form on one branch fails;
+//!   hard-codes one name or drops the envelope on one branch fails;
 //! * and the CONTROLS: the same operand list inside a READ's legacy filter earns the same
 //!   CLAUSE, stated bare because a read narrows a result rather than stating an intent, while
 //!   the write that hands over a payload counts it exactly as this delete does, and an entry
@@ -36,9 +35,8 @@ const TABLE: &str = "DeleteExpectedEnvelope";
 /// The clause every refusal of a parameter value opens with.
 const INVALID: &str = "One or more parameter values were invalid";
 
-/// The envelope a write that states its condition through `Expected` counts a clause about the
-/// COMPARISON an entry named in. This delete states its EXPECTATION clauses bare, and a read's
-/// legacy filter states every one of them bare.
+/// The envelope a write that states its condition through `Expected` counts a clause about one
+/// of its entries in. A read's legacy filter states every one of them bare.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The one seeded item's key, which every row addresses.
@@ -77,8 +75,8 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: a clause a `DeleteItem` request's `Expected` map earns is stated in the form this
-/// operation words that family in — the comparison family counted, the expectation family bare.
+/// RULE: every clause a `DeleteItem` request's `Expected` map earns — the expectation family and
+/// the comparison family alike — is counted in this write's validation envelope.
 #[tokio::test]
 async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() {
     let router = seeded().await;
@@ -90,20 +88,27 @@ async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() 
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
-            format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
+                 alpha"
+            ),
         ),
         (
             "a value beside an expectation of absence",
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
-            format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value cannot be used when Exists is false for Attribute: \
+                 bravo"
+            ),
         ),
         (
             "an entry stating neither member",
             "charlie",
             json!({}),
             format!(
-                "{INVALID}: Value must be provided when Exists is null for Attribute: charlie"
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
+                 charlie"
             ),
         ),
         (

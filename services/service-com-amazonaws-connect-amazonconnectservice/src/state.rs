@@ -36,8 +36,9 @@ pub use attached_files::{
 /// everything else here.
 mod chat_contacts;
 pub use chat_contacts::{
-    attributes_problem, chat_attached_file_limits, chat_duration, chat_session_for,
-    chat_session_state, connection_token_expiry, publish_chat_file_configuration,
+    attributes_problem, attributes_size_problem, chat_attached_file_limits, chat_duration,
+    chat_session_for, chat_session_state, connection_token_expiry,
+    publish_chat_file_configuration,
     ChatContactRecord, ContactStop, ATTACHMENTS_STORAGE_RESOURCE_TYPE,
     CHAT_ATTACHMENT_SCOPE, CHAT_CONTACTS_PER_INSTANCE_QUOTA, CHAT_CONTACT_INITIATION_METHOD,
     CHAT_DURATION_DEFAULT_MINUTES, CHAT_MESSAGE_CONTENT_TYPES, MAX_ATTRIBUTES_BYTES,
@@ -54,6 +55,14 @@ pub use chat_streaming::{
     chat_streams_of, publish_chat_streaming, standard_sns_topic, streaming_endpoint_region,
     ChatStreaming, STREAMING_ENDPOINTS_PER_CONTACT_QUOTA, STREAMING_ENDPOINT_ARN_PARAMETER,
 };
+
+/// The user-defined attributes a contact of an instance carries, whichever start recorded
+/// it: the one rule that writes them and the one lookup that reaches them. Its own file
+/// because it is one concern of its own — shared by the operations that read a contact's
+/// attributes and the ones that change them — and it is re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod contact_attributes;
+pub use contact_attributes::{merged_attributes, stored_attributes_problem};
 
 /// The task half of the instance: what `StartTaskContact` records here, and the one reader
 /// of a contact of an instance whatever started it. Its own file because it is one concern
@@ -98,6 +107,16 @@ pub use integration_target::{
     function_answer, function_region, grant_instance_invoke, integration_function,
     revoke_instance_invoke, FunctionAnswer, CONNECT_SERVICE_PRINCIPAL,
     GET_FUNCTION_CONFIGURATION_ACTION, INTEGRATION_FUNCTION_ACTIONS, INVOKE_FUNCTION_ACTION,
+};
+
+/// The AWS KMS grant an instance's encrypted storage configuration holds on the customer
+/// managed key its data is written under, and the hop into KMS that takes and retires it. Its
+/// own file because it is one concern of its own, and it is re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod storage_encryption;
+pub use storage_encryption::{
+    encryption_key_id, retire_storage_key_grant, take_storage_key_grant, GrantRefusal,
+    StorageKeyGrant, GRANT_OPERATIONS, KMS_ENCRYPTION_TYPE,
 };
 
 /// The AWS Lambda functions an instance is allowed to use: the record
@@ -206,6 +225,7 @@ pub use refusals::{
     invalid_parameter_value, invalid_request, limit_exceeded,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
     length_at_most_rule,
+    kms_key_not_found,
     mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
@@ -213,6 +233,7 @@ pub use refusals::{
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
     storage_type_not_supported,
+    user_not_found,
     value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
@@ -229,13 +250,17 @@ pub use refusals::{
     SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_IN_USE_MESSAGE,
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
+    USER_NOT_FOUND_MESSAGE,
 };
 
-/// The dates the hours-of-operation plane reads its date parameters as: one concern of its own,
-/// so its own file, re-exported so a handler reaches it through `crate::state` like everything
-/// else here.
+/// The dates the hours-of-operation plane reads its date parameters as, and the schedule it
+/// reports them against: one concern of its own, so its own file, re-exported so a handler
+/// reaches it through `crate::state` like everything else here.
 mod hours_of_operation_dates;
-pub use hours_of_operation_dates::{is_year_month_day, year_month_day_refusal};
+pub use hours_of_operation_dates::{
+    day_of_week, effective_hours_of_operations, is_year_month_day, written, year_month_day,
+    year_month_day_refusal, REPORTED_DAYS_MAXIMUM,
+};
 
 /// The rules a metric request's own members are held to — how many dimensions it may aggregate
 /// by, and the filter keys it may name — shared by the real-time and historical metric
@@ -358,6 +383,13 @@ pub use users::{
     IDENTITY_MANAGEMENT_CONNECT_MANAGED, IDENTITY_MANAGEMENT_SAML, USERS_PER_INSTANCE_QUOTA,
     USER_SEGMENT,
 };
+
+/// The contacts at an agent's Contact Control Panel and the dismissal that clears one of
+/// them: one concern of its own, so its own file, re-exported so a handler reaches it through
+/// `crate::state` like everything else here. The record hangs off the user whose panel it is,
+/// so it is dropped with that user.
+mod user_contacts;
+pub use user_contacts::{DismissRefusal, DISMISSED_CONTACTS_PER_USER};
 
 /// What a control-plane search admits a stored resource by — a string condition on the fields
 /// its resource publishes, the tag conditions a search filter carries, and the AND/OR tree
@@ -1821,6 +1853,13 @@ pub struct StorageConfigRecord {
     /// The `ClientToken` the association carried, when it carried one — what makes a
     /// retry of that same association report it rather than make a second one.
     pub client_token: Option<String>,
+    /// The AWS KMS grant this configuration holds on the customer managed key its data is
+    /// written under ([`storage_encryption`]), and `None` for a configuration that names no
+    /// such key — or one associated where no KMS answered about it.
+    ///
+    /// It is the authorization the instance's own principal was given on that key, so it is
+    /// retired when the configuration that was granted it is removed or re-keyed.
+    pub key_grant: Option<StorageKeyGrant>,
 }
 
 impl StorageConfigRecord {
@@ -1839,15 +1878,26 @@ impl StorageConfigRecord {
         same_storage_config(config, &self.config)
     }
 
-    /// Replace the configuration this record holds with `config`.
+    /// Replace the configuration this record holds with `config`, and the KMS grant it holds
+    /// with `key_grant`, handing back the grant it held until now.
     ///
     /// An update changes WHERE a resource type's data is stored, never which
     /// association stores it: the association keeps its own identifier and resource
     /// type, and the stored configuration carries that identifier whatever
     /// `AssociationId` the request's own configuration held.
-    pub fn apply(&mut self, mut config: InstanceStorageConfig) {
+    ///
+    /// The grant travels with the configuration because it is the authorization THAT
+    /// configuration's key was granted on: an update that re-keys the configuration — or that
+    /// drops its encryption — leaves the old authorization covering nothing, so the caller
+    /// retires the grant this hands back ([`storage_encryption`]).
+    pub fn apply(
+        &mut self,
+        mut config: InstanceStorageConfig,
+        key_grant: Option<StorageKeyGrant>,
+    ) -> Option<StorageKeyGrant> {
         config.association_id = Some(self.association_id.clone());
         self.config = config;
+        ::std::mem::replace(&mut self.key_grant, key_grant)
     }
 }
 
@@ -2443,14 +2493,45 @@ pub fn contact_arn(region: &str, instance_id: &str, contact_id: &str) -> String 
     )
 }
 
+/// The base name of the service-linked role Amazon Connect creates for an instance. The
+/// role is filed under the reserved path IAM gives a service's own role
+/// (`role/aws-service-role/<service principal>/`), and each instance gets its OWN role,
+/// so the published base name carries a per-instance suffix after a `_`
+/// ([`service_linked_role_suffix`]).
+const SERVICE_LINKED_ROLE_BASE: &str = "AWSServiceRoleForAmazonConnect";
+
+/// The per-instance suffix of an instance's service-linked role name: the word characters
+/// of `instance_id`, in order.
+///
+/// A service-linked role name is one WORD — the published form is the base name, a `_`,
+/// and a run of word characters (letters, digits and `_`) — while an instance identifier
+/// is minted in the hyphen-separated UUID family
+/// ([`ComAmazonawsConnectAmazonconnectserviceState::mint_resource_id`]). Dropping the
+/// separators keeps the suffix derived from the instance it names, and therefore unique
+/// per instance and stable across reads, while leaving it a single word the way a role
+/// name's suffix is. A caller reads the ARN from `DescribeInstance` and writes it into a
+/// KMS key policy or a `kms:CreateGrant` condition, so the value has to be the form a
+/// principal takes there, not a lookalike.
+fn service_linked_role_suffix(instance_id: &str) -> String {
+    instance_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect()
+}
+
 /// The service-linked role Connect reports for an instance, as an IAM ARN (IAM is
 /// global, so the region segment is empty).
+///
+/// `arn:aws:iam::<account>:role/aws-service-role/connect.amazonaws.com/AWSServiceRoleForAmazonConnect_<suffix>`
+/// — the principal Amazon Connect itself presents for this instance, and therefore the
+/// grantee an encrypted storage configuration's KMS grant is created for.
 pub fn instance_service_role(instance_id: &str) -> String {
+    let suffix = service_linked_role_suffix(instance_id);
     ::engine::emulator_arn(
         "iam",
         "",
         &format!(
-            "role/aws-service-role/connect.amazonaws.com/AWSServiceRoleForAmazonConnect_{instance_id}"
+            "role/aws-service-role/{CONNECT_SERVICE_PRINCIPAL}/{SERVICE_LINKED_ROLE_BASE}_{suffix}"
         ),
     )
 }

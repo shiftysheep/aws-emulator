@@ -162,12 +162,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // delete the dataset from the dataset group."
         let mut state = state.lock();
         let Some(deleted) = state.event_trackers.remove(&input.event_tracker_arn) else {
-            // The not-found class carries the wording Personalize uses for the KIND of
-            // resource that was looked up, with the ARN the caller asked about as its one
-            // variable part ([`crate::state::resource_not_found_message`]).
+            // The not-found class carries the wording Personalize uses for THIS lookup —
+            // the kind of resource that was looked up, as a DELETE words it, with the ARN
+            // the caller asked about as the sentence's one variable part
+            // ([`crate::state::delete_not_found_message`]). A delete of a tracker that is
+            // already gone names the kind, where `DescribeEventTracker` answers the
+            // Arn-generic sentence for the same ARN.
             return Err(DeleteEventTrackerErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message(
+                    message: Some(crate::state::delete_not_found_message(
                         crate::state::MissingResource::EventTracker,
                         &input.event_tracker_arn,
                     )),

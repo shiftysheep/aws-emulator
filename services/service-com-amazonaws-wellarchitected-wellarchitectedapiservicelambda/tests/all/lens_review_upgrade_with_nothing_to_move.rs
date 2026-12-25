@@ -7,9 +7,9 @@
 //! as it stood in the milestone the request names — so a review that is ALREADY against that
 //! version has nothing to move and nothing to keep. Such a request writes nothing at all: no
 //! milestone, no re-pin, no `UpdatedAt`. It is still the empty success the operation models,
-//! as long as the `MilestoneName` it names is free within the workload: that name is metered
-//! when the request is served, so one a milestone of the workload already holds is refused
-//! here as it is anywhere else (`super::milestone_name_uniqueness`).
+//! whatever `MilestoneName` it names: a name is taken only by a milestone RECORDED under it,
+//! so a request that records none takes none and one a milestone of the workload already
+//! holds is served here (`super::milestone_name_uniqueness`).
 //!
 //! What each test adds:
 //!
@@ -286,9 +286,9 @@ async fn upgrading_twice_records_one_milestone() {
         );
 
         // The second upgrade has nothing left to move, so it records nothing. It names a
-        // DIFFERENT milestone name: the name the first upgrade recorded is now taken within
-        // this workload, and a name a workload holds is refused whether or not the upgrade
-        // that names it has a version to move (`super::milestone_name_uniqueness`).
+        // DIFFERENT milestone name here only to keep the two requests apart; the name the
+        // first upgrade recorded would be served just as well, because an upgrade that
+        // records no milestone takes no name (`super::milestone_name_uniqueness`).
         let again = upgrade(
             &client,
             &workload_id,

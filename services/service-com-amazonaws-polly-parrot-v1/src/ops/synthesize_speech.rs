@@ -933,6 +933,25 @@ pub struct Synthesis {
     pub lexicons: lexicon::Lexicons,
     /// The timbre of the voice the request named.
     pub timbre: render::Timbre,
+    /// WHICH VOICE speaks it (`VoiceId`) and the LANGUAGE it is spoken in, which the
+    /// samples carry beside the words ([`spoken_pcm`]).
+    pub speaker: Speaker,
+}
+
+/// Who speaks an utterance: the voice the request named and the language that voice reads
+/// the text in.
+///
+/// Carried into the samples themselves ([`spoken_pcm`]): a listener meets this speech as
+/// audio in an object and holds nothing else of it, so the language the words are spoken in
+/// and the voice that speaks them travel with the words or not at all.
+#[derive(Debug, Clone, Default)]
+pub struct Speaker {
+    /// `VoiceId`, as the model spells one.
+    pub voice: String,
+    /// The language the utterance is spoken in: the one the request SELECTED for a
+    /// bilingual voice, else the voice's own (`DescribeVoices`' `LanguageCode`); `None`
+    /// where the catalog holds no row for the voice.
+    pub language: Option<String>,
 }
 
 impl Synthesis {
@@ -957,7 +976,7 @@ impl Synthesis {
         // filled.
         let samples = render::render(&utterance, rate, self.timbre);
         let encoded = match self.output_format.as_str() {
-            "pcm" => Some(spoken_pcm(&samples, &utterance)),
+            "pcm" => Some(spoken_pcm(&samples, &utterance, &self.speaker)),
             "mulaw" => Some(audio::mulaw(&samples)),
             "alaw" => Some(audio::alaw(&samples)),
             "ogg_vorbis" => audio::ogg_vorbis(&samples, rate),
@@ -993,10 +1012,29 @@ impl Synthesis {
 /// samples themselves: the companded and the compressed formats ([`audio`]) each discard
 /// the last bits of a sample by construction, so a frame written into one of them would
 /// not survive its own encoder.
-fn spoken_pcm(samples: &[f32], utterance: &plan::Utterance) -> Vec<u8> {
+fn spoken_pcm(samples: &[f32], utterance: &plan::Utterance, speaker: &Speaker) -> Vec<u8> {
     let mut pcm = audio::pcm(samples);
-    ::service_common::spoken_audio::write_into_pcm16le(&mut pcm, &utterance.spoken);
+    ::service_common::spoken_audio::write_speech_into_pcm16le(
+        &mut pcm,
+        &spoken_speech(utterance, speaker),
+    );
     pcm
+}
+
+/// The SPEECH one planned utterance is: its words, the language they are spoken in and the
+/// voice speaking them ([`::service_common::spoken_audio::SpokenSpeech`]).
+///
+/// The one place this service states what its audio carries about itself, so every stream
+/// that carries the samples carries the same declaration.
+pub fn spoken_speech(
+    utterance: &plan::Utterance,
+    speaker: &Speaker,
+) -> ::service_common::spoken_audio::SpokenSpeech {
+    ::service_common::spoken_audio::SpokenSpeech {
+        language: speaker.language.clone(),
+        voice: (!speaker.voice.is_empty()).then(|| speaker.voice.clone()),
+        words: utterance.spoken.clone(),
+    }
 }
 
 /// The `SynthesizeSpeech` operation.
@@ -1195,6 +1233,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // runs. The `spawn_blocking(..).await` is a real await point, so the health
         // endpoint, a cancellation and a graceful shutdown keep working while a long
         // utterance is produced, and the wait is bounded by [`SYNTHESIS_TIME_BUDGET`].
+        // WHO speaks it, which the samples carry beside the words ([`spoken_pcm`]): the
+        // voice the request named, and the language that voice reads the text in — the one
+        // the request SELECTED for a bilingual voice ("Optional language code ... This is
+        // only necessary if using a bilingual voice"), else the voice's own, read off the
+        // same catalog row the timbre came from.
+        let speaker = Speaker {
+            voice: input.voice_id.clone(),
+            language: input.language_code.clone().or_else(|| {
+                state
+                    .lock()
+                    .voice(&input.voice_id)
+                    .map(|voice| voice.language_code.to_string())
+            }),
+        };
         let job = Synthesis {
             text: input.text.clone(),
             text_type: text_type.to_string(),
@@ -1203,6 +1255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             marks,
             lexicons,
             timbre,
+            speaker,
         };
         let audio_stream = match ::tokio::time::timeout(
             SYNTHESIS_TIME_BUDGET,
@@ -1354,6 +1407,61 @@ mod tests {
             .collect()
     }
 
+    /// The speaker the audio rows render with: one of the catalog's voices, reading its
+    /// own language.
+    fn test_speaker() -> Speaker {
+        Speaker {
+            voice: "Joanna".to_string(),
+            language: Some("en-US".to_string()),
+        }
+    }
+
+    /// RULE: the `pcm` stream carries WHO speaks it and in WHICH LANGUAGE beside the words,
+    /// so a service handed that audio reads the speech's own declaration out of it.
+    #[test]
+    fn the_pcm_stream_carries_the_voice_and_the_language_it_speaks() {
+        const RATE: u32 = 16_000;
+        let rows: [(&str, &str, Option<&str>); 3] = [
+            ("a voice reading its own language", "Joanna", Some("en-US")),
+            ("another voice, another language", "Vicki", Some("de-DE")),
+            ("a voice the catalog states no language for", "Joanna", None),
+        ];
+        for (case, voice, language) in rows {
+            let utterance = plan::plan(
+                "Patient takes metformin.",
+                "text",
+                &lexicon::Lexicons::default(),
+            )
+            .expect("the text plans");
+            let samples = render::render(&utterance, RATE, render::Timbre::for_gender(None));
+            let speaker = Speaker {
+                voice: voice.to_string(),
+                language: language.map(str::to_string),
+            };
+            let pcm = spoken_pcm(&samples, &utterance, &speaker);
+            let declared: Vec<(Option<String>, Option<String>)> = {
+                let samples: Vec<i16> = pcm
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| i16::from_le_bytes(*pair))
+                    .collect();
+                ::service_common::spoken_audio::spoken_utterances(&samples, RATE)
+                    .into_iter()
+                    .map(|utterance| (utterance.language, utterance.voice))
+                    .collect()
+            };
+            assert_eq!(
+                declared,
+                vec![(
+                    language.map(str::to_string),
+                    Some(voice.to_string())
+                )],
+                "case {case:?}: expected the speech's own declaration, got {declared:?}"
+            );
+        }
+    }
+
     /// RULE: the `pcm` stream of an utterance carries the words it SPEAKS, so a service
     /// handed that audio reads back what was said in it — the words spoken, after a
     /// lexicon substitution or a written number has been read out, rather than the text
@@ -1386,7 +1494,7 @@ mod tests {
             let utterance =
                 plan::plan(text, "text", &lexicon::Lexicons::default()).expect("the text plans");
             let samples = render::render(&utterance, RATE, render::Timbre::for_gender(None));
-            let spoken = recovered(&spoken_pcm(&samples, &utterance), RATE);
+            let spoken = recovered(&spoken_pcm(&samples, &utterance, &test_speaker()), RATE);
             assert_eq!(
                 spoken, expected,
                 "case {case:?}: expected the words spoken, got {spoken:?}"
@@ -1419,7 +1527,7 @@ mod tests {
         ];
         for (case, utterance) in [("the alias", &applied), ("written out", &written_out)] {
             let samples = render::render(utterance, RATE, render::Timbre::for_gender(None));
-            let spoken = recovered(&spoken_pcm(&samples, utterance), RATE);
+            let spoken = recovered(&spoken_pcm(&samples, utterance, &test_speaker()), RATE);
             assert_eq!(
                 spoken, expected,
                 "case {case:?}: expected the words spoken, got {spoken:?}"

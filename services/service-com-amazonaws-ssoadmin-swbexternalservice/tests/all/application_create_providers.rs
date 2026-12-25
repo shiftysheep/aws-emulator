@@ -89,6 +89,42 @@ async fn describe_provider(router: &MultiServiceRouter, arn: &str) -> (u16, Valu
     .await
 }
 
+/// One provider report with the per-call signing parameters of its presigned icon URLs
+/// dropped, so two reports of the SAME provider compare equal whatever instant each of them
+/// was signed at.
+///
+/// `DisplayData.IconUrl` is presigned for the caller, so its `X-Amz-Date` and
+/// `X-Amz-Signature` are a fact of WHEN the report was made rather than of the provider:
+/// two reads that straddle a second carry different ones. Everything the provider itself
+/// reports, the icon's own location included, is left exactly as the wire carried it.
+fn without_signing_parameters(report: &Value) -> Value {
+    match report {
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(name, value)| {
+                    if name == "IconUrl" {
+                        let location = value
+                            .as_str()
+                            .unwrap_or_default()
+                            .split('?')
+                            .next()
+                            .unwrap_or_default()
+                            .to_string();
+                        (name.clone(), Value::String(location))
+                    } else {
+                        (name.clone(), without_signing_parameters(value))
+                    }
+                })
+                .collect(),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(without_signing_parameters).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 /// `DescribeApplication` for one application ARN.
 async fn describe_application(router: &MultiServiceRouter, arn: &str) -> (u16, Value) {
     call(router, "DescribeApplication", &json!({"ApplicationArn": arn})).await
@@ -195,14 +231,23 @@ async fn only_the_customer_managed_provider_backs_a_create() {
             );
         }
 
-        // The entry still reports the same thing after the create was answered.
+        // The entry still reports the same thing after the create was answered: the same
+        // icon location, still presigned, and every other member unchanged. The signature
+        // itself is minted per READ, so it is normalised out rather than compared.
         let (status, again) = describe_provider(&router, &arn).await;
         assert_eq!(
             status, 200,
             "case {case:?}: the provider must survive the create, got {status} {again}"
         );
+        assert!(
+            again["DisplayData"]["IconUrl"]
+                .as_str()
+                .is_some_and(|url| url.contains("X-Amz-Signature=")),
+            "case {case:?}: the icon URL a provider reports is presigned, got {again}"
+        );
         assert_eq!(
-            again, provider,
+            without_signing_parameters(&again),
+            without_signing_parameters(&provider),
             "case {case:?}: a create must not change what the provider reports, got {again}"
         );
     }

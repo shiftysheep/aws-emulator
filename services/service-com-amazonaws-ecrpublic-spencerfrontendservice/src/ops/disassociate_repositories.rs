@@ -191,6 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
         // Authorization comes first: a call the caller's identity-based policies do not
         // allow is refused before this handler reads or writes anything, so a refused call
         // leaves both repositories exactly as they were. The request addresses BOTH ends of

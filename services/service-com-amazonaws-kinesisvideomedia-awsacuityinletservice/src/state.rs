@@ -258,32 +258,29 @@ impl MediaStream {
         self.dropped.saturating_add(index as u64)
     }
 
-    /// The token that resumes this log at `index`, handed out at `now`: the one already
-    /// minted there while its own window is still open, else a newly minted one — which is
-    /// the position a cursor nobody has been handed yet is in, and the one whose window has
-    /// closed since.
+    /// The token that resumes this log at `index`, MINTED at `now`: a cursor of this log's
+    /// own, stating that instant, whatever cursors the log already holds at that position.
     ///
-    /// A token is only ever handed to a client inside its own window
-    /// ([`MintedCursor::is_live_at`]), so an expired cursor is re-minted rather than handed
-    /// out again: the client would otherwise be given a resumption credential it could not
-    /// present. The expired text stays readable as the cursor of this log it was
-    /// ([`Self::minted_cursor_has_expired`]), because it states its own mint instant.
+    /// A token's window runs from the instant it states it was minted
+    /// ([`MintedCursor::is_live_at`]), so the whole of [`CONTINUATION_TOKEN_LIFETIME`] is
+    /// left of it only while it states the instant it was handed out at. A cursor minted by
+    /// an EARLIER call is therefore never handed out a second time: however much of its own
+    /// window is still open — it may be a millisecond — that remainder is all its holder
+    /// could present it for, so handing it to this caller would give a resumption credential
+    /// worth less than the window, which is the same thing as handing out one past its
+    /// window. Each call mints its own, and the earlier text stays live for the client it was
+    /// handed to, for the rest of the window it states.
+    ///
+    /// A cursor's text stays readable as the cursor of this log it was once its window has
+    /// closed ([`Self::minted_cursor_has_expired`]), because it states its own mint instant,
+    /// so a client presenting a credential that is no longer current is told that rather than
+    /// resumed.
     ///
     /// A cursor past the end of the log names no chunk, so `index` is clamped to the log:
     /// the caller resolved it against this same log, and the clamp keeps a future caller
     /// from minting a token that resumes nowhere.
     fn cursor_at(&mut self, index: usize, now: SystemTime) -> String {
         let position = self.position_of(index.min(self.fragments.len()));
-        // The newest cursor already naming this position whose window is still open: ids are
-        // minted upwards, so the walk back from the newest finds it first.
-        if let Some(held) = self
-            .cursors
-            .values()
-            .rev()
-            .find(|held| held.position == position && held.minted.is_live_at(now))
-        {
-            return held.minted.text(self.id, &self.token_key);
-        }
         let cursor_id = self.next_cursor_id;
         self.next_cursor_id = cursor_id.saturating_add(1);
         let minted = MintedCursor::minted_at(cursor_id, now);
@@ -413,8 +410,10 @@ pub const MAX_STORED_MEDIA_BYTES_PER_STREAM: usize = 25_000_000;
 /// ([`MAX_OPEN_READ_SESSIONS`]), and a cursor outlives the read that minted it for
 /// [`CONTINUATION_TOKEN_LIFETIME`] — so the cursors outstanding at one instant are a multiple
 /// of a log's positions rather than one per position. It is what bounds them at all, because
-/// a capture-order insert leaves several cursors resuming at ONE position
-/// ([`MediaStream::insert_fragment`]), so the positions a log has no longer bound them.
+/// nothing about a log's own positions does: a capture-order insert leaves several cursors
+/// resuming at ONE position ([`MediaStream::insert_fragment`]), and every call mints the
+/// credentials it hands out rather than handing an earlier call's out again
+/// ([`MediaStream::cursor_at`]), so a client re-reading one log mints a set per call.
 ///
 /// At the ceiling the cursors whose window has closed go first, then the one handed out
 /// longest ago ([`MediaStream::make_room_for_a_cursor`]).
@@ -994,11 +993,11 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// `next_fragment_index`, minted at `now` and recorded on that stream's log so the next
     /// request resolves it from state.
     ///
-    /// Recorded at the POSITION the index names, so re-reading the same fragments inside the
-    /// cursor's own window answers the same token instead of growing the store on every call,
-    /// and a cursor whose window has closed is re-minted there rather than handed out again
-    /// ([`MediaStream::cursor_at`]). The text satisfies the modelled `ContinuationToken`
-    /// (`^[a-zA-Z0-9_\.\-]+$`, 1..128).
+    /// Recorded at the POSITION the index names, and MINTED at `now`: a cursor an earlier
+    /// call minted at that position is not handed out again, so the token this call hands
+    /// back carries the whole of [`CONTINUATION_TOKEN_LIFETIME`] rather than what is left of
+    /// an earlier call's window ([`MediaStream::cursor_at`]). The text satisfies the modelled
+    /// `ContinuationToken` (`^[a-zA-Z0-9_\.\-]+$`, 1..128).
     ///
     /// `next_fragment_index` is an index into the log AS IT IS NOW. What the log records is
     /// the absolute position that index names, and every mutation of the log moves the
@@ -1592,6 +1591,70 @@ mod tests {
                 log.minted_cursor_is_gone(token),
                 "case \"a window closed\": the cursor of round {round} was past its window, so \
                  the log must no longer hold it"
+            );
+        }
+    }
+
+    /// RULE: the token a call is handed states THAT call's instant, so the whole of
+    /// [`CONTINUATION_TOKEN_LIFETIME`] is left of it — a cursor an earlier call minted at the
+    /// same position is not handed out a second time, however much of its own window is still
+    /// open, and the earlier text keeps resuming where it was minted for the client it went
+    /// to.
+    #[test]
+    fn a_token_handed_out_states_the_instant_the_call_handing_it_out_read() {
+        let lifetime = CONTINUATION_TOKEN_LIFETIME;
+        let millisecond = Duration::from_millis(1);
+        // Rows differ along how long after the first call the second one resolves to the same
+        // position: the same instant, the next millisecond, half the window, its last
+        // millisecond — where the earlier cursor has almost none of its window left — the
+        // instant that window closes, and well past it.
+        let gaps = [
+            Duration::ZERO,
+            millisecond,
+            lifetime / 2,
+            lifetime - millisecond,
+            lifetime,
+            lifetime * 2,
+        ];
+        for gap in gaps {
+            let case = format!("a second read {gap:?} later");
+            let mut log = empty_log();
+            log.insert_fragment(0, fragment(1, at(NOW_MILLIS)));
+            let first_at = at(NOW_MILLIS);
+            let second_at = first_at + gap;
+            let end = log.fragments.len();
+            let first = log.cursor_at(end, first_at);
+            let second = log.cursor_at(end, second_at);
+            assert_ne!(
+                second, first,
+                "case {case:?}: the second call must be handed a token of its own, got the one \
+                 the first call minted"
+            );
+            let handed = minted_cursor(&second, log.id, &log.token_key).unwrap_or_else(|| {
+                panic!("case {case:?}: {second:?} must be a token of this log")
+            });
+            assert!(
+                handed.is_live_at(second_at + lifetime - millisecond),
+                "case {case:?}: the token handed out must still be presentable a millisecond \
+                 before a whole window after the call that handed it out, and it states \
+                 {handed:?}"
+            );
+            assert!(
+                !handed.is_live_at(second_at + lifetime),
+                "case {case:?}: the token handed out must be presentable for the window and no \
+                 longer, and it states {handed:?}"
+            );
+            assert_eq!(
+                log.cursor_index(&second),
+                Some(end),
+                "case {case:?}: the token handed out must resume at the position it was minted \
+                 for"
+            );
+            assert_eq!(
+                log.cursor_index(&first),
+                Some(end),
+                "case {case:?}: the first call's own token must still resume where it was \
+                 minted — minting here takes nothing from the client holding it"
             );
         }
     }

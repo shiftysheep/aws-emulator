@@ -16,12 +16,42 @@
 //! network the account really has. An identifier EC2 reports no subnet for resolves to
 //! nothing, and that is the only case the modelled `InvalidNetworkSettings` answers.
 //!
+//! The VPC a placement resolves to is EC2's resource too, and so is the instance tenancy
+//! attribute it carries, so whether a file system may be placed there at all
+//! ([`placement_has_dedicated_tenancy`]) is read from EC2 over the same hop rather than
+//! assumed here.
+//!
 //! Nothing is cached: a subnet created a moment ago resolves at once, and one that was
 //! deleted stops resolving at once.
 
 use std::collections::{HashMap, HashSet};
 
 use super::SubnetRecord;
+
+/// The `DescribeVpcs` filter that selects VPCs BY ID (`vpc-id`, listed by that operation's
+/// own `Filters` documentation).
+///
+/// A filter rather than `VpcIds` for the same reason the subnet hop uses one: a VPC the
+/// account no longer has is then an absent row instead of a failure of the whole call.
+const VPC_ID_FILTER: &str = "vpc-id";
+
+/// The `Vpc$InstanceTenancy` value of a VPC whose instances run on hardware dedicated to a
+/// single account (EC2's `Tenancy` enum: `default | dedicated | host`; `ec2:CreateVpc`
+/// documents "The host value cannot be used with this parameter. Use the default or
+/// dedicated values only").
+const DEDICATED_INSTANCE_TENANCY: &str = "dedicated";
+
+/// The most VPC identifiers ONE hop asks about, as values of one `vpc-id` filter — the same
+/// bound, and for the same reason, as [`SUBNET_IDS_PER_HOP`]: the placement's VPCs are at
+/// most as many as the subnets it names.
+const VPC_IDS_PER_HOP: usize = 64;
+
+/// What Amazon FSx answers a create whose placement names a subnet of a VPC running
+/// dedicated instance tenancy. ENTIRELY fixed text: the refusal is about the VPC's tenancy
+/// attribute, so it carries no identifier of the request or of the account.
+pub const DEDICATED_TENANCY_MESSAGE: &str =
+    "Cannot create file system with a subnet whose VPC has dedicated tenancy enabled. \
+     Please use a VPC without dedicated tenancy to create your file system.";
 
 /// The `DescribeSubnets` filter that selects subnets BY ID (`subnet-id`, listed by that
 /// operation's own `Filters` documentation).
@@ -176,4 +206,72 @@ pub async fn resolve_requested_subnets(
         }
     }
     Ok(resolved)
+}
+
+/// Whether the placement `subnets` describes sits in a VPC that runs DEDICATED instance
+/// tenancy, as the service that owns VPCs reports it.
+///
+/// Instance tenancy is an attribute of the VPC, not of the subnet, so the question is asked
+/// of the VPCs the resolved subnets belong to — deduplicated, in the order the placement
+/// names them — with `ec2:DescribeVpcs` filtered by `vpc-id`, over the same in-process hop
+/// the subnets themselves resolve through. `true` means EC2 reported `dedicated` for at
+/// least one of them.
+///
+/// Nothing is refused where the owner of VPCs could not be asked, or where it answered and
+/// reported no such VPC: this guard only GATES on an attribute EC2 holds and keeps nothing
+/// of the VPC, so silence is evidence of nothing and the create goes on (the reading
+/// `services/common/src/network.rs` records for a gate, as against the placement resolution
+/// above, which has a record to place the file system in and so fails closed).
+///
+/// Called BEFORE the store is taken, so no guard is held across the hop. Bounded by
+/// [`VPC_IDS_PER_HOP`] identifiers per hop, and by the modelled `SubnetIds` bound on how
+/// many VPCs a placement can name at all.
+pub async fn placement_has_dedicated_tenancy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    subnets: &[SubnetRecord],
+) -> bool {
+    let mut distinct: Vec<&str> = Vec::with_capacity(subnets.len());
+    let mut seen: HashSet<&str> = HashSet::new();
+    for subnet in subnets {
+        let vpc_id = subnet.vpc_id.as_str();
+        // A resolved subnet whose owner reports no VPC of its own names no VPC whose
+        // tenancy could be read.
+        if !vpc_id.is_empty() && seen.insert(vpc_id) {
+            distinct.push(vpc_id);
+        }
+    }
+    if distinct.is_empty() {
+        return false;
+    }
+    let Some(client) = ec2(ctx, region) else {
+        ::tracing::warn!("the request names no Region label, so EC2 cannot be asked");
+        return false;
+    };
+    for chunk in distinct.chunks(VPC_IDS_PER_HOP) {
+        let by_id = ::aws_sdk_ec2::types::Filter::builder()
+            .name(VPC_ID_FILTER)
+            .set_values(Some(chunk.iter().map(|id| (*id).to_string()).collect()))
+            .build();
+        match client.describe_vpcs().filters(by_id).send().await {
+            Ok(output) => {
+                if output.vpcs().iter().any(|vpc| {
+                    vpc.instance_tenancy()
+                        .is_some_and(|tenancy| tenancy.as_str() == DEDICATED_INSTANCE_TENANCY)
+                }) {
+                    return true;
+                }
+            }
+            Err(error) => {
+                // At `warn`: a create served without the owner of VPCs having been asked is
+                // worth seeing, and this IS why its tenancy was not read.
+                ::tracing::warn!(
+                    %region,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the tenancy of the VPCs a create is placed in could not be read from EC2"
+                );
+            }
+        }
+    }
+    false
 }

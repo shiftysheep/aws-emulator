@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateContactAttributes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateContactAttributes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Writes the attributes the request carries OVER the ones the addressed
+//! contact already holds, so a key the request does not mention keeps its value and a key
+//! it gives an empty value is dropped — the rule stated once in
+//! [`crate::state::merged_attributes`], since every operation that changes a contact's
+//! attributes leaves the contact holding the same kind of set. The merged set is held to
+//! the bound one contact's attributes have, and the contact's last-update instant moves
+//! with the write ([`crate::state::InstanceRecord::write_contact_attributes`]).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateContactAttributes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! It addresses a CONTACT of an instance, whichever start recorded it, so the instance is
+//! resolved on its own first and the contact is then looked up over every contact that
+//! instance holds — the same resolution a contact read makes.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +169,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateContactAttributes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateContactAttributesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateContactAttributes"))
+        // Which contact is written follows the request's own members and this service's
+        // state, so nothing about the request's metadata is read.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+
+        // The attributes the REQUEST carries are held to the key and size rules a contact's
+        // attributes are stated under, before anything is resolved or written: a refused
+        // update leaves the contact exactly as it was.
+        if let Some(problem) = crate::state::attributes_problem(&input.attributes) {
+            return Err(invalid_parameter(problem));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateContactAttributesErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first: a request naming an instance this
+        // account does not hold names no contact that could exist, and is answered in the
+        // one sentence this service states for a resource inside an instance — the same
+        // sentence a contact read states.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            UpdateContactAttributesErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // One lookup over every contact the instance holds, whichever start recorded it:
+        // the request names a contact without saying which kind it is. An update reaches a
+        // contact however its own window stands — "You can create or update user-defined
+        // attributes for both ongoing and completed contacts" — so nothing but the
+        // contact's existence is asked about here.
+        let stored = instance
+            .contact_attributes(&input.initial_contact_id)
+            .ok_or_else(|| {
+                UpdateContactAttributesErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+            })?;
+
+        // The set the contact would hold is computed first and held to the bound ONE
+        // contact's attributes have, so an update that would take it past that bound is
+        // refused rather than half-written.
+        let merged = crate::state::merged_attributes(stored, &input.attributes);
+        if let Some(problem) = crate::state::stored_attributes_problem(&merged) {
+            return Err(invalid_parameter(problem));
+        }
+        // The write resolves the contact the same way the read above did, and its answer is
+        // acted on rather than dropped, so nothing can report a stored update for a contact
+        // the instance does not hold.
+        if !instance.write_contact_attributes(&input.initial_contact_id, merged, now) {
+            return Err(UpdateContactAttributesErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        }
+
+        Ok(UpdateContactAttributesOutput {})
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) an `Attributes` map this operation
+/// cannot accept is refused with, stating the rule the map broke.
+fn invalid_parameter(message: String) -> UpdateContactAttributesError {
+    UpdateContactAttributesErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+    })
+    .into()
 }

@@ -17,6 +17,13 @@
 //! The model expresses none of this (`EnvironmentVariable$name` is a plain required string
 //! and `EnvironmentVariables` carries no uniqueness trait), so it is the service's own rule
 //! and is stated once here for every operation that takes one.
+//!
+//! Beside it sits the sentence for the other way a list states an environment a build could not
+//! be given: a variable carrying no NAME at all
+//! ([`ENVIRONMENT_VARIABLE_NAME_REQUIRED_MESSAGE`]). That one the model DOES express — the
+//! member is `@required` and typed `NonEmptyString` — so the constraint walk finds it before any
+//! handler runs, and the sentence is stated from the seam that words such a refusal; it lives
+//! here so both sentences about one member read as one family.
 
 use crate::ops::types::EnvironmentVariable;
 
@@ -28,6 +35,21 @@ use crate::ops::types::EnvironmentVariable;
 /// so every such refusal reads the same and a client can key on it.
 pub const DUPLICATE_ENVIRONMENT_VARIABLE_MESSAGE: &str =
     "EnvironmentVariable name cannot be duplicated";
+
+/// What CodeBuild states as the reason a variable of such a list carries no NAME at all,
+/// carried by the modelled `InvalidInputException`.
+///
+/// A build's environment variables are addressed BY NAME — the model marks
+/// `EnvironmentVariable$name` `@required` and types it `NonEmptyString`, "The name or key of the
+/// environment variable" — so a variable that names nothing names no variable a build could
+/// set, whether the request left the member out or carried it empty. Wholly fixed text —
+/// recorded behaviour, as the model states no message for the error: it names the structure and
+/// the member CodeBuild needs, as the model spells both, and quotes neither the position in the
+/// list the variable arrived at nor the value it carried, so every such refusal reads the same
+/// and a client can key on it. Stated by the seam that words a request the constraint walk
+/// refused (`crate::service`), since the walk answers such a list before any handler runs.
+pub const ENVIRONMENT_VARIABLE_NAME_REQUIRED_MESSAGE: &str =
+    "EnvironmentVariable name cannot be null or empty";
 
 /// Why `overrides` cannot be a build's environment, as the message the modelled
 /// `InvalidInputException` carries — or `None` when it can.

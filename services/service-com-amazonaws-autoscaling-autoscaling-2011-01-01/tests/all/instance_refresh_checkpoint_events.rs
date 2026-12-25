@@ -629,21 +629,49 @@ async fn every_checkpoint_a_refresh_reaches_is_announced() {
     }
 }
 
-/// RULE 2 at its own row, the boundary of rule 1: one replacement carries the progress past
+/// RULE 2 at its own rows, the boundary of rule 1: one replacement carries the progress past
 /// TWO of the thresholds stated, and only the higher of them is announced — the lower one the
 /// progress had already passed is skipped.
+///
+/// The rows differ along how far ONE replacement carries the progress — the whole group, or
+/// half of it — and over where the skipped threshold sits: the second row is a group of two
+/// whose first replacement reaches 50 percent, so a refresh stating a threshold below that
+/// (10), one inside it (40) and the 100 its list must end with announces 40 for that
+/// replacement and 100 for the one that finishes the group, never the 10 the first replacement
+/// had already passed. It runs under the floor a caller states for such a group
+/// (`MinHealthyPercentage`, the percentage of the capacity that must keep serving), with no
+/// warmup and no skipping, which is the shape a client refreshing a two-instance group under
+/// checkpoints sends.
 #[tokio::test]
 async fn a_step_crossing_two_thresholds_announces_only_the_higher() {
-    let row = Row {
-        case: "one instance and two thresholds inside its one replacement",
-        capacity: 1,
-        bounds: (0, 4),
-        thresholds: &[25, 50],
-        extra: &[],
-        hooks: &[],
-        announced: &[50],
-    };
-    assert_row(&row, 0).await;
+    let rows = [
+        Row {
+            case: "one instance and two thresholds inside its one replacement",
+            capacity: 1,
+            bounds: (0, 4),
+            thresholds: &[25, 50],
+            extra: &[],
+            hooks: &[],
+            announced: &[50],
+        },
+        Row {
+            case: "two instances, a threshold under the first replacement's progress and one \
+                   inside it",
+            capacity: 2,
+            bounds: (2, 2),
+            thresholds: &[10, 40, 100],
+            extra: &[
+                ("Preferences.MinHealthyPercentage", "50"),
+                ("Preferences.InstanceWarmup", "0"),
+                ("Preferences.SkipMatching", "false"),
+            ],
+            hooks: &[],
+            announced: &[40, 100],
+        },
+    ];
+    for (index, row) in rows.iter().enumerate() {
+        assert_row(row, index).await;
+    }
 }
 
 /// RULE 1 for a group whose LIFECYCLE HOOKS hold each move a replacement makes — the

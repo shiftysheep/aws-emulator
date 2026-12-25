@@ -463,16 +463,16 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "workspaces",
         quota_code: "L-D6CFBE96",
-        quota_name: "Rate of DescribeWorkspaces requests",
+        quota_name: "WorkSpaces Pools",
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of DescribeWorkspaces requests you can make per second \
-                      in this account in the current Region.",
-        period: Some((1, "SECOND")),
-        metric: Metric::Calls {
+        description: "The maximum number of WorkSpaces Pools in this account in the current \
+                      Region.",
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
             usage_service: "WorkSpaces",
-            api: "DescribeWorkspaces",
+            resource: "WorkSpacesPool",
         },
         resource_plane: None,
     },

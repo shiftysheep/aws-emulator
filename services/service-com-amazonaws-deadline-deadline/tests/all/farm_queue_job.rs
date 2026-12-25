@@ -54,6 +54,22 @@ impl Emulator {
         Self { router, engine }
     }
 
+    /// [`Emulator::new`] SERVED at `base`, the endpoint this emulator answers its whole
+    /// surface at.
+    ///
+    /// A router is reached through no socket until it is told where it is served
+    /// ([`MultiServiceRouter::set_url_base`], which is what the core calls when it publishes
+    /// the data port), so a suite about an address this service ANNOUNCES for a client to
+    /// dial names that base here rather than building a second harness.
+    pub(crate) fn served_at(base: &str) -> Self {
+        let mut emulator = Self::new();
+        emulator.router.set_url_base(
+            smithy_server_runtime::EndpointUrl::parse(base)
+                .unwrap_or_else(|| panic!("the served base {base:?} must parse as an endpoint")),
+        );
+        emulator
+    }
+
     /// [`Emulator::new`] with CloudWatch Logs mounted BESIDE this service on the same
     /// engine.
     ///

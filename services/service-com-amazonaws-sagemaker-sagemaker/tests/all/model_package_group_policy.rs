@@ -212,8 +212,13 @@ fn accepted_documents() -> Vec<(&'static str, String)> {
                 .to_string(),
         ),
         (
-            "pretty-printed-with-newlines",
-            "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/Reader\"},\n      \"Action\": \"sagemaker:ListModelPackages\",\n      \"Resource\": \"*\"\n    }\n  ]\n}"
+            // Pretty-printed with the whitespace `PolicyString`'s own expression admits: a
+            // Smithy `@pattern` is an ECMA-262 expression and `.` matches no LINE TERMINATOR,
+            // so a document written across several lines is outside the member's `.*`
+            // (`crate::declared_pattern_refusals`, which pins that refusal) — while the
+            // indentation and key spacing a formatter adds are still observable here.
+            "pretty-printed-with-indentation",
+            r#"{   "Version": "2012-10-17",   "Statement": [     {       "Effect": "Allow",       "Principal": {"AWS": "arn:aws:iam::123456789012:role/Reader"},       "Action": "sagemaker:ListModelPackages",       "Resource": "*"     }   ] }"#
                 .to_string(),
         ),
         (

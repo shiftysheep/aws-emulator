@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 use super::tag_sync_tasks::{application_segment, group_arn, role_arn};
 
 /// The service-configuration type that makes a group an application group.
@@ -136,17 +136,13 @@ fn group_cases() -> Vec<GroupCase> {
             application: false,
         },
         GroupCase {
-            label: "neither a configuration nor a query",
-            region: "eu-central-1",
-            name: "plain".to_string(),
-            request: json!({ "Name": "plain" }),
-            application: false,
-        },
-        GroupCase {
-            label: "an empty configuration list, which declares nothing",
+            label: "a configuration that declares another service",
             region: "ca-central-1",
-            name: "empty-configuration".to_string(),
-            request: json!({ "Name": "empty-configuration", "Configuration": [] }),
+            name: "stack-configuration".to_string(),
+            request: json!({
+                "Name": "stack-configuration",
+                "Configuration": [{ "Type": "AWS::CloudFormation::Stack" }],
+            }),
             application: false,
         },
     ]
@@ -490,7 +486,7 @@ async fn a_name_a_qualified_arn_cannot_carry_is_refused_for_an_application_group
         );
         // The same name without the application declaration is still a group,
         // because the bound is the application identity's, not a group name's.
-        let plain = emulator.ok("/groups", &json!({ "Name": name })).await;
+        let plain = emulator.ok("/groups", &queried_group(&name)).await;
         assert_eq!(
             plain["Group"]["GroupArn"].as_str(),
             Some(group_arn("us-east-1", &name).as_str()),
@@ -519,7 +515,7 @@ async fn a_tag_sync_task_nests_inside_the_application_identity() {
         ),
         (
             "a group that is not an application group",
-            json!({ "Name": "task-plain" }),
+            queried_group("task-plain"),
             false,
         ),
     ] {

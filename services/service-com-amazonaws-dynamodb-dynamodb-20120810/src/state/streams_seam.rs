@@ -477,6 +477,53 @@ pub fn disable_stream_in(
     streams.is_some_and(|store| store.lock().disable_stream(stream_arn, at))
 }
 
+/// Publish the resource-based policy now attached to the stream `stream_arn` — the
+/// document itself, or `None` for a stream whose policy has been removed — into the
+/// DynamoDB Streams store.
+///
+/// A stream's policy decides requests to the STREAM, whose actions are the Streams data
+/// plane's own ([`super::check_stream_policy_actions`]) and whose requests that service
+/// serves, so the document has to reach the store that service reads: without it the
+/// resource-policy half of the contract would be unenforceable, and the reads it scopes
+/// would be served to every principal that can reach the endpoint.
+///
+/// The revision published is the one the write LEFT on the resource
+/// ([`super::ResourcePolicySlot::stored`]): "the policy application is eventually
+/// consistent" (the `PutResourcePolicy` doc) bounds how late a revision may take effect
+/// and not how early, so a stream read made after the attach is decided by it. What a
+/// `GetResourcePolicy` REPORTS still lags by that same span, which is the reading that
+/// doc states ([`super::ResourcePolicySlot::visible`]).
+///
+/// `false` when the streams store cannot be reached or holds no stream with that ARN —
+/// the same answer the disable seam gives.
+///
+/// LOCKING: as [`register_table_stream`], this takes the STREAMS store's lock while the
+/// caller holds this service's own, which is the only order in the emulator.
+pub fn publish_stream_resource_policy(
+    streams: Option<&::engine::ServiceState<StreamsState>>,
+    stream_arn: &str,
+    document: Option<&str>,
+) -> bool {
+    let published = streams.is_some_and(|store| {
+        store
+            .lock()
+            .publish_stream_resource_policy(stream_arn, document)
+    });
+    if !published {
+        // The registry not holding the stream whose policy this is would leave the
+        // document the account attached unenforced by the gate in front of every stream
+        // read, so it is reported rather than swallowed — as a registry that does not hold
+        // a deleted table's stream is ([`hand_back_table_stream`]), and as a streams store
+        // this process cannot reach looks like from here.
+        ::tracing::warn!(
+            stream_arn = %stream_arn,
+            attached = document.is_some(),
+            "the DynamoDB Streams registry holds no stream to publish a resource policy to"
+        );
+    }
+    published
+}
+
 /// Hand the stream of the deleted table `table_name` back to the DynamoDB Streams service:
 /// "If you have DynamoDB Streams enabled on the table, then the corresponding stream on that
 /// table goes into the DISABLED state" (the `DeleteTable` doc).

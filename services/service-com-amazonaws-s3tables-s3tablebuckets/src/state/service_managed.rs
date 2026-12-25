@@ -62,6 +62,11 @@ pub struct ServiceManagedTableProvenance<'a> {
     pub table_id: Option<&'a str>,
     /// The `type` the table is created with and keeps for the life of its record.
     pub table_type: TableType,
+    /// The ARN of the table this one is a COPY of, for a table a service provisions by
+    /// copying another table, and `None` for a table it provisions in its own right.
+    /// Persisted on the record ([`Table::replicated_from_table_arn`]), so a read of the
+    /// copy reports the table it is fed from rather than deriving it from a request.
+    pub replicated_from_table_arn: Option<&'a str>,
 }
 
 /// Why a table bucket could not take the NAMESPACE a service asked it to hold, or the
@@ -316,6 +321,9 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
                 // A service that reaches this entry point provisions a table of its OWN, which
                 // is "a table Amazon Web Services created on the account's behalf".
                 table_type: TableType::Aws,
+                // And it is a table in its own right rather than a copy of another, so there is
+                // no source table to report for it.
+                replicated_from_table_arn: None,
             },
             now,
         )
@@ -391,6 +399,11 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             // another table ([`ServiceManagedTableProvenance`]).
             table_type: provenance.table_type,
             managed_by_service: Some(managed_by_service.to_string()),
+            // The table this one was copied from, carried only by a table a service
+            // provisioned AS a copy ([`ServiceManagedTableProvenance`]).
+            replicated_from_table_arn: provenance
+                .replicated_from_table_arn
+                .map(str::to_string),
             namespace: namespace_names,
             namespace_id,
             table_bucket_id: bucket_id,

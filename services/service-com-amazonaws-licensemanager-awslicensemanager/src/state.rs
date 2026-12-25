@@ -98,6 +98,11 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod license_count_tests;
 
+/// The one shape every refusal of an ARN-bearing parameter is stated in, over the
+/// whole catalog of those parameters.
+#[cfg(test)]
+mod arn_sentence_tests;
+
 /// The count a read reports for the licenses a configuration's stopped resources
 /// hold, over a holding no operation of this service can produce yet.
 #[cfg(test)]
@@ -2274,10 +2279,12 @@ pub fn invalid_asset_ruleset_arn_message(arn: &str) -> String {
 /// How this service refuses a resource ARN it resolves to no stored resource.
 ///
 /// The tagging operations are modelled against a generic `ResourceArn` rather than
-/// against one resource kind, so their sentence names the resource generically and
-/// states separately that nothing is stored under it, with the ARN last.
+/// against one resource kind, so their sentence names the resource generically — but
+/// it is the SAME single-clause sentence every other ARN-bearing parameter is refused
+/// in ([`invalid_arn_message`]): the resource this parameter identifies, the ARN as
+/// the request supplied it, and one terminating full stop.
 pub fn invalid_resource_arn_message(arn: &str) -> String {
-    format!("Invalid {GENERIC_RESOURCE} ARN. Resource does not exist. ARN: {arn}")
+    invalid_arn_message(GENERIC_RESOURCE, arn)
 }
 
 /// How `UpdateLicenseConfiguration` refuses a configuration it cannot resolve for

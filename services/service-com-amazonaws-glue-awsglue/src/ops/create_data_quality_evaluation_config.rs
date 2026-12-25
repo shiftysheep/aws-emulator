@@ -177,40 +177,16 @@ impl From<CreateDataQualityEvaluationConfigErrorModeled> for CreateDataQualityEv
 /// (`smithy_query shape=DataQualityEvaluationConfigTrigger`).
 const SCHEDULE_TRIGGER: &str = "SCHEDULE";
 
-/// Why the caller may not register a configuration over the Data Catalog resources
-/// `tables` names, as far as Lake Formation is concerned — `None` when what it holds covers
-/// them.
-///
-/// WHICH resource has to be covered is what `Level` says: a `TABLE`-level configuration
-/// applies to the one table `TableNamePattern` names, so a permission on that table is what
-/// its evaluations read it under; a `DATABASE`-level one applies to the tables of
-/// `DatabaseName`, which needs a permission on that database or on a resource inside it; and
-/// a `CATALOG`-level one names no database or table of its own, so there is no one resource
-/// to decide it on and the configuration is registered — each table it later evaluates is
-/// still read under the permissions held on that table.
-fn describe_refusal(
-    level: &str,
-    tables: &DataQualityEvaluationConfigGlueTables,
-    held: &crate::state::lake_formation::CatalogPermissions,
-) -> Option<String> {
-    let database = tables.database_name.as_deref()?;
-    match level {
-        TABLE_LEVEL => {
-            let table = tables.table_name_pattern.as_deref()?;
-            (!held.may_describe_table(database, table))
-                .then(|| crate::state::messages::insufficient_lake_formation_describe_table(table))
-        }
-        DATABASE_LEVEL => (!held.may_describe_database(database))
-            .then(|| crate::state::messages::insufficient_lake_formation_describe(database)),
-        _ => None,
-    }
+/// This operation's `AccessDeniedException` carrying `message`: the verdict a create Lake
+/// Formation does not cover earns — "access to a resource was denied" — built in one place
+/// so the caller's refusal and the configuration role's cannot drift apart in anything but
+/// their sentence.
+fn access_denied(message: String) -> CreateDataQualityEvaluationConfigError {
+    CreateDataQualityEvaluationConfigErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(message),
+    })
+    .into()
 }
-
-/// The two `DataQualityEvaluationConfigLevel` values that name a Data Catalog resource of
-/// their own, spelled as the modelled enum spells them
-/// (`smithy_query shape=DataQualityEvaluationConfigLevel`).
-const TABLE_LEVEL: &str = "TABLE";
-const DATABASE_LEVEL: &str = "DATABASE";
 
 /// What this create answers for the configuration stored under `name`: the name the record
 /// is held under and the run mode every answer about a configuration carries — "the
@@ -375,17 +351,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
             .await;
             if let Some(held) = permissions.as_ref() {
-                if let Some(refusal) = describe_refusal(&input.level, tables, held) {
-                    return Err(
-                        CreateDataQualityEvaluationConfigErrorModeled::AccessDeniedException(
-                            AccessDeniedException {
-                                message: Some(refusal),
-                            },
-                        )
-                        .into(),
-                    );
+                // WHICH resource has to be covered is what `Level` says, which this crate
+                // states once in `crate::state::evaluation_scope`.
+                if let Some(scope) = crate::state::evaluation_scope(&input.level, tables) {
+                    if !scope.describable_by(held) {
+                        return Err(access_denied(scope.caller_refusal()));
+                    }
                 }
             }
+        }
+
+        // The reads the configuration EXISTS to make are performed as its `Role`, not as the
+        // caller: every evaluation run reads the definition of the table in scope while
+        // acting as that role. So what Lake Formation lets the ROLE describe decides this
+        // create too — a configuration whose role holds no `DESCRIBE` on the resource in
+        // scope would be scheduled against a table its evaluations cannot read — and a
+        // caller's own grant says nothing about it. Asked, and refused, exactly as the
+        // caller's decision above: only what Lake Formation ANSWERED is refused, with no
+        // store guard held, and boxed because the decision's state machine is large.
+        if let Some(refusal) = Box::pin(crate::state::evaluation_role_describe_refusal(
+            ctx,
+            &region,
+            &input.level,
+            &input.data_source,
+            &input.role,
+        ))
+        .await
+        {
+            return Err(access_denied(refusal));
         }
 
         let now = ::std::time::SystemTime::now();

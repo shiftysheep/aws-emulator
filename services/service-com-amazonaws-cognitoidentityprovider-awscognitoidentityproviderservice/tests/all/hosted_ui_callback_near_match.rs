@@ -731,7 +731,7 @@ async fn a_wrong_client_secret_is_refused_and_revokes_nothing() {
         );
         assert_eq!(
             answered.header("content-type").as_deref(),
-            Some("application/json"),
+            Some("application/json;charset=UTF-8"),
             "case {case:?}: expected a JSON refusal, got {answered:?}"
         );
     }

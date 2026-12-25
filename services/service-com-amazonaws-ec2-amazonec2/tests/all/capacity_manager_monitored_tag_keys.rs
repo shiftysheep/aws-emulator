@@ -211,9 +211,8 @@ async fn a_fresh_account_monitors_no_tag_key_in_any_region() {
 /// in tag-key order, each `activating`, and a later report agrees.
 #[tokio::test]
 async fn an_activation_records_the_keys_the_request_named_and_reads_back() {
-    // A tag key at the published bound ("Tag keys … accept a maximum of 127 Unicode
-    // characters" — `Tag$Key`, [`MAX_TAG_KEY_CHARS`]), which is a key the issue did not
-    // cite.
+    // A tag key at the published bound ([`MAX_TAG_KEY_CHARS`], the length EC2's refusal of a
+    // longer key states), which is a key the issue did not cite.
     let at_the_bound = "k".repeat(MAX_TAG_KEY_CHARS);
     // `(case, the keys the request names, the distinct keys it must record)`.
     let rows: [(&str, Vec<&str>, Vec<&str>); 6] = [

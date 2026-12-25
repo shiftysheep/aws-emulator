@@ -897,22 +897,25 @@ async fn a_project_name_is_claimed_only_once_in_its_environment() {
         created.render()
     );
 
-    let refused = emulator.create_project(&first, "shared-name", None).await;
-    assert_failure(
-        "the same project name in the same environment",
-        &refused,
-        409,
-        "ConflictException",
-        &state::project_conflict_message("shared-name"),
+    // A project's name is its identity within its environment, so a second create addressed at
+    // it creates nothing: it answers the project it was addressed at and stores nothing, which
+    // is what the next read then shows.
+    let again = emulator.create_project(&first, "shared-name", None).await;
+    assert_eq!(
+        again.status,
+        200,
+        "the same project name in the same environment expected 200, got {} with body {}",
+        again.status,
+        again.render()
     );
 
-    // The refused create left the first project's filters alone.
+    // That second create left the first project's filters alone.
     let read = emulator.get_project(&first, "shared-name").await;
     assert_eq!(
         read.decode::<GetProjectOutput>("the surviving project")
             .resource_filters,
         Some(vec!["arn:aws:s3:::*".to_string()]),
-        "a refused create must not overwrite the stored filters"
+        "a create of a name the environment already holds must not overwrite the stored filters"
     );
 
     // A project name is scoped to its environment, so the same name is free in another
@@ -1070,9 +1073,15 @@ fn the_fixed_text_of_every_message_this_service_words_is_pinned() {
             "Environment already exists: demo-env".to_string(),
         ),
         (
-            "a project name the environment already holds",
-            state::project_conflict_message("proj-a"),
-            "Project already exists: proj-a".to_string(),
+            "the project name every environment manages itself",
+            state::system_managed_project_message(),
+            "The DEFAULT project is system-managed and cannot be created, updated, or deleted."
+                .to_string(),
+        ),
+        (
+            "a scope term naming a property the query syntax has no filter for",
+            state::forbidden_filter_prefix_message("application:payments"),
+            "Forbidden filter prefix in token: application:payments".to_string(),
         ),
         (
             "organizational units outside an organization environment",
@@ -1201,15 +1210,15 @@ async fn each_store_is_bounded_and_refuses_a_create_past_its_bound() {
         read.render()
     );
 
-    // A create that does NOT grow the full environment is still judged on its own terms:
-    // re-creating a project it already holds is the conflict, not the bound.
-    let conflict = emulator.create_project(&environment, "proj-0000", None).await;
-    assert_failure(
-        "a name the full environment already holds",
-        &conflict,
-        409,
-        "ConflictException",
-        &state::project_conflict_message("proj-0000"),
+    // A create that does NOT grow the full environment is still served: a name the environment
+    // already holds creates nothing, so the bound it is already at is not in its way.
+    let again = emulator.create_project(&environment, "proj-0000", None).await;
+    assert_eq!(
+        again.status,
+        200,
+        "a name the full environment already holds expected 200, got {} with body {}",
+        again.status,
+        again.render()
     );
 
     // And room freed by a delete is room a create may use again.

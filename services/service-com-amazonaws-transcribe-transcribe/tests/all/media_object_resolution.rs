@@ -101,6 +101,17 @@ const ROLE_ARN: &str = "arn:aws:iam::111122223333:role/HealthScribeAccess";
 /// production router — what `build_router` assembles, narrowed to the services under
 /// test.
 pub(crate) fn emulator() -> Arc<MultiServiceRouter> {
+    emulator_keeping_its_engine().0
+}
+
+/// The same emulator as [`emulator`], with the engine both services are mounted on handed
+/// back too, so a suite can read the records this service stored or HOLD a clock-owed
+/// transition of one where it is
+/// ([`crate::transcription_jobs::hold_jobs_in_flight`]).
+///
+/// [`emulator`] is this without the engine, so there is one place the pair is assembled.
+pub(crate) fn emulator_keeping_its_engine() -> (Arc<MultiServiceRouter>, Arc<engine::InMemoryEngine>)
+{
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -108,9 +119,9 @@ pub(crate) fn emulator() -> Arc<MultiServiceRouter> {
         service_com_amazonaws_transcribe_transcribe::EmulatedService::new(Arc::clone(&engine)),
     );
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-        engine,
+        Arc::clone(&engine),
     ));
-    Arc::new(router)
+    (Arc::new(router), engine)
 }
 
 /// An emulator with transcribe alone: no object store to ask about any media.

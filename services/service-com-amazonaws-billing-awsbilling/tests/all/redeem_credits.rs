@@ -37,7 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// The account every caller of this emulator authenticates as (`engine::EMULATOR_ACCOUNT_ID`),
 /// which is the account a code is redeemed "on behalf of".
-const ACCOUNT_ID: &str = engine::EMULATOR_ACCOUNT_ID;
+pub(crate) const ACCOUNT_ID: &str = engine::EMULATOR_ACCOUNT_ID;
 
 /// A second 12-digit account, for a code issued to somebody else.
 const OTHER_ACCOUNT_ID: &str = "210987654321";
@@ -55,7 +55,7 @@ const PARTNER_TARGET_PREFIX: &str = "PartnerCentralBenefitsService";
 const REGION: &str = "us-east-1";
 
 /// Milliseconds in a day, for placing a code's validity period.
-const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
 /// Seconds in a day, for placing the period a `GetCredits` call asks about.
 const DAY_SECS: i64 = 24 * 60 * 60;
@@ -84,13 +84,13 @@ const INSTANT_TOLERANCE_SECS: f64 = 0.002;
 /// One emulator holding the billing service and the service that issues promotional
 /// credit codes on ONE shared engine — what `core/router` assembles in production, so a
 /// redemption on one surface is visible from the other.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
+    pub(crate) engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // The signature itself is not under test here, and the fixed test credential
@@ -147,7 +147,7 @@ impl Emulator {
     }
 
     /// `RedeemCredits` with `promo_code`.
-    async fn redeem(&self, promo_code: &str) -> (u16, Value) {
+    pub(crate) async fn redeem(&self, promo_code: &str) -> (u16, Value) {
         self.call(
             BILLING_SIGNING_NAME,
             BILLING_TARGET_PREFIX,
@@ -159,7 +159,7 @@ impl Emulator {
 
     /// The credits `GetCredits` reports for this emulator's account over a period that
     /// covers every credit a redemption in this suite can mint.
-    async fn credits(&self, case: &str) -> Vec<Value> {
+    pub(crate) async fn credits(&self, case: &str) -> Vec<Value> {
         let start_date = epoch_secs(SystemTime::now()) as i64 - DAY_SECS;
         let (status, body) = self
             .call(
@@ -178,7 +178,7 @@ impl Emulator {
 
     /// The status the ISSUER reports for the code `code` of the allocation `allocation_id`
     /// in `catalog` — the owning service's own read, over its own wire.
-    async fn issued_code_status(&self, case: &str, promotion: &Promotion) -> String {
+    pub(crate) async fn issued_code_status(&self, case: &str, promotion: &Promotion) -> String {
         let (status, body) = self
             .call(
                 PARTNER_SIGNING_NAME,
@@ -240,7 +240,7 @@ impl Emulator {
     /// `allocation_index` picks which of `catalog`'s credit allocations issues it, so two
     /// rows can draw their promotion from different allocations (and so describe
     /// themselves differently).
-    fn issue_code(
+    pub(crate) fn issue_code(
         &self,
         catalog: &str,
         allocation_index: usize,
@@ -364,10 +364,10 @@ impl Emulator {
 
 /// One promotion as this suite holds it: where the code lives, what it is called, and the
 /// validity period it carries.
-struct Promotion {
+pub(crate) struct Promotion {
     catalog: String,
     allocation_id: String,
-    code: String,
+    pub(crate) code: String,
     description: String,
     expires_at_millis: i64,
 }
@@ -380,7 +380,7 @@ fn epoch_secs(at: SystemTime) -> f64 {
 }
 
 /// The current instant on the issuer's millisecond scale.
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -391,7 +391,7 @@ fn now_millis() -> i64 {
 }
 
 /// The `__type` an awsJson error body carries, without its namespace prefix.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or_default()

@@ -13,22 +13,33 @@
 //! three cannot drift apart.
 //!
 //! The per-resource tag BOUND and the ARN syntax the plane admits are the store's own facts
-//! and stay in [`super`] ([`super::MAX_TAGS_PER_RESOURCE`], [`super::is_service_arn`]).
+//! and stay in [`super`] ([`super::MAX_TAGS_PER_RESOURCE`], [`super::is_service_arn`]), and
+//! WHICH error class each of these refusals is answered under is
+//! [`crate::service::error_type_locator`]'s: the tagging layer's own, not a shape this model
+//! declares.
 
-/// What the plane states when `resourceArn` names no resource it can resolve, in the
-/// `ResourceNotFoundException` the three operations model (httpError 404).
+/// What the plane states when `resourceArn` names no resource it can resolve.
+///
+/// It travels under the tagging LAYER's own not-found class rather than the
+/// `ResourceNotFoundException` the three operations model, because that layer — not this
+/// service — answers it (see [`crate::service::error_type_locator`]); the sentence is that
+/// layer's own, so it is named here rather than written out, and every service the layer
+/// fronts states the one text.
 ///
 /// The ARN is NOT echoed: the caller addressed the resource by that ARN, so repeating it
 /// says nothing the request did not already carry, and a client matching the sentence sees
 /// one text for every unresolved resource.
-pub const UNKNOWN_TAGGED_RESOURCE_MESSAGE: &str = "Resource was not found";
+pub const UNKNOWN_TAGGED_RESOURCE_MESSAGE: &str =
+    ::service_common::tagging_refusal::TAG_NOT_FOUND_MESSAGE;
 
 /// The tag-key prefix AWS reserves for SYSTEM tags on every service: a caller cannot set,
 /// change or remove a key beginning with it, in any letter case.
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 
-/// What the plane states when a `TagResource` request supplies a key carrying that prefix,
-/// in the `ValidationException` the operation models (httpError 400).
+/// What the plane states when a `TagResource` request supplies a key carrying that prefix.
+///
+/// Answered under the tagging layer's own bad-request class, as every refusal that layer
+/// decides from the request is (see [`crate::service::error_type_locator`]).
 ///
 /// The offending key is NOT echoed: the sentence names the rule — the reserved prefix and
 /// that it is matched without regard to letter case — which is the whole of what the caller

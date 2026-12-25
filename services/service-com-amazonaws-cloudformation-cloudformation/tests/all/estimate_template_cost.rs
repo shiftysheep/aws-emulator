@@ -366,7 +366,7 @@ async fn estimate_template_cost_refuses_a_body_it_cannot_estimate() {
             members: Vec::new(),
             status: 400,
             code: "ValidationError",
-            message: "Either TemplateBody or TemplateURL must be specified".to_string(),
+            message: "Either Template URL or Template Body must be specified.".to_string(),
         },
         RefusalCase {
             // A template reaches this operation one of two ways, and a request stating BOTH

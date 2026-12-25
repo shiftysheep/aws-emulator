@@ -1917,20 +1917,29 @@ impl StoredStack {
         // Whatever an earlier walk of this stack still owed happened before this one: it is
         // recorded rather than dropped, and never after what follows it.
         self.flush_resource_timeline(started_at);
-        let gated: BTreeSet<String> = self
-            .wait_conditions
-            .iter()
-            .map(|barrier| barrier.logical_id().to_string())
-            // A resource whose owning service has not reported it ready yet is gated the
-            // same way a wait condition is: what ENDS its creation is that service's
-            // answer, not the span the walk was laid out across. A wait for a resource this
-            // operation DELETED gates nothing here — the stack stopped recording that
-            // physical resource when the delete was accepted, so there is no event of it
-            // left to hold.
-            .chain(
-                self.coming_up().map(|barrier| barrier.logical_id.clone()),
-            )
-            .collect();
+        let gated = timeline::Gates {
+            coming_up: self
+                .wait_conditions
+                .iter()
+                .map(|barrier| barrier.logical_id().to_string())
+                // A resource whose owning service has not reported it ready yet is gated the
+                // same way a wait condition is: what ENDS its creation is that service's
+                // answer, not the span the walk was laid out across.
+                .chain(
+                    self.coming_up().map(|barrier| barrier.logical_id.clone()),
+                )
+                .collect(),
+            // ...and the removal of a resource this operation accepted a delete for is gated
+            // on the answer to THAT call, for the same reason: CloudFormation records a
+            // removal as complete when whoever was asked has carried it out, so a resource a
+            // provider — or the service that owns it — has not answered for yet stays
+            // `DELETE_IN_PROGRESS`, and a `FAILED` answer makes its terminal event the failed
+            // removal instead ([`Self::fail_removal_event`]).
+            removals: self
+                .going_away()
+                .map(|barrier| barrier.logical_id.clone())
+                .collect(),
+        };
         let planned = {
             // The relation of the template being DEPLOYED where there is one, else the one
             // in force — which is what a deletion walks.
@@ -2114,17 +2123,20 @@ impl StoredStack {
 // ---------------------------------------------------------------------------
 
 impl StoredStack {
-    /// The instant each GATED resource of the operation in flight finished, by logical id —
-    /// which is also when the resources behind it were scheduled.
+    /// The instant each GATED resource of the operation in flight finished, by logical id and
+    /// by the direction its step goes in ([`timeline::GateReleases`]) — which is also when the
+    /// resources behind it were scheduled.
     ///
-    /// Two kinds of resource are gated. A wait condition finished when the signal that
+    /// Three kinds of step are gated. A wait condition finished when the signal that
     /// brought it up to its `Count` arrived, read off the stack's signal log, which is the
     /// one record of what has arrived. A resource whose owning service had not reported it
     /// ready when the create answered finished when that service was first seen to report
-    /// it ready ([`stabilising`]). One that has neither is absent, because nothing has
-    /// finished it.
-    fn gate_releases(&self) -> BTreeMap<String, SystemTime> {
-        let mut released: BTreeMap<String, SystemTime> = self
+    /// it ready ([`stabilising`]). A resource whose REMOVAL that service — or a custom
+    /// resource's provider — had only accepted finished when it answered that the resource is
+    /// gone, which is the same record read off the same barrier. One that has none of those is
+    /// absent, because nothing has finished it.
+    fn gate_releases(&self) -> timeline::GateReleases {
+        let mut coming_up: BTreeMap<String, SystemTime> = self
             .wait_conditions
             .iter()
             .filter_map(|barrier| {
@@ -2133,9 +2145,7 @@ impl StoredStack {
             })
             .collect();
         // A resource held for its owning service to report it ready finished when that
-        // service was first seen to report it: the instant the barrier was released. A wait
-        // for a resource the operation DELETED gates no event — the stack stopped recording
-        // that physical resource — so it finishes nothing here.
+        // service was first seen to report it: the instant the barrier was released.
         for barrier in self.coming_up() {
             let Some(ready_at) = barrier.released_at else {
                 continue;
@@ -2150,17 +2160,34 @@ impl StoredStack {
                 .wait_conditions
                 .iter()
                 .any(|wait| wait.logical_id() == barrier.logical_id);
-            match released.get(&barrier.logical_id).copied() {
+            match coming_up.get(&barrier.logical_id).copied() {
                 Some(signalled_at) => {
-                    released.insert(barrier.logical_id.clone(), signalled_at.max(ready_at));
+                    coming_up.insert(barrier.logical_id.clone(), signalled_at.max(ready_at));
                 }
                 None if !waits_for_signals => {
-                    released.insert(barrier.logical_id.clone(), ready_at);
+                    coming_up.insert(barrier.logical_id.clone(), ready_at);
                 }
                 None => {}
             }
         }
-        released
+        // ...and a resource whose REMOVAL was accepted finished when the answer to that call
+        // landed, which is the same instant its own barrier carries. The LATEST of them where
+        // one walk accepted more than one removal of the same logical id: the resource is gone
+        // once every removal of it has answered.
+        let mut removals: BTreeMap<String, SystemTime> = BTreeMap::new();
+        for barrier in self.going_away() {
+            let Some(gone_at) = barrier.released_at else {
+                continue;
+            };
+            removals
+                .entry(barrier.logical_id.clone())
+                .and_modify(|at| *at = (*at).max(gone_at))
+                .or_insert(gone_at);
+        }
+        timeline::GateReleases {
+            coming_up,
+            removals,
+        }
     }
 
     /// The instant `barrier` was satisfied: when the signal that brought it up to its
@@ -3311,15 +3338,28 @@ impl StoredStack {
     /// These are the waits a READ of the stack reports something about: such a resource is
     /// reported `*_IN_PROGRESS` under the identifier its owning service assigned
     /// ([`Self::reported_resources`]) and its own terminal event is held back
-    /// ([`Self::schedule_resource_events`]). A wait for a resource the operation DELETED
-    /// holds the operation and nothing else, because the stack stopped recording that
-    /// physical resource when the owning service accepted the delete. A resource the
-    /// operation is creating but has not STARTED on yet is one of these too
-    /// ([`stabilising::Awaited::Deferred`]): the operation is bringing it into the stack.
+    /// ([`Self::schedule_resource_events`]). A resource the operation is creating but has not
+    /// STARTED on yet is one of these too ([`stabilising::Awaited::Deferred`]): the operation
+    /// is bringing it into the stack.
     pub(super) fn coming_up(&self) -> impl Iterator<Item = &stabilising::StabilisationBarrier> {
         self.stabilisations
             .iter()
             .filter(|barrier| barrier.awaited != stabilising::Awaited::Gone)
+    }
+
+    /// The waits of the operation in flight that are for a resource it DELETED: the removals
+    /// whoever was asked — the service that owns the resource, or a custom resource's own
+    /// provider — has ACCEPTED and not yet answered.
+    ///
+    /// The counterpart of [`Self::coming_up`], and what gates the terminal event of each of
+    /// those removals ([`Self::schedule_resource_events`]): the stack stops recording the
+    /// physical resource the moment the delete is accepted, so no read reports it, but the
+    /// resource is not GONE until that answer lands and its event stream must not say
+    /// otherwise.
+    pub(super) fn going_away(&self) -> impl Iterator<Item = &stabilising::StabilisationBarrier> {
+        self.stabilisations
+            .iter()
+            .filter(|barrier| barrier.awaited == stabilising::Awaited::Gone)
     }
 
     /// Record that the service owning the resource `barrier` is held for has given the answer

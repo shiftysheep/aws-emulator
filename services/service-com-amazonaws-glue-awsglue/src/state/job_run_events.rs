@@ -236,7 +236,7 @@ impl ComAmazonawsGlueAwsglueState {
             .values()
             .flat_map(HashMap::values)
             .flat_map(|job| job.runs.iter())
-            .filter_map(|run| run.settles_at)
+            .filter_map(JobRunEntry::next_due_at)
             .min()
     }
 

@@ -13,7 +13,7 @@
 //! template generated is refused with HTTP 400
 //! `CannotDeleteApprovalRuleFromTemplateException` and STAYS attached. Deleting a
 //! name the pull request holds no rule under is the state a delete leaves behind, so
-//! it answers 200 with no rule id rather than a refusal.
+//! it answers 200 carrying no `approvalRuleId` member at all rather than a refusal.
 //!
 //! The tables below span what that rule generalises over: the rule's origin, the
 //! name's size and character kind (the 1- and 100-character bounds of
@@ -441,14 +441,14 @@ async fn deleting_a_name_the_pull_request_holds_no_rule_under_answers_no_rule_id
             &fixture.delete_body(name),
         )
         .await;
-        let rule_id = answered
-            .pointer("/approvalRuleId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(
-            rule_id.is_empty(),
+        // "If the approval rule was deleted in an earlier API call, the response is
+        // 200 OK without content": no rule was deleted, so the response carries NO
+        // `approvalRuleId` member at all rather than a value that identifies no rule.
+        assert_eq!(
+            answered,
+            json!({}),
             "case {name:?}: a rule the pull request does not hold leaves no id to answer, \
-             got {rule_id:?}"
+             got {answered}"
         );
     }
 }

@@ -41,9 +41,13 @@ use crate::codebuild_s3_build_output::{
 /// The `ServerSideEncryption` value an object encrypted with a KMS key reports, and the one
 /// the bucket's own default gives an object that named none (`ServerSideEncryption`: AES256 |
 /// aws:kms | aws:kms:dsse).
-const SSE_KMS: &str = "aws:kms";
+///
+/// `pub(crate)` with the helpers below: the suite that pins what a report group's S3 export is
+/// sealed with (`codebuild_report_export_to_s3.rs`) reads the same two answers out of the same
+/// store, so the documented values live here once.
+pub(crate) const SSE_KMS: &str = "aws:kms";
 /// See [`SSE_KMS`].
-const SSE_S3_MANAGED: &str = "AES256";
+pub(crate) const SSE_S3_MANAGED: &str = "AES256";
 
 /// The emulator for this suite: the three services `codebuild_s3_build_output.rs` mounts plus
 /// KMS, on ONE engine exactly as the router mounts them, with request authentication off so
@@ -52,7 +56,11 @@ const SSE_S3_MANAGED: &str = "AES256";
 ///
 /// Its own, rather than that suite's: the key a reference names is resolved by the service that
 /// holds it, so this suite needs one more service mounted beside the three.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` with the two helpers below: the suite that pins what a report group's S3 export
+/// is sealed with (`codebuild_report_export_to_s3.rs`) needs the same four services and reads
+/// the same two answers, so it shares them rather than growing a second copy.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -100,7 +108,7 @@ async fn kms(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16,
 ///
 /// Built here rather than through the shared builder because what is read is the RESPONSE's
 /// headers, which that builder does not hand back.
-async fn sealed_under(
+pub(crate) async fn sealed_under(
     router: &MultiServiceRouter,
     bucket: &str,
     key: &str,
@@ -139,7 +147,7 @@ async fn sealed_under(
 }
 
 /// Create a customer KMS key and an alias for it, answering `(key ARN, alias name)`.
-async fn customer_key(router: &MultiServiceRouter, alias: &str) -> (String, String) {
+pub(crate) async fn customer_key(router: &MultiServiceRouter, alias: &str) -> (String, String) {
     let (status, created) = kms(router, "CreateKey", json!({})).await;
     assert_eq!(
         status, 200,

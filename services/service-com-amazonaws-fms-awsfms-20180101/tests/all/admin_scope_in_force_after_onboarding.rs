@@ -17,7 +17,10 @@
 //! administrator, whose scope "allows administration of all policy types,
 //! accounts, organizational units, and Regions", so every stored policy is
 //! `ACTIVE`, every stored resource set is `ACTIVE`, and the edits and deletes
-//! those statuses allow are performed.
+//! those statuses allow are performed. Once it IS in force, that scope decides:
+//! a policy or resource set it does not cover is not even created, because an
+//! `AdminScope` names the policy types its administrator "can create and manage"
+//! and the Regions it "can perform actions in".
 //!
 //! The class the rule is asserted over is the ADMINISTRATOR LIFECYCLE PHASE,
 //! each phase driven the way a client drives it (`PutAdminAccount`,
@@ -124,10 +127,11 @@ async fn assert_organization_status(router: &MultiServiceRouter, phase: &str, wa
     );
 }
 
-/// Create one policy of `security_service_type` in `region`, assert the status
-/// it is reported with by the write and by the read, and then DELETE it —
-/// asserting the delete is performed exactly when that status allows it, and
-/// refused with the modelled error otherwise.
+/// Create one policy of `security_service_type` in `region` and assert what the
+/// phase's scope decides about it: a policy the scope in force does not cover is
+/// not created at all (the refusal is the modelled `InvalidOperationException`
+/// and nothing is stored), and one it covers is created, reported with `want` by
+/// the write and by the read, and then DELETED.
 async fn assert_policy_phase(
     router: &MultiServiceRouter,
     row: &str,
@@ -143,6 +147,22 @@ async fn assert_policy_phase(
         region,
     )
     .await;
+    if want == OUT_OF_ADMIN_SCOPE {
+        // The scope IS in force in this phase — that is the only way a policy
+        // can be out of it — so the administrator may not create the policy its
+        // own scope would report view-only.
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected the create of a policy the scope in force does not cover to \
+             be refused with 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            REFUSAL,
+            "case {row:?}: expected the refusal {REFUSAL}, got {body}"
+        );
+        return;
+    }
     assert_eq!(
         status, 200,
         "case {row:?}: expected PutPolicy to create the policy with 200, got {status} with {body}"
@@ -179,29 +199,18 @@ async fn assert_policy_phase(
         region,
     )
     .await;
-    if want == OUT_OF_ADMIN_SCOPE {
-        assert_eq!(
-            status, 400,
-            "case {row:?}: expected the delete of a view-only policy to be refused with 400, got \
-             {status} with {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            REFUSAL,
-            "case {row:?}: expected the refusal {REFUSAL}, got {body}"
-        );
-    } else {
-        assert_eq!(
-            status, 200,
-            "case {row:?}: expected the delete of a policy the governing scope covers to answer \
-             200, got {status} with {body}"
-        );
-    }
+    // Only a policy the scope in force covers was created at all, and "the
+    // administrator can manage and delete" that one.
+    assert_eq!(
+        status, 200,
+        "case {row:?}: expected the delete of a policy the governing scope covers to answer 200, \
+         got {status} with {body}"
+    );
 }
 
-/// The resource-set reading of [`assert_policy_phase`]: create a resource set in
-/// `region`, assert the status the write and the read report, then delete it and
-/// assert the delete follows that status.
+/// The resource-set reading of [`assert_policy_phase`]: a resource set in a
+/// Region the scope in force does not cover is not created at all; one it covers
+/// is created, reported with `want` by the write and the read, and then deleted.
 async fn assert_resource_set_phase(
     router: &MultiServiceRouter,
     row: &str,
@@ -215,6 +224,19 @@ async fn assert_resource_set_phase(
         region,
     )
     .await;
+    if want == OUT_OF_ADMIN_SCOPE {
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected the create of a resource set in a Region the scope in force \
+             does not cover to be refused with 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            REFUSAL,
+            "case {row:?}: expected the refusal {REFUSAL}, got {body}"
+        );
+        return;
+    }
     assert_eq!(
         status, 200,
         "case {row:?}: expected PutResourceSet to create the resource set with 200, got {status} \
@@ -252,24 +274,13 @@ async fn assert_resource_set_phase(
         region,
     )
     .await;
-    if want == OUT_OF_ADMIN_SCOPE {
-        assert_eq!(
-            status, 400,
-            "case {row:?}: expected the delete of a view-only resource set to be refused with \
-             400, got {status} with {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            REFUSAL,
-            "case {row:?}: expected the refusal {REFUSAL}, got {body}"
-        );
-    } else {
-        assert_eq!(
-            status, 200,
-            "case {row:?}: expected the delete of a resource set the governing scope covers to \
-             answer 200, got {status} with {body}"
-        );
-    }
+    // Only a resource set the scope in force covers was created at all, and "the
+    // administrator can manage and delete" that one.
+    assert_eq!(
+        status, 200,
+        "case {row:?}: expected the delete of a resource set the governing scope covers to answer \
+         200, got {status} with {body}"
+    );
 }
 
 /// Drive every row of the resource table through one lifecycle phase: both

@@ -17,9 +17,14 @@
 //! carries the value, which enumerated type it targets, how many values that type declares,
 //! whether two of them share a bucket, whether the stated order differs from the declared one
 //! at all, and whether the value sits at a top-level member or inside a list — rather than
-//! replaying one recorded request. Every case goes over the wire this service speaks
-//! (awsJson1_1, `POST /` with `X-Amz-Target: Route53Resolver.<OperationName>`) through the
-//! router the emulator mounts, so what is asserted is the HTTP behaviour.
+//! replaying one recorded request. A value carried as an ELEMENT of a list is refused at the
+//! LIST, with the element shape's whole constraint set nested inside
+//! `Member must satisfy constraint: [ … ]` and the collection quoted
+//! (`crate::element_constraint_clauses`), so a row's expected clause states where this service
+//! states that violation — the SET inside it is still the type's, listed alike at every depth.
+//! Every case goes over the wire this service speaks (awsJson1_1, `POST /` with
+//! `X-Amz-Target: Route53Resolver.<OperationName>`) through the router the emulator mounts, so
+//! what is asserted is the HTTP behaviour.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_route53resolver_route53resolver::ops::types::{
@@ -32,8 +37,9 @@ use service_com_amazonaws_route53resolver_route53resolver::ops::types::{
 use super::harness::{call, emulator, error_type, string_member};
 
 /// One case of the table below: what it is called, the operation and request that carries the
-/// value, the member path the clause names, the rejected value, the enumerated type's declared
-/// value set, and the order a refusal lists that set in.
+/// value, the member path the clause names, the value the clause quotes, the enumerated type's
+/// declared value set, the order a refusal lists that set in, and whether the clause is stated
+/// at a COLLECTION member — which nests the set inside the element shape's own constraint set.
 type Row<'case> = (
     &'case str,
     &'case str,
@@ -42,6 +48,7 @@ type Row<'case> = (
     &'case str,
     &'case [&'case str],
     &'case [&'case str],
+    bool,
 );
 
 /// The `Message` a refusal of this service carries, whichever casing the envelope spells the
@@ -99,8 +106,8 @@ fn create_resolver_endpoint(with: Value) -> Value {
 async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
     let router = emulator();
 
-    // (case, operation, request, member path, the rejected value, the type's declared value
-    // set, the order a refusal lists it in)
+    // (case, operation, request, member path, the value the clause quotes, the type's declared
+    // value set, the order a refusal lists it in, whether the clause is stated at a collection)
     let rows: Vec<Row<'_>> = vec![
         (
             // `smithy_query(query="shape",shape="SortOrder")` declares ASCENDING, DESCENDING;
@@ -112,6 +119,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "SIDEWAYS",
             SORT_ORDER_VALUES,
             &["DESCENDING", "ASCENDING"],
+            false,
         ),
         (
             // The same type carried by another operation, listed alike.
@@ -122,6 +130,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "DESC",
             SORT_ORDER_VALUES,
             &["DESCENDING", "ASCENDING"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="BlockResponse")` declares NODATA, NXDOMAIN,
@@ -133,6 +142,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "REFUSED",
             BLOCK_RESPONSE_VALUES,
             &["NODATA", "OVERRIDE", "NXDOMAIN"],
+            false,
         ),
         (
             "an updated firewall rule's block response",
@@ -146,6 +156,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "REFUSED",
             BLOCK_RESPONSE_VALUES,
             &["NODATA", "OVERRIDE", "NXDOMAIN"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="Action")` declares ALLOW, BLOCK, ALERT — a
@@ -157,6 +168,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "REFUSE",
             ACTION_VALUES,
             &["ALLOW", "BLOCK", "ALERT"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="FirewallRuleGroupAssociationStatus")`
@@ -169,6 +181,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "CREATING",
             FIREWALL_RULE_GROUP_ASSOCIATION_STATUS_VALUES,
             &["UPDATING", "DELETING", "COMPLETE"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="FirewallFailOpenStatus")` declares ENABLED,
@@ -180,6 +193,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "OPEN",
             FIREWALL_FAIL_OPEN_STATUS_VALUES,
             &["ENABLED", "USE_LOCAL_RESOURCE_SETTING", "DISABLED"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="FirewallDomainUpdateOperation")` declares
@@ -195,6 +209,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "APPEND",
             FIREWALL_DOMAIN_UPDATE_OPERATION_VALUES,
             &["ADD", "REMOVE", "DENY", "REPLACE"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="RuleTypeOption")` declares FORWARD, SYSTEM,
@@ -207,6 +222,7 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "DELEGATION",
             RULE_TYPE_OPTION_VALUES,
             &["DELEGATE", "FORWARD", "SYSTEM", "RECURSIVE"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="ResolverEndpointDirection")` declares
@@ -218,22 +234,24 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "SIDEWAYS",
             RESOLVER_ENDPOINT_DIRECTION_VALUES,
             &["INBOUND_DELEGATION", "OUTBOUND", "INBOUND"],
+            false,
         ),
         (
             // `smithy_query(query="shape",shape="Protocol")` declares DoH, Do53, DoH-FIPS —
-            // carried as an ELEMENT of a list, so the clause names the element's position and
-            // the set is still the type's.
+            // carried as an ELEMENT of a list, so the clause is stated at the LIST, quoting the
+            // collection the request carried, and the set is still the type's.
             "a resolver endpoint's protocol, inside its list",
             "CreateResolverEndpoint",
             create_resolver_endpoint(json!({ "Protocols": ["HTTP3"] })),
-            "protocols.1.member",
-            "HTTP3",
+            "protocols",
+            "[HTTP3]",
             PROTOCOL_VALUES,
             &["Do53", "DoH-FIPS", "DoH"],
+            true,
         ),
     ];
 
-    for (case, operation, request, path, value, declared, stated) in rows {
+    for (case, operation, request, path, value, declared, stated, at_a_collection) in rows {
         let (status, parsed) = call(&router, operation, request).await;
         assert_eq!(
             status, 400,
@@ -245,10 +263,15 @@ async fn a_refusal_lists_a_value_set_in_the_order_this_front_door_states_it() {
             "case {case:?}: the refusal must name ValidationException, got {parsed}"
         );
         let said = message(&parsed);
+        let set = format!("Member must satisfy enum value set: [{}]", stated.join(", "));
+        let requirement = if at_a_collection {
+            format!("Member must satisfy constraint: [{set}]")
+        } else {
+            set
+        };
         let expected = format!(
             "1 validation error detected: Value '{value}' at '{path}' failed to satisfy \
-             constraint: Member must satisfy enum value set: [{}]",
-            stated.join(", ")
+             constraint: {requirement}"
         );
         assert_eq!(
             said, expected,

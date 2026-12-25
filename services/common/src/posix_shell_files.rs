@@ -1180,8 +1180,10 @@ fn copy_file(
 ///
 /// The primaries a program asks about storage: whether the files hold a path (`-e`), a
 /// regular file (`-f`), a directory (`-d`), a file with something in it (`-s`), one that can
-/// be read (`-r`) and one that can be written (`-w`) — which is what a read-only mount
-/// answers false for.
+/// be read (`-r`), one that can be written (`-w`) — which is what a read-only mount
+/// answers false for — and one that can be RUN (`-x`): these files keep no permission bits, so
+/// a regular file they hold is one this environment's own command search will run as a program
+/// and everything else is not.
 #[must_use]
 pub fn file_test_answer(arguments: &[String], files: &dyn ShellFiles) -> Option<bool> {
     let [primary, path] = arguments else {
@@ -1195,6 +1197,8 @@ pub fn file_test_answer(arguments: &[String], files: &dyn ShellFiles) -> Option<
         "-s" => Some(files.read(path).is_ok_and(|held| !held.is_empty())),
         "-r" => Some(files.exists(path)),
         "-w" => Some(files.writable(path)),
+        // "-x file: True if file exists and is executable."
+        "-x" => Some(files.is_file(path)),
         _ => None,
     }
 }
@@ -1851,6 +1855,21 @@ mod tests {
             Row {
                 case: "a file it will not take a write to",
                 question: &["-w", "/data/sealed"],
+                expected: Some(false),
+            },
+            Row {
+                case: "a file that can be run",
+                question: &["-x", "/data/payload"],
+                expected: Some(true),
+            },
+            Row {
+                case: "a path it holds nothing at, asked about as a program",
+                question: &["-x", "/data/absent"],
+                expected: Some(false),
+            },
+            Row {
+                case: "a directory, asked about as a program",
+                question: &["-x", "/data"],
                 expected: Some(false),
             },
             Row {

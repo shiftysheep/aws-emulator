@@ -1,30 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An `AssumeRole` this service refuses publishes NO authorization detail for the refused caller
-//! to read.
+//! What an `AssumeRole` this service refuses publishes for the refused caller to read.
 //!
 //! RULE: a refused assume is answered with the one sentence naming the principal that signed, the
 //! action it asked to perform and the ARN the request addressed, and nothing after it — no
-//! authorization id, no console address and no API to read a record of the decision from. The
-//! service that owns the authorization details of a refused request therefore holds nothing a
-//! refused assume handed out, and an id read against it resolves to nothing.
+//! authorization id, no console address and no API to read a record of the decision from — EXCEPT
+//! where the grant the decision could not find was narrowed by a `Condition` over the calling
+//! credential's multi-factor claim that the request answers no value for: no grant about the
+//! action is in force for such a credential at all, so that refusal closes with the pointer at
+//! the authorization detail of the decision, and the id it hands out RESOLVES to the record of
+//! that very decision. An id no refusal handed out resolves to nothing.
 //!
-//! That service is not this one: the records belong to IAM Toolbox
+//! The service that owns those records is not this one: they belong to IAM Toolbox
 //! (`service-com-amazonaws-iamtoolbox-authrequestservice`, restJson1,
 //! `GET /authorization-details/{authorizationId}`), so it is mounted here beside this service and
 //! the identity service on the one shared engine, as the router mounts them, and the read is made
 //! over its own wire rather than against a store this suite reached into.
 //!
-//! The rows span the two classes a refusal could have been told apart by: an assume whose grant a
-//! `Condition` of the trust policy withheld, and one whose trust policy names another principal
-//! entirely. Both state the same sentence.
+//! The rows span the two classes a refusal is told apart by: an assume whose grant a
+//! multi-factor `Condition` of the trust policy withheld from a credential that answers nothing
+//! for it, and one whose trust policy names another principal entirely.
 
 use std::sync::Arc;
 
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::sts_sessions::{call, element, emulator_account, iam_fixture, member};
+use super::sts_sessions::{
+    authorization_id, call, element, emulator_account, iam_fixture, member,
+    AUTHORIZATION_DETAILS_API, AUTHORIZATION_DETAILS_CONSOLE,
+};
 
 /// The access key id every call of this suite is signed with: the account's own credential, which
 /// no identity-based document bounds.
@@ -98,7 +103,7 @@ pub(crate) async fn authorization_details(router: &MultiServiceRouter, id: &str)
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn a_refused_assume_hands_out_no_authorization_id_and_files_no_record() {
+async fn a_refused_assume_hands_out_an_authorization_id_only_where_its_class_publishes_one() {
     let router = emulator_with_authorization_details();
     let account = emulator_account();
     let root = format!("arn:aws:iam::{account}:root");
@@ -112,8 +117,8 @@ async fn a_refused_assume_hands_out_no_authorization_id_and_files_no_record() {
     );
     let caller_arn = member("the calling identity", &identity, "Arn");
 
-    // (case, the role's trust policy)
-    let rows: Vec<(&str, String)> = vec![
+    // (case, the role's trust policy, whether the refusal points at its authorization detail)
+    let rows: Vec<(&str, String, bool)> = vec![
         (
             "the assume gated on multi-factor authentication the request does not present",
             format!(
@@ -121,6 +126,7 @@ async fn a_refused_assume_hands_out_no_authorization_id_and_files_no_record() {
                  \"Principal\":{{\"AWS\":\"{root}\"}},\"Action\":\"{ASSUME_ROLE_ACTION}\",\
                  \"Condition\":{{\"Bool\":{{\"aws:MultiFactorAuthPresent\":\"true\"}}}}}}]}}"
             ),
+            true,
         ),
         (
             "a trust policy admitting a service principal and not the caller",
@@ -129,10 +135,11 @@ async fn a_refused_assume_hands_out_no_authorization_id_and_files_no_record() {
                  \"Principal\":{{\"Service\":\"lambda.amazonaws.com\"}},\
                  \"Action\":\"{ASSUME_ROLE_ACTION}\"}}]}}"
             ),
+            false,
         ),
     ];
 
-    for (index, (case, trust)) in rows.into_iter().enumerate() {
+    for (index, (case, trust, points_at_its_detail)) in rows.into_iter().enumerate() {
         let role_name = format!("AssumeDetailResolve{index}");
         let created = iam_fixture(
             &router,
@@ -171,9 +178,48 @@ async fn a_refused_assume_hands_out_no_authorization_id_and_files_no_record() {
             "User: {caller_arn} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: \
              {role_arn}"
         );
+        if !points_at_its_detail {
+            assert_eq!(
+                message, sentence,
+                "case {case:?}: expected the refusal to state its sentence alone, got {message:?}"
+            );
+            continue;
+        }
+
+        // The id is minted per refused request, so it is read back OUT of the message the way a
+        // client reads it, and the whole message compared against the sentence closed by the
+        // pointer naming that id twice.
+        let id = authorization_id(&message).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the refusal to close with the pointer at its \
+                 authorization detail, got {message:?}"
+            )
+        });
         assert_eq!(
-            message, sentence,
-            "case {case:?}: expected the refusal to state its sentence alone, got {message:?}"
+            message,
+            format!(
+                "{sentence}{AUTHORIZATION_DETAILS_CONSOLE}{id}{AUTHORIZATION_DETAILS_API}{id}"
+            ),
+            "case {case:?}: expected the sentence closed by the pointer at its detail, got \
+             {message:?}"
+        );
+
+        // ... and the id RESOLVES, through the API the message names, to the record of this very
+        // decision: the action it was reached on and the ARN it was reached about.
+        let (status, detail) = authorization_details(&router, &id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the authorization id {id:?} the refusal handed out must resolve, got \
+             {status}: {detail:?}"
+        );
+        let evaluation = &detail["evaluations"][0];
+        assert_eq!(
+            (
+                evaluation["action"].as_str(),
+                evaluation["resource"].as_str(),
+            ),
+            (Some(ASSUME_ROLE_ACTION), Some(role_arn.as_str())),
+            "case {case:?}: expected the record of this decision, got {detail:?}"
         );
     }
 

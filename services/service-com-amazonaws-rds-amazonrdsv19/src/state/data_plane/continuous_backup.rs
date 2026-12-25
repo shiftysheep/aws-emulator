@@ -39,10 +39,11 @@ use crate::state::{ComAmazonawsRdsAmazonrdsv19State, DbInstanceRecord};
 /// How many recovery points one DB instance's continuous backup keeps.
 ///
 /// A client decides how often it commits, so the points are a ring: past this many the
-/// oldest goes, exactly as the retention period drops one that has aged out. The instance
-/// can be restored to any instant from its oldest kept point on
-/// ([`DbInstanceRecord::earliest_recovery_point`]), which is what a restore refuses an
-/// earlier instant against.
+/// oldest goes, exactly as the retention period drops one that has aged out. The point
+/// holding the state the instance CAME UP with is kept against this cap
+/// ([`DbInstanceRecord::record_recovery_point`]) while the retention period still reaches it,
+/// because it is the earliest state the instance ever held and a restore to an instant
+/// nothing older covers serves it ([`DbInstanceRecord::initial_recovery_point`]).
 pub const MAX_RECOVERY_POINTS: usize = 32;
 
 /// One recovery point: the data the instance held at `at`.
@@ -53,6 +54,11 @@ pub struct RecoveryPoint {
     /// client reads as `LatestRestorableTime` is the instant it can then name as
     /// `RestoreTime`, so the two cannot be a fraction apart.
     pub at: ::aws_smithy_types::DateTime,
+    /// Whether this point holds the state the instance CAME UP with ([`record_initial_state`]),
+    /// which is the earliest state its continuous backup can hold: a restore to an instant this
+    /// backup holds nothing older than serves THIS point and no other, because no commit of the
+    /// instance is any older than the data it started from.
+    pub initial: bool,
     /// The copy of the instance's databases taken then, which a restore loads.
     pub storage: Arc<InstanceDatabase>,
     /// The full size, in bytes, of the data that copy holds, summed WHERE THE COPY WAS TAKEN
@@ -109,6 +115,10 @@ impl DbInstanceRecord {
     /// Record the data this instance holds at `at`, dropping the points it can no longer be
     /// restored to.
     ///
+    /// `initial` marks the point holding the state the instance CAME UP with
+    /// ([`record_initial_state`]); every point a COMMIT records is one of the states that
+    /// followed it.
+    ///
     /// Nothing is kept for an instance with automated backups off, and the points it kept
     /// before they were turned off are dropped: there is no instant such an instance can be
     /// restored to.
@@ -117,6 +127,7 @@ impl DbInstanceRecord {
         at: ::aws_smithy_types::DateTime,
         storage: Arc<InstanceDatabase>,
         data_bytes: i64,
+        initial: bool,
     ) {
         if !self.keeps_continuous_backups() {
             self.recovery_points.clear();
@@ -125,13 +136,16 @@ impl DbInstanceRecord {
         let at = to_the_published_precision(at);
         self.recovery_points.push(RecoveryPoint {
             at,
+            initial,
             storage,
             data_bytes,
         });
         // "You can restore to a point up to the number of days specified by the
         // BackupRetentionPeriod property": a point older than that window is one this
-        // instance can no longer be restored to.
-        let window = f64::from(self.backup_retention_period) * 24.0 * 60.0 * 60.0;
+        // instance can no longer be restored to. The span is the one reading of the retention
+        // period this service measures a window back by
+        // ([`DbInstanceRecord::retention_span_seconds`]).
+        let window = self.retention_span_seconds();
         let cutoff = at.as_secs_f64() - window;
         while self.recovery_points.len() > 1
             && self
@@ -141,8 +155,18 @@ impl DbInstanceRecord {
         {
             self.recovery_points.remove(0);
         }
+        // Past the cap the oldest point gives way to the newest — but never the state the
+        // instance came up with while the window above still reaches it: that point is the
+        // earliest state this backup holds, and a restore to an instant nothing older covers
+        // serves it ([`Self::initial_recovery_point`]), so a client that commits often would
+        // otherwise lose the only data an early instant resolves to.
         while self.recovery_points.len() > MAX_RECOVERY_POINTS {
-            self.recovery_points.remove(0);
+            let oldest_followed = self
+                .recovery_points
+                .iter()
+                .position(|point| !point.initial)
+                .unwrap_or(0);
+            self.recovery_points.remove(oldest_followed);
         }
     }
 
@@ -159,6 +183,21 @@ impl DbInstanceRecord {
             .rfind(|point| is_at_or_before(point.at, target))
     }
 
+    /// The point holding the state the instance CAME UP with, for an instance whose backup
+    /// still holds it; `None` for one that recorded none and one whose own retention period no
+    /// longer reaches that state.
+    ///
+    /// It is the point a restore to an instant NOTHING older covers serves: no commit of the
+    /// instance is older than the data it started from, so an instant before the instance
+    /// existed resolves to that data and never to a later commit's. An instance whose backup no
+    /// longer holds it holds no data from that instant at all, which is what the restore
+    /// refuses with the instant its backup does cover from
+    /// ([`Self::earliest_recovery_point`]).
+    #[must_use]
+    pub fn initial_recovery_point(&self) -> Option<&RecoveryPoint> {
+        self.recovery_points.first().filter(|point| point.initial)
+    }
+
     /// The newest point this instance kept, which is what `UseLatestRestorableTime` restores
     /// from; `None` for an instance that has recorded none.
     #[must_use]
@@ -166,9 +205,13 @@ impl DbInstanceRecord {
         self.recovery_points.last()
     }
 
-    /// The oldest instant this instance can be restored to, or `None` for one that has
+    /// The oldest instant this instance's backup holds data from, or `None` for one that has
     /// recorded no point: its data has not changed since it came up, so every instant of its
     /// lifetime serves the same data.
+    ///
+    /// What a restore refuses an EARLIER instant with where that instant is inside the window
+    /// the retention period states and the backup holds nothing at or before it — an instance
+    /// whose own initial state has aged out of the points it keeps.
     #[must_use]
     pub fn earliest_recovery_point(&self) -> Option<::aws_smithy_types::DateTime> {
         self.recovery_points.first().map(|point| point.at)
@@ -200,6 +243,7 @@ pub async fn record_initial_state(record: &mut DbInstanceRecord, endpoint: Optio
                     crate::state::now_as_wire_timestamp(),
                     initial,
                     data_bytes,
+                    true,
                 ),
                 Err(error) => ::tracing::info!(
                     operation = "DbInstanceContinuousBackup",
@@ -308,6 +352,6 @@ async fn record_instance_committed_state(
     let at = crate::state::now_as_wire_timestamp();
     let mut store = state.lock();
     if let Some(record) = store.instance_by_resource_id_mut(region, resource_id) {
-        record.record_recovery_point(at, copy, data_bytes);
+        record.record_recovery_point(at, copy, data_bytes, false);
     }
 }

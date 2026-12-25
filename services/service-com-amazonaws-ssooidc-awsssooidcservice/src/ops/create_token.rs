@@ -126,6 +126,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state as st;
+/// The one lifetime computation every record of this service is read through, so the
+/// grant this operation spends is judged expired by the same rule as every other.
+use crate::state::TimeLimited;
 use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -364,10 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // granting an access token", so a requested scope outside them is refused
         // and a request naming none is granted the registration's own scopes.
         let requested_scopes = input.scope.clone().unwrap_or_default();
-        if requested_scopes
-            .iter()
-            .any(|scope| !client.allows_scope(scope))
-        {
+        if !client.allows_scopes(&requested_scopes) {
             return Err(invalid_scope());
         }
         // A client may only be handed a refresh token for a grant it registered.

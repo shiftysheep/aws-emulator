@@ -141,13 +141,19 @@ async fn a_directory_bucket_name_states_the_zone_its_location_names() {
     ];
 
     for (case, name, location_type, zone_id, refusal) in rows {
+        // The redundancy the configuration STATES, which a directory create cannot leave out:
+        // the one the kind of zone the location names has.
+        let data_redundancy = match location_type {
+            "LocalZone" => "SingleLocalZone",
+            _ => "SingleAvailabilityZone",
+        };
         let created = create_directory_bucket(
             &router,
             name,
             &directory_configuration(
                 Some(location_type),
                 Some(zone_id),
-                None,
+                Some(data_redundancy),
                 Some("Directory"),
             ),
         )

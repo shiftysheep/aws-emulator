@@ -303,25 +303,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The deployment this update started puts a new process on each instance
         // as its batch completes, so that process is STARTED beside this call —
         // exactly as a real instance starts the new application while its own
-        // batch is out of service ([`crate::state::deploying_application`]).
-        match (updated.streaming, deployed) {
-            (Some(streaming), deployed) => {
-                let started = match deployed {
-                    Some(deployed) => deployed.startup_output().await,
-                    None => Vec::new(),
-                };
-                crate::state::stream_instance_logs(ctx, &streaming, &started).await;
-            }
-            // Nothing of this environment is delivered anywhere, so the caller is
-            // not kept waiting for the instance to come up: the process starts
-            // beside this call.
-            (None, Some(deployed)) => {
-                ::tokio::spawn(async move {
-                    deployed.start().await;
-                });
-            }
-            (None, None) => {}
-        }
+        // batch is out of service ([`crate::state::deploying_application`]) — and
+        // this call answers the `Updating` status the environment is in rather
+        // than waiting for that process
+        // ([`crate::state::start_the_application_beside_the_call`]).
+        crate::state::start_the_application_beside_the_call(
+            ctx.callback(),
+            updated.streaming,
+            deployed,
+        )
+        .await;
         Ok(updated.output)
     }
 }

@@ -6,17 +6,24 @@
 //! The rules under test, all stated by this service's own model:
 //!
 //! 1. `DisplayOrder`'s collection members are part of the order a product carries and
-//!    are REPORTED, as the empty list when nothing is ordered: `productPageArns` and
-//!    `contents` both admit `@length(min: 0)`
-//!    (`smithy_query(query="shape", shape="DisplayOrder")`), so "nothing ordered" is
-//!    the value `[]` — a member that is present and empty, not an absent one — and
-//!    `GetProduct` makes `displayOrder` `@required`, so every product reports one.
+//!    are REPORTED, as the empty list when nothing is ordered: `productPageArns`,
+//!    `contents` and each `Section`'s `productApiPageArns` all admit `@length(min: 0)`
+//!    (`smithy_query(query="shape", shape="DisplayOrder,Section")`), so "nothing
+//!    ordered" is the value `[]` — a member that is present and empty, not an absent
+//!    one — and `GetProduct` makes `displayOrder` `@required`, so every product reports
+//!    one.
 //! 2. Every entry of a navigation order is a REFERENCE to a page resource, and the
 //!    order the service persists carries only references it can dereference: an
 //!    `overviewPageArn`/`productPageArns` entry naming a product page the service does
 //!    not hold is refused, a `contents[].productApiPageArns` entry naming a product API
 //!    page it does not hold is no part of the section that named it, and deleting a
 //!    page takes every entry that pointed at it out of the order.
+//! 3. A reference is read against the ARN form the service ISSUES for that resource,
+//!    not against the member's `@pattern` alone: a `productApiPageArns` entry outside
+//!    that form — a partition, service or account no resource of this emulator is
+//!    issued in — names no API page at all, so the write is refused 400
+//!    `ProductApiPage ARN is malformed` and the order the product already carried is
+//!    left alone.
 //!
 //! Each table spans the class rather than one request: orders differ in which members
 //! they supply, in how many pages and sections they carry (the published 40-page bound
@@ -31,6 +38,13 @@ use crate::product_harness::{
 /// The fixed sentence `ResourceNotFoundException` carries for a product page the
 /// service holds no record of.
 const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
+
+/// The fixed sentence `BadRequestException` carries for a navigation entry that is not
+/// an API page ARN at all.
+const API_PAGE_ARN_MALFORMED: &str = "ProductApiPage ARN is malformed";
+
+/// The error code this service's model declares for an invalid request.
+const BAD_REQUEST: &str = "BadRequestException";
 
 /// A `ProductApiPageArn` of `product_id` naming the page `page_id`, inside the
 /// modelled pattern
@@ -95,7 +109,21 @@ fn order_cases() -> Vec<OrderCase> {
             }),
             expected: |_| {
                 json!({
-                    "contents": [{"sectionName": "Guides"}, {"sectionName": "Reference"}],
+                    "contents": [
+                        {"sectionName": "Guides", "productApiPageArns": []},
+                        {"sectionName": "Reference", "productApiPageArns": []},
+                    ],
+                    "productPageArns": [],
+                })
+            },
+        },
+        OrderCase {
+            case: "a section that carries no name either",
+            pages: 0,
+            display_order: Some(|_| json!({"contents": [{}]})),
+            expected: |_| {
+                json!({
+                    "contents": [{"productApiPageArns": []}],
                     "productPageArns": [],
                 })
             },
@@ -182,61 +210,110 @@ async fn a_product_reports_every_member_of_its_navigation_order() {
     }
 }
 
-/// One section an update supplies, and the section every later read must report.
+/// The sections one update supplies, and the `contents` every later read must report.
 struct SectionCase {
     case: &'static str,
-    /// The `productApiPageArns` the section supplies, built from the product's id.
+    /// The `contents` the update supplies, built from the product's id.
     requested: fn(&str) -> Value,
+    /// The `contents` member, in full, the update and every read must answer.
+    expected: fn() -> Value,
 }
 
 fn section_cases() -> Vec<SectionCase> {
     vec![
         SectionCase {
             case: "one API page reference the service holds no page for",
-            requested: |product_id| json!([api_page_arn(product_id, "ap00000001")]),
+            requested: |product_id| {
+                json!([{
+                    "sectionName": "Reference",
+                    "productApiPageArns": [api_page_arn(product_id, "ap00000001")],
+                }])
+            },
+            expected: || json!([{"sectionName": "Reference", "productApiPageArns": []}]),
         },
         SectionCase {
             case: "several of them",
             requested: |product_id| {
-                json!([
-                    api_page_arn(product_id, "ap00000001"),
-                    api_page_arn(product_id, "ap00000002"),
-                    api_page_arn(product_id, "ap00000003"),
-                ])
+                json!([{
+                    "sectionName": "Reference",
+                    "productApiPageArns": [
+                        api_page_arn(product_id, "ap00000001"),
+                        api_page_arn(product_id, "ap00000002"),
+                        api_page_arn(product_id, "ap00000003"),
+                    ],
+                }])
             },
+            expected: || json!([{"sectionName": "Reference", "productApiPageArns": []}]),
         },
         SectionCase {
             case: "one naming another product's API page",
-            requested: |_| json!([api_page_arn("p999999999", "ap00000009")]),
+            requested: |_| {
+                json!([{
+                    "sectionName": "Reference",
+                    "productApiPageArns": [api_page_arn("p999999999", "ap00000009")],
+                }])
+            },
+            expected: || json!([{"sectionName": "Reference", "productApiPageArns": []}]),
         },
         SectionCase {
             case: "an explicitly empty list",
-            requested: |_| json!([]),
+            requested: |_| json!([{"sectionName": "Reference", "productApiPageArns": []}]),
+            expected: || json!([{"sectionName": "Reference", "productApiPageArns": []}]),
+        },
+        SectionCase {
+            case: "a section that supplies no list at all",
+            requested: |_| json!([{"sectionName": "Reference"}]),
+            expected: || json!([{"sectionName": "Reference", "productApiPageArns": []}]),
+        },
+        SectionCase {
+            case: "a section carrying only references, with no name",
+            requested: |product_id| {
+                json!([{"productApiPageArns": [api_page_arn(product_id, "ap00000001")]}])
+            },
+            expected: || json!([{"productApiPageArns": []}]),
+        },
+        SectionCase {
+            case: "sections in every position, supplied every way at once",
+            requested: |product_id| {
+                json!([
+                    {
+                        "sectionName": "Guides",
+                        "productApiPageArns": [api_page_arn(product_id, "ap00000001")],
+                    },
+                    {"sectionName": "Reference", "productApiPageArns": []},
+                    {"sectionName": "Tutorials"},
+                ])
+            },
+            expected: || {
+                json!([
+                    {"sectionName": "Guides", "productApiPageArns": []},
+                    {"sectionName": "Reference", "productApiPageArns": []},
+                    {"sectionName": "Tutorials", "productApiPageArns": []},
+                ])
+            },
         },
     ]
 }
 
-/// A section keeps only the API page references the service can dereference. No
-/// operation that mints a product API page is implemented yet, so every reference
-/// resolves to nothing and the section the service persists carries no
-/// `productApiPageArns` at all — from the update that supplied them and from every read
-/// afterwards.
+/// A section keeps only the API page references the service can dereference, and keeps
+/// the MEMBER that listed them whether or not any survived: no operation that mints a
+/// product API page is implemented yet, so every reference resolves to nothing and each
+/// section reports `productApiPageArns` as `[]` — from the update that supplied them and
+/// from every read afterwards, at every position of `contents`.
 #[tokio::test]
 async fn a_section_keeps_only_the_api_page_references_the_service_holds() {
     let emulator = Emulator::new();
 
-    for SectionCase { case, requested } in section_cases() {
+    for SectionCase {
+        case,
+        requested,
+        expected,
+    } in section_cases()
+    {
         let product_id = emulator.product_with_name(case).await;
-        let request = json!({
-            "displayOrder": {
-                "contents": [{
-                    "sectionName": "Reference",
-                    "productApiPageArns": requested(&product_id),
-                }],
-            },
-        });
+        let request = json!({"displayOrder": {"contents": requested(&product_id)}});
         let expected = json!({
-            "contents": [{"sectionName": "Reference"}],
+            "contents": expected(),
             "productPageArns": [],
         });
 
@@ -258,6 +335,171 @@ async fn a_section_keeps_only_the_api_page_references_the_service_holds() {
             read.display_order(),
             &expected,
             "case {case:?}: expected GetProduct to report displayOrder {expected:?}, got {:?}",
+            read.body
+        );
+    }
+}
+
+/// One `productApiPageArns` entry that is INSIDE the member's modelled `@pattern` and
+/// `@length` — so the boundary hands it to the handler — and whether it is an ARN of the
+/// form this service issues its own API page ARNs in.
+struct ReferenceCase {
+    case: &'static str,
+    /// The entries one section supplies, built from the product's id.
+    entries: fn(&str) -> Vec<String>,
+    /// Whether the service holds a resource an entry of this form could name, i.e.
+    /// whether the update is served rather than refused as malformed.
+    well_formed: bool,
+}
+
+/// A partition segment inside `ProductApiPageArn`'s own `aws[a-z\-]*`
+/// (`smithy_query(query="shape", shape="ProductApiPageArn")`) that is nonetheless not
+/// the partition this emulator issues ARNs in.
+fn arn_in_partition(partition: &str, product_id: &str, page_id: &str) -> String {
+    format!(
+        "arn:{partition}:apiportal:{REGION}:{ACCOUNT_ID}:products/{product_id}/apipages/{page_id}"
+    )
+}
+
+fn reference_cases() -> Vec<ReferenceCase> {
+    vec![
+        ReferenceCase {
+            case: "a partition of letters appended to the real one",
+            entries: |product_id| {
+                vec![arn_in_partition("awsxxxxxxxx", product_id, "ap00000001")]
+            },
+            well_formed: false,
+        },
+        ReferenceCase {
+            case: "a partition that only begins with the real one",
+            entries: |product_id| {
+                vec![arn_in_partition("aws-not-a-partition", product_id, "ap00000001")]
+            },
+            well_formed: false,
+        },
+        ReferenceCase {
+            case: "an account the service issues no ARN for",
+            entries: |product_id| {
+                vec![format!(
+                    "arn:aws:apiportal:{REGION}:111111111111:products/{product_id}/apipages/ap00000001"
+                )]
+            },
+            well_formed: false,
+        },
+        ReferenceCase {
+            case: "one malformed entry after a well-formed one",
+            entries: |product_id| {
+                vec![
+                    api_page_arn(product_id, "ap00000001"),
+                    arn_in_partition("awsxxxxxxxx", product_id, "ap00000002"),
+                ]
+            },
+            well_formed: false,
+        },
+        ReferenceCase {
+            case: "the form the service issues, in the region it was signed for",
+            entries: |product_id| vec![api_page_arn(product_id, "ap00000001")],
+            well_formed: true,
+        },
+        ReferenceCase {
+            case: "the form the service issues, with the longest ids it admits",
+            entries: |_| vec![api_page_arn(&"a".repeat(30), &"b".repeat(30))],
+            well_formed: true,
+        },
+    ]
+}
+
+/// An entry that is not an ARN of the form the service issues names no API page at all:
+/// the update is refused 400 with the fixed malformed sentence and the order the product
+/// already carried is left exactly as it was, where an entry inside that form is served
+/// and resolved against the store.
+#[tokio::test]
+async fn an_entry_that_is_not_an_api_page_arn_is_refused() {
+    let emulator = Emulator::new();
+
+    for ReferenceCase {
+        case,
+        entries,
+        well_formed,
+    } in reference_cases()
+    {
+        let product_id = emulator.product_with_name(case).await;
+        // An order the product already carries, which a refused update must not touch.
+        let (_, page_arn) = emulator.page_with_title(&product_id, "Overview").await;
+        let carried = json!({
+            "overviewPageArn": page_arn,
+            "productPageArns": [page_arn],
+            "contents": [],
+        });
+        let ordered = emulator
+            .update_product(
+                &product_id,
+                &json!({"displayOrder": {
+                    "overviewPageArn": page_arn,
+                    "productPageArns": [page_arn],
+                }}),
+            )
+            .await;
+        assert_eq!(
+            ordered.status, 200,
+            "case {case:?}: UpdateProduct must answer 200, got {} with {:?}",
+            ordered.status, ordered.body
+        );
+
+        let answer = emulator
+            .update_product(
+                &product_id,
+                &json!({"displayOrder": {
+                    "contents": [{"sectionName": "Reference", "productApiPageArns": entries(&product_id)}],
+                }}),
+            )
+            .await;
+
+        if well_formed {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: an entry of the issued form must be served, got {} with {:?}",
+                answer.status, answer.body
+            );
+            // Served means resolved against the store, not stored verbatim: no API page
+            // exists yet, so the section reports the member it carries, holding nothing.
+            let expected = json!({
+                "contents": [{"sectionName": "Reference", "productApiPageArns": []}],
+                "productPageArns": [],
+            });
+            assert_eq!(
+                answer.display_order(),
+                &expected,
+                "case {case:?}: expected the update to report displayOrder {expected:?}, got {:?}",
+                answer.body
+            );
+            continue;
+        }
+
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: an entry that is no API page ARN must answer 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            BAD_REQUEST,
+            "case {case:?}: expected {BAD_REQUEST}, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            API_PAGE_ARN_MALFORMED,
+            "case {case:?}: expected {API_PAGE_ARN_MALFORMED:?}, got {:?}",
+            answer.body
+        );
+
+        let read = emulator.get_product(&product_id).await;
+        assert_eq!(
+            read.display_order(),
+            &carried,
+            "case {case:?}: a refused update must leave the order alone, expected \
+             {carried:?}, got {:?}",
             read.body
         );
     }
@@ -309,7 +551,7 @@ async fn a_deleted_page_leaves_the_navigation_order() {
     let expected = json!({
         "overviewPageArn": arns[0],
         "productPageArns": [arns[0], arns[2]],
-        "contents": [{"sectionName": "Guides"}],
+        "contents": [{"sectionName": "Guides", "productApiPageArns": []}],
     });
     assert_eq!(
         read.display_order(),
@@ -328,7 +570,7 @@ async fn a_deleted_page_leaves_the_navigation_order() {
     let read = emulator.get_product(&product_id).await;
     let expected = json!({
         "productPageArns": [arns[2]],
-        "contents": [{"sectionName": "Guides"}],
+        "contents": [{"sectionName": "Guides", "productApiPageArns": []}],
     });
     assert_eq!(
         read.display_order(),

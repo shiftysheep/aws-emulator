@@ -72,6 +72,14 @@ const WATCH_WINDOW: Duration = Duration::from_secs(2);
 /// `JobStatus` members this suite names beside the terminal pair it imports.
 const RUNNING: &str = "RUNNING";
 
+/// The `Task$stopCode` and `$stoppedReason` Amazon ECS words for a task whose essential container
+/// exited, spelled out here rather than imported so a wrong constant in either implementation
+/// cannot make this suite pass. Sources: `smithy_query(query="shape",shape="TaskStopCode",
+/// model_path="services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json")`
+/// and the ECS Developer Guide's "Stopped tasks error codes".
+const ESSENTIAL_CONTAINER_EXITED_STOP_CODE: &str = "EssentialContainerExited";
+const ESSENTIAL_CONTAINER_EXITED_REASON: &str = "Essential container in task exited";
+
 /// What one row's job must come to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ends {
@@ -311,6 +319,41 @@ async fn until_terminal(router: &MultiServiceRouter, case: &str, job_id: &str) -
     }
 }
 
+/// Look again until the Amazon ECS task `task_arn` reports `STOPPED`, and answer what
+/// `DescribeTasks` then said.
+///
+/// The task's own stop is THAT service's step and it trails the job's end: a standalone task
+/// whose essential container exited is reported `DEACTIVATING` while the stop it earned is
+/// carried out, so what the job settled on is read off the job and the task's status is waited
+/// for as a CONDITION rather than assumed to have been reached by the same instant.
+async fn until_the_task_stopped(
+    router: &MultiServiceRouter,
+    case: &str,
+    cluster: &str,
+    task_arn: &str,
+) -> Value {
+    let deadline = Instant::now() + SETTLES_WITHIN;
+    loop {
+        let answered = rpc(
+            router,
+            "ecs",
+            "AmazonEC2ContainerServiceV20141113",
+            "DescribeTasks",
+            json!({"cluster": cluster, "tasks": [task_arn]}),
+        )
+        .await;
+        if answered["tasks"][0]["lastStatus"].as_str() == Some("STOPPED") {
+            return answered;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the task the settled job ran as to stop inside \
+             {SETTLES_WITHIN:?}, last {answered}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Look again until `job_id` reports `RUNNING`, and answer its detail.
 async fn until_running(router: &MultiServiceRouter, case: &str, job_id: &str) -> Value {
     let deadline = Instant::now() + SETTLES_WITHIN;
@@ -407,25 +450,28 @@ async fn a_job_settles_whatever_wait_its_container_states() {
             .nth(1)
             .unwrap_or_else(|| panic!("case {case:?}: expected a task ARN, got {task_arn}"))
             .to_string();
-        let answered = rpc(
-            &router,
-            "ecs",
-            "AmazonEC2ContainerServiceV20141113",
-            "DescribeTasks",
-            json!({"cluster": &cluster, "tasks": [&task_arn]}),
-        )
-        .await;
+        let answered = until_the_task_stopped(&router, case, &cluster, &task_arn).await;
         let task = answered["tasks"][0].clone();
-        assert_eq!(
-            task["lastStatus"].as_str(),
-            Some("STOPPED"),
-            "case {case:?}: the task a settled job ran as has stopped, got {answered}"
-        );
         assert_eq!(
             task["containers"][0]["exitCode"].as_i64(),
             Some(exit),
             "case {case:?}: the job's end is the status its task's container exited with, got \
              {answered}"
+        );
+        // And the task stopped on the account of the CONTAINER that exited, under Amazon ECS's
+        // own stop code and reason: the job settling on that exit is not this service stopping
+        // the task, so nothing of the job's end is written over the task's own story.
+        assert_eq!(
+            (
+                task["stopCode"].as_str(),
+                task["stoppedReason"].as_str(),
+            ),
+            (
+                Some(ESSENTIAL_CONTAINER_EXITED_STOP_CODE),
+                Some(ESSENTIAL_CONTAINER_EXITED_REASON),
+            ),
+            "case {case:?}: a task whose essential container exited stops on that exit's own \
+             account, got {answered}"
         );
     }
 

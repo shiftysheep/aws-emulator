@@ -14,10 +14,12 @@
 //! * a member that admits NOTHING BUT that resource's ARN
 //!   (`AutomatedReasoningPolicyArn`) has no second spelling, so on the operation the corpus
 //!   records answering its own sentence every value outside its form — outside its expression
-//!   or outside its length — is one this service could not read, and draws the sentence;
-//!   every OTHER operation reaching that shape draws it for the values it reads no resource
-//!   in (a value that is no ARN, one naming another resource or another service, one naming
-//!   the type with no id behind it) and for a value outside the member's own length, and
+//!   or outside its length — is one this service could not read, and draws one of that
+//!   family's two sentences: the ARN of a region this endpoint does not serve is one it READ
+//!   and will not serve, and every other value is an identifier it could not read;
+//!   every OTHER operation reaching that shape draws its sentence for the values it reads no
+//!   resource in (a value that is no ARN, one naming another resource or another service, one
+//!   naming the type with no id behind it) and for a value outside the member's own length, and
 //!   keeps the MODELLED constraint envelope for an ARN that names a policy;
 //! * a member that admits a bare identifier BESIDE the ARN (`ModelInvocationJobIdentifier`,
 //!   `TrustedAccessProgramIdentifier`) is handed one of two spellings: a value spelled as
@@ -46,10 +48,11 @@
 //! the OPERATION and METHOD reaching it (nine operations over GET, POST, PUT and DELETE),
 //! the BINDING carrying it (a URI path label, a label with a sub-resource segment behind it,
 //! and a query parameter), the CONSTRAINT CLASS the value breaks (the member's `@pattern`,
-//! its `@length` maximum and its `@length` minimum), and the FORM of the value (a filler
+//! its `@length` maximum and its `@length` minimum), the REGION and PARTITION the value names
+//! (this endpoint's own and others), and the FORM of the value (a filler
 //! string, a bare identifier of the wrong case or length, an ARN of another service, an ARN
-//! of the family whose resource id is not one, and the ARN of a resource of another
-//! family).
+//! of the family whose resource id is not one, an ARN carrying a version suffix that is not
+//! one, and the ARN of a resource of another family).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
@@ -57,11 +60,11 @@ use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 use crate::support::{emulator, label, Emulator, Reply, ACCOUNT, REGION};
 use crate::validation_message_wording::pattern_requirement;
 
-/// What this service answers for a policy ARN it could not read
-/// (`crate::state::ARN_INVALID_FOR_SERVICE_REGION`). Written out here rather than read off
-/// the crate, so the recorded sentence is pinned by this suite independently of the constant
-/// that produces it — and the full stop its absence is part of the text.
-const POLICY_ARN_UNREADABLE: &str = "The provided ARN is invalid for the service region";
+/// What this service answers for a policy ARN of a region or partition this endpoint does not
+/// serve (`crate::state::ARN_INVALID_FOR_SERVICE_REGION`). Written out here rather than read
+/// off the crate, so the recorded sentence is pinned by this suite independently of the
+/// constant that produces it — and the missing full stop its absence is part of the text.
+const POLICY_ARN_NOT_SERVED: &str = "The provided ARN is invalid for the service region";
 
 /// What this service answers for a value submitted to a policy's `policyArn` that it does not
 /// read as the ARN of a policy at all (`crate::state::PROVIDED_ARN_INVALID`), pinned here for
@@ -198,7 +201,9 @@ fn cases() -> Vec<Case> {
     let mut cases = vec![
         // ---- `AutomatedReasoningPolicyArn`: nothing but the ARN -------------------
         Case {
-            // RECORDED: the export of a policy version, the operation the probe addressed.
+            // RECORDED: the export of a policy version, the operation the probe addressed. The
+            // value names no policy ARN at all and names this endpoint's own region, so what
+            // this service reports is the identifier it could not read.
             case: "a policy ARN past its member's length, exported (recorded)",
             method: "GET",
             path: format!(
@@ -206,7 +211,7 @@ fn cases() -> Vec<Case> {
                 label(&filler(POLICY_ARN_MAX_LENGTH + 1))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
             case: "a policy ARN inside that length and outside the expression, exported",
@@ -216,12 +221,15 @@ fn cases() -> Vec<Case> {
                 label(&filler(POLICY_ARN_MAX_LENGTH - 1))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
             // Inside the member's EXPRESSION and one character past its length: the only
             // value form that reaches the length class alone, so the sentence is answered
-            // for the member's whole form and not for its expression only.
+            // for the member's whole form and not for its expression only. The padding goes
+            // into the partition's suffix — the one field the expression leaves unbounded —
+            // and the partition is read of the values the member's form ADMITS, so this value
+            // is reported as the ARN this service could not read.
             case: "a well-formed policy ARN one character past its member's length, exported",
             method: "GET",
             path: format!(
@@ -229,7 +237,88 @@ fn cases() -> Vec<Case> {
                 label(&padded_policy_arn(POLICY_ARN_MAX_LENGTH + 1))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // The same class of value as the first row, spelled as a policy ARN of ANOTHER
+            // REGION: past the member's length it is still a value no policy ARN could be, so
+            // it is the identifier sentence and not the region one.
+            case: "a policy ARN of another region past its member's length, exported",
+            method: "GET",
+            path: format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&elsewhere_policy_arn(POLICY_ARN_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // The same ARN INSIDE the member's length: its resource field still carries more
+            // than the id and version a policy ARN spells there, so there is no policy of any
+            // region it could name and the identifier sentence answers it.
+            case: "a policy ARN of another region whose resource field is past its extent",
+            method: "GET",
+            path: format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&elsewhere_policy_arn(POLICY_ARN_MAX_LENGTH))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // RECORDED: a policy ARN of another region whose policy id is one character wider
+            // than a policy's — inside what the ARN's resource field holds, so this service
+            // read the region it names and reports an ARN this endpoint will not serve.
+            case: "a policy ARN of another region whose policy id is one too wide (recorded)",
+            method: "GET",
+            path: format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&format!(
+                    "arn:aws:bedrock:eu-west-1:{ACCOUNT}:automated-reasoning-policy/abcdef1234567"
+                ))
+            ),
+            body: None,
+            expect: Expect::Sentence(POLICY_ARN_NOT_SERVED),
+        },
+        Case {
+            // The same region, with a policy id the member's expression refuses rather than a
+            // length past its bound: which sentence is answered follows from the ARN's fields
+            // and not from the clause the form broke.
+            case: "a policy ARN of another region whose policy id is not one, exported",
+            method: "GET",
+            path: format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&format!(
+                    "arn:aws:bedrock:eu-west-1:{ACCOUNT}:automated-reasoning-policy/NOT-AN-ID"
+                ))
+            ),
+            body: None,
+            expect: Expect::Sentence(POLICY_ARN_NOT_SERVED),
+        },
+        Case {
+            // An ARN of THIS endpoint's region whose policy id is not one: read as no policy
+            // of this endpoint, so the identifier sentence rather than the region one.
+            case: "a policy ARN of this region whose policy id is not one, exported",
+            method: "GET",
+            path: format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&policy_arn("NOT-A-POLICY-ID"))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // The version suffix the member's expression admits is `[1-9][0-9]{0,11}`, so a
+            // zero version is outside the form: an ARN of this endpoint's region again, and
+            // the identifier sentence again.
+            case: "a policy ARN whose version suffix is not one, exported",
+            method: "GET",
+            path: format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&format!("{}:0", policy_arn("abcdef123456")))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
             // The same form on ANOTHER operation: the OPERATION decides which entry for the
@@ -445,7 +534,7 @@ fn cases() -> Vec<Case> {
                 label(&padded_policy_arn(POLICY_ARN_MAX_LENGTH))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::Sentence(POLICY_ARN_NOT_SERVED),
         },
         Case {
             case: "a well-formed job ARN nothing minted, read",
@@ -503,6 +592,23 @@ fn padded_policy_arn(length: usize) -> String {
     let base = policy_arn("abcdef123456");
     let padding = length - base.len() - 1;
     let arn = base.replacen("arn:aws:", &format!("arn:aws-{}:", "p".repeat(padding)), 1);
+    assert_eq!(
+        arn.len(),
+        length,
+        "the padded ARN must be exactly {length} characters, got {}",
+        arn.len()
+    );
+    arn
+}
+
+/// An `AutomatedReasoningPolicyArn` of ANOTHER region, of exactly `length` characters.
+///
+/// The policy id carries the padding, so the value is outside the member's expression as well
+/// as its length while its region, partition and account fields stay readable — the fields
+/// this service decides an ARN it will not serve by.
+fn elsewhere_policy_arn(length: usize) -> String {
+    let base = format!("arn:aws:bedrock:eu-west-1:{ACCOUNT}:automated-reasoning-policy/");
+    let arn = format!("{base}{}", "a".repeat(length - base.len()));
     assert_eq!(
         arn.len(),
         length,
@@ -643,7 +749,7 @@ fn every_catalogued_form_is_the_expression_the_model_declares() {
             "AutomatedReasoningPolicyArn, exported",
             format!("^{POLICY_ARN_EXPRESSION}$"),
             Some("ExportAutomatedReasoningPolicyVersion"),
-            POLICY_ARN_UNREADABLE,
+            PROVIDED_ARN_INVALID,
         ),
         (
             "AutomatedReasoningPolicyArn, read",

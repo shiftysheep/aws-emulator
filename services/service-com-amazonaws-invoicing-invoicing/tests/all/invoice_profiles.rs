@@ -173,7 +173,7 @@ struct Fixture {
     /// belonging to ANOTHER organization.
     bill_source_only: String,
     /// The account the caller authenticates as, which a rule also names as a linked
-    /// account — which is what makes it readable.
+    /// account — which adds nothing, since the identity admits it anyway.
     own_as_linked_account: String,
     /// The receiver of an invoice unit that was deleted again.
     receiver_of_a_deleted_unit: String,
@@ -489,8 +489,8 @@ async fn the_requesters_own_account_is_reported_whatever_the_request_shape() {
     .await;
 }
 
-/// The account the caller authenticates as is reported exactly where a configuration names it
-/// — the identity a request is signed with admits no account of its own accord — as every other
+/// The account the caller authenticates as is reported whatever a configuration names — it is
+/// inside its own organization whatever this service holds — while every other
 /// account id waits for a configuration to name it, and an account id no configuration names is
 /// refused throughout.
 #[tokio::test]
@@ -509,25 +509,24 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
         let router = emulator();
         arrange_own_account(&router, how, &own, &other).await;
 
+        // The caller's own account is reported in every arrangement, the bare one included.
+        let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
+        assert_eq!(
+            status, 200,
+            "case {label} ({own}): the account the request is signed for must be reported, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            reported_accounts(&body),
+            vec![own.clone()],
+            "case {label} ({own}): expected one profile for that account, got {body}"
+        );
+
         if how == OwnAccountInState::NotNamed {
-            // The bare organization names neither account: both are refused, nothing but a
-            // stored link admitting either.
-            assert_refused(&router, &label, std::slice::from_ref(&own), &own).await;
+            // The bare organization names no OTHER account, so the ordinary id is refused:
+            // nothing but a stored link admits one.
             assert_refused(&router, &label, std::slice::from_ref(&other), &other).await;
         } else {
-            // Every other arrangement names the caller's own account, which is what puts it
-            // into the organization.
-            let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
-            assert_eq!(
-                status, 200,
-                "case {label} ({own}): the account a configuration names must be reported, got \
-                 {status} {body}"
-            );
-            assert_eq!(
-                reported_accounts(&body),
-                vec![own.clone()],
-                "case {label} ({own}): expected one profile for that account, got {body}"
-            );
             // Every one of these configurations names ANOTHER account beside the caller's
             // own, which is what puts that one into the organization.
             let (status, body) = batch_get(&router, std::slice::from_ref(&other)).await;
@@ -551,12 +550,12 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
 /// Every way this service's state can name an account, applied to the caller's OWN
 /// account by [`arrange_own_account`]: its `InvoiceReceiver` and `LinkedAccounts` sources
 /// (`smithy_query(query="shape", shape="InvoiceUnitRule")`), current and superseded, plus
-/// the bare organization that names it nowhere — where it is refused, the identity a
-/// request is signed with admitting no account of its own accord.
+/// the bare organization that names it nowhere — where it is reported all the same, the
+/// identity a request is signed with admitting its own account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnAccountInState {
     /// No invoice units at all — the organization as a fresh emulator holds it, which links
-    /// no account whatsoever, so no id is readable.
+    /// no account whatsoever, so the caller's own id is the whole of the readable set.
     NotNamed,
     /// An invoice unit's `InvoiceReceiver`.
     AsInvoiceReceiver,

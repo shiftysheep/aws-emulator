@@ -21,15 +21,17 @@
 //! `InvalidBlueGreenDeploymentConfigurationException` it holds for a blue/green
 //! configuration "provided in an invalid format".
 //!
-//! MEASURED BEHAVIOUR SAYS OTHERWISE. A `CreateDeploymentGroup` is served, and the
-//! group created, when it carries a blue/green configuration beside a deployment
-//! type of IN_PLACE, beside a deployment option of WITHOUT_TRAFFIC_CONTROL, and when
-//! a blue/green group carries no such configuration at all. The two members carry no
-//! cross-precondition: the configuration is stored as given and read back as given,
-//! and the deployment style decides which of those options a deployment of the group
-//! acts on. What a group's style IS still judged against is its compute platform and
-//! its own pair ([`super::deployment_style_gate`]), and its load balancer against
-//! what that style requires ([`super::load_balancer_gate`]).
+//! MEASURED BEHAVIOUR SAYS OTHERWISE, for every option but one. A
+//! `CreateDeploymentGroup` is served, and the group created, when it carries a
+//! blue/green configuration beside a deployment type of IN_PLACE, beside a
+//! deployment option of WITHOUT_TRAFFIC_CONTROL, and when a blue/green group carries
+//! no such configuration at all: the configuration is stored as given and read back
+//! as given, and the deployment style decides which of those options a deployment of
+//! the group acts on. The ONE option the style is judged against is what becomes of
+//! the original environment, which only the blue/green type has — the section on the
+//! deployment below. What a group's style IS still judged against is its compute
+//! platform and its own pair ([`super::deployment_style_gate`]), and its load
+//! balancer against what that style requires ([`super::load_balancer_gate`]).
 //!
 //! # The precondition the configuration DOES carry: its compute platform
 //!
@@ -88,18 +90,42 @@
 //! unstated wait is a wait of none — is refused with
 //! [`STOP_DEPLOYMENT_NEEDS_A_WAIT`].
 //!
-//! Judged by [`blue_green_configuration_refusal`] from every operation that WRITES a
-//! deployment group, BEFORE anything is stored, so no group of a platform without a
-//! fleet ever holds the struct, no stored group holds one that states no ready
-//! option, and no read of this service's state can report either.
+//! # The precondition the configuration carries about the DEPLOYMENT it configures
+//!
+//! The one option the deployment's TYPE decides about is what becomes of the
+//! original environment: `terminateBlueInstancesOnDeploymentSuccess` is "information
+//! about whether to terminate instances in the original fleet during a blue/green
+//! deployment"
+//! (`smithy_query(query="shape",shape="BlueGreenDeploymentConfiguration")`), and a
+//! deployment that replaces the original environment with a new one always ends by
+//! either terminating those instances or keeping them alive. So a group whose
+//! `deploymentStyle.deploymentType` is BLUE_GREEN, carrying a configuration that
+//! states no such behaviour, describes a blue/green deployment with no end: it is
+//! refused with the same modelled `InvalidBlueGreenDeploymentConfigurationException`
+//! (HTTP 400), [`TERMINATE_BLUE_INSTANCES_REQUIRED`]
+//! ([`blue_green_termination_refusal`]). A group running an in-place deployment acts
+//! on no such behaviour — it has one environment, which it deploys to in place — so
+//! it keeps a configuration stating none, exactly as it keeps the rest of the struct
+//! whatever its style.
+//!
+//! Judged by [`blue_green_configuration_refusal`] and
+//! [`blue_green_termination_refusal`] from every operation that WRITES a
+//! deployment group, BEFORE anything is stored and BEFORE the load balancer that
+//! group's style requires ([`super::load_balancer_gate`]) — the configuration the
+//! call carries is judged for itself, whatever the group's load balancing looks
+//! like — so no group of a platform without a fleet ever holds the struct, no
+//! stored group holds one that states no ready option, no blue/green group holds
+//! one that says nothing about the original environment, and no read of this
+//! service's state can report any of them.
 //!
 //! The behaviour this module records is pinned, over the wire, by
 //! `tests/all/blue_green_configuration_precondition.rs`, so a later change cannot
 //! reintroduce a refusal CodeDeploy does not give.
 
-use crate::ops::types::BlueGreenDeploymentConfiguration;
+use crate::ops::types::{BlueGreenDeploymentConfiguration, DeploymentStyle};
 
 use super::appspec::COMPUTE_PLATFORM_LAMBDA;
+use super::DEPLOYMENT_TYPE_BLUE_GREEN;
 
 /// `InvalidBlueGreenDeploymentConfigurationException` (HTTP 400): the sentence a
 /// deployment group on the Lambda compute platform that carries a
@@ -138,6 +164,17 @@ pub const STOP_DEPLOYMENT_NEEDS_A_WAIT: &str =
 pub const COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP: &str =
     "Exactly one AutoScaling group must be specified when selecting the \
      COPY_AUTO_SCALING_GROUP green fleet provisioning option.";
+
+/// `InvalidBlueGreenDeploymentConfigurationException` (HTTP 400): the sentence a
+/// blue/green deployment group whose configuration says nothing about what becomes
+/// of the original environment's instances is refused with.
+///
+/// Recorded behaviour, and entirely fixed text: it names the behaviour the
+/// configuration is missing and the kind of deployment that acts on it, so no name,
+/// id or value of the request stands in it.
+pub const TERMINATE_BLUE_INSTANCES_REQUIRED: &str =
+    "Terminate blue instances on deployment success behaviour cannot be set to null for Blue \
+     Green deployments";
 
 /// The `DeploymentReadyAction` value that STOPS a deployment whose rerouting was
 /// not started manually in time
@@ -205,6 +242,47 @@ pub fn blue_green_configuration_refusal(
     None
 }
 
+/// The refusal a deployment group that carries this configuration earns for saying
+/// nothing about what becomes of the ORIGINAL environment's instances, or `None`
+/// when it says so — or when the group runs no deployment that ends in a decision
+/// about them.
+///
+/// `deployment_style` is the style the group would HAVE (materialised by
+/// [`super::effective_deployment_style`], so the server-side default decides for a
+/// request that named neither member) and `blue_green_deployment_configuration` the
+/// configuration the call WRITES: a call that writes none leaves the group's
+/// configuration where it was and is judged for nothing, exactly as
+/// [`blue_green_configuration_refusal`] reads it.
+///
+/// Read off the `deploymentType` alone — "whether to run an in-place deployment or a
+/// blue/green deployment" — because the behaviour is what the REPLACEMENT of one
+/// environment by another ends with, and an in-place deployment replaces no
+/// environment whatever its traffic option.
+#[must_use]
+pub fn blue_green_termination_refusal(
+    deployment_style: Option<&DeploymentStyle>,
+    blue_green_deployment_configuration: Option<&BlueGreenDeploymentConfiguration>,
+) -> Option<&'static str> {
+    let configuration = blue_green_deployment_configuration?;
+    if !replaces_the_original_environment(deployment_style) {
+        return None;
+    }
+    configuration
+        .terminate_blue_instances_on_deployment_success
+        .is_none()
+        .then_some(TERMINATE_BLUE_INSTANCES_REQUIRED)
+}
+
+/// Whether a group of this style runs the deployment that REPLACES its original
+/// environment with a new one, which is the `DeploymentType` member's question
+/// (`smithy_query(query="shape",shape="DeploymentType")`: IN_PLACE | BLUE_GREEN).
+fn replaces_the_original_environment(deployment_style: Option<&DeploymentStyle>) -> bool {
+    deployment_style
+        .and_then(|style| style.deployment_type.as_deref())
+        .map(str::trim)
+        == Some(DEPLOYMENT_TYPE_BLUE_GREEN)
+}
+
 /// How many Auto Scaling groups `named` actually names: each distinct name the
 /// request stated, with the surrounding space a request may have sent trimmed off
 /// and a blank entry naming nothing.
@@ -222,13 +300,14 @@ fn named_groups(named: &[String]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        blue_green_configuration_refusal, COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP,
-        DEPLOYMENT_READY_OPTION_REQUIRED, LAMBDA_BLUE_GREEN_CONFIGURATION_UNSUPPORTED,
-        STOP_DEPLOYMENT_NEEDS_A_WAIT,
+        blue_green_configuration_refusal, blue_green_termination_refusal,
+        COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP, DEPLOYMENT_READY_OPTION_REQUIRED,
+        LAMBDA_BLUE_GREEN_CONFIGURATION_UNSUPPORTED, STOP_DEPLOYMENT_NEEDS_A_WAIT,
+        TERMINATE_BLUE_INSTANCES_REQUIRED,
     };
     use crate::ops::types::{
         BlueGreenDeploymentConfiguration, BlueInstanceTerminationOption, DeploymentReadyOption,
-        GreenFleetProvisioningOption,
+        DeploymentStyle, GreenFleetProvisioningOption,
     };
 
     /// A configuration naming what becomes of the original environment and nothing
@@ -530,6 +609,134 @@ mod tests {
             };
             let answered =
                 blue_green_configuration_refusal("Server", Some(&configuration), &named);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// The style a request's two members materialise to, which is what the
+    /// termination gate judges.
+    fn style(
+        deployment_type: Option<&str>,
+        deployment_option: Option<&str>,
+    ) -> Option<DeploymentStyle> {
+        crate::state::effective_deployment_style(Some(DeploymentStyle {
+            deployment_type: deployment_type.map(str::to_string),
+            deployment_option: deployment_option.map(str::to_string),
+        }))
+    }
+
+    /// One row of the termination table: the case, the style the group would have,
+    /// the configuration the call writes, and the sentence it is refused with.
+    type TerminationRow = (
+        &'static str,
+        Option<DeploymentStyle>,
+        Option<BlueGreenDeploymentConfiguration>,
+        Option<&'static str>,
+    );
+
+    /// RULE: a group running a BLUE_GREEN deployment, where the call writes a
+    /// blue/green configuration, has a configuration that says what becomes of the
+    /// original environment's instances — so one that states no
+    /// `terminateBlueInstancesOnDeploymentSuccess` is refused, while a group running
+    /// an in-place deployment keeps a configuration stating none.
+    ///
+    /// Rows differ along the deployment type
+    /// (`smithy_query(query="shape",shape="DeploymentType")`: IN_PLACE | BLUE_GREEN,
+    /// the half-stated form the server-side default completes, and no style at all),
+    /// along the traffic option (`DeploymentOption`: WITH_TRAFFIC_CONTROL |
+    /// WITHOUT_TRAFFIC_CONTROL), and along which of the configuration's options are
+    /// filled in (`BlueGreenDeploymentConfiguration`'s three members, the complete
+    /// struct, the all-empty one, and no configuration at all).
+    #[test]
+    fn a_blue_green_group_says_what_becomes_of_its_original_instances() {
+        // (case, the style the group would have, the configuration the call writes,
+        // the sentence it is refused with)
+        let rows: Vec<TerminationRow> = vec![
+            (
+                "a blue/green group whose configuration states only the ready option",
+                style(Some("BLUE_GREEN"), Some("WITH_TRAFFIC_CONTROL")),
+                Some(ready_after("CONTINUE_DEPLOYMENT", 0)),
+                Some(TERMINATE_BLUE_INSTANCES_REQUIRED),
+            ),
+            (
+                "a blue/green group whose configuration states the provisioning options",
+                style(Some("BLUE_GREEN"), Some("WITH_TRAFFIC_CONTROL")),
+                Some(provisioning()),
+                Some(TERMINATE_BLUE_INSTANCES_REQUIRED),
+            ),
+            (
+                "a blue/green group carrying an all-empty configuration",
+                style(Some("BLUE_GREEN"), Some("WITH_TRAFFIC_CONTROL")),
+                Some(empty()),
+                Some(TERMINATE_BLUE_INSTANCES_REQUIRED),
+            ),
+            (
+                // The option the pair states is not what the behaviour belongs to:
+                // the TYPE is.
+                "a blue/green group routing no traffic behind a load balancer",
+                style(Some("BLUE_GREEN"), Some("WITHOUT_TRAFFIC_CONTROL")),
+                Some(provisioning()),
+                Some(TERMINATE_BLUE_INSTANCES_REQUIRED),
+            ),
+            (
+                "a blue/green group stating only its type",
+                style(Some("BLUE_GREEN"), None),
+                Some(provisioning()),
+                Some(TERMINATE_BLUE_INSTANCES_REQUIRED),
+            ),
+            (
+                "a blue/green group whose configuration states the termination option",
+                style(Some("BLUE_GREEN"), Some("WITH_TRAFFIC_CONTROL")),
+                Some(terminating()),
+                None,
+            ),
+            (
+                "a blue/green group whose configuration states every option",
+                style(Some("BLUE_GREEN"), Some("WITH_TRAFFIC_CONTROL")),
+                Some(complete()),
+                None,
+            ),
+            (
+                // A call that writes no configuration leaves the group's where it
+                // was, so there is nothing for this gate to read.
+                "a blue/green group the call writes no configuration for",
+                style(Some("BLUE_GREEN"), Some("WITH_TRAFFIC_CONTROL")),
+                None,
+                None,
+            ),
+            (
+                "an in-place group whose configuration states only the ready option",
+                style(Some("IN_PLACE"), Some("WITHOUT_TRAFFIC_CONTROL")),
+                Some(ready_after("CONTINUE_DEPLOYMENT", 0)),
+                None,
+            ),
+            (
+                "an in-place group routing traffic behind a load balancer",
+                style(Some("IN_PLACE"), Some("WITH_TRAFFIC_CONTROL")),
+                Some(provisioning()),
+                None,
+            ),
+            (
+                // Nothing stated is the server-side default's in-place type.
+                "a group stating only the traffic-controlled option",
+                style(None, Some("WITH_TRAFFIC_CONTROL")),
+                Some(provisioning()),
+                None,
+            ),
+            (
+                "a group stating no style at all",
+                None,
+                Some(provisioning()),
+                None,
+            ),
+        ];
+
+        for (case, deployment_style, configuration, expected) in rows {
+            let answered =
+                blue_green_termination_refusal(deployment_style.as_ref(), configuration.as_ref());
             assert_eq!(
                 answered, expected,
                 "case {case:?}: expected {expected:?}, got {answered:?}"

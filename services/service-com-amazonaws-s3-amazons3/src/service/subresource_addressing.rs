@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What the SUB-RESOURCE a request selects says about the request's own address: the METHOD it
+//! was used with, and whether it is addressed by a version id at all.
+//!
+//! A sub-resource is selected by the name that follows the `?` of an operation's `@http` URI
+//! ([`super::unattributed_claim::SUBRESOURCE_QUERY_NAMES`] is the catalog of those names), and
+//! each selects a different resource of the address — `?acl` the access control list,
+//! `?versioning` the versioning state. Two statements about such an address are true of the
+//! REQUEST alone, so S3 answers both before it resolves the bucket, the object or the version
+//! the request names:
+//!
+//! * a METHOD the selected sub-resource serves no operation on is refused
+//!   `MethodNotAllowed` (405) with the fixed sentence that code publishes
+//!   ([`crate::state::METHOD_NOT_ALLOWED_MESSAGE`]) and the `<Method>` / `<ResourceType>` pair
+//!   naming the method used and the kind of resource it was used against — the sentence names
+//!   neither, so the pair is the whole of what tells a client which of the two to change;
+//! * a `versionId` stated against a sub-resource that NO operation of this model addresses by
+//!   a version is refused `InvalidArgument` (400) with the sentence that fault publishes
+//!   ([`VERSION_ID_NOT_ACCEPTED_MESSAGE`]), naming the `versionId` parameter and echoing the
+//!   token the request stated.
+//!
+//! Both are read off the two catalogs below, which are derived from this model's own route
+//! templates ([`SUBRESOURCE_METHODS`] and [`VERSION_ADDRESSED_SUBRESOURCES`]), so the answer is
+//! the model's rather than one operation's: a request the model binds no operation for would
+//! otherwise be matched to whichever route shares its method and bare path — a `DELETE` of a
+//! bucket's sub-resource to `DeleteBucket`, which answers about the BUCKET — and a version id
+//! an operation never reads would be dropped in silence.
+//!
+//! Answered as an OPERATION, for the reason [`super::invalid_bucket_name`] gives for its own:
+//! the answer then carries this service's envelope and the request-correlation ids every other
+//! answer of it is named by. It stands in front of every operation of this service that binds a
+//! sub-resource, which no routing key can name.
+
+use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, ServerProtocol, Service};
+
+use super::wire::UnwrappedXmlRestXml;
+
+/// The routing key this refusal is held in the service's own table under — a key the model's
+/// protocol never resolves, so no modelled request can reach it by name.
+pub const REFUSE_SUBRESOURCE_ADDRESSING: &str = "@refuse-subresource-addressing";
+
+/// The `<Message>` S3 refuses a `versionId` stated against an operation that takes none with.
+///
+/// Recorded behaviour, and FIXED text: it says that the operation accepts no version id and
+/// nothing about which operation, which resource or which token — the parameter and the token
+/// travel in the `<ArgumentName>` / `<ArgumentValue>` pair of the same document
+/// (`crate::scaffolded::Scaffolded::invalid_argument`).
+pub const VERSION_ID_NOT_ACCEPTED_MESSAGE: &str = "This operation does not accept a version-id.";
+
+/// Every sub-resource of this model, with the HTTP METHODS its own route templates bind an
+/// operation on it for.
+///
+/// A catalog, because the generated routing table carries each operation's routing key and not
+/// its URI template, so the templates cannot be walked when a request is routed;
+/// `tests/all/subresource_addressing_catalog.rs` re-derives both this table and
+/// [`VERSION_ADDRESSED_SUBRESOURCES`] from the model itself, so a model that adds a
+/// sub-resource, a method or a version-addressed call cannot quietly leave them behind.
+///
+/// The two names of [`super::unattributed_claim::SUBRESOURCE_QUERY_NAMES`] that select no
+/// resource of the address have no row: they are read off
+/// [`super::conflicting_subresources::NAMES_NO_RESOURCE_OF_THE_ADDRESS`] and skipped before this
+/// table is consulted.
+pub const SUBRESOURCE_METHODS: &[(&str, &[&str])] = &[
+    ("abac", &["GET", "PUT"]),
+    ("accelerate", &["GET", "PUT"]),
+    ("acl", &["GET", "PUT"]),
+    ("analytics", &["DELETE", "GET", "PUT"]),
+    ("annotation", &["DELETE", "GET", "PUT"]),
+    ("attributes", &["GET"]),
+    ("cors", &["DELETE", "GET", "PUT"]),
+    ("default-storage-class", &["GET", "PUT"]),
+    ("delete", &["POST"]),
+    ("encryption", &["DELETE", "GET", "PUT"]),
+    ("intelligent-tiering", &["DELETE", "GET", "PUT"]),
+    ("inventory", &["DELETE", "GET", "PUT"]),
+    ("legal-hold", &["GET", "PUT"]),
+    ("lifecycle", &["DELETE", "GET", "PUT"]),
+    ("list-type", &["GET"]),
+    ("location", &["GET"]),
+    ("logging", &["GET", "PUT"]),
+    ("metadataAnnotationTable", &["PUT"]),
+    ("metadataConfiguration", &["DELETE", "GET", "POST"]),
+    ("metadataInventoryTable", &["PUT"]),
+    ("metadataJournalTable", &["PUT"]),
+    ("metadataTable", &["DELETE", "GET", "POST"]),
+    ("metrics", &["DELETE", "GET", "PUT"]),
+    ("notification", &["GET", "PUT"]),
+    ("object-lock", &["GET", "PUT"]),
+    ("ownershipControls", &["DELETE", "GET", "PUT"]),
+    ("part", &["GET"]),
+    ("policy", &["DELETE", "GET", "PUT"]),
+    ("policyStatus", &["GET"]),
+    ("publicAccessBlock", &["DELETE", "GET", "PUT"]),
+    ("renameObject", &["PUT"]),
+    ("replication", &["DELETE", "GET", "PUT"]),
+    ("requestPayment", &["GET", "PUT"]),
+    ("restore", &["POST"]),
+    ("retention", &["GET", "PUT"]),
+    ("select", &["POST"]),
+    ("session", &["GET"]),
+    ("tagging", &["DELETE", "GET", "PUT"]),
+    ("torrent", &["GET"]),
+    ("uploads", &["GET", "POST"]),
+    ("versioning", &["GET", "PUT"]),
+    ("versions", &["GET"]),
+    ("website", &["DELETE", "GET", "PUT"]),
+];
+
+/// The sub-resources at least one operation of this model addresses BY A VERSION: the ones
+/// whose operations bind the `versionId` query member
+/// (`VersionId: {httpQuery: "versionId"}`). Every other sub-resource names a resource no
+/// version qualifies, so a request stating one against it has named a parameter that operation
+/// does not take.
+///
+/// Derived from the model beside [`SUBRESOURCE_METHODS`], and read as the SELECTOR: `?tagging`
+/// is addressed by a version on an object and not on a bucket, and the one name covers both, so
+/// the selector is version-addressed when any operation it selects is. That is the narrow way
+/// round — it refuses only a selector NO call of which reads a version id.
+pub const VERSION_ADDRESSED_SUBRESOURCES: &[&str] = &[
+    "acl",
+    "annotation",
+    "attributes",
+    "encryption",
+    "legal-hold",
+    "restore",
+    "retention",
+    "tagging",
+];
+
+/// What a request's own address is refused for, before anything it names is resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressingFault {
+    /// The method was used against a sub-resource that serves no operation on it.
+    MethodNotAllowed {
+        /// The HTTP method the request used, as it spelled it.
+        method: String,
+        /// The kind of resource it was used against ([`resource_type`]).
+        resource_type: String,
+    },
+    /// The request stated a `versionId` against a sub-resource no operation of this model
+    /// addresses by a version.
+    VersionIdNotAccepted {
+        /// The token the request stated, which travels in the `<ArgumentValue>`.
+        version_id: String,
+    },
+}
+
+/// How S3's `MethodNotAllowed` document names the kind of resource a sub-resource selector
+/// addresses: the selector itself, in UPPER CASE.
+///
+/// Recorded behaviour, in every refusal of this class this corpus holds: `ACL` for `?acl`,
+/// `VERSIONING` for `?versioning`, `ENCRYPTION` for `?encryption` and
+/// [`crate::state::TORRENT_RESOURCE_TYPE`] for `?torrent`.
+#[must_use]
+pub fn resource_type(subresource: &str) -> String {
+    subresource.to_ascii_uppercase()
+}
+
+/// What a request of `method` whose raw query string is `query` (without its `?`) is refused
+/// for, or `None` for one whose address says nothing against it.
+///
+/// `OPTIONS` is judged by none of it: a preflight asks what the resource ALLOWS rather than
+/// acting on it, and what S3 answers one is read off the addressed bucket's own cors
+/// configuration (see [`super::cors_preflight`]). `HEAD` is served wherever `GET` is — it "is
+/// identical to GET except that the server MUST NOT send content" (RFC 9110 §9.3.2) — so a
+/// sub-resource whose row carries the one serves the other.
+#[must_use]
+pub fn addressing_fault(method: &str, query: &str) -> Option<AddressingFault> {
+    if method == super::cors_preflight::PREFLIGHT_METHOD {
+        return None;
+    }
+    let subresource = selected_subresource(query)?;
+    let methods = SUBRESOURCE_METHODS
+        .iter()
+        .find(|(selector, _)| *selector == subresource)
+        .map(|(_, methods)| *methods)?;
+    if !serves(methods, method) {
+        return Some(AddressingFault::MethodNotAllowed {
+            method: method.to_string(),
+            resource_type: resource_type(subresource),
+        });
+    }
+    let stated = stated_version_id(query)?;
+    match VERSION_ADDRESSED_SUBRESOURCES.contains(&subresource) {
+        true => None,
+        false => Some(AddressingFault::VersionIdNotAccepted {
+            version_id: stated,
+        }),
+    }
+}
+
+/// Whether a sub-resource whose row binds `methods` serves a request of `method`.
+fn serves(methods: &[&str], method: &str) -> bool {
+    methods.contains(&method) || (method == "HEAD" && methods.contains(&"GET"))
+}
+
+/// The sub-resource `query` selects — the FIRST name of this model's own catalog it states that
+/// is a resource of the address — or `None` for a query selecting none.
+///
+/// A query naming TWO of them is refused for that before this is asked
+/// ([`super::conflicting_subresources`]), so the first is the one the request addressed.
+fn selected_subresource(query: &str) -> Option<&str> {
+    query
+        .split('&')
+        .filter(|parameter| !parameter.is_empty())
+        .map(|parameter| parameter.split('=').next().unwrap_or(parameter))
+        .filter_map(|name| {
+            super::unattributed_claim::SUBRESOURCE_QUERY_NAMES
+                .iter()
+                .find(|published| **published == name)
+                .copied()
+        })
+        .find(|subresource| {
+            !super::conflicting_subresources::NAMES_NO_RESOURCE_OF_THE_ADDRESS
+                .contains(subresource)
+        })
+}
+
+/// The `versionId` `query` states, decoded as the request spelled it, or `None` for a query
+/// stating none.
+///
+/// A parameter stated with no `=` at all states the EMPTY value, which is a token too: it names
+/// no version either, and the `<ArgumentValue>` carries it as sent.
+fn stated_version_id(query: &str) -> Option<String> {
+    query
+        .split('&')
+        .filter(|parameter| !parameter.is_empty())
+        .find_map(|parameter| {
+            let (name, value) = match parameter.split_once('=') {
+                Some((name, value)) => (name, value),
+                None => (parameter, ""),
+            };
+            (super::sigv4::percent_decoded(name) == crate::state::VERSION_ID_ARGUMENT)
+                .then(|| super::sigv4::percent_decoded(value))
+        })
+}
+
+/// The operation that answers the refusal, holding the codec it renders the envelope with.
+pub struct RefuseSubresourceAddressing {
+    /// This service's own protocol, built ONCE (the service's constructor builds this
+    /// operation): the envelope a refusal of this service goes out in — the bare `<Error>`
+    /// root, and the `x-amz-request-id` / `x-amz-id-2` pair S3 names every answer by.
+    protocol: UnwrappedXmlRestXml,
+}
+
+impl RefuseSubresourceAddressing {
+    /// Build the refusal operation. INFALLIBLE, and it holds no state: what it answers is read
+    /// from the request it is handed.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            protocol: UnwrappedXmlRestXml::new(),
+        }
+    }
+
+    /// The envelope `fault` goes out in: its own code and status, the fixed sentence that class
+    /// publishes, and the members its document names the method or the argument by.
+    fn refusal(&self, fault: &AddressingFault) -> Option<RtResponse> {
+        let (code, status, message, detail) = match fault {
+            AddressingFault::MethodNotAllowed {
+                method,
+                resource_type,
+            } => (
+                crate::state::METHOD_NOT_ALLOWED_CODE,
+                crate::state::METHOD_NOT_ALLOWED_STATUS,
+                crate::state::METHOD_NOT_ALLOWED_MESSAGE.to_string(),
+                crate::scaffolded::ErrorDetail::Method {
+                    method: method.clone(),
+                    resource_type: Some(resource_type.clone()),
+                },
+            ),
+            AddressingFault::VersionIdNotAccepted { version_id } => (
+                crate::state::INVALID_ARGUMENT_CODE,
+                crate::state::INVALID_ARGUMENT_STATUS,
+                VERSION_ID_NOT_ACCEPTED_MESSAGE.to_string(),
+                crate::scaffolded::ErrorDetail::Argument {
+                    name: crate::state::VERSION_ID_ARGUMENT.to_string(),
+                    value: Some(version_id.clone()),
+                },
+            ),
+        };
+        self.protocol
+            .serialize_error(
+                &crate::scaffolded::UnmodeledWithDetail { message, detail },
+                &crate::scaffolded::UNMODELED_SCHEMA,
+                code,
+                status,
+            )
+            .ok()
+    }
+}
+
+impl Default for RefuseSubresourceAddressing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ErasedOperation for RefuseSubresourceAddressing {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        _ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            // Read the same way the seam that routed the request here read it, so the answer is
+            // about the address this request really carries. A request whose address says
+            // nothing against it cannot be routed here; if one ever were, it keeps the
+            // framework's own answer rather than being refused for nothing.
+            match addressing_fault(req.method(), super::wire::request_query(req.uri()))
+                .as_ref()
+                .and_then(|fault| self.refusal(fault))
+            {
+                Some(response) => response,
+                None => svc.definition().routing_error_response(req),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a method a sub-resource serves no operation on is refused for the method, and a
+    /// `versionId` stated against a sub-resource no operation addresses by a version is refused
+    /// for the argument.
+    #[test]
+    fn an_address_is_refused_for_the_method_it_used_and_the_version_it_named() {
+        // The rows differ along what the rule generalises over: which sub-resource is selected
+        // (an object's and a bucket's, one spelled in camel case and one hyphenated), which
+        // method it is used with (each of the five this model binds, and `HEAD` standing in for
+        // `GET`), whether the query states a version id, where in the query it sits, and how it
+        // is spelled (a value, an empty value, a bare name, a percent-encoded one).
+        let rows: [(&str, &str, &str, Option<AddressingFault>); 19] = [
+            ("a bucket's versioning read", "GET", "versioning", None),
+            ("a bucket's versioning write", "PUT", "versioning", None),
+            (
+                "a DELETE of the same sub-resource",
+                "DELETE",
+                "versioning",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "DELETE".to_string(),
+                    resource_type: "VERSIONING".to_string(),
+                }),
+            ),
+            (
+                "a DELETE of an access control list",
+                "DELETE",
+                "acl",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "DELETE".to_string(),
+                    resource_type: "ACL".to_string(),
+                }),
+            ),
+            (
+                "a DELETE of a torrent",
+                "DELETE",
+                "torrent",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "DELETE".to_string(),
+                    resource_type: "TORRENT".to_string(),
+                }),
+            ),
+            (
+                "a PUT of a read-only sub-resource spelled in camel case",
+                "PUT",
+                "policyStatus",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "PUT".to_string(),
+                    resource_type: "POLICYSTATUS".to_string(),
+                }),
+            ),
+            (
+                "a DELETE of a sub-resource spelled in two words",
+                "DELETE",
+                "object-lock",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "DELETE".to_string(),
+                    resource_type: "OBJECT-LOCK".to_string(),
+                }),
+            ),
+            (
+                "a GET of a sub-resource only POST serves",
+                "GET",
+                "restore",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "GET".to_string(),
+                    resource_type: "RESTORE".to_string(),
+                }),
+            ),
+            ("a POST of that same sub-resource", "POST", "restore", None),
+            ("a HEAD of a sub-resource GET serves", "HEAD", "tagging", None),
+            (
+                "a HEAD of one GET does not",
+                "HEAD",
+                "restore",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "HEAD".to_string(),
+                    resource_type: "RESTORE".to_string(),
+                }),
+            ),
+            ("a preflight of any sub-resource", "OPTIONS", "acl", None),
+            (
+                "a version id on a sub-resource no call addresses by one",
+                "GET",
+                "torrent&versionId=3HL4kqtJlcpXroDTDmJrmSpXd3dIbrHY",
+                Some(AddressingFault::VersionIdNotAccepted {
+                    version_id: "3HL4kqtJlcpXroDTDmJrmSpXd3dIbrHY".to_string(),
+                }),
+            ),
+            (
+                "the same with the version id stated first",
+                "GET",
+                "versionId=abc&torrent",
+                Some(AddressingFault::VersionIdNotAccepted {
+                    version_id: "abc".to_string(),
+                }),
+            ),
+            (
+                "the same with the parameter stated bare",
+                "GET",
+                "torrent&versionId",
+                Some(AddressingFault::VersionIdNotAccepted {
+                    version_id: String::new(),
+                }),
+            ),
+            (
+                "a percent-encoded version id",
+                "GET",
+                "torrent&versionId=a%2Fb",
+                Some(AddressingFault::VersionIdNotAccepted {
+                    version_id: "a/b".to_string(),
+                }),
+            ),
+            (
+                "a version id on one that is addressed by one",
+                "GET",
+                "acl&versionId=abc",
+                None,
+            ),
+            (
+                "a version id beside the SDK's own call marker alone",
+                "GET",
+                "x-id=GetObject&versionId=abc",
+                None,
+            ),
+            ("no query at all", "GET", "", None),
+        ];
+        for (case, method, query, expected) in rows {
+            let actual = addressing_fault(method, query);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: every sub-resource this model's route templates name carries a row, and only a
+    /// name that selects a resource of the address does.
+    #[test]
+    fn the_catalog_names_every_subresource_that_selects_a_resource() {
+        for (selector, methods) in SUBRESOURCE_METHODS {
+            assert!(
+                super::super::unattributed_claim::SUBRESOURCE_QUERY_NAMES.contains(selector),
+                "case {selector:?}: a row must name one of this model's own sub-resource \
+                 selectors"
+            );
+            assert!(
+                !methods.is_empty(),
+                "case {selector:?}: a sub-resource with no method serves no operation at all"
+            );
+        }
+        for name in super::super::unattributed_claim::SUBRESOURCE_QUERY_NAMES {
+            let named = SUBRESOURCE_METHODS
+                .iter()
+                .any(|(selector, _)| selector == name);
+            let selects_a_resource = !super::super::conflicting_subresources::
+                NAMES_NO_RESOURCE_OF_THE_ADDRESS
+                .contains(name);
+            assert_eq!(
+                named, selects_a_resource,
+                "case {name:?}: expected a row for it: {selects_a_resource}, got {named}"
+            );
+        }
+        for subresource in VERSION_ADDRESSED_SUBRESOURCES {
+            assert!(
+                SUBRESOURCE_METHODS
+                    .iter()
+                    .any(|(selector, _)| selector == subresource),
+                "case {subresource:?}: a version-addressed sub-resource must be one of this \
+                 model's own"
+            );
+        }
+    }
+}

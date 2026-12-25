@@ -132,6 +132,17 @@ impl VersionDefault {
 /// it.
 pub const FIRST_IN_PLACE_UPGRADE_MAJOR: &str = "5.0";
 
+/// `DBEngineVersion$Status` of every release this catalog publishes: "the status of the DB
+/// engine version, either `available` or `deprecated`".
+///
+/// Every row below is a release this front door still offers for a new cluster, so every row
+/// is `available`; a line the door no longer offers is what `deprecated` is for, and this
+/// engine publishes none. Stated once here because both views of the one door report the
+/// status of a release of this engine — the Amazon RDS view as a member its model declares,
+/// the DocumentDB view as an element of the door's record that its own model does not
+/// ([`crate::rds_front_door_catalog_elements`]).
+pub const VERSION_STATUS: &str = "available";
+
 /// One engine version this catalog publishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineVersion {
@@ -153,13 +164,26 @@ pub struct EngineVersion {
 /// The 3.6, 4.0 and 5.0 lines are the ones the Amazon DocumentDB release notes publish; the
 /// later 5.0 releases and the 8.0 line are published because the recorded engine-version
 /// report names them as the versions reachable from the oldest row, which is evidence the
-/// front door serves them. The 4.0 line carries a second release for the same evidence read
-/// the other way round: the recorded report publishes EIGHT engine-version records, of which
-/// the oldest row's own upgrade targets ([`upgrade_targets`]) name five and the two oldest
-/// lines account for two more — and a record no upgrade-target list can name is a later
-/// release of a line BELOW [`FIRST_IN_PLACE_UPGRADE_MAJOR`], since no in-place upgrade
-/// reaches one. The 4.0 line is the only such line with a successor, so its next release is
-/// that eighth record.
+/// front door serves them. HOW MANY releases each line holds is read off that same recording,
+/// which is the only statement of the membership there is:
+///
+/// * the recorded report publishes NINE engine-version records;
+/// * the recorded record of the OLDEST release names exactly four upgrade targets — the three
+///   5.0 releases and ONE 8.0 release — and an upgrade target list holds every release of a
+///   line this engine upgrades in place to ([`upgrade_targets`]), so the 5.0 line publishes
+///   three releases and the 8.0 line exactly one;
+/// * that same list names no later release of the oldest row's OWN line, and a later release
+///   of a version's own line is a minor upgrade target of it, so the 3.6 line publishes the
+///   one release;
+/// * what is left — nine records less the one 3.6 record, the three 5.0 records and the one
+///   8.0 record — are releases of a line BELOW [`FIRST_IN_PLACE_UPGRADE_MAJOR`] that no
+///   upgrade-target list of the oldest row can name, and the 4.0 line is the only such line
+///   this engine publishes, so it carries those four releases.
+///
+/// The release NUMBERS of those four are this catalog's own reading of that count: the
+/// recording states how many records the 4.0 line holds and names only the first of them, so
+/// the line is published as its successive patch releases from the one the recording names.
+/// Everything else above is read off the recorded report itself.
 ///
 /// A version this list does not carry is a version the engine cannot run, so every report
 /// that resolves an `EngineVersion` reads it from here.
@@ -173,12 +197,13 @@ pub struct EngineVersion {
 pub const ENGINE_VERSIONS: &[EngineVersion] = &[
     version("3.6.0", "3.6", "0", "docdb3.6", VersionDefault::Line),
     version("4.0.0", "4.0", "0", "docdb4.0", VersionDefault::Neither),
-    version("4.0.1", "4.0", "1", "docdb4.0", VersionDefault::Line),
+    version("4.0.1", "4.0", "1", "docdb4.0", VersionDefault::Neither),
+    version("4.0.2", "4.0", "2", "docdb4.0", VersionDefault::Neither),
+    version("4.0.3", "4.0", "3", "docdb4.0", VersionDefault::Line),
     version("5.0.0", "5.0", "0", "docdb5.0", VersionDefault::Engine),
     version("5.0.1", "5.0", "1", "docdb5.0", VersionDefault::Neither),
     version("5.0.2", "5.0", "2", "docdb5.0", VersionDefault::Neither),
-    version("8.0.0", "8.0", "0", "docdb8.0", VersionDefault::Neither),
-    version("8.0.1", "8.0", "1", "docdb8.0", VersionDefault::Line),
+    version("8.0.0", "8.0", "0", "docdb8.0", VersionDefault::Line),
 ];
 
 /// One catalog row, so the table above reads as a table. Columns, in order: engine version,
@@ -366,6 +391,13 @@ pub struct VersionCapabilities {
     pub data_groups: bool,
     /// `SupportsCertificateRotationWithoutRestart`.
     pub certificate_rotation_without_restart: bool,
+    /// `SupportsIntegrations` — whether a version offers a zero-ETL integration with Amazon
+    /// Redshift, which is a feature of other engines of this door.
+    pub integrations: bool,
+    /// `SupportsLocalWriteForwarding` — whether a reader of a cluster of this version forwards
+    /// a write to the writer, which is a feature of other engines of this door: a reader of a
+    /// cluster of THIS engine refuses a write rather than forwarding it.
+    pub local_write_forwarding: bool,
     /// `SupportsSnapshotUpgrade` — reported on each UPGRADE TARGET of a version: whether a
     /// snapshot can be upgraded straight to that target. Amazon DocumentDB upgrades a
     /// CLUSTER in place and publishes no snapshot upgrade, which is what the recorded
@@ -385,6 +417,8 @@ pub const VERSION_CAPABILITIES: VersionCapabilities = VersionCapabilities {
     limitless_database: false,
     data_groups: false,
     certificate_rotation_without_restart: true,
+    integrations: false,
+    local_write_forwarding: false,
     snapshot_upgrade: false,
 };
 
@@ -634,34 +668,30 @@ pub const ACTIVITY_STREAM_MODES: &[&str] = &[];
 /// `CreateDBClusterMessage$EnableCloudwatchLogsExports`: "A list of log types that need to be
 /// enabled for exporting to Amazon CloudWatch Logs. You can enable audit logs or profiler
 /// logs" — the audit log is what the `audit_logs` parameter turns on and the profiler log
-/// what the `profiler` parameter does, so a version exports a log type exactly when the
-/// parameter that enables it applies at that version.
+/// what the `profiler` parameter does.
 pub const EXPORTABLE_LOG_TYPES: &[(&str, &str)] =
     &[("audit", "audit_logs"), ("profiler", "profiler")];
 
 /// `DBEngineVersion$ExportableLogTypes` for `version`: the log types of
-/// [`EXPORTABLE_LOG_TYPES`] whose enabling parameter the version's family publishes and whose
-/// own earliest engine version the version is not older than.
+/// [`EXPORTABLE_LOG_TYPES`] whose enabling parameter the version's family publishes.
 ///
-/// It is a property of the VERSION, not of the engine: a version whose parameter catalogue
-/// cannot switch a log type on cannot export it, so the report of an early version does not
-/// claim a log export its cluster has no parameter for — and both views of the front door
-/// read it here, so they cannot disagree about a version.
+/// A property of the ENGINE rather than of the release: the recorded engine-version record of
+/// the OLDEST line this catalog publishes names BOTH log types, so a cluster of any published
+/// release exports both and the report of an early release does not claim fewer. It is read
+/// off the family's parameter catalogue rather than restated, so a log type this engine can
+/// switch on is a log type its versions report exportable, and it is NOT narrowed by the
+/// earliest release that parameter is MODIFIABLE from: which log types a release can export
+/// and from which release the parameter that turns one on may be changed are two facts, and
+/// the record reports the first. Both views of the front door read it here, so they cannot
+/// disagree about a version. A value this catalog publishes no release for exports nothing.
 pub fn exportable_log_types(version: &str) -> Vec<&'static str> {
-    let family = engine_version(version)
-        .map(|row| row.family)
-        .unwrap_or_default();
+    let Some(family) = engine_version(version).map(|row| row.family) else {
+        return Vec::new();
+    };
     EXPORTABLE_LOG_TYPES
         .iter()
         .filter(|(_, parameter)| {
-            crate::rds_cluster_parameters::published_parameter(family, parameter).is_some_and(
-                |spec| {
-                    !crate::rds_cluster_parameters::engine_version_precedes(
-                        version,
-                        spec.minimum_engine_version,
-                    )
-                },
-            )
+            crate::rds_cluster_parameters::published_parameter(family, parameter).is_some()
         })
         .map(|(log_type, _)| *log_type)
         .collect()
@@ -720,16 +750,22 @@ mod tests {
         let cases: &[(&str, &[&str])] = &[
             // The oldest row: the recorded report names exactly the 5.0 and 8.0 releases,
             // and not the 4.0 ones.
-            ("3.6.0", &["5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"]),
+            ("3.6.0", &["5.0.0", "5.0.1", "5.0.2", "8.0.0"]),
             // A row of a line below the first in-place upgrade major still reaches the later
-            // release of its OWN line, which is a minor upgrade.
-            ("4.0.0", &["4.0.1", "5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"]),
-            ("4.0.1", &["5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"]),
-            ("5.0.0", &["5.0.1", "5.0.2", "8.0.0", "8.0.1"]),
-            ("5.0.2", &["8.0.0", "8.0.1"]),
-            ("8.0.0", &["8.0.1"]),
+            // releases of its OWN line, which are minor upgrades.
+            (
+                "4.0.0",
+                &["4.0.1", "4.0.2", "4.0.3", "5.0.0", "5.0.1", "5.0.2", "8.0.0"],
+            ),
+            (
+                "4.0.1",
+                &["4.0.2", "4.0.3", "5.0.0", "5.0.1", "5.0.2", "8.0.0"],
+            ),
+            ("4.0.3", &["5.0.0", "5.0.1", "5.0.2", "8.0.0"]),
+            ("5.0.0", &["5.0.1", "5.0.2", "8.0.0"]),
+            ("5.0.2", &["8.0.0"]),
             // The newest row has nowhere to go.
-            ("8.0.1", &[]),
+            ("8.0.0", &[]),
             // A version this engine does not publish has no upgrade path at all.
             ("9.9.9", &[]),
         ];
@@ -754,12 +790,13 @@ mod tests {
         for (case, version, is_default) in [
             ("the only release of its line", "3.6.0", true),
             ("the first release of the 4.0 line", "4.0.0", false),
-            ("the designated release of the 4.0 line", "4.0.1", true),
+            ("a middle release of the 4.0 line", "4.0.1", false),
+            ("the release before the designated one", "4.0.2", false),
+            ("the designated release of the 4.0 line", "4.0.3", true),
             ("the designated release of the 5.0 line", "5.0.0", true),
             ("a later patch of the designated line", "5.0.1", false),
             ("the newest patch of the designated line", "5.0.2", false),
-            ("the first release of the newest line", "8.0.0", false),
-            ("the designated release of the newest line", "8.0.1", true),
+            ("the only release of the newest line", "8.0.0", true),
             ("a version the engine does not publish", "9.9.9", false),
         ] {
             assert_eq!(

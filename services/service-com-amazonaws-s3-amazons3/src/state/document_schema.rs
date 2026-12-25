@@ -430,6 +430,25 @@ pub fn document_boolean(text: &str) -> Option<bool> {
         .map(|(_, stated)| *stated)
 }
 
+/// The same reading with the CASE of a spelling folded: the boolean `text` states however it
+/// cased it, or `None` for text that states none at all.
+///
+/// The case is not part of what a spelling states — the published documentation of such members
+/// spells the value `TRUE` where the lexical space spells it lower case, and S3 applies the
+/// setting a document spells that way (recorded behaviour) — so a document is read against this
+/// reading and refused against none: what the codec behind it binds is the word
+/// ([`DOCUMENT_BOOLEAN_TRUE`]), so a cased spelling is folded onto it
+/// (`crate::service::wire::XML_BOOLEAN_DOCUMENT_ELEMENTS`) rather than reported as text that
+/// states nothing.
+#[must_use]
+pub fn document_boolean_in_any_case(text: &str) -> Option<bool> {
+    let spelled = text.trim();
+    DOCUMENT_BOOLEAN_SPELLINGS
+        .iter()
+        .find(|(spelling, _)| spelling.eq_ignore_ascii_case(spelled))
+        .map(|(_, stated)| *stated)
+}
+
 /// Whether `text` states the boolean TRUE: the reading the text of a SWITCH is given — an
 /// element whose published rule is that stating `true` turns it on
 /// (`crate::service::wire::XML_MODE_SWITCH_DOCUMENT_ELEMENTS`).

@@ -172,15 +172,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         let mut store = state.lock();
-        let Some(held) = store.resource_tags_mut(&input.resource_arn, &region, now) else {
-            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::tagging_resource_not_found_message(
-                        &input.resource_arn,
-                    )),
-                },
-            )
-            .into());
+        // A tag mutation is a mutation of the resource the ARN names, so the resolved
+        // resource's own lifecycle decides whether its tag set may be rewritten at all: an
+        // archived project's tags stay readable and stop being writable
+        // ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::mutable_resource_tags`]).
+        // The whole call is refused before a single key is taken away, so a refused call
+        // leaves the resource's tags exactly as they were.
+        let held = match store.mutable_resource_tags(&input.resource_arn, &region, now) {
+            Ok(held) => held,
+            Err(crate::state::TagMutationRefusal::NoSuchResource) => {
+                return Err(UntagResourceErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::tagging_resource_not_found_message(
+                            &input.resource_arn,
+                        )),
+                    },
+                )
+                .into());
+            }
+            Err(crate::state::TagMutationRefusal::NotMutable(sentence)) => {
+                return Err(
+                    UntagResourceErrorModeled::ValidationException(ValidationException {
+                        message: Some(sentence.to_string()),
+                    })
+                    .into(),
+                );
+            }
         };
 
         crate::state::remove_tags(held, &input.tag_keys);

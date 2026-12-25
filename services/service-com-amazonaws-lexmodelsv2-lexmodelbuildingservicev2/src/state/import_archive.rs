@@ -521,11 +521,20 @@ impl ImportArchive {
     }
 
     /// Every definition held in a file called `file_name`, with the directory each sits in.
+    ///
+    /// A file at the archive's TOP LEVEL sits in no directory of the tree, and its root is
+    /// the archive itself (the empty path): an export archive IS the exported tree, so the
+    /// bot's own definition is one of those, while an archive that puts the same tree inside
+    /// a directory of its own is read with that directory as the root. Both are therefore
+    /// read the same way, which is what lets an archive prepared anywhere import here.
     fn rooted(&self, file_name: &str) -> Vec<ArchivedDefinition<'_>> {
         self.files
             .iter()
             .filter_map(|(path, document)| {
-                let root = path.strip_suffix(file_name)?.strip_suffix('/')?;
+                let directory = path.strip_suffix(file_name)?;
+                let root = directory
+                    .strip_suffix('/')
+                    .or_else(|| directory.is_empty().then_some(""))?;
                 Some(ArchivedDefinition { root, document })
             })
             .collect()
@@ -540,7 +549,11 @@ impl ImportArchive {
         directory: &str,
         file_name: &str,
     ) -> Vec<ArchivedDefinition<'_>> {
-        let prefix = format!("{root}/{directory}/");
+        let prefix = if root.is_empty() {
+            format!("{directory}/")
+        } else {
+            format!("{root}/{directory}/")
+        };
         self.rooted(file_name)
             .into_iter()
             .filter(|definition| {

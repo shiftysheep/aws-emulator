@@ -613,7 +613,7 @@ impl Reader {
         if tasks.authorize(&call, &request).is_some() {
             return None;
         }
-        let answered = tasks.perform(&call, &request, None).ok()?;
+        let answered = tasks.perform(&call, &request, None).0.ok()?;
         match answered.get(CONTENT_LENGTH)? {
             // A header carries text, so the figure is read as the text it was reported in;
             // an answer whose member was already typed as a number is read as that number.
@@ -651,6 +651,7 @@ impl Reader {
         }
         let answer = tasks
             .perform(call, request, None)
+            .0
             .map_err(|refused| failed(state, format!("{} ({})", refused.cause, refused.error)))?;
         let body = match answer.get(super::integration::DATASET_BODY) {
             None | Some(Value::Null) => String::new(),
@@ -1472,12 +1473,12 @@ mod tests {
             call: &Call,
             _request: &Value,
             _within: Option<::std::time::Duration>,
-        ) -> super::super::integration::Answer {
+        ) -> super::super::integration::CallAnswer {
             self.asked
                 .lock()
                 .expect("the record of the calls is not poisoned")
                 .push(call.operation.clone());
-            match call.operation.as_str() {
+            let answer = match call.operation.as_str() {
                 operation if operation == super::super::integration::HEAD_OBJECT_OPERATION => {
                     let mut answered = Map::new();
                     if let Some(reports) = &self.reports {
@@ -1497,7 +1498,10 @@ mod tests {
                     error: ITEM_READER_ERROR.to_string(),
                     cause: format!("no dataset call named '{other}' was expected"),
                 }),
-            }
+            };
+            // A dataset's own call answers an operation's output document, whose bytes are
+            // no part of what the state reads ([`CallAnswer`]).
+            (answer, None)
         }
     }
 

@@ -115,7 +115,9 @@ pub const MISSING_INGESTION_INPUT_MESSAGE: &str =
 
 /// What `InvokeDataAutomationLibraryIngestionJob` answers for a submission it refuses as
 /// carrying an invalid input parameter — an Amazon S3 location naming no bucket of this
-/// account's object store among them ([`super::ingestion_locations`]).
+/// account's object store among them ([`super::ingestion_locations`]), or an `inlinePayload`
+/// that is not the arm the `operationType` it names performs
+/// ([`super::ingested_payload::inline_payload_is_unperformed`]).
 ///
 /// RECORDED behaviour, and entirely FIXED text: the sentence names no member, interpolates
 /// no value from the request and reads nothing from state, so it is spelled here once and

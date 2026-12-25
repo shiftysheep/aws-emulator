@@ -1638,6 +1638,21 @@ pub fn resolved_availability_zone(requested: Option<&str>, region: &str) -> Resu
     }
 }
 
+/// The ID of the Availability Zone named `zone`, or `None` for a value that names no zone of
+/// its Region.
+///
+/// A zone NAME is mapped onto a physical zone per account, while a zone ID names that same
+/// physical zone for every account alike — which is why a resource reports both. The pairing
+/// of the two is a fact of the ACCOUNT's zone inventory, which Amazon EC2 owns, so the id is
+/// read through that component's one reading of the pair
+/// ([`::service_com_amazonaws_ec2_amazonec2::state::zone_id_for_zone_name`]) rather than
+/// derived a second time here — the same way SSM reads the id of the zone a node runs in. That
+/// is what keeps the zone a MediaConnect endpoint reports and the zone an EC2 resource in the
+/// same place reports from being two different facts.
+pub fn availability_zone_id(zone: &str) -> Option<String> {
+    ::service_com_amazonaws_ec2_amazonec2::state::zone_id_for_zone_name(zone)
+}
+
 /// The first port handed to a source that did not ask for one. MediaConnect assigns an
 /// ingest port from its own pool when the request omits `IngestPort`; the emulator
 /// assigns from a WRAPPING pool that starts at this base, so a source's port is drawn

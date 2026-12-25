@@ -2043,6 +2043,17 @@ pub(crate) struct ApiGatewayV2Child {
     /// stage's `StageName`): the create is sent this resource's physical id for it, which is
     /// the name the declaration asked for where it asked for one.
     pub(crate) named_by: Option<&'static str>,
+    /// The type's own IDENTIFIER property, which its schema marks read-only: the property that
+    /// publishes the identifier API Gateway v2 assigned ([`Self::assigned_id`]) back to a
+    /// template. `None` for a type whose identifier that service does not assign, which
+    /// publishes no such property.
+    ///
+    /// A property no call of the type takes a member for, so a declaration stating one is sent
+    /// NOWHERE ([`apigatewayv2_child_request`]) — and what CloudFormation then does with the
+    /// value is KEEP it as the resource's physical id
+    /// ([`apigatewayv2_stated_identifier`]), rather than reconciling it with the identifier
+    /// that service really minted.
+    pub(crate) read_only_identifier: Option<&'static str>,
     /// The properties that are MAPS whose keys are the caller's own data rather than
     /// modelled member names — a stage's route settings are keyed by route key (`GET
     /// /items`), an integration's request parameters and templates by parameter name and
@@ -2101,6 +2112,7 @@ pub(crate) const APIGATEWAYV2_INTEGRATION_CHILD: ApiGatewayV2Child = ApiGatewayV
     collection: "integrations",
     assigned_id: Some(("integrationId", "CreateIntegration")),
     named_by: None,
+    read_only_identifier: Some("IntegrationId"),
     data_keys: &["RequestParameters", "RequestTemplates", "ResponseParameters"],
     // The type publishes `ResponseParameters` as a map of `ResponseParameterMap`, whose
     // entries are LISTS of `{Source, Destination}` pairs, while `CreateIntegration` and
@@ -2148,6 +2160,7 @@ pub(crate) const APIGATEWAYV2_ROUTE_CHILD: ApiGatewayV2Child = ApiGatewayV2Child
     collection: "routes",
     assigned_id: Some(("routeId", "CreateRoute")),
     named_by: None,
+    read_only_identifier: Some("RouteId"),
     data_keys: &["RequestModels", "RequestParameters"],
     parameter_lists: &[],
     documents: &[],
@@ -2186,6 +2199,10 @@ pub(crate) const APIGATEWAYV2_STAGE_CHILD: ApiGatewayV2Child = ApiGatewayV2Child
     collection: "stages",
     assigned_id: None,
     named_by: Some("StageName"),
+    // A stage is addressed by the NAME it was created under, so the type publishes no
+    // identifier property of its own: its `DeploymentId` is the deployment the stage SERVES,
+    // which `CreateStage` and `UpdateStage` each take a member for.
+    read_only_identifier: None,
     data_keys: &["RouteSettings", "StageVariables"],
     parameter_lists: &[],
     documents: &[],
@@ -2221,6 +2238,7 @@ pub(crate) const APIGATEWAYV2_DEPLOYMENT_CHILD: ApiGatewayV2Child = ApiGatewayV2
     collection: "deployments",
     assigned_id: Some(("deploymentId", "CreateDeployment")),
     named_by: None,
+    read_only_identifier: Some("DeploymentId"),
     data_keys: &[],
     parameter_lists: &[],
     documents: &[],
@@ -2247,6 +2265,7 @@ pub(crate) const APIGATEWAYV2_AUTHORIZER_CHILD: ApiGatewayV2Child = ApiGatewayV2
     collection: "authorizers",
     assigned_id: Some(("authorizerId", "CreateAuthorizer")),
     named_by: None,
+    read_only_identifier: Some("AuthorizerId"),
     data_keys: &[],
     parameter_lists: &[],
     documents: &[],
@@ -2290,6 +2309,7 @@ pub(crate) const APIGATEWAYV2_INTEGRATION_RESPONSE_CHILD: ApiGatewayV2Child = Ap
     collection: "integrationresponses",
     assigned_id: Some(("integrationResponseId", "CreateIntegrationResponse")),
     named_by: None,
+    read_only_identifier: Some("IntegrationResponseId"),
     data_keys: &["ResponseParameters", "ResponseTemplates"],
     // `CreateIntegrationResponse` takes this type's `ResponseParameters` as the
     // parameter-name-to-value map the declaration already states, so nothing is translated.
@@ -2324,6 +2344,7 @@ pub(crate) const APIGATEWAYV2_ROUTE_RESPONSE_CHILD: ApiGatewayV2Child = ApiGatew
     collection: "routeresponses",
     assigned_id: Some(("routeResponseId", "CreateRouteResponse")),
     named_by: None,
+    read_only_identifier: Some("RouteResponseId"),
     data_keys: &["ResponseModels", "ResponseParameters"],
     // A route response's `ResponseParameters` are `ParameterConstraints` — a structure of
     // modelled members — under the parameter names the declaration states, so nothing here
@@ -2355,6 +2376,7 @@ pub(crate) const APIGATEWAYV2_MODEL_CHILD: ApiGatewayV2Child = ApiGatewayV2Child
     collection: "models",
     assigned_id: Some(("modelId", "CreateModel")),
     named_by: None,
+    read_only_identifier: Some("ModelId"),
     data_keys: &[],
     parameter_lists: &[],
     // `CreateModel$Schema` is a String carrying "the schema for the model. For
@@ -2426,6 +2448,11 @@ pub(crate) fn apigatewayv2_child_uri(
 /// of the create ([`apigatewayv2_child_request`]). Where that service ASSIGNS the
 /// resource's identifier, the id it answers is this resource's physical id — what `Ref`
 /// resolves to and what the stack publishes — exactly as it is for the api itself.
+///
+/// UNLESS the declaration states the type's own read-only identifier property: that value is
+/// the physical id instead ([`apigatewayv2_stated_identifier`]), and the resource is created
+/// in API Gateway v2 all the same — under the identifier that service minted, which the stack
+/// then reports nowhere.
 pub(crate) async fn create_apigatewayv2_child(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2449,10 +2476,42 @@ pub(crate) async fn create_apigatewayv2_child(
         // carries as its physical id.
         return Ok(Created::attributes(BTreeMap::new()));
     };
+    // The identifier the DECLARATION states, where it states one: the identity in force is
+    // that value, so the id this create answered names the resource in API Gateway v2 alone.
+    if let Some(stated) = apigatewayv2_stated_identifier(resource, child) {
+        return Ok(Created {
+            physical_resource_id: Some(stated),
+            attributes: BTreeMap::new(),
+        });
+    }
     Ok(Created {
         physical_resource_id: Some(api_gateway_answered(&answered, member, operation)?),
         attributes: BTreeMap::new(),
     })
+}
+
+/// The type's own read-only identifier as THIS declaration states it, or `None` for a
+/// declaration that states none — and for a type that publishes no such property
+/// ([`ApiGatewayV2Child::read_only_identifier`]).
+///
+/// The rule: a read-only identifier property is no input to any call of the type, so
+/// CloudFormation neither sends it nor reconciles it with the identifier the owning service
+/// assigned — it KEEPS the declared value as the resource's physical id, which is what `Ref`,
+/// the type's own `<Type>Id` attribute and every reader of the stack's resources then report
+/// ([`crate::state::template::adopt_identity`] is where that is taken over). The owning
+/// service goes on holding the resource under the identifier it minted, so the declared value
+/// names nothing there: a template that points another resource at it is deployed against an
+/// identifier that resolves to nothing, and the resource reading it fails.
+///
+/// A value stated EMPTY states no identifier at all — there would be nothing to address the
+/// resource by — so such a declaration keeps the identifier that service assigned.
+pub(crate) fn apigatewayv2_stated_identifier(
+    resource: &StoredResource,
+    child: &ApiGatewayV2Child,
+) -> Option<String> {
+    let property = child.read_only_identifier?;
+    let stated = resource.properties.get(property).map(attribute_text)?;
+    (!stated.is_empty()).then_some(stated)
 }
 
 /// One declared child resource as the request that creates it: every property that is a
@@ -2460,7 +2519,10 @@ pub(crate) async fn create_apigatewayv2_child(
 ///
 /// The properties that address the collection are left out — they are the URI — and so is
 /// the name property where CloudFormation decides the name, which is sent as the physical id
-/// the naming rules computed instead. A property named in [`ApiGatewayV2Child::documents`] is
+/// the naming rules computed instead, and so is the type's own READ-ONLY identifier
+/// ([`ApiGatewayV2Child::read_only_identifier`]), which no member of this create takes: that
+/// value is the resource's physical id and reaches API Gateway v2 nowhere
+/// ([`apigatewayv2_stated_identifier`]). A property named in [`ApiGatewayV2Child::documents`] is
 /// a document the member takes the TEXT of and travels as that text; one named in
 /// [`ApiGatewayV2Child::data_keys`] is a map of the caller's own keys and keeps them;
 /// everything else is re-cased all the way down.
@@ -2479,6 +2541,7 @@ pub(crate) fn apigatewayv2_child_request(
             if property == "Tags"
                 || addresses_the_collection
                 || child.named_by == Some(property.as_str())
+                || child.read_only_identifier == Some(property.as_str())
             {
                 continue;
             }
@@ -2639,6 +2702,14 @@ pub(crate) async fn update_apigatewayv2_child(
                 || addresses_the_collection
                 || child.named_by == Some(property.as_str())
                 || child.create_only.contains(&property.as_str())
+                // The type's own read-only identifier is the resource's IDENTITY where the
+                // declaration states one ([`ApiGatewayV2Child::read_only_identifier`]), and no
+                // call of the type takes a member for it, so a declaration stating it
+                // differently asks for a resource with another identity — which the deployment
+                // makes by replacing this one
+                // ([`super::super::template::replacement_properties`] names the property for
+                // the same reason, so such a change does not normally reach here).
+                || child.read_only_identifier == Some(property.as_str())
             {
                 return Ok(None);
             }

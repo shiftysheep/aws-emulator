@@ -92,6 +92,10 @@ shell-words = "1.1"
 # come from the maintained generator every other service of this workspace draws random bytes
 # from rather than from a sequence written here.
 rand = "0.9"
+# The percent-escaping of an object key written into a URL PATH: the address
+# `GetFlowLogsIntegrationTemplate` answers with is the REST address of the object it delivered,
+# and a key carrying a character a URL path reserves stands there as its escape.
+percent-encoding = "2"
 # The `application/x-www-form-urlencoded` parameter list an ec2Query request's body is,
 # read by the authorization gate to learn the resources the request addresses.
 form_urlencoded = "1"
@@ -195,6 +199,11 @@ zune-jpeg = "0.4"
 # through the service that OWNS certificates, and read the refusal for one it does not hold.
 # TEST-ONLY — `src/` reaches that service over the in-process callback instead.
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
+# The service that OWNS the authorization details of a refused request, so the suite about the
+# pointer an authorization denial closes with can read the record its id names back over that
+# service's own wire. TEST-ONLY — the gate files the record through the identity service's own
+# seam, which `src/` already depends on.
+service-com-amazonaws-iamtoolbox-authrequestservice = { workspace = true }
 # The flow-log delivery suite mounts the service that OWNS a destination bucket beside this one
 # on a single engine — exactly as the assembled emulator does — because a create for an S3
 # destination amends that bucket's policy by calling it in process. The guest-boot suite mounts it

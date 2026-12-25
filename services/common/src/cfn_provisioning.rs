@@ -37,6 +37,23 @@
 /// handler anything outside a stack operation could call, which is the provisioning class
 /// `NON_PROVISIONABLE` states.
 ///
+/// The other kind in the class is a LEGACY type: one CloudFormation provisioned before the
+/// resource-provider framework existed and still provisions with its own code inside the stack
+/// that declares it, so its published schema declares no `handlers` block either and the
+/// registry reports it in the same class. An IAM access key is one — the registry reports
+/// `AWS::IAM::AccessKey` as `NON_PROVISIONABLE`, and with no source repository, because no
+/// handler package is published for it — while a stack that declares one still gets its key,
+/// created by CloudFormation itself through the owning service's own `CreateAccessKey`.
+///
+/// The subresource POLICY types that apply one document to a LIST of resources are legacy in
+/// exactly that way: `AWS::SQS::QueuePolicy` names the queues it writes to in `Queues` and
+/// `AWS::SNS::TopicPolicy` names its topics in `Topics`, while a resource provider's handlers
+/// act on ONE resource at a time. That is why the provider-backed registry types for those same
+/// documents are the single-resource `AWS::SQS::QueueInlinePolicy` (`Queue`) and
+/// `AWS::SNS::TopicInlinePolicy` (`TopicArn`), and why the plural pair stays CloudFormation's
+/// own: a stack that declares one still gets its document written, by CloudFormation itself
+/// through the owning service's own `SetQueueAttributes`/`SetTopicAttributes`.
+///
 /// A LIST of names, because that is what this knowledge is: the registry holds a record for
 /// each of them, and the class a record is reported in has to be the same one an action
 /// against it is judged by.
@@ -44,6 +61,9 @@ pub const NON_PROVISIONABLE_RESOURCE_TYPES: &[&str] = &[
     "AWS::CloudFormation::CustomResource",
     "AWS::CloudFormation::WaitCondition",
     "AWS::CloudFormation::WaitConditionHandle",
+    "AWS::IAM::AccessKey",
+    "AWS::SNS::TopicPolicy",
+    "AWS::SQS::QueuePolicy",
 ];
 
 /// Whether the resource type `type_name` is one no resource provider stands behind
@@ -241,6 +261,19 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
         "AWS::Scheduler::ScheduleGroup",
         &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
     ),
+    // An AWS IoT thing, which its provider answers for in full: that service publishes
+    // `CreateThing`, `DescribeThing`, `UpdateThing` (which changes the attributes a thing
+    // carries), `DeleteThing` and `ListThings`.
+    ("AWS::IoT::Thing", EVERY_HANDLER),
+    // An AWS IoT job template: created, read, listed and removed. Everything a template
+    // deploys and the configuration it is deployed under are settled when that service makes
+    // it — `CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and
+    // `DeleteJobTemplate` are the whole family, with no call that changes one in place — so
+    // its provider declares NO update handler.
+    (
+        "AWS::IoT::JobTemplate",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
     // A CloudWatch Logs LOG GROUP, which its provider answers for in full: that service
     // publishes `CreateLogGroup`, `DescribeLogGroups` (which both reads one and enumerates
     // them), `DeleteLogGroup`, and the calls that change a group in place — its retention
@@ -260,6 +293,17 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     ("AWS::CloudFormation::CustomResource", &[]),
     ("AWS::CloudFormation::WaitCondition", &[]),
     ("AWS::CloudFormation::WaitConditionHandle", &[]),
+    // The LEGACY IAM access key, which CloudFormation provisions with its own code rather than
+    // through a published handler package: its schema declares no `handlers` block, so the
+    // registry reports it in that same class and an API acting through a handler has none to
+    // call.
+    ("AWS::IAM::AccessKey", &[]),
+    // The two LEGACY subresource policies that apply one document to a LIST of resources, whose
+    // provider-backed replacements are the single-resource `AWS::SQS::QueueInlinePolicy` and
+    // `AWS::SNS::TopicInlinePolicy`: neither plural type publishes a handler package either, so
+    // each is reported in the same class and an API acting through a handler has none to call.
+    ("AWS::SQS::QueuePolicy", &[]),
+    ("AWS::SNS::TopicPolicy", &[]),
 ];
 
 /// The handlers `type_name`'s resource provider declares, or `None` for a type whose handler
@@ -329,6 +373,10 @@ const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::CloudWatch::Alarm",
         &["ComparisonOperator", "EvaluationPeriods"],
     ),
+    // `AWS::IAM::AccessKey`: a key is minted FOR one IAM user — the owning service's own
+    // `CreateAccessKey` is what mints it and the reference publishes `UserName` with "Required:
+    // Yes" — so a model carrying no user describes no key.
+    ("AWS::IAM::AccessKey", &["UserName"]),
     // `AWS::Kinesis::StreamConsumer`: a registration IS the pair of a consumer name and the
     // stream it reads — the owning service's `RegisterStreamConsumer` declares `ConsumerName`
     // and `StreamARN` required, and neither is something that service picks for a consumer —
@@ -337,6 +385,10 @@ const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::Kinesis::StreamConsumer",
         &["ConsumerName", "StreamARN"],
     ),
+    // `AWS::IoT::JobTemplate`: a template IS the id it answers to and what its job document
+    // does — AWS IoT's own `CreateJobTemplate` declares `jobTemplateId` and `description`
+    // required, and neither is something that service picks for a template.
+    ("AWS::IoT::JobTemplate", &["Description", "JobTemplateId"]),
     // `AWS::Logs::LogStream`: a log stream is a stream INSIDE one log group, so the group it
     // belongs to is required; the stream's own name follows the generated-name rule.
     ("AWS::Logs::LogStream", &["LogGroupName"]),
@@ -528,6 +580,12 @@ mod tests {
             ("AWS::CloudFormation::Stack", false),
             // Another service's type, from another namespace entirely.
             ("AWS::SQS::Queue", false),
+            // The legacy subresource policies over a LIST of resources, beside the
+            // single-resource replacements a provider DOES stand behind.
+            ("AWS::SQS::QueuePolicy", true),
+            ("AWS::SNS::TopicPolicy", true),
+            ("AWS::SQS::QueueInlinePolicy", false),
+            ("AWS::SNS::TopicInlinePolicy", false),
             // A name that merely CONTAINS a catalogued one, either way round.
             ("AWS::CloudFormation::WaitConditionHandleAlias", false),
             ("My::AWS::CloudFormation::WaitCondition", false),

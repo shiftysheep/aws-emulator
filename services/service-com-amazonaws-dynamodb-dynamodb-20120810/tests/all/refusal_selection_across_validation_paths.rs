@@ -40,10 +40,12 @@
 //! document, an element of a list, the operand of a `WHERE` comparison).
 //!
 //! RULE 5 — a single-item PartiQL write addresses the ONE item its key names, so its `WHERE`
-//! clause may state at most ONE condition on each key attribute; a second is refused, naming
-//! that attribute. The rows span the verb, which key attribute is stated twice and the FORM
-//! the second condition takes; the contrast is a clause stating one condition per key and
-//! several on a non-key attribute, which is served.
+//! clause may COMPARE each key attribute at most once; a second comparison is refused, naming
+//! that attribute. The rows span the verb, which key attribute is compared twice and the FORM
+//! the second comparison takes; the contrast is a clause stating one comparison per key and
+//! several conditions on a non-key attribute, which is served. (A term that compares nothing —
+//! one of the language's condition functions — is part of the condition the write is held to
+//! whichever attribute it names: `tests/all/partiql_write_condition_functions.rs`.)
 //!
 //! RULE 6 — the sentence a text that denotes no number earns names that text behind the one
 //! separator the template carries, on every surface that reads one: the sentence and the `: `

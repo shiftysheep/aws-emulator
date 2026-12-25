@@ -599,13 +599,21 @@ pub fn db_snapshot_state_message(named: &str, status: &str, attempted: &str) -> 
 /// on the copy (`share`/`shared`, `modify`/`modified`).
 ///
 /// One wording for every operation that is served on a MANUAL DB snapshot only, for the
-/// reason [`db_snapshot_state_message`] gives.
+/// reason [`db_snapshot_state_message`] gives — except `ModifyDBSnapshot`, which Amazon RDS
+/// refuses with a fixed sentence of its own ([`MODIFY_UNMODIFIABLE_SNAPSHOT_MESSAGE`]).
 pub fn db_snapshot_is_automated_message(named: &str, attempted: &str, on_the_copy: &str) -> String {
     format!(
         "DB snapshot {named} is an automated snapshot and cannot be {attempted}; copy it to a \
          manual DB snapshot and {on_the_copy} the copy"
     )
 }
+
+/// What `ModifyDBSnapshot` refuses a snapshot that is not one it modifies with: the fixed
+/// sentence Amazon RDS answers, which names the three kinds of snapshot the call does not
+/// serve and carries no variable part at all — not even the snapshot asked for, since the
+/// caller named it and the kinds are the whole of what the refusal says.
+pub const MODIFY_UNMODIFIABLE_SNAPSHOT_MESSAGE: &str =
+    "RDS can't modify automated snapshots, shared snapshots, or public snapshots.";
 
 /// The `DBSnapshotAttributesResult` a DB snapshot's `restore` attribute projects onto.
 ///

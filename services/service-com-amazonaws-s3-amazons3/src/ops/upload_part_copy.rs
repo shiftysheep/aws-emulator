@@ -309,6 +309,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And every header that QUALIFIES the copy source has to be one this operation takes:
+        // a header in that namespace the model binds no member of this operation to asks the
+        // part copy for something it has no form for — a source key spelled under a name no
+        // member carries — so it is refused with the sentence S3 words for a copy header the
+        // operation does not take ([`crate::state::ILLEGAL_COPY_HEADER_MESSAGE`]), naming the
+        // header and echoing the value as sent, rather than dropped by the codec and the part
+        // copied unqualified. ONE reading for both operations that take a copy source
+        // ([`crate::service::wire::unbound_copy_source_header`]), against THIS operation's own
+        // members: a part copy takes `x-amz-copy-source-range`, which a whole-object copy does
+        // not. Refused before the source, the upload or the keys below are read.
+        if let Some((header, value)) = crate::service::wire::unbound_copy_source_header(
+            ctx.parts(),
+            super::types::UPLOAD_PART_COPY_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                &header,
+                Some(&value),
+                crate::state::ILLEGAL_COPY_HEADER_MESSAGE,
+            ));
+        }
+
         // Every member this copy can carry is served, the same way `UploadPart` serves its
         // own. The SSE-C members, on either side of the copy, carry the customer-provided key
         // the upload was initiated under and the one the source object was stored under — each

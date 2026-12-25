@@ -20,7 +20,10 @@
 //! count and the line terminator, the size from the modelled minimum to the modelled
 //! maximum, and which of the two members the request carries at all. The recorded case —
 //! a non-ASCII template replaced by another non-ASCII template — is one row of that
-//! table.
+//! table. Every row carries a REQUEST template, which is the definition a UNIT resolver
+//! written in VTL runs: an update that carries none states no query at all and is refused
+//! rather than stored (`crate::resolver_request_mapping_template`), so the member a row
+//! leaves out is the response one.
 //!
 //! Because the rule is a ROUND TRIP, the last suite below states it over templates nobody
 //! chose: the characters and the length are DRAWN, a bounded number of cases per run, the
@@ -162,16 +165,6 @@ fn rows() -> Vec<Row> {
         Row {
             label: "an update that carries no response template".to_string(),
             request: Some("## request only\n$util.toJson($ctx.args)".to_string()),
-            response: None,
-        },
-        Row {
-            label: "an update that carries no request template".to_string(),
-            request: None,
-            response: Some("## response only\n$util.toJson($ctx.result)".to_string()),
-        },
-        Row {
-            label: "an update that carries neither template".to_string(),
-            request: None,
             response: None,
         },
         Row {

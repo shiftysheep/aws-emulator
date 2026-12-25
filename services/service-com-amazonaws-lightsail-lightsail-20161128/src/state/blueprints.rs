@@ -103,9 +103,10 @@ pub struct BlueprintSpec {
     /// catalog's name is the id's words title-cased — the derivation
     /// `Instance$blueprintName` reports ([`blueprint_name`]).
     pub published_name: Option<&'static str>,
-    /// `Blueprint$minPower` where the image requires a LARGER plan than the
-    /// floor of its platform and kind, and `None` where that floor is the
-    /// image's own ([`BlueprintSpec::min_power`]).
+    /// `Blueprint$minPower` where the catalog publishes a floor of this image's
+    /// own — larger OR smaller than the floor of its platform and kind — and
+    /// `None` where that class floor is the image's own
+    /// ([`BlueprintSpec::min_power`]).
     ///
     /// The minimum is the image's own requirement, which is why the catalog
     /// publishes it per entry: an application image that installs a database
@@ -179,10 +180,20 @@ pub struct BlueprintSpec {
     /// Which string an entry carries is what the catalog publishes for it: an
     /// operating system whose release the catalog names carries that release
     /// (`24.04`, `12`), an Amazon Linux image carries the release string Amazon
-    /// Linux publishes for it (`2023.<minor>.<build>.<revision>`), and an image
-    /// the catalog publishes by BUILD DATE — the Windows family and the
-    /// preinstalled application stacks — carries that date
-    /// ([`BLUEPRINT_IMAGE_BUILD_VERSION`]).
+    /// Linux publishes for it (`2023.<minor>.<build>.<revision>`), an
+    /// application stack carries the release of the APPLICATION it installs
+    /// wherever the catalog publishes that release — a recorded answer reports
+    /// the WordPress image at the WordPress release and the agent image at the
+    /// agent's — and an image the catalog publishes by BUILD DATE carries that
+    /// date ([`WINDOWS_IMAGE_BUILD_VERSION`]), which a recorded answer reports
+    /// for the Windows family.
+    ///
+    /// A row whose own published release is named by no recording this crate can
+    /// read carries the build its image set is published at
+    /// ([`APPLICATION_STACK_IMAGE_BUILD_VERSION`]) rather than a release written
+    /// from guesswork: a made-up release is as much the
+    /// emulator's own content as a made-up paragraph, so it waits for a
+    /// recording that reports it (see [`BLUEPRINTS`]).
     pub version: &'static str,
     /// The page AWS publishes about this image, as a PATH under
     /// [`AWS_PRODUCT_PAGE_URL_PREFIX`] — what [`BlueprintSpec::product_url`]
@@ -433,19 +444,47 @@ pub const SERVICE_LICENSE_AGREEMENT: &str = "lightsail/lightsail-eula.txt";
 /// recorded entries carry.
 pub const BLUEPRINT_VERSION_CODE: &str = "1";
 
-/// `Blueprint$version` of an image this catalog publishes by BUILD DATE rather
-/// than by the release of the software it installs: the date that build was
-/// published, in the `YYYY.MM.DD` form the member's own example (`2016.03.0`)
-/// shows.
+/// `Blueprint$version` of an image of the WINDOWS family, which this catalog
+/// publishes by BUILD DATE rather than by the release of the software it
+/// installs: the date that build was published, in the `YYYY.MM.DD` form the
+/// member's own example (`2016.03.0`) shows.
 ///
-/// The Windows family and the preinstalled application stacks are rebuilt as a
-/// set and are published by that build's date, which is why a recorded answer
-/// reports one and the same version on a Windows Server operating-system image
-/// and on a Windows SQL Server application image. An operating system whose own
-/// release the catalog names carries that release instead — a recorded Amazon
-/// Linux entry carries the Amazon Linux release string — so this is the version
-/// of SOME entries, never of the whole listing (see [`BlueprintSpec::version`]).
-pub const BLUEPRINT_IMAGE_BUILD_VERSION: &str = "2026.09.17";
+/// The Windows family is rebuilt as a set and published by that build's date,
+/// which is why a recorded answer reports one and the same version on a Windows
+/// Server operating-system image and on a Windows SQL Server application image.
+/// An operating system whose own release the catalog names carries that release
+/// instead — a recorded Amazon Linux entry carries the Amazon Linux release
+/// string — so this is the version of SOME entries, never of the whole listing
+/// (see [`BlueprintSpec::version`]).
+///
+/// SOURCE: the version the LATEST recorded answer reports for the newest Windows
+/// Server image, which is the build the family is published at. The family is
+/// rebuilt on its own schedule, so this date is read off the most recent
+/// recording of a Windows row rather than held at the one an older recording
+/// reported, and it is the WINDOWS family's build alone — the preinstalled
+/// application stacks are rebuilt on a schedule of their own
+/// ([`APPLICATION_STACK_IMAGE_BUILD_VERSION`]). An image whose own software
+/// release the catalog publishes carries that release and NOT a build date,
+/// which is what an application stack's entry does wherever its release is
+/// published ([`BlueprintSpec::version`]).
+pub const WINDOWS_IMAGE_BUILD_VERSION: &str = "2026.12.10";
+
+/// `Blueprint$version` of a preinstalled APPLICATION STACK whose own application
+/// release this catalog does not publish: the date that image set's build was
+/// published, in the same `YYYY.MM.DD` form.
+///
+/// SOURCE: the version recorded answers report for the application rows they
+/// serve beside this build. It is a SEPARATE figure from the Windows family's
+/// ([`WINDOWS_IMAGE_BUILD_VERSION`]) because the two sets are rebuilt on
+/// different schedules, which is what a recording reporting one build on a
+/// Windows row and another on an application row states.
+///
+/// A stack whose own application release the catalog publishes carries that
+/// release instead — the WordPress image carries the WordPress release — so this
+/// date stands only for the rows no recording this crate can read names a release
+/// for, rather than a release written from guesswork (see
+/// [`BlueprintSpec::version`]).
+pub const APPLICATION_STACK_IMAGE_BUILD_VERSION: &str = "2026.09.17";
 
 /// `Blueprint$minPower` of an application image that installs the Windows SQL
 /// Server database engine beside the operating system: it needs the 4 GB plan,
@@ -479,11 +518,14 @@ pub const BLUEPRINT_MIN_POWER_ANY_SIZE: i32 = 0;
 /// SOURCE: a recorded `GetBlueprints` answer reports an application-stack entry
 /// with this floor, which is the `small` plan's [`BundleSpec::power`] — the 2 GB
 /// plan, the smallest plan such a stack is offered on. An application image that
-/// states a floor of its own above it publishes that figure instead
-/// ([`WINDOWS_SQL_BLUEPRINT_MIN_POWER`], the Windows SQL Server images'), which
-/// is how a stack whose own requirement a recording names a larger plan for
-/// carries it: through its [`BlueprintSpec::published_min_power`], never by
-/// raising this class floor for every stack.
+/// states a floor of its own publishes that figure instead, which is how a stack
+/// a recording names another plan for carries it: through its
+/// [`BlueprintSpec::published_min_power`], never by moving this class floor for
+/// every stack. Both directions are recorded — the Windows SQL Server images
+/// state a LARGER plan ([`WINDOWS_SQL_BLUEPRINT_MIN_POWER`]) and the WordPress
+/// image states `0`, running on every plan — so the floor is a fact published
+/// per image, and this figure is only what a stack the catalog publishes no
+/// floor of its own for carries.
 pub const APPLICATION_STACK_BLUEPRINT_MIN_POWER: i32 = 1_000;
 
 /// The catalog copy AWS publishes on the Marketplace listing of a Windows Server
@@ -633,7 +675,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         is_active: true,
         // A recorded answer reports this release with the family paragraph.
         description: windows_family_copy!("2025"),
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: WINDOWS_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/prodview-g76csvka4r3by",
         license: BlueprintLicense::Agreement(WINDOWS_SERVER_LICENSE_AGREEMENT),
     },
@@ -647,7 +689,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // A recorded answer reports this release with the copy of its OWN
         // listing rather than the paragraph published for the newest release.
         description: windows_listing_copy!("2022"),
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: WINDOWS_IMAGE_BUILD_VERSION,
         // The recorded answer reports this release's listing and the agreement
         // document it names for the Windows Server rows it names no document of
         // their own for.
@@ -665,7 +707,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // naming the release it installs — not the copy of its own listing the
         // 2022 release carries: the copy is published per image.
         description: windows_family_copy!("2019"),
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: WINDOWS_IMAGE_BUILD_VERSION,
         // A listing AWS publishes at its Marketplace PRODUCT CODE rather than a
         // `prodview-` product view: the page path is the listing's own, so the
         // column carries whichever form AWS serves for the image.
@@ -682,7 +724,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         blueprint_type: BLUEPRINT_TYPE_OS,
         is_active: true,
         description: windows_family_copy!("2016"),
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: WINDOWS_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/B01M7SJEU7",
         // A recorded answer names this release's OWN agreement document, as it
         // does for the 2019 one: the document is published per image, so this row
@@ -700,7 +742,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
         description: windows_sql_server_copy!("2022 Express"),
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: WINDOWS_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/prodview-c2jz4lr4h2yc6",
         // AWS publishes this image's terms on the listing itself, so the licence
         // link is that listing's usage section.
@@ -714,7 +756,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
         description: windows_sql_server_copy!("2019 Express"),
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: WINDOWS_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/prodview-xbikutlmywslu",
         // AWS publishes this edition's agreement as a document of its own, where
         // the other edition on the same operating system carries its terms on its
@@ -976,9 +1018,9 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       browse the web.",
         // The release of the application this image installs, which a recorded
         // answer reports for this row: the published release, not the generation
-        // its id is written at. An application stack rebuilt with the Windows
-        // family carries that build's date ([`BLUEPRINT_IMAGE_BUILD_VERSION`])
-        // instead.
+        // its id is written at. A stack whose own release no recording names
+        // carries its image set's build date
+        // ([`APPLICATION_STACK_IMAGE_BUILD_VERSION`]) instead.
         version: "2026.9.6",
         // The page a recorded answer reports for this row: the AWS product site's
         // Lightsail page, not a Marketplace listing — which is why the row's
@@ -996,19 +1038,40 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
     // ([`BLUEPRINT_PAGE_NOT_PUBLISHED`]).
     BlueprintSpec {
         blueprint_id: "wordpress",
-        published_name: None,
-        published_min_power: None,
+        // The catalog names this image after the PRODUCT it installs, down to how
+        // the product spells itself — the inner capital the id's words cannot
+        // produce ([`blueprint_name`] renders `Wordpress`), which a recorded
+        // answer reports for this row.
+        published_name: Some("WordPress"),
+        // A recorded answer reports this row running on every instance plan, which
+        // is what its floor of `0` states: the stack's own requirement, published
+        // per image rather than read off the application class
+        // ([`APPLICATION_STACK_BLUEPRINT_MIN_POWER`]).
+        published_min_power: Some(BLUEPRINT_MIN_POWER_ANY_SIZE),
         group: "wordpress",
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
-        description: "WordPress packaged by Bitnami is the most widely used content \
-                      management and blogging platform on the web, and this image has it \
-                      serving as soon as the instance starts. The stack installs WordPress on \
-                      Apache, PHP and MySQL, with the Bitnami tooling that keeps the \
-                      components up to date.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
-        license: BlueprintLicense::NotPublished,
+        // The copy published for this image: who packaged it and who stands
+        // behind the application, what the application is for, and how it is
+        // customised. Its OPENING SENTENCE is the sentence a recorded answer
+        // reports for this row, verbatim; the sentences after it are the copy the
+        // Marketplace listing the row links publishes for the product, which is
+        // the published prose this crate can read for it.
+        description: "Bitnami, the leaders in application packaging, and Automattic, the \
+                      experts behind WordPress, have teamed up to offer this official \
+                      WordPress image. WordPress is one of the world's most popular web \
+                      publishing platforms for building blogs and websites. It can be \
+                      customized via a wide selection of themes, extensions and plug-ins.",
+        // The release of the APPLICATION this image installs, which a recorded
+        // answer reports for this row — not the date the image set was built
+        // ([`APPLICATION_STACK_IMAGE_BUILD_VERSION`]), which the member carries
+        // only for a stack whose own release no recording names.
+        version: "6.9.4",
+        // The Marketplace listing a recorded answer reports for this row,
+        // published at the listing's PRODUCT CODE rather than at a `prodview-`
+        // product view, with its terms on that listing's usage section.
+        product_page: "marketplace/pp/B00NN8Y43U",
+        license: BlueprintLicense::ListingUsageTerms,
     },
     BlueprintSpec {
         blueprint_id: "wordpress_multisite",
@@ -1021,7 +1084,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       sites from one installation, with a single dashboard for themes, plugins \
                       and users. The image installs WordPress with the multisite network \
                       enabled on Apache, PHP and MySQL.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1035,7 +1098,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "LAMP packaged by Bitnami is a PHP 8 development and hosting stack: \
                       Apache, MySQL and PHP with the extensions, Composer and command-line \
                       tools a PHP application expects, ready to take your own code.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1050,7 +1113,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       npm, Apache as a reverse proxy and MongoDB, so a JavaScript application \
                       can be deployed to a Lightsail instance without assembling the stack \
                       first.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1064,7 +1127,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "Joomla! packaged by Bitnami is an open-source content management system \
                       for building web sites and online applications, preinstalled on Apache, \
                       PHP and MySQL and configured to serve as soon as the instance starts.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1079,7 +1142,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       platform for content-rich sites, with a module ecosystem for structured \
                       content and multilingual publishing, preinstalled on Apache, PHP and \
                       MySQL.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1093,7 +1156,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "Magento packaged by Bitnami is an open-source e-commerce platform for \
                       catalogues, carts and checkout, preinstalled with Apache, PHP, MySQL and \
                       Elasticsearch and configured for the catalogue indexing a store needs.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1107,7 +1170,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "MEAN packaged by Bitnami is a full-stack JavaScript development \
                       environment — MongoDB, Express, Angular and Node.js — with the build \
                       tooling to develop and run a single-page application on one instance.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1121,7 +1184,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "Ghost packaged by Bitnami is a modern publishing platform for \
                       professional blogs and newsletters, preinstalled with Node.js, MySQL and \
                       Apache and configured for the Ghost admin client.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1135,7 +1198,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "Redmine packaged by Bitnami is an open-source project management and \
                       issue-tracking application with wikis, time tracking and repository \
                       integration, preinstalled with Ruby, Apache and MySQL.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1150,7 +1213,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       reverse proxy and load balancer, preinstalled with PHP-FPM and the \
                       configuration layout to serve a static site or front your own \
                       application.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1165,7 +1228,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       Django, the Apache web server and the PostgreSQL and MySQL clients, so a \
                       Django project can be deployed to a Lightsail instance without building \
                       the environment by hand.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1179,7 +1242,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "GitLab CE packaged by Bitnami is a self-hosted Git repository manager \
                       with code review, issue tracking and continuous integration, \
                       preinstalled with its PostgreSQL database, Redis and web server.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1193,7 +1256,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: "PrestaShop packaged by Bitnami is an open-source e-commerce platform \
                       for building an online store, preinstalled on Apache, PHP and MySQL with \
                       the store's back office ready to use.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1208,7 +1271,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       provisioning and managing hosting accounts, domains, mail and databases \
                       from a browser. The image installs cPanel & WHM on AlmaLinux; a cPanel \
                       licence is required once the trial period ends.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },
@@ -1224,7 +1287,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       WordPress Toolkit and Let's Encrypt integration. The image installs the \
                       Plesk hosting stack on Ubuntu; a Plesk licence is required once the \
                       trial period ends.",
-        version: BLUEPRINT_IMAGE_BUILD_VERSION,
+        version: APPLICATION_STACK_IMAGE_BUILD_VERSION,
         product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
         license: BlueprintLicense::NotPublished,
     },

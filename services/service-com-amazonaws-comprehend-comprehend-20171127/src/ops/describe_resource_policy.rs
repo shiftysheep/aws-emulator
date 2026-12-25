@@ -81,7 +81,7 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use crate::state::RESOURCE_NOT_FOUND_MESSAGE;
+use crate::state::{reported_instant, RESOURCE_NOT_FOUND_MESSAGE};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -202,10 +202,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         Ok(DescribeResourcePolicyOutput {
             resource_policy: Some(policy.policy.clone()),
-            creation_time: Some(::aws_smithy_types::DateTime::from(policy.creation_time)),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(
-                policy.last_modified_time,
-            )),
+            creation_time: Some(reported_instant(policy.creation_time)),
+            last_modified_time: Some(reported_instant(policy.last_modified_time)),
             policy_revision_id: Some(policy.revision_id.clone()),
         })
     }

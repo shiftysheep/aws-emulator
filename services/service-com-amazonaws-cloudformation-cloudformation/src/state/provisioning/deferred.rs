@@ -228,9 +228,12 @@ async fn resume_pass(
         let Some(stack) = store.resolve_mut(region, &resumption.stack_id) else {
             continue;
         };
+        // The removals this walk accepted, written down BEFORE the events it owes: the
+        // terminal event of each is held back until whoever was asked answers it
+        // ([`super::super::StoredStack::schedule_resource_events`]).
+        stack.record_stabilisations(&deleted.removing, SystemTime::now());
         stack.schedule_resource_events(&deleted.transitions);
         stack.record_materialised_resources(deleted.resources);
-        stack.record_stabilisations(&deleted.removing, SystemTime::now());
         if let Some(failure) = deleted.failure {
             // Reported once this teardown has asked about every resource it still can
             // ([`super::super::StoredStack::hold_teardown_failure`]).

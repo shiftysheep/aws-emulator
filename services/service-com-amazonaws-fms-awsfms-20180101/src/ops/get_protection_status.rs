@@ -199,16 +199,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let store = state.lock();
         // ONE reading of the clock for the whole request: the administrator this
         // response names and the policy's scope both the named account and the
         // page are resolved against are clock-derived, so they are decided from
         // the same instant (see
-        // [`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_scope_accounts`]).
+        // [`crate::state::policy_scope_in_organization`]).
         let now = ::std::time::SystemTime::now();
+        // The accounts AWS Organizations records as belonging to the caller's
+        // organization, read BEFORE this service's store is locked: that read
+        // takes the Organizations store's lock, and this service holds no lock of
+        // its own while it does (see
+        // `crate::state::caller_organization_accounts`).
+        let roster = crate::state::caller_organization_accounts(&*self.engine);
+        let store = state.lock();
         // Nothing of this answer is read off the request's metadata: it is the
         // outcome of resolving the payload's identifiers in this service's own
-        // store.
+        // store and in the organization's roster.
         let _ = ctx;
         // `AdminAccountId` is "the ID of the Firewall Manager administrator
         // account": the association the store holds at that instant, and no
@@ -256,10 +262,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not an empty page, which is what "the account IS in scope and no attack
         // was recorded against it" reports and which a caller must be able to
         // tell apart.
+        //
+        // Which accounts a policy that names no `IncludeMap` applies to is the
+        // organization's MEMBERSHIP, and membership of an organization is AWS
+        // Organizations' own state: the scope below is this store's records
+        // together with that service's roster, and the named account is resolved
+        // against that SAME set — the one answer every surface of this crate
+        // gives to "is this account a member account of the organization?" (see
+        // [`crate::state::policy_scope_in_organization`]).
+        let scope = crate::state::policy_scope_in_organization(&store, &policy.policy, roster, now);
         if input
             .member_account_id
             .as_deref()
-            .is_some_and(|account| !store.policy_applies_to_account(&policy.policy, account, now))
+            .is_some_and(|account| !scope.contains(account))
         {
             return Err(GetProtectionStatusErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
@@ -267,12 +282,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The accounts this policy reports about at all, resolved exactly as the
-        // refusal above resolves a named one: the policy's own scope. The whole
-        // page goes through the same resolution the named account does, so the
-        // two paths of this handler cannot disagree about one (policy, account)
-        // pair — the set is also the one `ListComplianceStatus` pages over.
-        let scope = store.policy_scope_accounts(&policy.policy, now);
+        // The accounts this policy reports about at all are the set the refusal
+        // above resolved the named account against: the whole page goes through
+        // the same resolution the named account does, so the two paths of this
+        // handler cannot disagree about one (policy, account) pair — the set is
+        // also the one `ListComplianceStatus` pages over.
         // What the policy says it PROTECTS: the resource types it covers and the
         // Region it was created in, which is what decides whether an attack
         // Shield Advanced recorded was against a resource of this policy. Read

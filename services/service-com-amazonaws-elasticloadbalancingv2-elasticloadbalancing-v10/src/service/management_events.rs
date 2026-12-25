@@ -154,12 +154,12 @@ const fn mutates() -> CallKind {
 /// resources — which is the event's `readOnly`, and what a lookup can filter on.
 ///
 /// Each row is served behind two more layers, which is what makes a constraint clause of
-/// this service quote the value the request carried rather than the framework's own
-/// rendering of it ([`super::quoted_values`], where that rule lives), and every timestamp
-/// of its response carry the fixed-width millisecond form this service reports an instant in
-/// ([`super::reported_timestamps`]). The audited call stays INSIDE both
-/// ([`AuditedTable::serve_behind`]), so a record still reports the operation's own input and
-/// outcome.
+/// this service name the member AWS states it at and quote the value the request carried
+/// rather than the framework's own rendering of it ([`super::constraint_clauses`], where
+/// those rules live), and every timestamp of its response carry the fixed-width millisecond
+/// form this service reports an instant in ([`super::reported_timestamps`]). The audited
+/// call stays INSIDE both ([`AuditedTable::serve_behind`]), so a record still reports the
+/// operation's own input and outcome.
 macro_rules! audited {
     (
         $table:expr, $engine:expr,
@@ -170,7 +170,7 @@ macro_rules! audited {
                 crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                 $kind(),
                 |audited, envelope| {
-                    super::quoted_values::quoting_submitted_values::<
+                    super::constraint_clauses::stating_the_clauses::<
                         crate::ops::$module::$operation<Eng>,
                     >(::std::boxed::Box::new(
                         super::reported_timestamps::in_this_services_precision(audited, envelope),

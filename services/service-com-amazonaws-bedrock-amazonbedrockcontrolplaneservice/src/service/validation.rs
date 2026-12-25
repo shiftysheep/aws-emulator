@@ -22,10 +22,11 @@
 //!    [`super::clause_order`] owns and [`envelope`] applies before it renders a clause;
 //! 2. a clause states its member's dotted path and the requirement it failed, and whether
 //!    it also QUOTES the value the member held is decided first by the OPERATION whose input
-//!    carried it ([`VALUE_FREE_OPERATIONS`]) — Amazon Bedrock's control plane answers one
+//!    carried it ([`VALUE_FREE_OPERATIONS`], [`VALUE_QUOTING_OPERATIONS`]) — Amazon Bedrock's
+//!    control plane answers one
 //!    endpoint out of several request validators, and an operation this service is recorded
 //!    stating by position alone is stated that way for every member of its input and every
-//!    constraint class — then by the SHAPE reached at that
+//!    constraint class, as is one recorded quoting — then by the SHAPE reached at that
 //!    member, and only where the shape cannot be told apart by the member's HTTP binding
 //!    ([`quotes_the_value`]): a shape whose refusals this service is recorded stating
 //!    without a value ([`VALUE_FREE_SHAPES`], [`VALUE_FREE_ENUMS`] for the enums and
@@ -63,6 +64,12 @@
 //!    OPEN — where Smithy matches the expression anywhere in the value — is spelled with the
 //!    unconstrained run `.*` that end admits. Either way a caller that lifts the expression
 //!    out of the message to re-validate locally gets one its own whole value has to satisfy;
+//! 3a. the value a clause QUOTES is the value the REQUEST carried at that member, read off
+//!    the same walk that collected the violations ([`Clause::quoted_member_value`]) rather
+//!    than taken from the violation: the framework's walk stores what IT chose to — a prefix
+//!    of a value past its own echo ceiling, the element COUNT of a collection, and the value
+//!    of a member the model marks `@sensitive` only back to that same ceiling — while AWS
+//!    quotes what the caller sent, whole;
 //! 4. a violation on an ELEMENT of a collection is reported against the COLLECTION MEMBER
 //!    — no element index and no `member` step — with the ELEMENT SHAPE'S WHOLE CONSTRAINT
 //!    SET nested inside `Member must satisfy constraint: [ … ]` ([`collapsed`],
@@ -314,6 +321,33 @@ const VALUE_LISTINGS: &[ValueListing] = &[
         declared: DATA_RETENTION_STORAGE_DESTINATION,
         published: &["amazon_managed", "customer_managed"],
     },
+    // `ApplicationType` (`CreateEvaluationJob.applicationType` and
+    // `ListEvaluationJobs.applicationTypeEquals`), the second enum of this service whose
+    // published set is not the checked-in model's: the recorded refusal advertises
+    // `AgentEvaluation` beside the two the model declares, in this order. What is ENFORCED
+    // stays the model's two values, because the constraint walk reads the member schema
+    // codegen built from the model — so this one value is advertised and not yet admitted,
+    // which closes when the checked-in enum grows it.
+    ValueListing {
+        declared: APPLICATION_TYPE,
+        published: &["AgentEvaluation", "ModelEvaluation", "RagEvaluation"],
+    },
+    // `EvaluationJobStatus` (`ListEvaluationJobs.statusEquals`). The listing is the one the
+    // recorded refusal of an out-of-set `statusEquals` states, over the membership the model
+    // declares — an order no order derivable from the model produces (the model declares
+    // `InProgress, Completed, Failed, Stopping, Stopped, Deleting`, the job's own
+    // lifecycle order).
+    ValueListing {
+        declared: EVALUATION_JOB_STATUS,
+        published: &[
+            "Deleting",
+            "Completed",
+            "Stopped",
+            "InProgress",
+            "Stopping",
+            "Failed",
+        ],
+    },
 ];
 
 /// The set a clause states for the enum `values` were declared by: the one this service
@@ -481,6 +515,16 @@ const DATA_RETENTION_STORAGE_DESTINATION: &[&str] =
 const DATA_RETENTION_STORAGE_MODEL_PROVIDER: &[&str] =
     crate::ops::types::DATA_RETENTION_STORAGE_MODEL_PROVIDER_VALUES;
 
+/// `ApplicationType`'s value set as the MODEL declares it: reached as the `applicationType`
+/// of an evaluation job's create and as the `applicationTypeEquals` filter of the job
+/// listing. Read off the catalogue codegen built from the model, so a membership change there
+/// changes here with it.
+const APPLICATION_TYPE: &[&str] = crate::ops::types::APPLICATION_TYPE_VALUES;
+
+/// `EvaluationJobStatus`'s value set as the MODEL declares it: reached as the `statusEquals`
+/// filter of the evaluation-job listing. Read off the same catalogue, for the same reason.
+const EVALUATION_JOB_STATUS: &[&str] = crate::ops::types::EVALUATION_JOB_STATUS_VALUES;
+
 /// The ENUMS whose refusals this service states by the member's position alone — the same
 /// recorded metadata [`VALUE_FREE_SHAPES`] holds, for the shapes that carry no `@pattern` to
 /// be identified by.
@@ -591,6 +635,31 @@ const VALUE_FREE_OPERATIONS: &[&str] = &[
     "PutProjectDataRetentionStorage",
 ];
 
+/// The OPERATIONS whose constraint refusals this service QUOTES the value of — the other
+/// half of the same recorded metadata [`VALUE_FREE_OPERATIONS`] holds, read the same way and
+/// applying to every member of their input and every constraint class.
+///
+/// An entry is needed for an operation whose members the shape and binding rules below would
+/// state by position: the page-size shape of one listing is recorded quoted and another's
+/// elided, so no shape rule can tell them apart; the evaluation-job batch delete's
+/// `jobIdentifiers` is a body member whose element shape the model declares over several
+/// forms, so no shape is knowable from a violation about the list's own length; and the
+/// evaluation job's create is recorded quoting both an enum member and a `@pattern` member of
+/// its body. An operation whose shape or binding rule already quotes needs no entry — an
+/// evaluation job's read and stop quote their identifier by its shape
+/// ([`VALUE_QUOTING_SHAPES`]) — so this catalogue names only the operations the rules below
+/// would state otherwise.
+///
+/// Disjoint from [`VALUE_FREE_OPERATIONS`] by construction: one validator words one
+/// operation's refusals, so an operation is recorded stating its refusals one way or the
+/// other, never both — which this crate's own tests pin.
+const VALUE_QUOTING_OPERATIONS: &[&str] = &[
+    "BatchDeleteEvaluationJob",
+    "CreateEvaluationJob",
+    "ListCustomModelDeployments",
+    "ListEvaluationJobs",
+];
+
 /// Whether `operation` is one whose refusals this service states by position alone.
 ///
 /// `None` — a refusal reached with no operation in hand, which is the framework seam handed
@@ -600,6 +669,12 @@ fn value_free_operation(operation: Option<&str>) -> bool {
     operation.is_some_and(|name| VALUE_FREE_OPERATIONS.contains(&name))
 }
 
+/// Whether `operation` is one whose refusals this service QUOTES the value of, for the reason
+/// [`value_free_operation`] reads `None` the way it does.
+fn value_quoting_operation(operation: Option<&str>) -> bool {
+    operation.is_some_and(|name| VALUE_QUOTING_OPERATIONS.contains(&name))
+}
+
 /// Whether a clause reported at `member_path` QUOTES the value the request carried there,
 /// given the operation whose input carried it, the `@pattern`s the shapes reached at that
 /// path declare (`declared`) and the enumerated value sets they admit (`admitted`).
@@ -607,7 +682,8 @@ fn value_free_operation(operation: Option<&str>) -> bool {
 /// Three rules, in order:
 ///
 /// 1. the OPERATION decides it where this service is recorded stating that operation's
-///    refusals by position alone ([`VALUE_FREE_OPERATIONS`]) — whatever member of its input
+///    refusals by position alone ([`VALUE_FREE_OPERATIONS`]) or recorded QUOTING them
+///    ([`VALUE_QUOTING_OPERATIONS`]) — whatever member of its input
 ///    held the value, whatever shape that member reaches and whatever constraint class
 ///    failed, because what words those refusals is the validator in front of the operation
 ///    rather than anything the member declares;
@@ -635,6 +711,17 @@ fn value_free_operation(operation: Option<&str>) -> bool {
 ///    one decision covers every constraint class reaching it; a member NESTED inside a body
 ///    structure is never URI-bound, so its path reaches this with no entry and is reported
 ///    by position.
+///
+/// A member the model marks `@sensitive` ([`SENSITIVE_MEMBERS`]) is decided by rule 3 ALONE,
+/// with the operation catalogue of rule 1's quoting half and the shapes of rule 2 that name
+/// no recorded shape passed over: the validator that words a refusal about the request BODY
+/// honours that marking and states such a member's position alone, while a token the service
+/// reads off the request LINE is quoted as any other value is. Recorded in both directions
+/// over one resource: the evaluation job's `@sensitive` description is stated by position
+/// alone in the create's body while its `@sensitive` identifier is quoted whole in the read's
+/// and the stop's URI. A shape recorded QUOTED wherever it is reached
+/// ([`VALUE_QUOTING_SHAPES`]) is quoted here too — that catalogue is read off refusals of the
+/// marked shape itself — and so is a shape recorded by position alone.
 fn quotes_the_value(
     operation: Option<&str>,
     member_path: &str,
@@ -643,6 +730,10 @@ fn quotes_the_value(
 ) -> bool {
     if value_free_operation(operation) {
         return false;
+    }
+    let sensitive = SENSITIVE_MEMBERS.contains(member_path);
+    if !sensitive && value_quoting_operation(operation) {
+        return true;
     }
     let model = DECLARED_PATTERNS.get(member_path);
     // The shapes the clause can be about: the ones its violations named, else the ones the
@@ -660,6 +751,9 @@ fn quotes_the_value(
             return true;
         }
     }
+    if sensitive {
+        return URI_BOUND_MEMBERS.contains(member_path);
+    }
     if !admitted.is_empty() && admitted.iter().all(|values| value_free_enum(values)) {
         return false;
     }
@@ -672,6 +766,41 @@ fn quotes_the_value(
     }
     URI_BOUND_MEMBERS.contains(member_path)
 }
+
+/// The top-level members of this service's input shapes the model marks `@sensitive`, keyed
+/// by the member path the validation walk reports them under.
+///
+/// Built once off the generated schemas, the way [`URI_BOUND_MEMBERS`] is — so the marking is
+/// the MODEL's and a member the model stops marking stops being withheld here with it.
+/// Codegen captures the trait off the member AND off the shape it targets, so a member whose
+/// target shape is marked is marked here; a COLLECTION member whose ELEMENT shape is marked
+/// is not, that marking belonging to the elements rather than to the list the clause is
+/// stated at.
+///
+/// A member NAME several operations declare is recorded as soon as ONE of them marks it: a
+/// violation's path cannot tell two declarations of one name apart, and of the two readings
+/// only this one never discloses a value the model asks to be kept out of a message — the
+/// other direction would state a marked member's value for a name some other operation
+/// declares unmarked.
+static SENSITIVE_MEMBERS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let mut marked: HashSet<String> = HashSet::new();
+    for schema in input_schemas() {
+        for member in schema.members() {
+            let Some(name) = member.member_name() else {
+                continue;
+            };
+            let sensitive = member.traits().is_some_and(|traits| {
+                traits
+                    .get(&aws_smithy_schema::traits::SensitiveTrait::TRAIT_ID)
+                    .is_some()
+            });
+            if sensitive {
+                marked.insert(constraints::path::member(name));
+            }
+        }
+    }
+    marked
+});
 
 /// The `@pattern`s this service's input shapes declare at each member path — the member's
 /// own, and its ELEMENT's for a collection member — so a clause about a member no `@pattern`
@@ -1085,6 +1214,21 @@ fn nested(requirement: &str, depth: usize) -> String {
     nested
 }
 
+/// Whether `stored` is the framework's SUMMARY of a collection rather than a value the
+/// caller sent.
+///
+/// A violation on a collection's OWN `@length` carries that collection's element or entry
+/// COUNT (`26 items`, `3 entries`) in place of a value, because the walk checks the count on
+/// the member before it descends into the elements. A count is no value a caller submitted,
+/// so a clause that quotes at all quotes the collection the request carried
+/// ([`Clause::carried`]) and never this.
+fn counts_a_collection(stored: &str) -> bool {
+    stored
+        .strip_suffix(" items")
+        .or_else(|| stored.strip_suffix(" entries"))
+        .is_some_and(|count| !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// One clause of the envelope, accumulated as the violations are walked.
 ///
 /// A clause is keyed by the member path it is reported at and the requirement it states,
@@ -1119,9 +1263,36 @@ struct Clause {
     /// them reads off the same request ([`envelope`]'s `lists`). `None` for a clause that is
     /// not about a collection, and for a collection that walk does not offer.
     submitted: Option<String>,
+    /// The value the request carried AT this member, as the walk that collected the
+    /// violations renders it ([`envelope`]'s `carried`): what a clause reported on the member
+    /// ITSELF quotes. `None` for a member that walk renders nothing for — one the request
+    /// omitted, a composite it could not render in full.
+    carried: Option<String>,
 }
 
 impl Clause {
+    /// The value a clause reported on the MEMBER ITSELF quotes: the value the request
+    /// carried there, and otherwise the one the violation came with.
+    ///
+    /// The REQUEST's value first, because what a violation carries is what the framework's
+    /// walk chose to store: a value past that walk's own echo ceiling is stored as a prefix
+    /// of itself, and the value of a member the model marks `@sensitive` is restored only to
+    /// that same ceiling — while AWS quotes the value the caller sent. The walk that
+    /// collected the violations reads it off the same request ([`envelope`]'s `carried`), so
+    /// the clause quotes what arrived rather than a rendering of it.
+    ///
+    /// What the framework stores for a COLLECTION is its element or entry COUNT
+    /// ([`counts_a_collection`]), which is no value the caller sent, so a clause whose
+    /// collection the walk could not read states its position alone rather than quoting a
+    /// count.
+    fn quoted_member_value(&self) -> Option<&str> {
+        if let Some(carried) = self.carried.as_deref() {
+            return Some(carried);
+        }
+        let stored = self.values.first().map(|(_, value)| value.as_str())?;
+        (!counts_a_collection(stored)).then_some(stored)
+    }
+
     /// The clause as the envelope states it.
     ///
     /// The value a COLLECTION clause quotes is the list the REQUEST carried
@@ -1149,13 +1320,12 @@ impl Clause {
             // binding this service states by position alone.
             "Value".to_string()
         } else if self.depth == 0 {
-            format!(
-                "Value '{}'",
-                self.values
-                    .first()
-                    .map(|(_, value)| value.as_str())
-                    .unwrap_or_default()
-            )
+            match self.quoted_member_value() {
+                Some(value) => format!("Value '{value}'"),
+                // Nothing the caller sent is in hand: the framework stored a count rather
+                // than a value, so the clause names the member's position alone.
+                None => "Value".to_string(),
+            }
         } else if let Some(submitted) = &self.submitted {
             // The value the collection MEMBER held, as the request carried it.
             format!("Value '{submitted}'")
@@ -1197,6 +1367,13 @@ impl Clause {
 /// at a collection quotes, which no violation holds. Empty for a refusal whose collections
 /// that walk could not offer, and for one reached with the violations alone.
 ///
+/// `carried` is the value the request held AT each member, keyed by the same paths
+/// (`service_common::validation::submitted_request_rendered_lists`): what a clause reported
+/// on a member ITSELF quotes ([`Clause::quoted_member_value`]), because what a violation
+/// carries is what the framework's walk stored — a prefix of a long value, the count of a
+/// collection, a `@sensitive` member's value under the framework's own ceiling — while AWS
+/// quotes the value the caller sent. Empty for a refusal reached with the violations alone.
+///
 /// TWO passes over the ordered violations, so the cost stays linear in their number: the first
 /// resolves each collection member's element constraint set, and the second groups every
 /// violation into the clause it belongs to (its member path and the requirement it states),
@@ -1210,6 +1387,7 @@ impl Clause {
 pub(crate) fn envelope(
     reported: &[Violation],
     lists: &HashMap<String, String>,
+    carried: &HashMap<String, String>,
     operation: Option<&str>,
 ) -> Option<String> {
     // The clauses in the order THIS SERVICE states them, which is not the order the walk
@@ -1316,6 +1494,8 @@ pub(crate) fn envelope(
                     // collection: a property of the MEMBER, so it is the same for every
                     // violation that folds into this clause.
                     submitted: lists.get(path).cloned(),
+                    // The value the request carried at this member, for the same reason.
+                    carried: carried.get(path).cloned(),
                 })
             }
         };
@@ -2130,12 +2310,12 @@ mod tests {
                 );
             }
         }
-        // The catalogue reaches the operation it names and nothing else: a listing outside
-        // it keeps the binding rule for the same member paths.
-        let outside = "ListEvaluationJobs";
+        // The catalogue reaches the operation it names and nothing else: a listing in
+        // NEITHER catalogue keeps the binding rule for the same member paths.
+        let outside = "ListCustomModels";
         assert!(
-            !VALUE_FREE_OPERATIONS.contains(&outside),
-            "case {outside:?}: the contrast operation must be outside the catalogue"
+            !VALUE_FREE_OPERATIONS.contains(&outside) && !VALUE_QUOTING_OPERATIONS.contains(&outside),
+            "case {outside:?}: the contrast operation must be outside both catalogues"
         );
         for member in ["nextToken", "nameContains", "sortBy"] {
             let path = constraints::path::member(member);
@@ -2144,6 +2324,112 @@ mod tests {
                 "case {outside:?} at {path:?}: an operation outside the catalogue keeps the \
                  binding rule, got a clause stating the position alone"
             );
+        }
+    }
+
+    /// RULE: an operation this service is recorded QUOTING states the value for EVERY member
+    /// of its input, whatever shape that member reaches, whatever binding carried it and
+    /// whatever constraint class failed — except for a member the model marks `@sensitive`,
+    /// whose clause is decided by the binding alone.
+    #[test]
+    fn a_quoting_operation_states_the_value_of_every_member_the_model_does_not_mark() {
+        // The member paths the shape and binding rules would otherwise state by position
+        // alone, each with what a clause about it carries: a body member of no recorded
+        // shape, a shape recorded by position alone, a value-free enum, and the page-size
+        // shape recorded by position alone.
+        let body_member = constraints::path::member("jobIdentifiers");
+        let numeric = constraints::path::member("maxResults");
+        let sort_order = constraints::path::member("sortOrder");
+        let apo_identifier = constraints::path::member("jobIdentifier");
+        /// One member path a clause can be stated at, with what that clause carries: the
+        /// expressions its violations named and the value sets they admitted.
+        type Reported<'r> = (&'r str, &'r str, Vec<&'static str>, Vec<Vec<&'static str>>);
+        let cases: Vec<Reported<'_>> = vec![
+            ("a body member of no recorded shape", &body_member, Vec::new(), Vec::new()),
+            ("the page-size shape", &numeric, Vec::new(), Vec::new()),
+            (
+                "an enum recorded by position alone",
+                &sort_order,
+                Vec::new(),
+                vec![SORT_ORDER.to_vec()],
+            ),
+            (
+                "a shape recorded by position alone",
+                &apo_identifier,
+                vec![ADVANCED_PROMPT_OPTIMIZATION_JOB_IDENTIFIER],
+                Vec::new(),
+            ),
+        ];
+        for operation in VALUE_QUOTING_OPERATIONS {
+            assert!(
+                !VALUE_FREE_OPERATIONS.contains(operation),
+                "case {operation:?}: one validator words one operation's refusals, so the two \
+                 catalogues must stay disjoint"
+            );
+            for (case, path, declared, admitted) in &cases {
+                let quotes = quotes_the_value(Some(operation), path, declared, admitted);
+                // The shape catalogue is read off refusals of that shape wherever it is
+                // reached, so it still decides a clause that names one.
+                let expected = declared.is_empty();
+                assert_eq!(
+                    quotes, expected,
+                    "case {operation:?} / {case} at {path:?}: expected quotes={expected}, got \
+                     {quotes}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a member the model marks `@sensitive` is quoted where the service reads it off
+    /// the request LINE and stated by its position alone where it reads it out of the BODY —
+    /// the operation catalogue's quoting half passed over, the shapes recorded either way
+    /// still deciding.
+    #[test]
+    fn a_marked_member_is_quoted_only_where_the_model_binds_it_to_the_uri() {
+        let marked = &*SENSITIVE_MEMBERS;
+        for member in ["jobDescription", "jobIdentifier"] {
+            assert!(
+                marked.contains(&constraints::path::member(member)),
+                "case {member:?}: the model marks this member `@sensitive`, so the catalogue \
+                 built off the schemas must hold it, got {marked:?}"
+            );
+        }
+        // A collection whose ELEMENT shape is marked is not itself marked: the marking
+        // belongs to the elements rather than to the list a clause is stated at.
+        assert!(
+            !marked.contains(&constraints::path::member("jobIdentifiers")),
+            "case \"jobIdentifiers\": a list whose element shape is marked is not marked itself, \
+             got {marked:?}"
+        );
+        // (case, the member path, the expressions a clause about it carries, whether it is
+        // quoted)
+        let description = constraints::path::member("jobDescription");
+        let identifier = constraints::path::member("jobIdentifier");
+        let cases: Vec<(&str, &str, Vec<&'static str>, bool)> = vec![
+            ("a marked body member", &description, Vec::new(), false),
+            (
+                "a marked body member whose clause names its expression",
+                &description,
+                vec!["^.+$"],
+                false,
+            ),
+            ("a marked URI token", &identifier, Vec::new(), true),
+            (
+                "a marked URI token whose clause names a shape recorded QUOTED",
+                &identifier,
+                vec![EVALUATION_JOB_IDENTIFIER],
+                true,
+            ),
+        ];
+        for operation in VALUE_QUOTING_OPERATIONS {
+            for (case, path, declared, expected) in &cases {
+                let quotes = quotes_the_value(Some(operation), path, declared, &[]);
+                assert_eq!(
+                    quotes, *expected,
+                    "case {operation:?} / {case} at {path:?}: expected quotes={expected}, got \
+                     {quotes}"
+                );
+            }
         }
     }
 

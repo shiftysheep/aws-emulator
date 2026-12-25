@@ -331,7 +331,7 @@ impl From<UpdateDistributionErrorModeled> for UpdateDistributionError {
 ///
 /// Read TWICE. Once BEFORE the submitted configuration's Lambda@Edge associations are
 /// resolved against the services that hold the function and its execution role
-/// ([`crate::state::edge_association_role_refusal`]), so an update this operation was going
+/// ([`crate::state::edge_association_refusal`]), so an update this operation was going
 /// to refuse anyway reads nothing of another service's records; and once under the lock the
 /// write is made with, because the record could have changed while those reads were in
 /// flight and an update still only lands on the version its caller read.
@@ -573,10 +573,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The same rule the create path applies: a Lambda@Edge association invokes ONE
-        // published version of a function, so an update cannot leave a distribution carrying
-        // an association that names no version either.
+        // published version of a function, in the one Region such a function lives in, so an
+        // update cannot leave a distribution carrying an association that names no version of
+        // that Region either.
         if let Some(message) =
-            crate::state::lambda_association_without_version(&input.distribution_config)
+            crate::state::lambda_association_arn_refusal(&input.distribution_config)
         {
             return Err(
                 UpdateDistributionErrorModeled::InvalidLambdaFunctionAssociation(
@@ -664,11 +665,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        // The same rule the create path applies: a Lambda@Edge association fires only where
-        // the function's execution role admits the assume the edge makes of it, so an update
-        // cannot leave a distribution carrying an association that could never fire either.
+        // The same rule the create path applies: a Lambda@Edge association fires only where the
+        // edge can run the function version it names — its architecture, its environment and the
+        // trust policy of its execution role — so an update cannot leave a distribution carrying
+        // an association that could never fire either.
         if let Some(message) =
-            crate::state::edge_association_role_refusal(ctx, &input.distribution_config).await
+            crate::state::edge_association_refusal(ctx, &input.distribution_config).await
         {
             return Err(
                 UpdateDistributionErrorModeled::InvalidLambdaFunctionAssociation(

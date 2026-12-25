@@ -23,10 +23,10 @@
 //!
 //! WHERE each ordering holds is each operation's own recorded contract, and this suite states
 //! it per route rather than assuming one ordering for the service: every route below answers a
-//! header that names no version on the HEADER, and they differ on a header that CAN name one —
-//! the updates and the deletes resolve the identifier and report the resource absent, while the
-//! connection function publish states the version of the function it addresses as part of
-//! naming it, so an identifier nothing answers to stands at no version its header could carry.
+//! header that names no version on the HEADER, and every one of them answers a header that CAN
+//! name a version the other way round — the identifier is resolved first and the resource is
+//! reported absent, the connection function publish included, whose precondition can only be
+//! checked against a version the store holds.
 //!
 //! The rows span what the rule generalises over: seven operations over seven different resource
 //! kinds (an Anycast static IP list, a connection function, a distribution tenant, a public key,
@@ -50,10 +50,9 @@
 //! [`crate::absent_required_header`]'s rule rather than this suite's.
 //!
 //! RULE, the other half: a header that CAN name a version leaves the answer to the
-//! IDENTIFIER, so the same request under a readable token is the resource reported absent —
-//! except where the operation's own recorded contract states the version of the resource it
-//! addresses as part of naming it, and an identifier nothing answers to therefore stands at
-//! no version the header could name (the connection function publish).
+//! IDENTIFIER, so the same request under a readable token is the resource reported absent — on
+//! every route here, since a stored version is the only thing a precondition can be checked
+//! against.
 //!
 //! The other half of each operation's contract — the resource that EXISTS, answered on the
 //! comparison with its stored version — is each operation's own suite:
@@ -163,15 +162,14 @@ impl Route {
     /// What this route answers an identifier it can read that the store holds nothing under,
     /// when the header DOES name a version: `(status, code)`.
     ///
-    /// For the updates and the deletes the identifier is resolved and the resource is reported
-    /// absent, each under the code its own kind models for it. The publish is the one route
-    /// whose recorded contract answers on the header: its `If-Match` states the version the
-    /// addressed connection function stands at, and an identifier nothing answers to stands at
-    /// none, so no version the header carries is valid for it.
+    /// The identifier is resolved and the resource is reported absent, each under the code its
+    /// own kind models for it: a precondition is checked against the version the STORE holds, so
+    /// a resource that is not there is what the refusal is about.
     fn under_a_readable_token(self) -> (u16, &'static str) {
         match self {
-            Route::ConnectionFunctionPublish => (400, "InvalidIfMatchVersion"),
-            Route::AnycastIpListUpdate | Route::DistributionTenantUpdate => (404, NOT_FOUND_CODE),
+            Route::AnycastIpListUpdate
+            | Route::ConnectionFunctionPublish
+            | Route::DistributionTenantUpdate => (404, NOT_FOUND_CODE),
             // Each of these kinds models its own absent-resource error
             // (`smithy_query(query="operation",operation="DeletePublicKey,\
             // DeleteResponseHeadersPolicy,DeleteContinuousDeploymentPolicy,DeleteTrustStore")`),
@@ -298,7 +296,7 @@ async fn a_header_naming_no_version_is_answered_by_the_routes_own_ordering() {
 
 /// RULE, the other half: a header that CAN name a version leaves the answer to the route's own
 /// contract for an identifier the store holds nothing under — the resource reported absent,
-/// and on the publish the version that identifier stands at none of.
+/// under the code that resource kind models for it.
 #[tokio::test]
 async fn a_header_naming_a_version_is_answered_by_the_routes_own_contract() {
     let router = emulator();

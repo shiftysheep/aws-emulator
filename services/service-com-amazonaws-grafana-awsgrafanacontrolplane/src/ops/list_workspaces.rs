@@ -199,24 +199,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_all(now);
 
-        let mut workspaces = Vec::with_capacity(page_size);
-        let mut next_token = None;
-        for (id, workspace) in &store.workspaces {
-            // Resume at the first id at or after the token, so a page is still
-            // served when the workspace the token named was deleted meanwhile.
-            if input
-                .next_token
-                .as_deref()
-                .is_some_and(|token| id.as_str() < token)
-            {
-                continue;
-            }
-            if workspaces.len() == page_size {
-                next_token = Some(id.clone());
-                break;
-            }
-            workspaces.push(workspace.to_summary(&authority));
-        }
+        // The page itself is cut by the rule every paginated read of this service shares
+        // (`crate::state::cut_page`): the workspaces are held in the byte order of their
+        // ids, which is the order this listing serves and the order its token names a
+        // position in, so the page resumes at the first id AT OR AFTER the token — a page
+        // is still served when the workspace the token named was deleted meanwhile — is
+        // cut at `page_size`, and owes the id of the first unserved workspace as the next
+        // token.
+        let (workspaces, next_token) = crate::state::cut_page(
+            &store.workspaces,
+            input.next_token.as_deref(),
+            page_size,
+            |(id, _)| Some(id.as_str()),
+            |(id, _)| (*id).clone(),
+            |(_, workspace)| workspace.to_summary(&authority),
+        );
 
         Ok(ListWorkspacesOutput {
             workspaces,

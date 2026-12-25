@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The resource groups a Capacity Reservation has been ADDED to, as
-//! `GetGroupsForCapacityReservation` reports them.
+//! What RESOURCE GROUPS say about a Capacity Reservation: the groups one has been ADDED to, as
+//! `GetGroupsForCapacityReservation` reports them, and what a Capacity Reservation POOL group
+//! holds, which is what a launch targeting such a group is placed out of.
 //!
 //! A resource group is NOT a resource of this service: `resource-groups:CreateGroup` creates
 //! one, `resource-groups:GroupResources` adds a resource to it and
-//! `resource-groups:UngroupResources` takes it out again. So the operation that reports the
-//! groups a reservation belongs to keeps no copy of that membership and no second list of which
-//! groups exist — it ASKS the service that owns them, over the emulator's in-process callback,
-//! and reports exactly the groups that service answers with.
+//! `resource-groups:UngroupResources` takes it out again. So an operation of this service that
+//! reads a grouping keeps no copy of it and no second list of which groups exist — it ASKS the
+//! service that owns them, over the emulator's in-process callback, and reports exactly what
+//! that service answers with.
 //!
-//! The public API of Resource Groups has no reverse lookup, so the membership is read the way
-//! a client would: the account's groups in the Region, then each group's own membership
-//! listing, keeping the groups whose membership names the resource. Both walks are bounded.
+//! The public API of Resource Groups has no reverse lookup, so the groups a resource belongs to
+//! are read the way a client would: the account's groups in the Region, then each group's own
+//! membership listing, keeping the groups whose membership names the resource. Asking about ONE
+//! group — whether it exists, whether its configuration makes it a reservation pool, and what it
+//! holds — is that service's own two reads of it. Every walk is bounded.
 //!
 //! NOTHING here opens a socket or leaves the host: the transport is
 //! `ctx.callback().http_client()`, the emulator's in-process channel into its own services,
@@ -46,6 +49,67 @@ pub const MAX_RESOURCE_GROUP_MEMBERSHIP_PAGES: usize = 32;
 /// operation builds out of it is bounded by this crate and never by a count a caller could
 /// drive up by creating groups. It is well above the groups one account holds in one Region.
 pub const MAX_RESOURCE_GROUPS_REPORTED: usize = 1_000;
+
+/// How many members of ONE group a read keeps, for the same reason: the answer this crate
+/// builds out of a group's membership is bounded here rather than by how many resources a
+/// caller put in the group.
+pub const MAX_RESOURCE_GROUP_MEMBERS_READ: usize = 1_000;
+
+/// The service configuration type that makes a resource group a Capacity Reservation POOL.
+///
+/// A group is a pool only when Resource Groups holds that configuration on it: "the ARN of the
+/// Capacity Reservation resource group in which to run the instance"
+/// (`CapacityReservationTarget$CapacityReservationResourceGroupArn`) names a group of Capacity
+/// Reservations, which is a service-linked group associated with Amazon EC2 — a group defined
+/// by a resource query instead is a grouping of whatever its query matches and reserves no
+/// capacity at all. The type is compared exactly: the modelled `GroupConfigurationType`
+/// pattern `^AWS::[a-zA-Z0-9]+::[a-zA-Z0-9]+$` admits one spelling of it.
+pub const CAPACITY_RESERVATION_POOL_CONFIGURATION_TYPE: &str = "AWS::EC2::CapacityReservationPool";
+
+/// The ARNs the Capacity Reservation POOL group `group_arn` names holds, or `None` when that
+/// ARN names no such pool.
+///
+/// `None` is every answer that is not a pool: an ARN Resource Groups holds no group for, and a
+/// group it holds whose configuration does not associate it with Amazon EC2's Capacity
+/// Reservation pools ([`CAPACITY_RESERVATION_POOL_CONFIGURATION_TYPE`]) — a tag-query group
+/// among them. `Some` carries the group's own membership, which is the set a launch targeting
+/// the group may be placed in; it is empty for a pool nothing has been added to.
+///
+/// READ ONLY, and asked of the service that OWNS groups rather than guessed at here, on the
+/// same terms as [`groups_holding`]: nothing is cached, so a grouping made a moment earlier is
+/// seen, and nothing here writes. The work is bounded before it starts by
+/// [`MAX_RESOURCE_GROUP_MEMBERSHIP_PAGES`] and [`MAX_RESOURCE_GROUP_MEMBERS_READ`].
+pub async fn capacity_reservation_pool_members(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    group_arn: &str,
+) -> Option<Vec<String>> {
+    let client = client(ctx, region);
+    let answer = client
+        .get_group_configuration()
+        .group(group_arn)
+        .send()
+        .await;
+    let configuration = match answer {
+        Ok(configuration) => configuration,
+        Err(error) => {
+            // A group that answers no configuration at all — one defined by a resource query,
+            // or no group of the account — is not a pool, which is what this read decides.
+            report(&error, "a resource group's configuration could not be read");
+            return None;
+        }
+    };
+    let is_pool = configuration
+        .group_configuration()
+        .map(|configuration| configuration.configuration())
+        .unwrap_or_default()
+        .iter()
+        .any(|item| item.r#type() == CAPACITY_RESERVATION_POOL_CONFIGURATION_TYPE);
+    if !is_pool {
+        return None;
+    }
+    Some(group_members(&client, group_arn).await)
+}
 
 /// One resource group a resource belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,21 +202,37 @@ async fn groups_of_account(client: &::aws_sdk_resourcegroups::Client) -> Vec<Str
 
 /// Whether the group `group_arn` names holds `resource_arn` as a member.
 ///
-/// The membership is read off `Resources` — the report the model's deprecated
-/// `ResourceIdentifiers` was replaced by — and the walk stops at the page the resource is found
-/// on rather than reading the whole membership of a group that already answered.
-///
-/// A group that does not answer is reported as holding the resource in NO page of its
-/// membership, and the read goes on to the next group rather than failing the request: the
-/// listing is a walk over groups this read itself enumerated a moment earlier, so the answer
-/// this case stands for is a group that was deleted, or emptied, between the two calls — a
-/// group that no longer holds anything is exactly a group that does not hold this resource.
-/// The failure is reported through [`report`] so a developer sees it.
+/// Read off the group's own membership ([`group_members`]), which is the one reading of that
+/// fact this module has — so the groups a resource is reported in and the members a group is
+/// reported to hold cannot disagree.
 async fn group_holds(
     client: &::aws_sdk_resourcegroups::Client,
     group_arn: &str,
     resource_arn: &str,
 ) -> bool {
+    group_members(client, group_arn)
+        .await
+        .iter()
+        .any(|member| member == resource_arn)
+}
+
+/// The ARN of every resource the group `group_arn` names holds, in the order Resource Groups
+/// pages them and at most [`MAX_RESOURCE_GROUP_MEMBERS_READ`] of them.
+///
+/// The membership is read off `Resources` — the report the model's deprecated
+/// `ResourceIdentifiers` was replaced by — and a listed entry that names no ARN names no
+/// resource.
+///
+/// A group that does not answer is reported as holding NOTHING, and the caller goes on rather
+/// than failing the request it was read for: a group that no longer answers is a group that was
+/// deleted, or emptied, since it was enumerated — a group that holds nothing is exactly a group
+/// that holds no particular resource. The failure is reported through [`report`] so a developer
+/// sees it.
+async fn group_members(
+    client: &::aws_sdk_resourcegroups::Client,
+    group_arn: &str,
+) -> Vec<String> {
+    let mut members: Vec<String> = Vec::new();
     let mut next_token: Option<String> = None;
     for _ in 0..MAX_RESOURCE_GROUP_MEMBERSHIP_PAGES {
         let answer = client
@@ -165,27 +245,29 @@ async fn group_holds(
             Ok(page) => page,
             Err(error) => {
                 report(&error, "a resource group's members could not be listed");
-                return false;
+                break;
             }
         };
-        let holds = page
-            .resources()
-            .iter()
-            .filter_map(|item| item.identifier())
-            .filter_map(|identifier| identifier.resource_arn())
-            .any(|member| member == resource_arn);
-        if holds {
-            return true;
+        members.extend(
+            page.resources()
+                .iter()
+                .filter_map(|item| item.identifier())
+                .filter_map(|identifier| identifier.resource_arn())
+                .map(str::to_string),
+        );
+        if members.len() >= MAX_RESOURCE_GROUP_MEMBERS_READ {
+            members.truncate(MAX_RESOURCE_GROUP_MEMBERS_READ);
+            break;
         }
         next_token = page
             .next_token()
             .map(str::to_string)
             .filter(|token| !token.is_empty());
         if next_token.is_none() {
-            return false;
+            break;
         }
     }
-    false
+    members
 }
 
 /// Report a Resource Groups failure without failing the request it was read for.

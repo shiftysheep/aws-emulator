@@ -9,20 +9,19 @@
 //! dispatched by the multi-service router, so the modelled-constraint walk and
 //! the handlers are exercised rather than bypassed.
 //!
-//! The rule under test: a member that is the only place a response reports an
-//! SSH public key carries that key's OpenSSH public-key line, so the line's
-//! second field base64-decodes to the key's own RFC 4253 encoding and
-//! re-encoding that blob behind the same key-type token gives the very value that
-//! was reported.
+//! The rule under test: a member documented as a base64-encoded key carries that
+//! key's base64 and nothing else, so the value base64-decodes to the key's own
+//! RFC 4253 encoding and re-encoding that blob gives the very value that was
+//! reported.
 //!
 //! The invariants each row is checked against:
 //!
-//! * decode/encode round trip: `"<type> " + base64(decode(body)) == value`, which
-//!   holds only for a value whose key material is base64 alone, canonically
-//!   encoded and free of whitespace, behind one key-type token;
+//! * decode/encode round trip: `base64(decode(value)) == value`, which holds only
+//!   for a value that is base64 alone, canonically encoded and free of
+//!   whitespace and of any text label;
 //! * the decoded blob is an `ssh-rsa` public key, read back by the crate that
 //!   implements the SSH key formats, whose own OpenSSH text for that key is the
-//!   reported value;
+//!   algorithm name, a space and the reported value;
 //! * emit/accept parity: `ImportKeyPair` holds the value exactly as it was
 //!   reported, under a second name, and the pair it holds carries the key the
 //!   value names — published with the fingerprint that key's DER public half
@@ -40,10 +39,10 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
 };
 
 use crate::instance_lifecycle::Emulator;
-// The rendering rule itself (the key's own OpenSSH line), the key type it fixes,
-// the cut between that type and the key material, and the read-back of the record
-// a reported key belongs to are the encoding suite's, so this suite states the
-// round trip rather than a second copy of any of them.
+// The rendering rule itself (the key's base64 alone), the key type it fixes, the
+// reading of the key material out of a reported value, and the read-back of the
+// record a reported key belongs to are the encoding suite's, so this suite states
+// the round trip rather than a second copy of any of them.
 use crate::key_pair_public_key_encoding::{
     assert_reported_ssh_public_key, held_key_pair, reported_key_body, SSH_RSA,
 };
@@ -141,9 +140,9 @@ fn fingerprint_of(case: &str, record: &Value) -> String {
         .to_string()
 }
 
-/// RULE: a reported `publicKeyBase64` is the key's OpenSSH line, so decoding its
-/// key material yields the key's `ssh-rsa` encoding and re-encoding that blob
-/// behind the same key-type token yields the reported value back.
+/// RULE: a reported `publicKeyBase64` is the key's base64, so decoding it yields
+/// the key's `ssh-rsa` encoding and re-encoding that blob yields the reported
+/// value back.
 #[tokio::test]
 async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
     use ::base64::Engine;
@@ -159,9 +158,8 @@ async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
         // key the value carries.
         let key = assert_reported_ssh_public_key(case, &reported);
 
-        // The line's key material is the key's base64: base64 in, base64 out, so
-        // a value carrying a comment or any further whitespace does not survive
-        // this.
+        // The value is the key's base64: base64 in, base64 out, so a value
+        // carrying a label, a comment or any whitespace does not survive this.
         let decoded = ::base64::engine::general_purpose::STANDARD
             .decode(reported_key_body(case, &reported))
             .unwrap_or_else(|error| {
@@ -169,22 +167,21 @@ async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
             });
         let re_encoded = ::base64::engine::general_purpose::STANDARD.encode(&decoded);
         assert_eq!(
-            format!("{SSH_RSA} {re_encoded}"),
-            reported,
-            "case {case}: expected the key type and the canonical base64 of the key blob, got \
-             {re_encoded:?}"
+            re_encoded, reported,
+            "case {case}: expected the canonical base64 of the key blob, got {re_encoded:?}"
         );
 
-        // The value is the key's own OpenSSH text: the crate that implements the
-        // SSH key formats writes exactly this value for the key the value
-        // carries, so the value is that key's line and not a re-wrapping of it.
+        // The key's own OpenSSH text is that value behind the algorithm name:
+        // the crate that implements the SSH key formats writes exactly that line
+        // for the key the value carries, so the value is that key's material and
+        // not a re-wrapping of it.
         let written = key.to_openssh().unwrap_or_else(|error| {
             panic!("case {case}: expected the key to encode: {error}")
         });
         assert_eq!(
             written.trim(),
-            reported,
-            "case {case}: expected the reported value to be the key's own OpenSSH encoding, got \
+            format!("{SSH_RSA} {reported}"),
+            "case {case}: expected the reported value to be the key's own encoding, got \
              {written:?}"
         );
     }

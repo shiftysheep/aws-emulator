@@ -189,9 +189,13 @@ table of connectors and environments.
 `Database$CatalogIdentifier`, `Database$DatabaseId`, `Catalog$CatalogIdentifier`,
 `Catalog$CatalogType`, `Blueprint$Version`, `JobRun$ExecutionArguments`, `Session$Timeout`
 
-- **What AWS does**: every read of a Data Catalog table or database attributes it to the
-  catalog that owns it and to the id the catalog assigned the database, and a table reports
-  whether a row-level filter is in force on it; a read of a catalog reports the identifier a
+- **What AWS does**: every read of a Data Catalog table attributes it to the
+  catalog that owns it and to the id the catalog assigned the database it is in, and reports
+  whether a row-level filter is in force on it; a read of ONE database attributes it the same
+  way, while a LISTING of databases answers each element with the members the snapshot declares
+  and neither of the two — so the two members travel with the table listing and with the
+  single-database read, and not with the database listing; a read of a catalog reports the
+  identifier a
   client keys on beside the id, and the KIND of catalog it is; a blueprint registration
   reports the version of the definition it holds; every read of a job run reports the
   arguments its START supplied beside the job's own defaults; and a read of a session reports
@@ -206,12 +210,16 @@ table of connectors and environments.
   resolves it through `types/mod.rs` as before.
 - **Where they are filled**: `crate::state::catalog`'s projections — `TableEntry::to_table`
   and `DatabaseEntry::to_database` for the table and database identity (the `DatabaseId` is
-  read off the database the table belongs to, so the two reads cannot disagree) and
+  read off the database the table belongs to, so the two reads cannot disagree),
+  `DatabaseEntry::to_listed_database` for the element of a database LISTING, which is the same
+  projection without the two members that read does not carry — and
   `CatalogEntry::to_catalog` for the catalog's — plus `BlueprintEntry::to_blueprint`,
   `JobRunEntry::to_job_run` and `SessionEntry::to_session`.
 
 `tests/all/catalog_identity.rs` and `tests/all/catalog_projections.rs` pin the table and
-database identity on the wire, `tests/all/started_run_and_session_configuration.rs` the run's
+database identity on the wire — including the elements a database listing answers with, which
+`tests/all/database_listing.rs` reads against the single-database read of the same record —
+`tests/all/started_run_and_session_configuration.rs` the run's
 arguments and the session's timeout, and `tests/all/data_catalog.rs` the catalog's own
 members.
 
@@ -296,6 +304,37 @@ from `AMPLITUDE-EXPERIMENT` to `ZUORA`, and the `ConnectionInput` restated aroun
   `tests/all/connection_type_rest_integration_catalog.rs` what a read of a REST integration and
   of a federated store answers, beside the refusal a name no connector is published under still
   gets.
+
+## The zone a data quality evaluation configuration's schedule is interpreted in
+
+`GetDataQualityEvaluationConfigResponse$ScheduleExpressionTimezone`,
+`UpdateDataQualityEvaluationConfigResponse$ScheduleExpressionTimezone`
+
+- **What AWS does**: both answers that report a configuration's `ScheduleExpression` — the read
+  and the update's own response — report the zone that expression is interpreted in beside it,
+  recorded in the `simparity-wire-aws-v1` wire fixtures
+  (`glue-data-quality-evaluation-config-lifecycle`, steps `task#7`, `task#10` and `task#11`),
+  where a configuration created without naming a zone reports `UTC`. The steps of
+  `glue-data-quality-evaluation-config-partial-update-lifecycle` that answer a configuration
+  with NO schedule carry no such member, so the zone accompanies the expression rather than
+  every answer.
+- **What the snapshot declares**: both response shapes with eighteen members ending at
+  `AdditionalDataSources` and no `ScheduleExpressionTimezone`; neither reader of a
+  configuration declares it.
+- **Where they are declared**: `src/ops/types/get_data_quality_evaluation_config_types.rs` and
+  `.../update_data_quality_evaluation_config_types.rs`, whose output structures carry their
+  schema and serializer from `types/recorded_catalog_members.rs` — both shapes are answered and
+  never read back off the wire, which is the route that module exists for.
+- **What backs it**: `crate::state::DataQualityEvaluationConfigEntry::schedule_expression_timezone`,
+  held beside the expression it belongs to and set whenever a create or an update states a
+  schedule. No member of either request names a zone in this snapshot, so a stored schedule is
+  interpreted in `crate::state::DEFAULT_EVALUATION_CONFIG_SCHEDULE_TIMEZONE` — the zone the
+  expression's own documentation states it is written in — and a configuration with no schedule
+  holds none.
+
+`tests/all/data_quality_evaluation_config_role_precondition.rs` pins both halves: the zone on
+the wire for each form a schedule takes, through the read and the update alike, and its absence
+from a configuration that runs on no schedule.
 
 ## After a model refresh
 

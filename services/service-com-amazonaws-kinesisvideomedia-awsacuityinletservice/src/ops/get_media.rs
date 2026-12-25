@@ -700,30 +700,21 @@ fn delivery_order(run: &[crate::state::Fragment]) -> Vec<usize> {
 /// Order two fragment numbers as the stream's numbering orders them: by the VALUE of the
 /// decimal number each spells.
 ///
-/// A fragment number is a decimal string of up to 128 digits (the modelled
-/// `FragmentNumberString`, `^[0-9]+$`), which is wider than any integer type this platform
-/// has, so the spellings are compared by how many significant digits each carries and then
-/// byte by byte — which for decimal text is numeric order. Any other text is compared as
-/// it stands, so the result is a total order over whatever a log holds rather than a
-/// panic.
-///
-/// The stream's ARCHIVE read plane orders the same numbers the same way, for the same
-/// reason, where it holds its own fragments in ingestion order
-/// (`service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader`'s `numeric_order`):
-/// one stream's numbering is one order, so if either of the two is ever changed the other
-/// has to change with it.
+/// One ingest records one fragment on BOTH read planes of a stream
+/// ([`crate::state::ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]),
+/// and both order that stream's fragments by the stream's own numbering — here the chunks
+/// of a payload, the cursor a `FRAGMENT_NUMBER` selector resolves and the chunk the latest
+/// one is, there the archived fragment list — so the order is stated ONCE, by the sibling
+/// read plane's
+/// [`::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state::fragment_number_order`],
+/// rather than by a second comparison here that could drift from it. That statement reads a
+/// number at the modelled `FragmentNumberString` width, which is wider than any integer type
+/// this platform has, and compares any other text as it stands, so the result is a total
+/// order over whatever a log holds rather than a panic.
 fn fragment_number_order(left: &str, right: &str) -> std::cmp::Ordering {
-    fn digits(number: &str) -> Option<&str> {
-        (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| number.trim_start_matches('0'))
-    }
-    match (digits(left), digits(right)) {
-        (Some(left), Some(right)) => left
-            .len()
-            .cmp(&right.len())
-            .then_with(|| left.cmp(right)),
-        _ => left.cmp(right),
-    }
+    ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state::fragment_number_order(
+        left, right,
+    )
 }
 
 // ---------------------------------------------------------------------------

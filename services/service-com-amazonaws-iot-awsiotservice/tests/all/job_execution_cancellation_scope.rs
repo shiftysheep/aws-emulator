@@ -219,6 +219,24 @@ impl Emulator {
         if status != STATUS_QUEUED {
             record.started_at = Some(now - 60);
         }
+        // The status is one a DEVICE reported, which the service accounts for when the
+        // report arrives rather than after a fan-out of its own.
+        record.count_progress_at(now);
+    }
+
+    /// Account the current status of every execution of `job_id` for at this instant — the
+    /// state a caller that waited the job's own fan-out out would find, without the test
+    /// sleeping for it. WHEN the fan-out reaches a counter is the rule its own suite covers
+    /// (`crate::job_rollout_counters_follow_the_fanout`).
+    fn settle_rollout(&self, job_id: &str) {
+        let store = self.engine.state::<JobExecutionStore>();
+        let mut store = store.lock();
+        let now = now_epoch_seconds();
+        for record in store.things.values_mut().flatten() {
+            if record.job_id == job_id {
+                record.count_progress_at(now);
+            }
+        }
     }
 }
 
@@ -602,10 +620,10 @@ async fn a_cancelled_execution_is_reported_by_every_reader_of_the_shared_store()
             );
         }
 
-        // Reader 4: the job's own counters, one per `JobExecutionStatus`. They report the
-        // ACCOUNTED rollout (`crate::job_rollout_accounting`, the suite for that rule), so
-        // the accounting is brought forward rather than waited for.
-        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, &job_id);
+        // Reader 4: the job's own counters, one per `JobExecutionStatus`. What they report
+        // is how far the job's own fan-out has reached its targets, which this case is not
+        // about: its accounting is settled first.
+        emulator.settle_rollout(&job_id);
         let job = emulator.describe_job(&job_id).await;
         let counters = [
             ("numberOfCanceledThings", case.canceled),

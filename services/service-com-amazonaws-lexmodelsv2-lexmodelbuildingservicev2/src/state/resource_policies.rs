@@ -12,8 +12,9 @@
 //!
 //! A resource has to exist before a policy can be attached to it, so `CreateResourcePolicy`
 //! resolves the ARN against the stored bots and aliases first; an ARN naming neither is
-//! reported as the resource this control plane does not hold
-//! ([`super::RESOURCE_NOT_FOUND_MESSAGE`]).
+//! reported as the resource that has to be created before a policy can be attached to it
+//! ([`no_policy_resource`]), the same sentence the read of a policy states for that
+//! condition.
 //!
 //! Every edit of a policy mints the next REVISION of it ([`ResourcePolicy::revision_id`]),
 //! which is the token the operations that edit a policy take as `expectedRevisionId`: "the
@@ -151,14 +152,15 @@ pub fn no_policy_resource(resource_arn: &str) -> String {
 /// `expectedRevisionId`, while `UpdateResourcePolicy` is the operation that "replaces the
 /// existing resource policy for a bot or bot alias with a new one" — so the precondition
 /// the create's modelled `PreconditionFailedException` (HTTP 412) states is that the
-/// resource carries no policy yet. The sentence is the inverse of
-/// [`no_policy_for_resource`], with the same fixed head and tail form and the ARN from the
-/// request as its only variable part.
+/// resource carries no policy yet. The sentence states what could not be done, the
+/// resource it could not be done for, and the two ways out of it — update the policy that
+/// is there, or remove it first — with the ARN from the request as its only variable part.
 #[must_use]
 pub fn policy_already_exists(resource_arn: &str) -> String {
     format!(
-        "There is already a policy for resourceArn {resource_arn}. Update the existing \
-         resource-based policy and try your request again."
+        "Couldn't create policy because one exists for resourceArn {resource_arn}. To create \
+         a new policy for the resource, either update the existing policy or remove the \
+         existing policy before creating a new one."
     )
 }
 
@@ -185,7 +187,7 @@ pub fn policy_revision_mismatch(expected: &str, resource_arn: &str) -> String {
 }
 
 /// What it says when the `policy` a request carries is not a resource-based policy
-/// document: the clause of the IAM JSON policy language the document broke.
+/// document, whichever clause of the IAM JSON policy language the document broke.
 ///
 /// The member is documented as "a JSON structure that contains one or more statements that
 /// define the policy. The policy must follow the IAM syntax … If the policy isn't valid,
@@ -193,10 +195,12 @@ pub fn policy_revision_mismatch(expected: &str, resource_arn: &str) -> String {
 /// its length — so the grammar is read by this service, through the ONE reading of that
 /// language (`service_common::iam_policy`), and a document outside it is refused rather
 /// than stored as a policy no reader could evaluate.
-#[must_use]
-pub fn invalid_policy_document(defect: ::service_common::iam_policy::PolicyDefect) -> String {
-    format!("The resource policy is not valid: {defect}")
-}
+///
+/// The sentence is FIXED in its entirety: it names neither the clause that was broken nor
+/// any part of the document, and points the caller at the format of what it sent — so a
+/// client matching on it reads the same text for every document outside the language.
+pub const INVALID_POLICY_DOCUMENT_MESSAGE: &str =
+    "The resource policy isn't valid. Check the policy format and try your request again.";
 
 /// The resource policy of one bot or bot alias, as the create recorded it and every later
 /// read reports it.

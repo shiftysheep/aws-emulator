@@ -135,6 +135,9 @@ fn record(
         framework_id: format!("{framework}@{SEEDED_VERSION}"),
         framework: framework.to_string(),
         delivery_option_id: Some(delivery_option_id.to_string()),
+        // A framework that evaluates a delivery option reports no listing tier.
+        tier: None,
+        entity_revision: None,
         entity_id: Some("ent-1".to_string()),
         change_set_id: None,
         result: "PASS".to_string(),

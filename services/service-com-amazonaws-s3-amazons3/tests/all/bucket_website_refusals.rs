@@ -61,6 +61,11 @@ const MALFORMED_XML: &str =
     "The XML you provided was not well-formed or did not validate against our published \
      schema";
 
+/// The sentence S3 publishes for a `HostName` whose text holds a space: fixed text naming the
+/// element and the character it may not hold, and echoing neither the host nor the member it
+/// arrived on.
+const HOST_NAME_WITH_A_SPACE: &str = "The HostName cannot contain spaces.";
+
 /// A configuration that redirects every request, used as the sibling the exclusivity rows
 /// put another property beside.
 const REDIRECT_EVERYTHING: &str =
@@ -400,6 +405,50 @@ fn protocol_rows() -> Vec<Row> {
     rows
 }
 
+/// A `HostName` — on either member that carries one — whose text holds a SPACE, which no host
+/// name holds.
+///
+/// The rows differ along WHICH member carries the host (the redirect-everything container and a
+/// routing rule's redirect), WHICH space character it is (the blank, the tab and the line break
+/// a document may spell inside an element) and HOW MANY it holds — the rule generalises over all
+/// of them, and the sentence is fixed text naming neither the host nor the member.
+///
+/// The space is one the value HOLDS: the whitespace that SURROUNDS an element's text is markup
+/// rather than value, and the codec reading the document drops it, so a host written with a
+/// blank in front of it states the host without it.
+fn host_name_space_rows() -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    for (shape, host) in [
+        ("a host with a blank inside it", "www example.com"),
+        ("a host with several blanks inside it", "www.  example.  com"),
+        ("a host with a tab inside it", "www\texample.com"),
+        ("a host with a line break inside it", "www\nexample.com"),
+    ] {
+        rows.push((
+            format!("a redirect-everything naming {shape}"),
+            format!("<RedirectAllRequestsTo><HostName>{host}</HostName></RedirectAllRequestsTo>"),
+            "InvalidRequest",
+            HOST_NAME_WITH_A_SPACE.to_string(),
+            None,
+        ));
+        rows.push((
+            format!("a routing rule redirecting to {shape}"),
+            format!(
+                "{}{}",
+                index_document("index.html"),
+                routing_rule(
+                    "<Condition><KeyPrefixEquals>docs/</KeyPrefixEquals></Condition>",
+                    &format!("<Redirect><HostName>{host}</HostName></Redirect>"),
+                )
+            ),
+            "InvalidRequest",
+            HOST_NAME_WITH_A_SPACE.to_string(),
+            None,
+        ));
+    }
+    rows
+}
+
 /// Every refused row of every class above, plus the three single-member classes that take
 /// one row each.
 fn refusal_rows() -> Vec<Row> {
@@ -409,6 +458,7 @@ fn refusal_rows() -> Vec<Row> {
     rows.extend(status_code_rows());
     rows.extend(protocol_rows());
     rows.extend(schema_fault_rows());
+    rows.extend(host_name_space_rows());
     rows.push((
         "an empty error document key".to_string(),
         format!("{}{}", index_document("index.html"), error_document("")),

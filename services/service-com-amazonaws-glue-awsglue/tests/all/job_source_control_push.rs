@@ -294,7 +294,9 @@ async fn a_synchronize_owing_an_auth_token_is_refused_for_the_token() {
 
 /// A synchronize against the repositories of this cloud's own provider owes no token: they are
 /// reached with the caller's own credentials, so such a request is judged on what it addresses —
-/// a job that does not exist is reported as the miss it is.
+/// a job that does not exist is reported as the synchronization component's own failure to get
+/// it, naming the job (`tests/all/source_control_job_miss.rs` pins that sentence over a table of
+/// names).
 #[tokio::test]
 async fn a_synchronize_against_this_cloud_s_own_repositories_owes_no_token() {
     let router = emulator_with_repositories();
@@ -314,8 +316,8 @@ async fn a_synchronize_against_this_cloud_s_own_repositories_owes_no_token() {
         let message = error_message(&body);
         assert!(
             status == 400
-                && code.ends_with("EntityNotFoundException")
-                && message == messages::JOB_NOT_FOUND,
+                && code.ends_with("ValidationException")
+                && message == messages::source_control_cannot_read_job("no-such-job"),
             "case {operation}: expected the job miss, got {status} {code} with {body}"
         );
     }

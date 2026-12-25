@@ -22,14 +22,13 @@
 //! node record and a `Custom:` type is what a put wrote ([`super::custom_inventory`]), and
 //! every other published type has collected nothing here.
 //!
-//! PROVISIONAL ENTRIES: the attribute lists of `AWS:AWSComponent`, `AWS:Application`,
-//! `AWS:ComplianceItem`, `AWS:File`, `AWS:InstanceDetailedInformation`,
-//! `AWS:InstanceInformation` and `AWS:PatchCompliance` are the published ones, confirmed
-//! against a recorded schema read. `AWS:PatchSummary`'s is the published one too: the roll-up
-//! reports the node's patch state, so its attributes are that state's own members
-//! ([`PATCH_SUMMARY_ATTRIBUTES`]).
-//! The lists of `AWS:ComplianceSummary`, `AWS:Network` and `AWS:WindowsRole` are
-//! reconstructed from the same published documentation and are NOT
+//! PROVISIONAL ENTRIES: every entry here but two is the published one, confirmed against a
+//! recorded schema read — `AWS:AWSComponent`, `AWS:Application`, `AWS:ComplianceItem`,
+//! `AWS:File`, `AWS:InstanceDetailedInformation`, `AWS:InstanceInformation`, `AWS:Network`,
+//! `AWS:PatchSummary`, `AWS:PatchCompliance`, `AWS:ResourceGroup`, `AWS:Service`, `AWS:Tag`,
+//! `AWS:WindowsRegistry` and `AWS:WindowsUpdate`, each at the position and with the attribute
+//! list and data types the read reports. The lists of `AWS:ComplianceSummary` and
+//! `AWS:WindowsRole` are reconstructed from the same published documentation and are NOT
 //! confirmed against a recorded read, so each of their consts says so: a later correction is a
 //! one-line change to the list it names, and nothing else here depends on their contents.
 //! (Recorded schema reads report the values of the entries they diverge on as withheld,
@@ -239,7 +238,8 @@ pub const INSTANCE_INFORMATION_ATTRIBUTES: &[&str] = &[
 ];
 
 /// The attributes of `AWS:Network`: one network interface of the node, with its addresses and
-/// the servers it was configured with. PROVISIONAL (see the module docs).
+/// the servers it was configured with — the published list, confirmed against a recorded
+/// schema read.
 const NETWORK_ATTRIBUTES: &[&str] = &[
     "Name",
     "SubnetMask",
@@ -278,7 +278,10 @@ const PATCH_COMPLIANCE_ATTRIBUTES: &[&str] = &[
 /// that produced the roll-up and the severity the baseline treats as non-compliant
 /// (`PatchRule$ComplianceLevel`). The patch state's own members are what a client composes a
 /// patch-summary inventory query from, so a member of it missing here is an attribute no such
-/// query can name.
+/// query can name. Last comes the one attribute the roll-up reports that the patch state has
+/// no member for: whether the node's operating system has reached the end of the vendor's
+/// support, which Patch Manager reports beside the counts because a node whose operating
+/// system no longer receives updates cannot be patched compliant.
 const PATCH_SUMMARY_ATTRIBUTES: &[&str] = &[
     "PatchGroup",
     "BaselineId",
@@ -304,6 +307,7 @@ const PATCH_SUMMARY_ATTRIBUTES: &[&str] = &[
     "SecurityNonCompliantCount",
     "CriticalNonCompliantCount",
     "OtherNonCompliantCount",
+    "OperatingSystemEndOfLife",
 ];
 
 /// The attributes of `AWS:ResourceGroup`: the resource group the node belongs to.
@@ -351,11 +355,11 @@ const WINDOWS_UPDATE_ATTRIBUTES: &[&str] = &[
 ];
 
 /// The attributes of `AWS:ComplianceSummary` whose values are numbers: the roll-up's own
-/// counts, one per severity on each side of the compliant/non-compliant split.
-/// The attributes of `AWS:ComplianceSummary` whose values are numbers: the roll-up's own
-/// counts, one per severity on each side of the compliant/non-compliant split. The published
-/// schema reports them with the TEXT data type all the same ([`NO_NUMBERS`]), so this list is
-/// the roll-up's documentation rather than a data type of its own.
+/// counts, one per severity on each side of the compliant/non-compliant split. What this type
+/// publishes its counts with is NOT confirmed against a recorded read (its whole entry is
+/// PROVISIONAL, see the module docs), so the list stays empty and every attribute of the type
+/// is reported with the text data type ([`NO_NUMBERS`]) rather than with a data type nothing
+/// confirms.
 const COMPLIANCE_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
 
 /// The attributes of `AWS:PatchSummary` whose values are numbers: how many patches the last
@@ -398,16 +402,22 @@ const INSTANCE_DETAILED_INFORMATION_NUMBERS: &[&str] =
 /// reported with the text data type.
 ///
 /// This is what a published type reports even for an attribute whose values READ as numbers:
-/// the recorded catalog carries a file's `Size` and a compliance roll-up's counts as
-/// text, and the NUMBER data type is published for the processor counts and clock speed of
+/// the recorded catalog carries a file's `Size` as text, and the NUMBER data type is
+/// published for the processor counts and clock speed of
 /// `AWS:InstanceDetailedInformation` ([`INSTANCE_DETAILED_INFORMATION_NUMBERS`]), for the
 /// patch roll-up's counters ([`PATCH_SUMMARY_COUNTS`]) and for a CUSTOM type's attributes
 /// whose items report numbers ([`super::custom_inventory::custom_type_schema`]).
 const NO_NUMBERS: &[&str] = &[];
 
-/// The inventory types Systems Manager publishes, in ascending type-name order — the order a
-/// schema read walks the catalog in, which is what lets a page resume from the type name it
-/// stopped at (see the module docs for where the set comes from).
+/// The inventory types Systems Manager publishes, in the ORDER it publishes them — which is
+/// the order a schema read walks the catalog in, and from which a page resumes at the type
+/// name it stopped at (see the module docs for where the set comes from).
+///
+/// The order is a fact of the published catalog rather than a sort of the names: Systems
+/// Manager publishes the two patch types with the node-wide roll-up BEFORE the per-patch
+/// records, and the two Windows types with the role inventory before the registry one, so
+/// neither pair is in type-name order. A schema read reports the types in THIS order, so
+/// changing the table changes the catalog a client walks.
 pub const PUBLISHED_INVENTORY_TYPES: &[PublishedInventoryType] = &[
     PublishedInventoryType {
         type_name: "AWS:AWSComponent",
@@ -460,16 +470,16 @@ pub const PUBLISHED_INVENTORY_TYPES: &[PublishedInventoryType] = &[
         numeric_attributes: NO_NUMBERS,
     },
     PublishedInventoryType {
-        type_name: "AWS:PatchCompliance",
-        version: "1.0",
-        attributes: PATCH_COMPLIANCE_ATTRIBUTES,
-        numeric_attributes: NO_NUMBERS,
-    },
-    PublishedInventoryType {
         type_name: "AWS:PatchSummary",
         version: "1.0",
         attributes: PATCH_SUMMARY_ATTRIBUTES,
         numeric_attributes: PATCH_SUMMARY_COUNTS,
+    },
+    PublishedInventoryType {
+        type_name: "AWS:PatchCompliance",
+        version: "1.0",
+        attributes: PATCH_COMPLIANCE_ATTRIBUTES,
+        numeric_attributes: NO_NUMBERS,
     },
     PublishedInventoryType {
         type_name: "AWS:ResourceGroup",
@@ -490,15 +500,15 @@ pub const PUBLISHED_INVENTORY_TYPES: &[PublishedInventoryType] = &[
         numeric_attributes: NO_NUMBERS,
     },
     PublishedInventoryType {
-        type_name: "AWS:WindowsRegistry",
-        version: "1.0",
-        attributes: WINDOWS_REGISTRY_ATTRIBUTES,
-        numeric_attributes: NO_NUMBERS,
-    },
-    PublishedInventoryType {
         type_name: "AWS:WindowsRole",
         version: "1.0",
         attributes: WINDOWS_ROLE_ATTRIBUTES,
+        numeric_attributes: NO_NUMBERS,
+    },
+    PublishedInventoryType {
+        type_name: "AWS:WindowsRegistry",
+        version: "1.0",
+        attributes: WINDOWS_REGISTRY_ATTRIBUTES,
         numeric_attributes: NO_NUMBERS,
     },
     PublishedInventoryType {

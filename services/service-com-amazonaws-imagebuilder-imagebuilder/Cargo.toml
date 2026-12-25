@@ -99,6 +99,10 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # distribution output and an `ssm:` parent image are resolved against is the one a
 # `PutParameter` really wrote — and a name nothing wrote resolves to nothing.
 service-com-amazonaws-ssm-amazonssm = { workspace = true }
+# Amazon SQS, mounted beside imagebuilder and Amazon SNS on one engine so the validation
+# notification a configuration's topic is validated with is observed where a client observes
+# it: on a queue really subscribed to that topic.
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # The key service, mounted beside imagebuilder on one engine so the key policy deciding the
 # cryptographic calls on a workflow's key is a document that service itself holds, written
 # through its own wire.

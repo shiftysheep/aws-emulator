@@ -494,6 +494,103 @@ async fn the_listing_reports_the_recorded_deployments_newest_first() {
     }
 }
 
+/// RULE: the `parentTargetArn` a listing filters by is not held to the `ThingGroupARN`
+/// expression the model declares for it — the expression is a requirement of the deployments
+/// that filter can match, not of the request — so any value is accepted and the listing
+/// reports exactly the deployments recorded under it.
+#[tokio::test]
+async fn a_parent_target_filter_is_not_held_to_the_thing_group_expression() {
+    let router = emulator();
+
+    // One parent thing group with a subdeployment under it, and one thing with a deployment
+    // of its own — the deployment a parent filter naming that thing must NOT report, since
+    // no deployment names it as a parent.
+    let parent = thing_group_target("FilterParent");
+    let child = thing_group_target("FilterChild");
+    let subdeployment = create_deployment(
+        &router,
+        &json!({ "targetArn": child, "parentTargetArn": parent }),
+    )
+    .await;
+    let thing = thing_target("FilterCore");
+    let own = deploy_to(&router, &thing).await;
+
+    // The rows differ along the KIND of resource the filter names — a thing, another
+    // resource type of the same vendor, another vendor's resource, text that is no ARN at
+    // all, and a thing group with and without subdeployments — and in nothing else.
+    let certificate = format!("arn:aws:iot:{REGION}:{ACCOUNT}:certificate/abcdef");
+    let component =
+        format!("arn:aws:greengrass:{REGION}:{ACCOUNT}:components:com.example.Probe:versions:1.0.0");
+    let cases: Vec<(&str, String, Vec<String>)> = vec![
+        (
+            "a thing ARN, which the expression does not admit",
+            thing.clone(),
+            Vec::new(),
+        ),
+        (
+            "another resource type of the same vendor",
+            certificate,
+            Vec::new(),
+        ),
+        ("an ARN of another vendor", component, Vec::new()),
+        (
+            "text that is no ARN at all",
+            "not-an-arn".to_string(),
+            Vec::new(),
+        ),
+        ("the empty value", String::new(), Vec::new()),
+        (
+            "a thing-group ARN nothing is deployed under",
+            thing_group_target("FilterNoSuchParent"),
+            Vec::new(),
+        ),
+        (
+            "the parent thing group that has a subdeployment",
+            parent.clone(),
+            vec![subdeployment.clone()],
+        ),
+    ];
+
+    for (case, filter, expected) in cases {
+        let (status, body) = list_deployments(
+            &router,
+            &format!(
+                "historyFilter=ALL&parentTargetArn={}",
+                encoded_label(&filter)
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the filter must be accepted, got {status} {body}"
+        );
+        assert_eq!(
+            listed_ids(&body),
+            expected,
+            "case {case:?}: expected exactly {expected:?}, got {body}"
+        );
+    }
+
+    // The thing's own deployment is still listed by the filter that is about targets, so the
+    // empty parent answer above is "nothing names it as a parent" and not "nothing is here".
+    let (status, body) = list_deployments(
+        &router,
+        &format!("historyFilter=ALL&targetArn={}", encoded_label(&thing)),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: the target filter must answer 200, got {status} {body}",
+        "the thing's own deployment"
+    );
+    assert_eq!(
+        listed_ids(&body),
+        vec![own],
+        "case {:?}: expected the thing's own deployment, got {body}",
+        "the thing's own deployment"
+    );
+}
+
 /// RULE: a listing is paged by `maxResults` and resumed by the `nextToken` it hands back,
 /// so the pages together are exactly the one-page listing, with nothing repeated and
 /// nothing dropped.

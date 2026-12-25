@@ -7,11 +7,13 @@
 //! pagination rule.
 //!
 //! `ActorDoesNotExistException` ("the specified ARN does not exist in the account") is
-//! never the answer here: which identities exist is not something this emulator holds —
-//! a caller is identified by the access key id its request is signed with and any such
-//! id is served — so an `actorArn` is judged on its FORM alone
-//! ([`crate::state::is_identity_arn`]), and a well-formed ARN no event names simply
-//! matches no event.
+//! answered for an `actorArn` that is a well-formed identity ARN but names no identity
+//! this account holds ([`crate::state::identity_arn_is_held`]): the log is filtered by
+//! an identity, so an ARN naming none is refused rather than answered with an empty
+//! page a caller cannot tell from "this identity did nothing". A value that is not an
+//! identity ARN at all is refused on its FORM instead
+//! ([`crate::state::is_identity_arn`]), and an ARN that names an identity the account
+//! does hold matches whatever events name it.
 //!
 //! ## Shape of an operation
 //!
@@ -254,6 +256,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     DescribePullRequestEventsErrorModeled::InvalidActorArnException(
                         InvalidActorArnException {
                             message: Some(crate::state::INVALID_ACTOR_ARN_MESSAGE.to_string()),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // A well-formed ARN still has to NAME an identity of this account: the
+            // log is filtered by an identity, so one the account holds no record of
+            // is refused rather than answered with the events it matches none of —
+            // which is an empty page a caller cannot tell from "this identity did
+            // nothing". Which identities the account holds is read from its IAM
+            // records (`crate::state::identity_arn_is_held`).
+            if !crate::state::identity_arn_is_held(&*self.engine, requested) {
+                return Err(
+                    DescribePullRequestEventsErrorModeled::ActorDoesNotExistException(
+                        ActorDoesNotExistException {
+                            message: Some(crate::state::actor_does_not_exist_message(requested)),
                         },
                     )
                     .into(),

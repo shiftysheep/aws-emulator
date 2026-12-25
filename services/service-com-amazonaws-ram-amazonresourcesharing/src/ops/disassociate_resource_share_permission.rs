@@ -273,10 +273,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The permission's own record is what names the resource type the removal is
         // judged against, so an ARN this account holds no permission under names
-        // nothing to remove.
-        let resource_type = store
+        // nothing to remove. That record also says who manages the permission, which is
+        // how the refusal below names it.
+        let (resource_type, aws_managed) = store
             .permission(&input.permission_arn)
-            .map(|permission| permission.resource_type.clone())
+            .map(|permission| {
+                (
+                    permission.resource_type.clone(),
+                    permission.permission_type == crate::state::PERMISSION_TYPE_AWS_MANAGED,
+                )
+            })
             .ok_or_else(|| {
                 DisassociateResourceSharePermissionErrorModeled::UnknownResourceException(
                     UnknownResourceException {
@@ -317,6 +323,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: crate::state::last_permission_for_resource_type_message(
                             &input.permission_arn,
                             &resource_type,
+                            aws_managed,
                         ),
                     },
                 )

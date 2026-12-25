@@ -227,6 +227,11 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # of it (`state::ec2_capacity`), so the stored text is decoded with the one base64 codec this
 # workspace already locks.
 base64 = "0.22"
+# `semver`: the container-agent releases are numbered as semantic versions, and whether
+# `UpdateContainerAgent` has an update to make is a comparison of two of them
+# (`state::container_agent_versions`), read with the maintained parser rather than with digit
+# arithmetic of this crate's own.
+semver = "1"
 # `hex`: the HEXADECIMAL spelling the authenticated bytes of a paginated read's `nextToken`
 # travel as, so the token is one word of URL- and log-safe text (`state::page_tokens`).
 hex = { workspace = true }

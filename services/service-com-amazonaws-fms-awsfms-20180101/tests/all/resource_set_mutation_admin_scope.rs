@@ -16,6 +16,14 @@
 //! set keeps being readable. A resource set that scope DOES cover takes all four
 //! calls, exactly as before.
 //!
+//! A resource set in a Region outside the scope in force is also not the
+//! caller's to MINT: `AdminScope$RegionScope` defines the Regions its
+//! administrator "can perform actions in", so `PutResourceSet` with no `Id` is
+//! refused with the same modelled `InvalidOperationException` and stores
+//! nothing, rather than minting the set the same response would report
+//! `OUT_OF_ADMIN_SCOPE` and that its own creator could then neither edit nor
+//! delete.
+//!
 //! This is the resource-set reading of the rule the sibling suite
 //! [`crate::policy_mutation_admin_scope`] asserts for a policy, so the
 //! administrative-scope table it drives
@@ -37,6 +45,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::administrator_gated_operations::error_message;
 use crate::policy_lifecycle::{call_in, emulator_with_administrator, error_code, ACCOUNT, REGION};
 use crate::policy_status_derivation::{
     admin_scope, emulator_with_another_default_administrator, put_admin_scope, scope_cases,
@@ -391,11 +400,29 @@ async fn assert_every_mutation_succeeds(
 async fn an_out_of_scope_resource_set_refuses_every_edit_and_the_delete() {
     for scope_case in scope_cases() {
         let router = emulator_with_another_default_administrator().await;
-        put_admin_scope(&router, scope_case.name, &scope_case.scope).await;
 
-        for case in cases() {
+        // Every row is created BEFORE the caller's own scope comes into force: a
+        // resource set in a Region that scope does not cover is not one it would
+        // let the caller create (the suite's second rule), so the only way to a
+        // STORED out-of-scope set is the supported one — create it while the
+        // organisation's default administrator governs, then narrow.
+        let table = cases();
+        let mut created: Vec<(String, Stored, &'static str, usize)> = Vec::new();
+        for (index, case) in table.iter().enumerate() {
             for region in [REGION, OTHER_REGION] {
                 let row = format!("{}/{}/{region}", scope_case.name, case.name);
+                let stored = create(&router, &row, case, region).await;
+                created.push((row, stored, region, index));
+            }
+        }
+
+        put_admin_scope(&router, scope_case.name, &scope_case.scope).await;
+
+        for (row, stored, region, index) in &created {
+            let row = row.as_str();
+            let region = *region;
+            let case = &table[*index];
+            {
                 // Only the Region scope decides a resource set's status: a set
                 // in a Region the scope covers is ACTIVE even when that scope
                 // manages no policy type at all.
@@ -404,8 +431,7 @@ async fn an_out_of_scope_resource_set_refuses_every_edit_and_the_delete() {
                 } else {
                     OUT_OF_ADMIN_SCOPE
                 };
-                let stored = create(&router, &row, &case, region).await;
-                let reported = read(&router, &row, &stored.id, region).await;
+                let reported = read(&router, row, &stored.id, region).await;
                 assert_eq!(
                     reported["ResourceSetStatus"],
                     json!(want),
@@ -414,13 +440,13 @@ async fn an_out_of_scope_resource_set_refuses_every_edit_and_the_delete() {
                 );
 
                 if want == ACTIVE {
-                    assert_every_mutation_succeeds(&router, &row, &case, &stored, region).await;
+                    assert_every_mutation_succeeds(&router, row, case, stored, region).await;
                     continue;
                 }
 
                 let items = (case.items)(region);
                 for (operation, request) in [
-                    ("PutResourceSet", edit(&case, &stored, "edited")),
+                    ("PutResourceSet", edit(case, stored, "edited")),
                     (
                         "BatchAssociateResource",
                         json!({ "ResourceSetIdentifier": stored.id, "Items": items }),
@@ -431,14 +457,14 @@ async fn an_out_of_scope_resource_set_refuses_every_edit_and_the_delete() {
                     ),
                     ("DeleteResourceSet", json!({ "Identifier": stored.id })),
                 ] {
-                    assert_refused(&router, &row, operation, &request, region).await;
+                    assert_refused(&router, row, operation, &request, region).await;
                 }
 
                 // Nothing was written: the document the create reported is
                 // still what every reader sees, the token the caller already
                 // holds is still current, the membership is still empty, and
                 // the resource set is still readable.
-                let after = read(&router, &row, &stored.id, region).await;
+                let after = read(&router, row, &stored.id, region).await;
                 for member in ["Id", "Name", "Description", "ResourceTypeList", "UpdateToken"] {
                     assert_eq!(
                         after[member], stored.document[member],
@@ -446,13 +472,117 @@ async fn an_out_of_scope_resource_set_refuses_every_edit_and_the_delete() {
                     );
                 }
                 assert_eq!(
-                    membership(&router, &row, &stored.id, region).await,
+                    membership(&router, row, &stored.id, region).await,
                     Vec::<String>::new(),
                     "case {row:?}: a refused BatchAssociateResource must associate nothing"
                 );
             }
         }
     }
+}
+
+/// A resource set in a Region outside the administrative scope in force is not
+/// the caller's to MINT: `PutResourceSet` with no `Id` is refused with the
+/// modelled `InvalidOperationException` naming the administrator and the Region
+/// its scope withholds, and stores nothing — while a set in a Region that scope
+/// covers is created and reported `ACTIVE`.
+#[tokio::test]
+async fn the_scope_in_force_refuses_to_create_a_resource_set_in_a_region_it_does_not_cover() {
+    for scope_case in scope_cases() {
+        let router = emulator_with_another_default_administrator().await;
+        put_admin_scope(&router, scope_case.name, &scope_case.scope).await;
+
+        for case in cases() {
+            for region in [REGION, OTHER_REGION] {
+                let row = format!("{}/{}/{region}", scope_case.name, case.name);
+                let before = stored_resource_set_ids(&router, &row).await;
+                let (status, body) = call_in(
+                    &router,
+                    "PutResourceSet",
+                    &json!({ "ResourceSet": (case.document)() }),
+                    region,
+                )
+                .await;
+
+                if (scope_case.manages_region)(region) {
+                    assert_eq!(
+                        status, 200,
+                        "case {row:?}: expected the create of a resource set the scope covers to \
+                         answer 200, got {status} with {body}"
+                    );
+                    assert_eq!(
+                        body["ResourceSet"]["ResourceSetStatus"],
+                        json!(ACTIVE),
+                        "case {row:?}: expected the created resource set to be reported {ACTIVE}, \
+                         got {}",
+                        body["ResourceSet"]
+                    );
+                    continue;
+                }
+
+                assert_eq!(
+                    status, 400,
+                    "case {row:?}: expected the create of a resource set in a Region the scope \
+                     does not cover to be refused with 400, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    REFUSAL,
+                    "case {row:?}: expected the refusal {REFUSAL}, got {body}"
+                );
+                // The message is built from the request and the store: it names
+                // the administrator whose scope decided and the Region that
+                // scope withholds.
+                let message = error_message(&body);
+                for named in [ACCOUNT.to_string(), format!("the Region {region}")] {
+                    assert!(
+                        message.contains(&named),
+                        "case {row:?}: expected the refusal to name {named:?}, got {message:?}"
+                    );
+                }
+
+                // Nothing was written: a refused create leaves the store as it
+                // was, so no resource set the caller can neither edit nor delete
+                // is left behind.
+                let after = stored_resource_set_ids(&router, &row).await;
+                assert_eq!(
+                    after, before,
+                    "case {row:?}: a refused create must store no resource set"
+                );
+            }
+        }
+    }
+}
+
+/// Every resource-set `Id` the store holds, paged through `ListResourceSets` —
+/// so a refused create can be shown to have added nothing.
+async fn stored_resource_set_ids(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut request = json!({});
+        if let Some(next) = &token {
+            request["NextToken"] = json!(next);
+        }
+        let (status, body) = call_in(router, "ListResourceSets", &request, REGION).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListResourceSets to answer 200, got {status} with {body}"
+        );
+        ids.extend(
+            body["ResourceSets"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no ResourceSets in {body}"))
+                .iter()
+                .filter_map(|summary| summary["Id"].as_str().map(str::to_string)),
+        );
+        match body["NextToken"].as_str() {
+            Some(next) => token = Some(next.to_string()),
+            None => break,
+        }
+    }
+    ids.sort();
+    ids
 }
 
 /// Whether a resource set may be edited is decided per CALL from the scope that

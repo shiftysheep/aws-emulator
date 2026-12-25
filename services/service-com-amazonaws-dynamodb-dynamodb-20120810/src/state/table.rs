@@ -162,47 +162,18 @@ impl Table {
         self.removed_at.is_some_and(|due| now >= due)
     }
 
-    /// How long the clock still owes this table its `CREATING` -> `ACTIVE` transition at
-    /// `now`, or `None` for a table whose creation has already fallen due.
+    /// Whether the clock still owes this table its `CREATING` -> `ACTIVE` transition at
+    /// `now`, which is the window the table is reported `CREATING` in and the window the
+    /// operations gated on a settled table answer their own refusal in.
     ///
     /// The creation is the transition that makes a table usable at all — "You can perform
-    /// read and write operations only on an ACTIVE table" (the `CreateTable` doc) — so it
-    /// is the one a client blocks on before it does anything else, with a poller whose
-    /// interval is far longer than the span this emulator compresses the creation into
-    /// ([`STATUS_TRANSITION`]). [`crate::ops::describe_table`] reports the table once this
-    /// is no longer owed, so the first poll a client sends observes the settled table
-    /// instead of waiting out its whole polling interval for a transition that was already
-    /// a fraction of a second away. The removal the other end of that lifecycle owes is read
-    /// the same way ([`Self::removal_settles_in`]); a table being UPDATED is reported as it
-    /// stands, because it keeps its name and goes on serving reads and writes, so no caller
-    /// is blocked on that span.
-    pub fn creation_settles_in(&self, now: SystemTime) -> Option<Duration> {
-        self.active_at
-            .duration_since(now)
-            .ok()
-            .filter(|left| !left.is_zero())
-    }
-
-    /// How long the clock still owes this table its `DELETING` -> removed transition at
-    /// `now`, or `None` for a table whose removal has already fallen due (and for one no
-    /// delete was accepted for).
-    ///
-    /// The removal is the OTHER end of the lifecycle a client blocks on — "the specified
-    /// table is in the DELETING state until DynamoDB completes the deletion" (the
-    /// `DeleteTable` doc), and a completed delete is observed by this operation answering
-    /// `ResourceNotFoundException` — so a client confirms a table is gone by polling
-    /// [`crate::ops::describe_table`] exactly as it confirms a new one is usable, at an
-    /// interval orders of magnitude longer than the span this emulator compresses the
-    /// removal into ([`STATUS_TRANSITION`]). The reader answers such a poll once the removal
-    /// is no longer owed, for the same reason [`Self::creation_settles_in`] is read: a poll
-    /// landing inside that span would otherwise be told the table is still being deleted
-    /// for a transition already a fraction of a second away, and a client whose waiter
-    /// looks again only on its own cadence would never observe the delete completing at
-    /// all.
-    pub fn removal_settles_in(&self, now: SystemTime) -> Option<Duration> {
-        self.removed_at
-            .and_then(|due| due.duration_since(now).ok())
-            .filter(|left| !left.is_zero())
+    /// read and write operations only on an ACTIVE table" (the `CreateTable` doc) — and
+    /// "DescribeTable ... to check the table status" is how a client observes it, so the
+    /// status is reported as the clock holds it rather than waited out: the window is part
+    /// of the contract. A table being UPDATED keeps its name and goes on serving reads and
+    /// writes, so nothing is gated on that span.
+    pub fn creation_in_flight(&self, now: SystemTime) -> bool {
+        self.status(now) == TableStatus::Creating
     }
 
     /// The read and write capacity units this table has PROVISIONED: its own, plus that

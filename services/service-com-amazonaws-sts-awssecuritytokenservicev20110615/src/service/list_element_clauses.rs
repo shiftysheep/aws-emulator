@@ -22,15 +22,16 @@
 //!   the walk found the constraint broken by one element and stores that element alone.
 //!
 //! Both are the shared crate's renderings
-//! ([`::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding`],
+//! ([`::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations_stating_clauses`],
 //! which owns the grouping, the nested set read off the operation's own schema, the
 //! envelope and every requirement sentence), so nothing about them is this service's own
 //! and nothing here can drift from another service's refusal of the same class. What IS
 //! this service's own is the error code those clauses travel under
 //! ([`crate::scaffolded::VALIDATION_ERROR_CODE`]), the `@pattern` rendering its recordings
 //! show (the expression without the anchor pair a whole-value pattern wraps it in,
-//! [`::service_common::validation::unanchored`]) and the members whose value it withholds
-//! ([`super::sensitive_members`]).
+//! [`::service_common::validation::unanchored`]), the members whose value it withholds
+//! ([`super::sensitive_members`]) and the one member whose own clause form it states
+//! ([`super::modelled_form_refusals`]).
 //!
 //! # Where the grouping stops
 //!
@@ -86,15 +87,35 @@ pub(crate) fn stated(
     let quoted_collection =
         |member: &str| quoted_collection(member).map(super::quoted_value_text::renderable);
     let stated =
-        ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding(
+        ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations_stating_clauses(
             &Refusal::Invalid(quoted),
             input_schemas,
             ::service_common::validation::unanchored,
             quoted_collection,
-            super::sensitive_members::withholds_value,
+            withholds_value,
+            super::modelled_form_refusals::stated_clause,
         )?;
     Some(Refused {
         code: crate::scaffolded::VALIDATION_ERROR_CODE.to_string(),
         message: stated.message,
     })
+}
+
+/// Whether the clause `violation` earns states NO value, the two ways this service withholds
+/// one ([`super::sensitive_members`], whose module docs state both):
+///
+/// * a member the model marks `@sensitive` states no value segment at all, whatever the
+///   clause was about to carry there; and
+/// * a member whose submitted CONTENT this service does not reflect back states none for the
+///   bytes it carried — which is a question only a clause that HAS a value to state is asked,
+///   so a member the request never carried keeps the `null` the framework writes for it.
+///
+/// Asked about the violation rather than about its path alone because the second of those two
+/// turns on which half the clause is about to state, which no set of member paths expresses.
+fn withholds_value(violation: &Violation) -> bool {
+    if super::sensitive_members::withholds_value(&violation.path) {
+        return true;
+    }
+    violation.value.is_some()
+        && super::sensitive_members::withholds_submitted_content(&violation.path)
 }

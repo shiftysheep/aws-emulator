@@ -95,6 +95,23 @@
 //! DECLARED expression so the service that words the clause stays the one place deciding
 //! which expression a clause quotes.
 //!
+//! # The shorthand classes an expression is read with
+//!
+//! A model writes `\w`, `\d` and `\s` for the engine AWS validates with, which reads each as
+//! the ASCII set ECMA-262 means by it; the engine the framework's boundary compiles a
+//! `@pattern` with reads the same escape as the far wider UNICODE set. So an expression whose
+//! only admitting class is a shorthand one declares an ASCII requirement and applies a Unicode
+//! one: a value carrying a letter outside ASCII is refused as invalid input by AWS and
+//! admitted here, which is this module's gap once more — the requirement the model states for
+//! that member reaches no request. [`violations_outside_the_ascii_shorthand_classes`] is that
+//! reading applied, for a service whose recordings show it: the same text, read as
+//! [`Shorthands::AsAscii`] states those sets, compiled by the SAME engine the boundary
+//! validates with and searched in the value the same way. Nothing else about the expression
+//! moves, so a value is still refused only by the requirement the model publishes for its
+//! member; a value the boundary itself refuses carries the clause that walk already stated,
+//! and an expression this reading does not change, or that engine will not compile, leaves
+//! every value admitted.
+//!
 //! # A value with no built input to walk
 //!
 //! One value of a request can need its member's expression answered where there is no built
@@ -659,6 +676,59 @@ impl Shorthands {
             _ => None,
         }
     }
+}
+
+/// The ASCII readings this module holds, keyed by the expression's source text — `None` for an
+/// expression that has no reading of its own ([`ascii_shorthand_reading`]).
+type AsciiReadings = HashMap<&'static str, Option<Arc<::regex::Regex>>>;
+
+/// `pattern` as the engine AWS validates with reads its SHORTHAND classes — `\w`, `\d` and
+/// `\s` as the ASCII sets ECMA-262 means by them ([`Shorthands::AsAscii`]) — compiled by the
+/// same engine the framework's boundary validates with.
+///
+/// `None` for an expression this reading leaves exactly as the model wrote it (nothing to
+/// re-decide: the boundary already applied that very text) and for one that engine will not
+/// compile, which leaves its values admitted — the framework's own treatment.
+///
+/// The reading is confined to CHARACTER CLASSES, as the respelling it reads with is: a
+/// shorthand written on its own is left as the model wrote it, so such an expression has no
+/// reading here and its values stay decided by the boundary alone.
+///
+/// Held per expression, keyed by the source text so a compiled form cannot drift from the text
+/// a clause quotes, and compiled at most once per process. Nothing expensive happens under the
+/// lock: it is taken for a lookup and for an insert and never held across a compile or a
+/// match.
+fn ascii_shorthand_reading(pattern: &'static str) -> Option<Arc<::regex::Regex>> {
+    static ASCII: LazyLock<Mutex<AsciiReadings>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let held = locked(&ASCII).get(pattern).cloned();
+    if let Some(held) = held {
+        return held;
+    }
+    let read = respelt(pattern, Shorthands::AsAscii);
+    let compiled = (read != pattern)
+        .then(|| ::regex::Regex::new(&read).ok().map(Arc::new))
+        .flatten();
+    locked(&ASCII)
+        .entry(pattern)
+        .or_insert_with(|| compiled.clone())
+        .clone()
+}
+
+/// `pattern` with every SHORTHAND character class inside a character class written as the ASCII
+/// set the engine AWS validates with means by it (`\w` as `A-Za-z0-9_`, `\d` as `0-9`, `\s` as
+/// the six ASCII spaces), and every literal hyphen those engines require escaped.
+///
+/// `pub` so a service compiling an expression of its OWN — the grammar one of its operations
+/// publishes for a member, which the model does not declare — reads that expression the way
+/// this module reads a declared one, rather than restating which sets those escapes name. The
+/// expression a clause QUOTES is untouched: this is the text a CHECK is compiled from.
+///
+/// Nothing else about the expression moves, and the reading is confined to character classes
+/// (see [`respelt`]).
+#[must_use]
+pub fn with_ascii_shorthand_classes(pattern: &str) -> String {
+    respelt(pattern, Shorthands::AsAscii)
 }
 
 /// Whether the two characters at `at` open a SHORTHAND character class (`\w`, `\d`, `\s`,
@@ -1316,6 +1386,143 @@ fn outside_the_applied_class(
     violations
 }
 
+/// Every value of `req` outside the ASCII sets the engine AWS validates with means by the
+/// SHORTHAND classes of its member's declared `@pattern` — the reading that engine applies
+/// and the framework's boundary does not (see the module header).
+///
+/// For a service whose recordings show a value carrying a character outside ASCII refused as
+/// invalid input at a member whose declared expression admits it only through a `\w`, `\d` or
+/// `\s`. Nothing is named here: which positions carry such an expression is read off the
+/// operation's own input schema, and the CHECK is the model's own text under that reading, so
+/// a value is refused only by the requirement the model publishes for that member.
+///
+/// Each violation carries the member path the validating walk reports that position at and the
+/// member's DECLARED expression (`ViolationKind::Pattern`), so which expression a CLAUSE quotes
+/// stays with the service that words it, beside the ECHO of the value the caller submitted —
+/// withheld for a member the model marks `@sensitive`, exactly as the validating walk withholds
+/// one. They are handed back in the same pairs that walk's own violations are, so a service
+/// states them, orders them and decides which of them it SERVES by the one rule it applies to
+/// the walk's: a member it answers from a lookup despite the member's expression is answered
+/// alike whichever reading of that expression refused the value.
+///
+/// A value the boundary itself refuses is left out, so a service stating both sets together
+/// never names one value twice; so is a value made only of ASCII, which both readings decide
+/// alike. Empty for an operation none of whose positions declares such an expression, which is
+/// read first so no request is read twice for a clause that cannot arise in it. The same
+/// bounds every other evaluation here is held to apply ([`MAX_EVALUATED_VALUES`] and
+/// [`MAX_VIOLATIONS`]), and the reading is compiled once per expression
+/// ([`ascii_shorthand_reading`]).
+#[must_use]
+pub fn violations_outside_the_ascii_shorthand_classes<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    nested: NestedBodyShapes,
+) -> Vec<(Violation, SubmittedEcho)> {
+    violations_outside_the_ascii_shorthand_classes_read(
+        crate::validation::read_input::<Op::Input>,
+        Op::INPUT_SCHEMA,
+        protocol,
+        req,
+        nested,
+    )
+}
+
+/// [`violations_outside_the_ascii_shorthand_classes`] with the operation's INPUT SCHEMA and the
+/// read of its input handed over, so nothing in this body is about the operation's own type.
+///
+/// Split for the reason the applied-class walk beside it is split: the positions, the aggregate
+/// budget, the reading and the collecting walk are the same body for every operation of every
+/// service, and only the READ is per input type.
+pub(crate) fn violations_outside_the_ascii_shorthand_classes_read(
+    read: crate::validation::ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    nested: NestedBodyShapes,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let mut positions = positions_in(schema, Collected::EveryDeclaredExpression);
+    for (at, shape) in nested {
+        positions.extend(positions_under(
+            Some(at),
+            shape,
+            Collected::EveryDeclaredExpression,
+        ));
+    }
+    positions.retain(|position| ascii_shorthand_reading(position.pattern).is_some());
+    if positions.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
+        return Vec::new();
+    };
+    let Ok(input) = read(&mut *deserializer) else {
+        return Vec::new();
+    };
+    drop(deserializer);
+    outside_the_ascii_shorthand_classes(&*input, schema, &positions)
+}
+
+/// Every value of `input` the ASCII reading of its member's declared expression refuses,
+/// against the positions `positions` names.
+///
+/// The values come from the SAME built input the validating walk validates, through the one
+/// shared collecting walk ([`submitted_leaves`]), under the same aggregate budget every
+/// evaluation here is held to ([`MAX_EVALUATED_VALUES`]).
+fn outside_the_ascii_shorthand_classes(
+    input: &dyn SerializableStruct,
+    schema: &'static Schema,
+    positions: &[Unapplied],
+) -> Vec<(Violation, SubmittedEcho)> {
+    let mut violations = Vec::new();
+    let mut evaluated = 0usize;
+    for (at, value) in submitted_leaves(input, schema) {
+        // The two readings of a shorthand class differ over no ASCII character at all, so a
+        // value made only of those is decided by the boundary exactly as this reading would
+        // decide it — and is not read again here.
+        if value.is_ascii() {
+            continue;
+        }
+        let Some(position) = positions.iter().find(|position| position.covers(&at)) else {
+            continue;
+        };
+        if evaluated >= MAX_EVALUATED_VALUES {
+            break;
+        }
+        evaluated += 1;
+        // A value the boundary refuses is already a clause of the refusal the collecting walk
+        // built: restating it here would name one member's one broken requirement twice.
+        if refused_at_the_boundary(position.pattern, &value) {
+            continue;
+        }
+        let Some(ascii) = ascii_shorthand_reading(position.pattern) else {
+            continue;
+        };
+        // A Smithy `@pattern` is a FIND rather than a whole-value match, so the reading is
+        // searched in the value exactly as the boundary searches the text it compiled.
+        if ascii.is_match(&value) {
+            continue;
+        }
+        let echo = if position.sensitive {
+            SubmittedEcho::Unrendered
+        } else {
+            SubmittedEcho::Rendered(value.clone())
+        };
+        violations.push((
+            Violation {
+                path: at,
+                kind: ViolationKind::Pattern(position.pattern.to_string()),
+                value: (!position.sensitive).then(|| quoted_echo(&value).into_owned()),
+                sensitive: position.sensitive,
+            },
+            echo,
+        ));
+        if violations.len() >= MAX_VIOLATIONS {
+            break;
+        }
+    }
+    violations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1664,6 +1871,97 @@ mod tests {
                     "case {case:?} read {reading:?}: expected {expected:?}, got {respelt:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: the ASCII reading of an expression's shorthand classes is the one the engine AWS
+    /// validates with applies — `\w`, `\d` and `\s` are the ASCII sets ECMA-262 means by them —
+    /// so a value admitted only by the far wider Unicode reading the boundary applies is
+    /// refused by it; and an expression that reading leaves as the model wrote it has no
+    /// reading of its own, which leaves its values decided by the boundary alone.
+    #[test]
+    fn an_ascii_reading_refuses_what_only_the_unicode_shorthand_admits() {
+        // (case, the model's text, the value, whether the ASCII reading admits it — `None`
+        // where the expression has no such reading at all)
+        let rows: [(&str, &str, &str, Option<bool>); 10] = [
+            (
+                // `com.amazonaws.cognitoidentityprovider#UserPoolNameType`
+                // (`smithy_query(query="shape",shape="UserPoolNameType")`).
+                "a name class, a value of letters outside ASCII",
+                r"^[\w\s+=,.@-]+$",
+                "テスト用",
+                Some(false),
+            ),
+            (
+                "the same class, a value of word characters",
+                r"^[\w\s+=,.@-]+$",
+                "pool_1",
+                Some(true),
+            ),
+            (
+                "the same class, every other character it states",
+                r"^[\w\s+=,.@-]+$",
+                "a b+c=d,e.f@g-h",
+                Some(true),
+            ),
+            (
+                "the same class, a character no reading of it admits",
+                r"^[\w\s+=,.@-]+$",
+                "pool/1",
+                Some(false),
+            ),
+            (
+                // `com.amazonaws.cognitoidentityprovider#UserPoolIdType`
+                // (`smithy_query(query="shape",shape="UserPoolIdType")`).
+                "a pool id, whose suffix carries letters outside ASCII",
+                r"^[\w-]+_[0-9a-zA-Z]+$",
+                "us-east-1_あいう",
+                Some(false),
+            ),
+            (
+                "the same expression, a pool id",
+                r"^[\w-]+_[0-9a-zA-Z]+$",
+                "us-east-1_aBc123",
+                Some(true),
+            ),
+            (
+                // The LIMIT of this reading, which is the respelling's: a shorthand class is
+                // read as a SET inside a character class, so one written on its own is left as
+                // the model wrote it and its values stay decided by the boundary alone — the
+                // framework's own treatment of an expression nothing here re-read, and the safe
+                // direction.
+                "a digit shorthand written on its own, outside any class",
+                r"^\d{3}$",
+                "١٢٣",
+                None,
+            ),
+            (
+                "a property class, which states the letters it admits itself",
+                r"^[\p{L}]+$",
+                "テスト用",
+                None,
+            ),
+            (
+                "a complement, which a class cannot state as a set",
+                r"^[\S]+$",
+                "テスト用",
+                None,
+            ),
+            (
+                "an expression stating no shorthand class at all",
+                r"^[0-9a-f-]+$",
+                "テスト用",
+                None,
+            ),
+        ];
+        for (case, declared, value, expected) in rows {
+            let admitted = ascii_shorthand_reading(declared)
+                .map(|reading| reading.is_match(value));
+            assert_eq!(
+                admitted, expected,
+                "case {case:?}: expected {expected:?} for {value:?} under {declared:?}, got \
+                 {admitted:?}"
+            );
         }
     }
 

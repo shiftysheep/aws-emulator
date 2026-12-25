@@ -336,3 +336,176 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+#[cfg(test)]
+mod summary_instant_fraction {
+    //! The FRACTION the two instants of a policy summary are written with, pinned at the
+    //! seam this listing reports them through: the summary projection
+    //! ([`super::draft_summary`] / [`super::version_summary`]) followed by the rendering
+    //! every `@timestampFormat("date-time")` member's text is written by
+    //! (`crate::ops::types::date_time_wire::date_time_text`).
+    //!
+    //! # The rule under test
+    //!
+    //! A member reporting an instant this service RECORDED is written as a UTC RFC 3339
+    //! instant naming whole MILLISECONDS, so its fractional-second part is at most three
+    //! digits wide — never the finer reading of whatever clock the instant was taken from,
+    //! which a strict RFC 3339 reader either refuses or silently shortens, and which a client
+    //! comparing the value with the one another call reported for the same resource can then
+    //! never match. `createdAt` and `updatedAt` of `AutomatedReasoningPolicySummary` are
+    //! `@required` Timestamp members carrying that format
+    //! (`smithy_query(query="shape",shape="AutomatedReasoningPolicySummary")`), so every
+    //! enumerating client parses both.
+    //!
+    //! # What the table generalises over
+    //!
+    //! 1. The sub-second offset the STORED record holds, over the shared table of offsets
+    //!    spanning the span a millisecond truncation can move (`crate::state`'s
+    //!    `recorded_instant_fixture`), crossed with the whole second the instant sits at,
+    //!    from the epoch to past this century, so no row depends on the host's clock.
+    //! 2. The two summary projections this listing reports a row through: the policy's
+    //!    WORKING DRAFT and one NUMBERED version cut from it.
+    //! 3. The two members, held at DIFFERENT instants on the draft, so a projection that
+    //!    reported one member's instant under the other's name is caught as well.
+    //!
+    //! `tests/all/recorded_instant_precision.rs` and `tests/all/served_instant_fraction.rs`
+    //! drive the same rule over the HTTP response of this listing and of the other families
+    //! that report such a member.
+
+    use ::std::collections::{BTreeMap, HashMap};
+    use ::std::time::{Duration, SystemTime};
+
+    use crate::ops::types::date_time_wire::date_time_text;
+    // The offsets, and the reader every assertion of the rule shares, live beside the
+    // projection they are about (`crate::state::date_time`), so the two test modules driving
+    // this one rule cannot drift apart.
+    use crate::state::recorded_instant_fixture::{assert_millisecond_instant, OFFSETS, SECONDS};
+    use crate::state::{
+        automated_reasoning_policy_arn, automated_reasoning_policy_version_arn,
+        AutomatedReasoningPolicyRecord, AutomatedReasoningPolicyVersionRecord,
+    };
+
+    /// The region the stored policy of a row belongs to, which its ARN also carries.
+    const REGION: &str = "us-west-2";
+
+    /// How much later than its creation the draft of a row was last written, so the two
+    /// members of one summary never report the same instant.
+    const UPDATED_AFTER: Duration = Duration::from_secs(7);
+
+    /// A stored policy whose draft was created at `created_at` and last written at
+    /// `updated_at`, carrying one numbered version cut at `created_at`.
+    ///
+    /// The identity is DERIVED from the row's own instant — `policyId` is
+    /// `^[a-z0-9]{12}$`, and the ARN is minted by the one builder every handler of this
+    /// family addresses a policy with — so no row shares another's identity and none of them
+    /// is a value read off a recording. Only the identity and the instants matter to the
+    /// rule: the members the summary does not report are left as a policy created with none
+    /// of them holds them.
+    fn stored_policy(
+        created_at: SystemTime,
+        updated_at: SystemTime,
+        id: &str,
+    ) -> AutomatedReasoningPolicyRecord {
+        let arn = automated_reasoning_policy_arn(REGION, id);
+        let mut versions = BTreeMap::new();
+        versions.insert(
+            1,
+            AutomatedReasoningPolicyVersionRecord {
+                arn: automated_reasoning_policy_version_arn(&arn, 1),
+                version: 1,
+                name: format!("summary-instant-policy-{id}"),
+                description: None,
+                definition: None,
+                definition_hash: String::new(),
+                tags: Vec::new(),
+                created_at,
+            },
+        );
+        AutomatedReasoningPolicyRecord {
+            arn,
+            id: id.to_string(),
+            name: format!("summary-instant-policy-{id}"),
+            region: REGION.to_string(),
+            description: None,
+            definition: None,
+            definition_hash: String::new(),
+            kms_key_arn: None,
+            kms_grants: Vec::new(),
+            tags: Vec::new(),
+            created_at,
+            updated_at,
+            versions,
+            version_tokens: HashMap::new(),
+            next_version: 2,
+        }
+    }
+
+    /// Assert the member `member` of a summary, reported as `value`, is written as a UTC RFC
+    /// 3339 instant of at most millisecond width naming `expected_millis`.
+    fn assert_reports_millis(
+        case: &str,
+        member: &str,
+        value: &::aws_smithy_types::DateTime,
+        expected_millis: i128,
+    ) {
+        let text = date_time_text(value)
+            .unwrap_or_else(|error| panic!("case {case} / {member}: must render: {error}"));
+        let reported = assert_millisecond_instant(&format!("{case} / {member}"), &text);
+        assert_eq!(
+            reported, expected_millis,
+            "case {case} / {member}: expected the instant {expected_millis} ms after the epoch, \
+             got {text:?} ({reported} ms)"
+        );
+    }
+
+    #[test]
+    fn a_policy_summary_reports_its_instants_at_whole_milliseconds() {
+        for (second_case, seconds) in SECONDS {
+            for row in OFFSETS {
+                let case = format!("{second_case} / {}", row.case);
+                let created_at = row.stored(*seconds);
+                let updated_at = created_at + UPDATED_AFTER;
+                // A `policyId` of this row's own instant: `^[a-z0-9]{12}$`, so the twelve
+                // hexadecimal digits of the second and the offset it stands for.
+                let id = format!("{:012x}", *seconds + u64::from(row.nanos));
+                let policy = stored_policy(created_at, updated_at, &id);
+                let created_millis = row.served_millis(*seconds);
+                let updated_millis =
+                    created_millis + i128::from(UPDATED_AFTER.as_secs()) * 1_000;
+
+                let draft = super::draft_summary(&policy);
+                assert_reports_millis(
+                    &format!("{case} / the working draft"),
+                    "createdAt",
+                    &draft.created_at,
+                    created_millis,
+                );
+                assert_reports_millis(
+                    &format!("{case} / the working draft"),
+                    "updatedAt",
+                    &draft.updated_at,
+                    updated_millis,
+                );
+
+                let version = policy
+                    .version(1)
+                    .unwrap_or_else(|| panic!("case {case}: the policy holds version 1"));
+                let cut = super::version_summary(&policy, version);
+                // Nothing rewrites a version, so the instant it was cut at is also the last
+                // update it reports: both members name the creation instant.
+                assert_reports_millis(
+                    &format!("{case} / the numbered version"),
+                    "createdAt",
+                    &cut.created_at,
+                    created_millis,
+                );
+                assert_reports_millis(
+                    &format!("{case} / the numbered version"),
+                    "updatedAt",
+                    &cut.updated_at,
+                    created_millis,
+                );
+            }
+        }
+    }
+}

@@ -1646,17 +1646,17 @@ pub(super) struct SeededWorkload {
     pub(super) display_name: &'static str,
     /// `WorkloadData$description`: what the workload deploys.
     pub(super) description: &'static str,
-    /// What `documentationUrl` points at: the document published for THIS entry — a page
-    /// of the Launch Wizard user guide for an application Launch Wizard deploys itself,
-    /// a guide of the application's own where one is published, and the solution's own
-    /// implementation guide for a solution entry, which is
+    /// What `documentationUrl` points at: the document published for THIS entry, which
+    /// sits in the documentation set of the team that PUBLISHES the entry — a page of the
+    /// Launch Wizard user guide for an application Launch Wizard deploys itself, and the
+    /// solution's own implementation guide for a solution entry, which is
     /// documented by the team that publishes the solution. Stated per entry as the
     /// absolute URL published WITH that entry, never built out of the entry's name or out
-    /// of the slug of another row: the addresses follow no one template (one application
-    /// entry is documented at `launch-wizard-active-directory-landing.html` of the user
-    /// guide, another in a guide of its own, a solution at its own guide's
-    /// `solution-overview.html`), so a document derived from an entry's name addresses a
-    /// page the publisher does not serve.
+    /// of the slug of another row: the page names follow no one template inside a set (one
+    /// application entry is documented at `launch-wizard-active-directory-landing.html` of
+    /// the user guide, another at `launch-wizard-sap.html`, a solution at its own guide's
+    /// `solution-overview.html` and another at that guide's root), so a document derived
+    /// from an entry's name addresses a page the publisher does not serve.
     ///
     /// `None` for an entry the catalogue publishes no document for — see
     /// [`Workload::documentation_url`].
@@ -1864,16 +1864,15 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         description: "AWS Launch Wizard for SAP is a service that guides you through the \
                       sizing, configuration, and deployment of SAP applications on AWS.",
         // The page this entry is published with (recorded, like the version line and the
-        // pattern names below). This entry is documented in a guide of ITS OWN rather
-        // than in a page of the Launch Wizard user guide its sibling application entries
-        // are documented in, and the page names follow no one convention across the
-        // guides — the Active Directory entry's is
-        // `launch-wizard-active-directory-landing` — so a row's document is the address
-        // published WITH that entry and never a slug built from another row's or from
-        // the guide a neighbouring row is documented in.
+        // pattern names below): a page of the Launch Wizard USER GUIDE, the documentation
+        // set Launch Wizard publishes the applications it deploys itself in, like its
+        // sibling application entries. Only the PAGE NAME differs per entry, and those
+        // names follow no one convention across the guide — the Active Directory entry's
+        // is `launch-wizard-active-directory-landing` — so a row's document is the address
+        // published WITH that entry and never a slug built from another row's.
         documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard-sap/latest/userguide/\
-             lw-sap-what-is.html",
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-sap.html",
         ),
         // This entry publishes NO owner: the owner is per-entry catalogue metadata and
         // the catalogue names one for some entries only, so this row states none and the
@@ -1883,7 +1882,7 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         // The first entry is the version Launch Wizard's own catalogue publishes for its
         // SAP deployment patterns (recorded, like the pattern names and text below); the
         // entries behind it are this entry's own history in the emulator.
-        versions: &["1.0.39", "1.0.27", "1.0.1"],
+        versions: &["1.0.27", "1.0.1", "1.0.0"],
         // The patterns of this entry are the SAP application each one deploys — an SAP
         // HANA database, an SAP NetWeaver stack on SAP HANA, an SAP NetWeaver stack on SAP
         // ASE — crossed with the deployment model it deploys it under: a scale-up single
@@ -2067,9 +2066,10 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
                       Windows Server Failover Clustering (WSFC) and SQL Server Always On \
                       Availability Groups on EC2.",
         // The page of the Launch Wizard user guide published for this entry. The guide's
-        // page names follow no one convention across its applications (see the SAP row),
-        // so this row's address is the page published for the SQL Server application
-        // rather than a slug built from another row's or from this entry's name.
+        // page names follow no one convention across its applications (see the Active
+        // Directory row), so this row's address is the page published for the SQL Server
+        // application rather than a slug built from another row's or from this entry's
+        // name.
         documentation_url: Some(
             "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
              launch-wizard-sql.html",

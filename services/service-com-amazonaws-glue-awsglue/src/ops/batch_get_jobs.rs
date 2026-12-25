@@ -203,7 +203,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is dropped before the answer is built.
         let (jobs, jobs_not_found) = {
             let region = crate::state::request_region(ctx.parts());
-            let store = state.lock();
+            let mut store = state.lock();
+            // Each job's own assessment, where the clock had already made one due, is
+            // materialised before the batch is read, so this read reports the same
+            // definitions a `GetJob` of the same instant does
+            // ([`crate::state::JobEntry::begin_due_upgrade_analysis`]).
+            store.begin_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
             let mut jobs = Vec::new();
             let mut jobs_not_found = Vec::new();
             for name in &input.job_names {

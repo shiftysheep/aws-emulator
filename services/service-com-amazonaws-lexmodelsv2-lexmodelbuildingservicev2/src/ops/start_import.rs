@@ -289,7 +289,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }
                     }
                 }
-                Imported::Bot(_) => {}
+                // "The bot name must be unique in the account that creates the bot", so a
+                // bot already carrying the name the archive is imported under is a conflict
+                // the strategy that does not overwrite it cannot resolve: the import is
+                // refused here rather than recorded, so the id it was started under still
+                // names no job, the upload is not consumed, and the bot that holds the name
+                // keeps its definition.
+                Imported::Bot(specification) => {
+                    if input.merge_strategy == crate::state::MERGE_STRATEGY_FAIL_ON_CONFLICT {
+                        if let Some(bot_id) = store.bot_named(&specification.bot_name) {
+                            return Err(conflict(crate::state::import_name_taken(
+                                crate::state::BOT_RESOURCE_LABEL,
+                                &bot_id,
+                                &specification.bot_name,
+                            )));
+                        }
+                    }
+                }
             }
         }
 

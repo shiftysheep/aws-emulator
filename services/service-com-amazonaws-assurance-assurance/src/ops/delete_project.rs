@@ -3,9 +3,10 @@
 //! @op DeleteProject
 //! IMPLEMENTED: removes the project from the environment the request names, so a later
 //! `GetProject` answers `ResourceNotFoundException` and `ListProjects` no longer carries
-//! it. The operation is `@idempotent`: a repeat call leaves the same state behind and
-//! answers the same confirmation. An unknown environment is the modelled
-//! `ResourceNotFoundException`.
+//! it, and frees the name for a later create. The operation is `@idempotent`: a repeat call
+//! leaves the same state behind and answers the same confirmation. An unknown environment is
+//! the modelled `ResourceNotFoundException`, and the environment's own system-managed
+//! project name is the modelled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -150,6 +151,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: crate::state::no_store_message(),
             })
         })?;
+
+        // The reserved project is the environment's own, so a delete addressed at that name
+        // is refused on the name alone — before any environment is resolved, because no
+        // environment holds one for a caller to delete.
+        if crate::state::names_the_system_managed_project(&input.project) {
+            return Err(DeleteProjectErrorModeled::ValidationException(ValidationException {
+                message: crate::state::system_managed_project_message(),
+            })
+            .into());
+        }
 
         let mut store = state.lock();
         // The environment is the resource this request is scoped to: an environment that

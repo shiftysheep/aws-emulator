@@ -305,13 +305,37 @@ impl ComAmazonawsEc2Amazonec2State {
     /// ([`Self::fail_store_image_task`]).
     ///
     /// EVERY call records a task: "you get a paginated list of store tasks from the last 31
-    /// days" (`DescribeStoreImageTasks`) is every task started, and AWS publishes no
-    /// de-duplication, so storing one AMI into one bucket again is a SECOND task — minted a
-    /// later key, which is what puts it first in the reverse-chronological report — rather
-    /// than something that drops a task a caller could still describe.
+    /// days" (`DescribeStoreImageTasks`) is every task started, so a store of one AMI into one
+    /// bucket that is ADMITTED again — a bucket the archive object was deleted out of, or
+    /// another bucket entirely ([`crate::state::bucket_holds_ami_object`] is what decides
+    /// that) — is a SECOND task, minted a later key, which is what puts it first in the
+    /// reverse-chronological report, rather than something that drops a task a caller could
+    /// still describe.
     pub fn insert_store_image_task(&mut self, ami_id: &str, bucket: &str) -> String {
         let key = self.next_id(STORE_IMAGE_TASK_KEY_PREFIX);
         let record = StoreImageTaskRecord::starting_now(ami_id, bucket);
+        self.add_stored_bytes(store_image_task_payload_bytes(&record));
+        self.store_image_tasks.insert(key.clone(), record);
+        key
+    }
+
+    /// Record a task storing `ami_id` into `bucket` that carried out NOTHING, for the `reason`
+    /// the store was refused for, and answer the internal key it was stored under.
+    ///
+    /// For a store refused by a precondition of the AMI itself — an AMI whose snapshots hold
+    /// nothing to archive ([`ami_snapshots_hold_no_data`]) — where no upload is ever made: the
+    /// request started a task, so `DescribeStoreImageTasks` reports one, and it reports it in
+    /// the state that store really reached ([`StoreImageTaskRecord::failed_now`]) rather than
+    /// on its way to `Completed`. Charged against the store's byte budget by the ONE definition
+    /// of that charge, exactly as [`Self::insert_store_image_task`] charges its own.
+    pub fn insert_failed_store_image_task(
+        &mut self,
+        ami_id: &str,
+        bucket: &str,
+        reason: String,
+    ) -> String {
+        let key = self.next_id(STORE_IMAGE_TASK_KEY_PREFIX);
+        let record = StoreImageTaskRecord::failed_now(ami_id, bucket, reason);
         self.add_stored_bytes(store_image_task_payload_bytes(&record));
         self.store_image_tasks.insert(key.clone(), record);
         key

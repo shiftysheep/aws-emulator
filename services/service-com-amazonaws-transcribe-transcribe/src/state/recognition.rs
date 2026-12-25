@@ -54,6 +54,9 @@ pub struct Recogniser {
     /// The language's own words ([`base_word_list`]), or `None` where this emulator holds
     /// no list for it — a recogniser that constrains nothing.
     base: Option<&'static [&'static str]>,
+    /// The language being transcribed, which decides how the words it produced are WRITTEN
+    /// ([`super::written_speech`]); `None` for a job whose language is not known.
+    language: Option<String>,
     /// The terms the applied custom vocabulary adds, in lower case: each phrase whole and
     /// each word of a multi-word phrase, since a phrase is recognised as the words it is
     /// spoken as.
@@ -94,6 +97,7 @@ impl Recogniser {
         }
         Self {
             base: language.and_then(base_word_list),
+            language: language.map(str::to_string),
             terms: added,
         }
     }
@@ -138,13 +142,18 @@ impl Recogniser {
     }
 
     /// The speech `speech` once this recogniser has heard it: every utterance in audio
-    /// order, holding the words it produced, and no utterance it produced no word of.
+    /// order, holding the words it produced as the transcript WRITES them, and no utterance
+    /// it produced no word of.
     ///
     /// An utterance of words the recogniser could not produce is DROPPED rather than kept
     /// empty, exactly as a stretch of audio carrying no speech is: a segment of a
     /// transcript document stands for an utterance that was transcribed.
+    ///
+    /// What it produced is then written the way a transcript of this language writes it —
+    /// a spoken number in digits ([`super::written_speech::as_written`]) — because a
+    /// transcript is written text and every transcription path of this service writes one.
     pub fn heard(&self, speech: &[SpokenUtterance]) -> Vec<SpokenUtterance> {
-        speech
+        let produced: Vec<SpokenUtterance> = speech
             .iter()
             .filter_map(|utterance| {
                 let words: Vec<SpokenWord> = utterance
@@ -153,12 +162,13 @@ impl Recogniser {
                     .filter(|word| self.produces(&word.text))
                     .cloned()
                     .collect();
-                (!words.is_empty()).then_some(SpokenUtterance {
-                    start_ms: utterance.start_ms,
+                (!words.is_empty()).then(|| SpokenUtterance {
                     words,
+                    ..utterance.clone()
                 })
             })
-            .collect()
+            .collect();
+        as_written(self.language.as_deref(), produced)
     }
 }
 
@@ -290,6 +300,8 @@ mod tests {
     fn utterance(words: &[&str]) -> SpokenUtterance {
         SpokenUtterance {
             start_ms: 0,
+            language: None,
+            voice: None,
             words: words
                 .iter()
                 .enumerate()
@@ -428,6 +440,8 @@ mod tests {
             utterance(&["the", "patient", "arrived"]),
             SpokenUtterance {
                 start_ms: 3_000,
+                language: None,
+                voice: None,
                 words: vec![SpokenWord {
                     text: "Zorvexa".to_string(),
                     start_ms: 3_000,
@@ -436,6 +450,8 @@ mod tests {
             },
             SpokenUtterance {
                 start_ms: 6_000,
+                language: None,
+                voice: None,
                 words: vec![SpokenWord {
                     text: "today".to_string(),
                     start_ms: 6_000,

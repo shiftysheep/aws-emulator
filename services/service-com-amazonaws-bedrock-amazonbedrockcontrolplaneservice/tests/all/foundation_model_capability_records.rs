@@ -272,7 +272,9 @@ async fn a_capability_is_reported_as_the_record_that_names_what_is_supported() {
                 "case {case:?}: batchSupported must answer for {member}, got {batch:?}"
             );
         }
-        let runs_batch = published("BATCH_INFERENCE");
+        // Whether a job may run the base model in the region it is offered in is published by
+        // that scope's own supported-models list, so it is read there rather than off the row.
+        let runs_batch = expected_batch_inference_in_region(model);
         assert_eq!(
             batch["baseModelSupported"].as_bool(),
             Some(runs_batch),

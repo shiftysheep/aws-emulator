@@ -680,7 +680,7 @@ const MESSAGE_CASES: &[MessageCase] = &[
     MessageCase {
         case: "a pool that holds the update pending sends a code for the pending number",
         config: PoolConfig {
-            auto_verified: &[],
+            auto_verified: &["phone_number"],
             verify_before_update: &["phone_number"],
             alias: &[],
             custom_schema: &[],

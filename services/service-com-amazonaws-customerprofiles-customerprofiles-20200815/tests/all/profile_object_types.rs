@@ -139,7 +139,7 @@ async fn a_put_that_names_a_template_and_what_the_template_supplies_is_refused()
         (
             "a template and every member it supplies",
             definition(json!({
-                "TemplateId": "Marketo-Lead",
+                "TemplateId": "Marketo-leads",
                 "AllowProfileCreation": true,
                 "SourceLastUpdatedTimestampFormat": "yyyy-MM-dd",
                 "Fields": fields(),

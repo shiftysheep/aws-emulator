@@ -341,6 +341,11 @@ pub mod prompt_optimization_entries;
 /// reaches it as `crate::state::…`.
 mod foundation_models;
 
+/// The legal-term document an agreement offer of a published model is accepted under, and
+/// the address this emulator serves that document at — the address `LegalTerm$url` carries.
+mod agreement_legal_term;
+pub use agreement_legal_term::*;
+
 /// The lookups of [`ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState`] — the
 /// inherent `impl` the handlers reach the store through, beside the struct it belongs to.
 mod store_access;

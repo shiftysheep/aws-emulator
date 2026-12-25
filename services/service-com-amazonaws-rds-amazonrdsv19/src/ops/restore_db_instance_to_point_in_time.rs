@@ -684,17 +684,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // The DATA the restore loads: the recovery point the source's continuous backup
             // holds for that instant ([`crate::state::data_plane::continuous_backup`]). An
-            // instance that has recorded none has not been written to since it came up, so
-            // the data it holds NOW is the data it held at every instant of its lifetime, and
-            // the live storage is what the restore copies.
+            // instant NOTHING older covers is served the state the instance CAME UP with,
+            // recorded when its engine opened, because that is the earliest state its backup
+            // holds and no commit of it is any older; an instance that has recorded no point at
+            // all has not been written to since it came up, so the data it holds NOW is the
+            // data it held at every instant of its lifetime, and the live storage is what the
+            // restore copies.
             let restored_from = match source.recovery_point_at(restore_time) {
                 Some(point) => Some(::std::sync::Arc::clone(&point.storage)),
-                None => match source.earliest_recovery_point() {
-                    // Every point this instance holds is NEWER than the instant named: its
-                    // continuous backup does not cover that instant, so the restore is
-                    // refused with the instant the backup covers from rather than served the
-                    // data of a later commit.
-                    Some(covered_from) => {
+                None => match (source.initial_recovery_point(), source.earliest_recovery_point())
+                {
+                    (Some(initial), _) => Some(::std::sync::Arc::clone(&initial.storage)),
+                    // The backup no longer holds the state the instance came up with — an
+                    // instance whose own points have aged past it — so it holds no data from
+                    // the instant named, and the restore is refused with the instant it does
+                    // cover from rather than served the data of a later commit.
+                    (None, Some(covered_from)) => {
                         return Err(
                             RestoreDBInstanceToPointInTimeError::invalid_parameter_value(
                                 crate::state::restore_time_before_the_window_message(
@@ -704,7 +709,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             ),
                         )
                     }
-                    None => store
+                    (None, None) => store
                         .engine_endpoint(&(source.region.clone(), source.identifier.clone()))
                         .map(crate::state::DbEngineEndpoint::database),
                 },

@@ -286,6 +286,21 @@ pub async fn stream_instance_logs(
     streaming: &InstanceLogStreaming,
     application_output: &[String],
 ) {
+    stream_instance_logs_over(ctx.callback(), streaming, application_output).await;
+}
+
+/// [`stream_instance_logs`] for a deliverer that holds the in-process transport ITSELF rather
+/// than a request's context: the application an accepted launch or update starts is started
+/// BESIDE that call ([`start_the_application_beside_the_call`]), so what it wrote while
+/// starting is delivered by work that outlives the call and has no `OperationContext` to read.
+///
+/// The same delivery, so a line delivered beside a call and one delivered from an operation
+/// cannot land differently.
+pub async fn stream_instance_logs_over(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    streaming: &InstanceLogStreaming,
+    application_output: &[String],
+) {
     for path in &streaming.log_paths {
         let log_group = streaming.log_group(path);
         // A name CloudWatch Logs would not hold names a group nothing could ever be read
@@ -299,12 +314,17 @@ pub async fn stream_instance_logs(
             );
             continue;
         }
-        if !::service_common::cloudwatch_logs::provisioned(ctx, &streaming.region, &log_group).await
+        if !::service_common::cloudwatch_logs::provisioned_over(
+            callback,
+            &streaming.region,
+            &log_group,
+        )
+        .await
         {
             continue;
         }
-        ::service_common::cloudwatch_logs::retention_set(
-            ctx,
+        ::service_common::cloudwatch_logs::retention_set_over(
+            callback,
             &streaming.region,
             &log_group,
             streaming.retention_in_days,
@@ -316,8 +336,8 @@ pub async fn stream_instance_logs(
     }
     let log_group = streaming.log_group(APPLICATION_STDOUT_LOG);
     for instance_id in &streaming.instance_ids {
-        ::service_common::cloudwatch_logs::delivered(
-            ctx,
+        ::service_common::cloudwatch_logs::delivered_over(
+            callback,
             &streaming.region,
             &log_group,
             instance_id,
@@ -325,6 +345,57 @@ pub async fn stream_instance_logs(
         )
         .await;
     }
+}
+
+/// Start the application an accepted launch, update or composition deploys, BESIDE the call
+/// that accepted it, and deliver what it wrote while starting into the groups that call's
+/// configuration streams.
+///
+/// A control-plane call reports the work it STARTED: `CreateEnvironment` answers "Launching:
+/// Environment is in the process of initial deployment" and `UpdateEnvironment` answers
+/// "Updating: Environment is in the process of updating its configuration settings or
+/// application version", which is the status a client reads while the instances are coming up.
+/// So the caller is never kept waiting for those instances to run the application: the run
+/// this emulator performs for them is work of the ENVIRONMENT's, started here and awaited by
+/// nothing the client is holding a request open for — whatever the environment's log-streaming
+/// configuration asks for, which decides where the application's output goes and not when the
+/// call is answered.
+///
+/// The GROUPS that configuration calls for are published by the call itself: publishing them
+/// needs no application at all, and it is what makes them readable from the moment the
+/// configuration turning streaming on is accepted ([`stream_instance_logs_over`]). What the
+/// application wrote while starting is then delivered as it is produced.
+///
+/// `streaming` is the environment's instance log streaming
+/// ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::instance_log_streaming`]),
+/// `None` for one that streams nothing; `deployed` is the application that configuration
+/// deploys, `None` for an environment running none this emulator starts. Call it with NO state
+/// guard held — it awaits.
+pub async fn start_the_application_beside_the_call(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    streaming: Option<InstanceLogStreaming>,
+    deployed: Option<DeployedApplication>,
+) {
+    if let Some(streaming) = streaming.as_ref() {
+        // The groups alone: the output is delivered by the task below, as the application
+        // produces it.
+        stream_instance_logs_over(callback, streaming, &[]).await;
+    }
+    let Some(deployed) = deployed else {
+        return;
+    };
+    let callback = callback.clone();
+    ::tokio::spawn(async move {
+        let Some(streaming) = streaming else {
+            // Nothing of this environment is delivered anywhere, so what the start
+            // wrote is the instance's own log file and nothing more: the lines are
+            // not collected for a delivery that is not made.
+            deployed.start().await;
+            return;
+        };
+        let started = deployed.startup_output().await;
+        stream_instance_logs_over(&callback, &streaming, &started).await;
+    });
 }
 
 #[cfg(test)]

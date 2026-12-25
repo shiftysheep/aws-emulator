@@ -252,6 +252,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Every launch template the replacement list names is resolved against Amazon EC2, by
+        // the same reading a create resolves its own by and with the same sentence
+        // ([`crate::state::missing_launch_template`]). Read BEFORE anything is written, so a
+        // refused update leaves the stored configuration exactly as it was.
+        if let Some(missing) =
+            crate::state::missing_launch_template(ctx, &input.distributions).await
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::LAUNCH_TEMPLATE_NOT_FOUND_CODE,
+                crate::state::LAUNCH_TEMPLATE_NOT_FOUND_STATUS,
+                crate::state::missing_launch_template_message(&missing),
+            ));
+        }
+
         // Every Parameter Store output the replacement list carries is read against the
         // parameter already in the Parameter Store, by the same reading a create reads its own
         // by and with the same sentences ([`crate::state::refused_ssm_parameter_outputs`]).
@@ -324,7 +338,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region,
                 name: stored.name,
                 description: input.description,
-                distributions: input.distributions,
+                // The account every launch template configuration applies to is resolved where
+                // the list is STORED, exactly as a create resolves it
+                // ([`crate::state::with_launch_template_accounts`]).
+                distributions: crate::state::with_launch_template_accounts(input.distributions),
                 tags: stored.tags,
                 date_created: stored.date_created,
                 // This request IS the last update, so its instant is the one every later

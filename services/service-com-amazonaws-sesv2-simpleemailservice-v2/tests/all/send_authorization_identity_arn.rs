@@ -15,6 +15,14 @@
 //! sendable from. A value naming no such identity authorises nothing, and the address fails
 //! the verification check.**
 //!
+//! And, ahead of that: **the pairing of the two members is something the request ASSERTS, so
+//! a request pairing an address with the ARN of an identity that would not authorise it
+//! contradicts itself and is refused as the caller's input — `BadRequestException`, HTTP
+//! 400, "The address '<address>' does not align with the given ARN '<arn>'." with both
+//! values exactly as the request spelled them — decided off the request's own values, with
+//! no identity of the account looked up for it, and therefore before and instead of the
+//! verification check.**
+//!
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` with this service
 //! registered — so routing, deserialization, the handler and serialization are all
 //! exercised, and both send paths are driven, since both models carry the two members.
@@ -48,6 +56,8 @@ const VERIFIED_ADDRESS: &str = "self@authorised.example.com";
 /// An address under a SUBDOMAIN of that domain, which the account holds no identity of its
 /// own for.
 const SUBDOMAIN_ADDRESS: &str = "post@mail.authorised.example.com";
+/// That subdomain itself, which the account holds no identity for either.
+const SUBDOMAIN: &str = "mail.authorised.example.com";
 
 /// A second verified domain identity, which authorises nothing in the domain above.
 const OTHER_DOMAIN: &str = "other.example.net";
@@ -316,6 +326,21 @@ impl Operation {
     }
 }
 
+/// How a row's send is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// The send is served: the identity the request names authorises the address and holds
+    /// an authority of its own to lend.
+    Served,
+    /// The PAIRING the request states does not hold: the ARN names an identity the address
+    /// does not fall under, so the request contradicts itself and is refused on its own
+    /// values, whatever the account holds.
+    Misaligned,
+    /// The pairing holds, but the identity the request asked SES to use is none this
+    /// account has verified for sending in the Region.
+    Unverified,
+}
+
 /// One send weighed on the identity the request names.
 struct Row {
     case: &'static str,
@@ -328,22 +353,24 @@ struct Row {
     /// [`Self::names`] when it is set. `<account>` in it stands for the emulator's account
     /// id, which only the test run knows.
     verbatim: Option<&'static str>,
-    /// Whether the send is served.
-    served: bool,
+    /// How the send is answered.
+    outcome: Outcome,
 }
 
-/// The rows span what the rule generalises over: WHICH identity the request names (the
-/// address's own, the domain above it, a domain above a subdomain, one that covers nothing of
-/// it, one the account does not hold), whether that identity's own verification is through,
-/// the letter case the ARN spells it in, the kind of resource the ARN addresses, and a value
-/// that is no ARN — beside the baseline send that names no identity at all.
+/// The rows span what the two rules generalise over: WHICH identity the request names (the
+/// address's own, another mailbox of the same domain, the domain above it, a domain above a
+/// subdomain, a subdomain of the address's own domain, a domain its domain merely ends with,
+/// one that covers nothing of it, one the account does not hold at all), whether that
+/// identity's own verification is through, the letter case the ARN spells it in, the kind of
+/// resource the ARN addresses, and a value that is no ARN — beside the baseline send that
+/// names no identity at all.
 const ROWS: &[Row] = &[
     Row {
         case: "the address identity's own ARN, its own verification through",
         from: VERIFIED_ADDRESS,
         names: Some(("identity", VERIFIED_ADDRESS)),
         verbatim: None,
-        served: true,
+        outcome: Outcome::Served,
     },
     Row {
         case: "the address identity's own ARN, while its own verification is pending",
@@ -352,89 +379,132 @@ const ROWS: &[Row] = &[
         verbatim: None,
         // The address IS sendable under the domain above it — the row below names that
         // domain and is served — but the identity this row nominates holds no authority of
-        // its own to lend.
-        served: false,
+        // its own to lend. The pairing itself holds: the ARN names the address's own
+        // identity.
+        outcome: Outcome::Unverified,
     },
     Row {
         case: "the ARN of the verified domain above the address",
         from: COVERED_ADDRESS,
         names: Some(("identity", AUTHORISED_DOMAIN)),
         verbatim: None,
-        served: true,
+        outcome: Outcome::Served,
     },
     Row {
         case: "the ARN of the verified domain above an address in a subdomain of it",
         from: SUBDOMAIN_ADDRESS,
         names: Some(("identity", AUTHORISED_DOMAIN)),
         verbatim: None,
-        served: true,
+        outcome: Outcome::Served,
     },
     Row {
         case: "the ARN spells the domain in another case",
         from: COVERED_ADDRESS,
         names: Some(("identity", "Authorised.Example.COM")),
         verbatim: None,
-        served: true,
+        outcome: Outcome::Served,
     },
     Row {
         case: "no identity named at all",
         from: COVERED_ADDRESS,
         names: None,
         verbatim: None,
-        served: true,
+        outcome: Outcome::Served,
     },
     Row {
         case: "a verified identity that does not authorise the address",
         from: COVERED_ADDRESS,
         names: Some(("identity", OTHER_DOMAIN)),
         verbatim: None,
-        served: false,
+        outcome: Outcome::Misaligned,
     },
     Row {
-        case: "an identity the account does not hold",
+        case: "an identity no account holds, naming neither the address nor a domain above it",
         from: COVERED_ADDRESS,
         names: Some(("identity", "absent.example.com")),
         verbatim: None,
-        served: false,
+        outcome: Outcome::Misaligned,
+    },
+    Row {
+        case: "the ARN of another mailbox of the address's own domain",
+        from: COVERED_ADDRESS,
+        names: Some(("identity", VERIFIED_ADDRESS)),
+        verbatim: None,
+        // An address identity authorises itself and nothing else, however verified it is.
+        outcome: Outcome::Misaligned,
+    },
+    Row {
+        case: "the ARN of a subdomain of the address's own domain",
+        from: COVERED_ADDRESS,
+        names: Some(("identity", SUBDOMAIN)),
+        verbatim: None,
+        // A domain identity reaches DOWN into its subdomains, never up into its parent.
+        outcome: Outcome::Misaligned,
+    },
+    Row {
+        case: "the ARN of a domain the address's domain merely ends with",
+        from: COVERED_ADDRESS,
+        names: Some(("identity", "ised.example.com")),
+        verbatim: None,
+        outcome: Outcome::Misaligned,
+    },
+    Row {
+        case: "the ARN of a subdomain above the address, which the account does not hold",
+        from: SUBDOMAIN_ADDRESS,
+        names: Some(("identity", SUBDOMAIN)),
+        verbatim: None,
+        // The pairing holds — the subdomain covers the address — so the send is weighed on
+        // that identity, and the account holds none under it.
+        outcome: Outcome::Unverified,
     },
     Row {
         case: "the address identity's ARN while nothing above it is verified",
         from: PENDING_ADDRESS,
         names: Some(("identity", PENDING_ADDRESS)),
         verbatim: None,
-        served: false,
+        outcome: Outcome::Unverified,
     },
     Row {
         case: "the ARN of the unverified domain above the address",
         from: PENDING_ADDRESS,
         names: Some(("identity", PENDING_DOMAIN)),
         verbatim: None,
-        served: false,
+        outcome: Outcome::Unverified,
     },
     Row {
+        // The member names an email IDENTITY, so a value addressing a resource of another
+        // kind names no identity for the pairing to be read against at all.
         case: "an ARN addressing a resource of another kind",
         from: COVERED_ADDRESS,
         names: Some(("configuration-set", CONFIGURATION_SET)),
         verbatim: None,
-        served: false,
+        outcome: Outcome::Unverified,
     },
     Row {
         case: "a value that is no ARN at all",
         from: COVERED_ADDRESS,
         names: None,
         verbatim: Some(AUTHORISED_DOMAIN),
-        served: false,
+        outcome: Outcome::Unverified,
     },
     Row {
         // An email identity is a regional resource, so an ARN of another Region names no
-        // identity this call can be authorised by.
+        // identity this call can be authorised by — the pairing it states holds, since the
+        // ARN names the domain above the address.
         case: "the ARN of the verified domain in another Region",
         from: COVERED_ADDRESS,
         names: None,
         verbatim: Some("arn:aws:ses:eu-west-1:<account>:identity/authorised.example.com"),
-        served: false,
+        outcome: Outcome::Unverified,
     },
 ];
+
+/// How SES refuses a request whose address does not fall under the identity its
+/// sending-authorization ARN names, written out here rather than read from the crate, so the
+/// fixed text and the two values it takes from the request are pinned by the test.
+fn does_not_align(address: &str, identity_arn: &str) -> String {
+    format!("The address '{address}' does not align with the given ARN '{identity_arn}'.")
+}
 
 #[tokio::test]
 async fn a_send_is_weighed_on_the_identity_its_sending_authorization_arn_names() {
@@ -448,34 +518,124 @@ async fn a_send_is_weighed_on_the_identity_its_sending_authorization_arn_names()
                 .or_else(|| row.names.map(|(kind, name)| resource_arn(kind, name)));
             let reply = operation.send(&ses, row.from, named.as_deref()).await;
 
-            if row.served {
-                assert!(
-                    operation.accepted(&reply),
-                    "case {case:?}: expected the send from {} to be served, got {} {:?}",
-                    row.from,
-                    reply.status,
-                    reply.body
-                );
-                assert_eq!(
-                    ses.logged_messages(),
-                    1,
-                    "case {case:?}: expected the served send to be logged once, got {}",
-                    ses.logged_messages()
-                );
-            } else {
-                // The refusal names the identity the request asked SES to USE for the
-                // address: the identity it nominated, as it spelled it, and the address
-                // itself only for a send that nominated none.
-                let asked = named.clone().unwrap_or_else(|| row.from.to_string());
+            match row.outcome {
+                Outcome::Served => {
+                    assert!(
+                        operation.accepted(&reply),
+                        "case {case:?}: expected the send from {} to be served, got {} {:?}",
+                        row.from,
+                        reply.status,
+                        reply.body
+                    );
+                    assert_eq!(
+                        ses.logged_messages(),
+                        1,
+                        "case {case:?}: expected the served send to be logged once, got {}",
+                        ses.logged_messages()
+                    );
+                    continue;
+                }
+                Outcome::Misaligned => {
+                    // The refusal is about the PAIRING the request states, and quotes the
+                    // two values the request spelled and nothing of the account.
+                    let arn = named.clone().expect("a misaligned row names an ARN");
+                    assert_eq!(
+                        (reply.status, reply.message().as_str()),
+                        (400, does_not_align(row.from, &arn).as_str()),
+                        "case {case:?}: expected the send from {} to be refused for the \
+                         pairing with {arn}, got {} {:?}",
+                        row.from,
+                        reply.status,
+                        reply.body
+                    );
+                }
+                Outcome::Unverified => {
+                    // The refusal names the identity the request asked SES to USE for the
+                    // address: the identity it nominated, as it spelled it, and the address
+                    // itself only for a send that nominated none.
+                    let asked = named.clone().unwrap_or_else(|| row.from.to_string());
+                    assert_eq!(
+                        (reply.status, reply.message().as_str()),
+                        (
+                            400,
+                            unverified_identities_message(HOME, &[&asked]).as_str()
+                        ),
+                        "case {case:?}: expected the send from {} to be refused as unverified \
+                         naming {asked}, got {} {:?}",
+                        row.from,
+                        reply.status,
+                        reply.body
+                    );
+                }
+            }
+            assert_eq!(
+                ses.logged_messages(),
+                0,
+                "case {case:?}: expected the refused send to be logged nowhere, got {}",
+                ses.logged_messages()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_misaligned_pairing_is_refused_ahead_of_everything_the_account_holds() {
+    // The pairing is read off the request's own two values, so it is refused whatever state
+    // the account is in: with its sending switched off, with no identity of its own at all,
+    // and with the sender's own domain verified — each of which would otherwise decide the
+    // answer, and none of which the refusal mentions. The address is spelled in both the bare
+    // and the display-name form, since the refusal quotes the member as the request wrote it.
+    for from in [COVERED_ADDRESS, "Sender Name <sender@authorised.example.com>"] {
+        for (case, prepare) in [
+            ("an account holding nothing", None),
+            (
+                "the sender's own domain verified",
+                Some(Preparation::VerifiedSenderDomain),
+            ),
+            (
+                "the account's sending switched off",
+                Some(Preparation::SendingPaused),
+            ),
+        ] {
+            for operation in [Operation::Single, Operation::Bulk] {
+                let case = format!("{operation:?} / {case} / {from}");
+                let ses = Ses::new();
+                ses.given_production_access();
+                match prepare {
+                    None => {}
+                    Some(Preparation::VerifiedSenderDomain) => {
+                        let created = ses.create_identity(AUTHORISED_DOMAIN).await;
+                        assert_eq!(
+                            created.status, 200,
+                            "case {case:?}: the domain must be created first, got {} {:?}",
+                            created.status, created.body
+                        );
+                        ses.verify(AUTHORISED_DOMAIN).await;
+                    }
+                    Some(Preparation::SendingPaused) => {
+                        let paused = ses
+                            .call(
+                                "PUT",
+                                "/v2/email/account/sending",
+                                Some(json!({"SendingEnabled": false})),
+                            )
+                            .await;
+                        assert_eq!(
+                            paused.status, 200,
+                            "case {case:?}: the account's sending must be switched off \
+                             first, got {} {:?}",
+                            paused.status, paused.body
+                        );
+                    }
+                }
+
+                let arn = resource_arn("identity", OTHER_DOMAIN);
+                let reply = operation.send(&ses, from, Some(&arn)).await;
                 assert_eq!(
                     (reply.status, reply.message().as_str()),
-                    (
-                        400,
-                        unverified_identities_message(HOME, &[&asked]).as_str()
-                    ),
-                    "case {case:?}: expected the send from {} to be refused as unverified \
-                     naming {asked}, got {} {:?}",
-                    row.from,
+                    (400, does_not_align(from, &arn).as_str()),
+                    "case {case:?}: expected the misaligned pairing to be refused on the \
+                     request's own values, got {} {:?}",
                     reply.status,
                     reply.body
                 );
@@ -488,6 +648,16 @@ async fn a_send_is_weighed_on_the_identity_its_sending_authorization_arn_names()
             }
         }
     }
+}
+
+/// What a case does to the account before the send, so a misaligned pairing can be refused
+/// over accounts whose state would otherwise decide the answer.
+#[derive(Debug, Clone, Copy)]
+enum Preparation {
+    /// The domain above the sending address is created and verified.
+    VerifiedSenderDomain,
+    /// The account's own ability to send is switched off.
+    SendingPaused,
 }
 
 #[tokio::test]
@@ -589,26 +759,37 @@ async fn a_send_references_the_identity_it_is_sent_under() {
 async fn the_feedback_address_is_weighed_on_the_identity_its_own_arn_names() {
     // While the account is in the SANDBOX the address feedback is forwarded to is weighed
     // too, and `FeedbackForwardingEmailAddressIdentityArn` names the identity THAT address is
-    // used under: the rows differ in which identity it names, and the refusal names that
-    // identity rather than the sender, which passes on its own ARN throughout. A row that
-    // nominates NO identity for the feedback address leaves it on the account's own
-    // identities, where the verified domain above it authorises it.
-    for (case, feedback_arn, served) in [
+    // used under: the rows differ in which identity it names, and the answer is about that
+    // identity rather than about the sender, which passes on its own ARN throughout. A row
+    // that nominates NO identity for the feedback address leaves it on the account's own
+    // identities, where the verified domain above it authorises it — and a row whose ARN
+    // names an identity the feedback address does not fall under is refused for that pairing,
+    // exactly as the sender's own pairing is.
+    for (case, feedback_arn, outcome) in [
         (
             "the verified domain above the feedback address",
             Some(("identity", AUTHORISED_DOMAIN)),
-            true,
+            Outcome::Served,
         ),
-        ("no identity nominated for the feedback address", None, true),
+        (
+            "no identity nominated for the feedback address",
+            None,
+            Outcome::Served,
+        ),
         (
             "a verified identity that does not authorise the feedback address",
             Some(("identity", OTHER_DOMAIN)),
-            false,
+            Outcome::Misaligned,
         ),
         (
-            "an identity the account does not hold",
+            "an identity no account holds, naming nothing the feedback address falls under",
             Some(("identity", "absent.example.com")),
-            false,
+            Outcome::Misaligned,
+        ),
+        (
+            "the subdomain above the feedback address, which the account does not hold",
+            Some(("identity", SUBDOMAIN)),
+            Outcome::Unverified,
         ),
     ] {
         let ses = Ses::new();
@@ -638,25 +819,35 @@ async fn the_feedback_address_is_weighed_on_the_identity_its_own_arn_names() {
         }
         let reply = ses.call("POST", "/v2/email/outbound-emails", Some(body)).await;
 
-        if served {
-            assert!(
+        let named = feedback_arn.map(|(kind, name)| resource_arn(kind, name));
+        match outcome {
+            Outcome::Served => assert!(
                 !reply.text("/MessageId").is_empty(),
                 "case {case:?}: expected the send to be served, got {} {:?}",
                 reply.status,
                 reply.body
-            );
-        } else {
-            let asked = feedback_arn.map_or_else(
-                || SUBDOMAIN_ADDRESS.to_string(),
-                |(kind, name)| resource_arn(kind, name),
-            );
-            assert_eq!(
-                (reply.status, reply.message().as_str()),
-                (400, unverified_identities_message(HOME, &[&asked]).as_str()),
-                "case {case:?}: expected the refusal to name {asked}, got {} {:?}",
-                reply.status,
-                reply.body
-            );
+            ),
+            Outcome::Misaligned => {
+                let arn = named.expect("a misaligned row names an ARN");
+                assert_eq!(
+                    (reply.status, reply.message().as_str()),
+                    (400, does_not_align(SUBDOMAIN_ADDRESS, &arn).as_str()),
+                    "case {case:?}: expected the refusal to be about the pairing of the \
+                     feedback address with {arn}, got {} {:?}",
+                    reply.status,
+                    reply.body
+                );
+            }
+            Outcome::Unverified => {
+                let asked = named.unwrap_or_else(|| SUBDOMAIN_ADDRESS.to_string());
+                assert_eq!(
+                    (reply.status, reply.message().as_str()),
+                    (400, unverified_identities_message(HOME, &[&asked]).as_str()),
+                    "case {case:?}: expected the refusal to name {asked}, got {} {:?}",
+                    reply.status,
+                    reply.body
+                );
+            }
         }
     }
 }

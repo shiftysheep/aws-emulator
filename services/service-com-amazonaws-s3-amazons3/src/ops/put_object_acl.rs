@@ -276,19 +276,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // body, which this handler never sees — the boundary has already parsed that body
         // into `AccessControlPolicy` — so they are left where `PutBucketAcl` leaves them.
 
-        // The canned ACL this write names has to be one the `ACL` member publishes — but
-        // whether its VALUE is one is a statement about the ACL, which a bucket taking no ACLs
-        // at all has nothing to say about, so the judgement is held and raised after that gate
-        // below, exactly as `PutBucketAcl` holds it. The value is judged in this handler rather
+        // The canned ACL this write names has to be one the `ACL` member publishes. WHICH
+        // value the header carries is a statement the REQUEST ITSELF makes — a value outside
+        // the published set names no ACL at all, and the set is spelled exactly, so a value
+        // differing from a published one in its case alone is outside it — so it is answered
+        // as the request is read, before anything about the bucket it addressed, exactly as
+        // every other write that takes this header answers it
+        // (`crate::ops::put_object`, `crate::ops::copy_object`,
+        // `crate::ops::create_multipart_upload`). The value is judged in this handler rather
         // than at the boundary because the refusal carries members of its own — see
         // [`crate::service::wire::rejected_canned_acl`], which is where the request's own header
         // is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the
         // envelope S3 answers it with.
-        let rejected_canned_acl = crate::service::wire::rejected_canned_acl(
+        if let Some(value) = crate::service::wire::rejected_canned_acl(
             ctx.parts(),
             super::types::PUT_OBJECT_ACL_INPUT_SCHEMA,
-        )
-        .map(str::to_string);
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        }
 
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -360,16 +365,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
             crate::state::validate_acl_grants(&grants, &region).map_err(refusal)?;
             Ok(grants)
         });
-        let requested = match rejected_canned_acl.as_deref() {
-            Some(value) => Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value)),
-            None => match judged {
-                Err(stated)
-                    if crate::service::object_write::is_acl_statement_refusal(&stated) =>
-                {
-                    return Err(stated)
-                }
-                judged => judged,
-            },
+        let requested = match judged {
+            Err(stated) if crate::service::object_write::is_acl_statement_refusal(&stated) => {
+                return Err(stated)
+            }
+            judged => judged,
         };
 
         // Block Public Access: with `BlockPublicAcls` on, S3 "causes the following
@@ -433,6 +433,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // `versionId` this store never minted is the service's `NoSuchVersion` rather than
         // the key-level 404.
         if bucket.addressed_object(&input.key, version_id).is_none() {
+            // A key whose CURRENT version is a delete marker holds no object to set an ACL on —
+            // "if the current version is a delete marker, Amazon S3 behaves as if the object was
+            // deleted" — and the answer NAMES that marker in its two headers (see
+            // `crate::service::wire`'s delete-marker note), exactly as the read half of this
+            // subresource answers the same key.
+            if version_id.is_none() {
+                if let Some(marker) = bucket.addressed_delete_marker(&input.key, None) {
+                    crate::service::wire::note_addressed_delete_marker(
+                        marker.version_id.as_deref(),
+                        marker.last_modified,
+                    );
+                }
+            }
             return Err(match version_id {
                 Some(_) => crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::NO_SUCH_VERSION_CODE,

@@ -452,16 +452,29 @@ pub fn permission_already_attached_message(attached: &str) -> String {
 /// for that type, so removing the last of them would leave them governed by nothing.
 /// "A resource share can have only one permission per resource type"
 /// (`AssociateResourceSharePermission$replace`), so the last one is the permission in
-/// effect for that type on the share — its DEFAULT permission for the type, which is how
-/// RAM names it in this refusal, whether the share was given it by name or derives it
-/// from the type it shares. The fixed sentence interpolates the permission the request
-/// asked to remove and the resource type whose resources are using it.
+/// effect for that type on the share.
+///
+/// How RAM names that permission in the sentence follows from WHO manages it, not from
+/// how the share came to hold it: an AWS managed permission is one "Amazon Web Services
+/// created and manages" (`ResourceSharePermissionSummary$permissionType`), so RAM calls
+/// it the default permission — whether the share derives it from a type it shares or
+/// attached it by name, and whether or not it is that type's published default. A
+/// customer managed permission is one the account created, which is nobody's default, so
+/// RAM names it with no qualifier at all. Everything else in the sentence is fixed text,
+/// and the only interpolated values are the permission the request asked to remove and
+/// the resource type whose resources are using it.
 pub fn last_permission_for_resource_type_message(
     permission_arn: &str,
     resource_type: &str,
+    aws_managed: bool,
 ) -> String {
+    let named = if aws_managed {
+        "The default permission"
+    } else {
+        "The permission"
+    };
     format!(
-        "The default permission {permission_arn} cannot be disassociated because it is the \
+        "{named} {permission_arn} cannot be disassociated because it is the \
          last permission being used by resources of type {resource_type} in the share."
     )
 }

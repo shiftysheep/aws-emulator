@@ -295,6 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use state::{
             IMAGE_STATE_PENDING, IMAGE_TAGGABLE_RESOURCE, MAX_IMAGES, MAX_KMS_KEY_ID_CHARS,
             MAX_STORED_BYTES, MAX_STORED_SNAPSHOTS, MAX_TAGS_PER_RESOURCE, SNAPSHOT_ID_PREFIX,
+            tag_limit_exceeded_message,
             SNAPSHOT_STORAGE_TIER_STANDARD, SNAPSHOT_TAGGABLE_RESOURCE,
             SNAPSHOT_TRANSFER_TYPE_STANDARD, SNAPSHOT_TRANSFER_TYPE_TIME_BASED, SnapshotView,
             TRANSITION_DELAY, VOLUME_ID_PREFIX, dry_run_operation, image_name_is_well_formed,
@@ -613,11 +614,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             image_tags.push(tag);
         }
         if image_tags.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "The new AMI would carry {} tags, above the maximum of \
-                 {MAX_TAGS_PER_RESOURCE} per resource",
-                image_tags.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
 
         // Every Amazon EBS device of the copy restores from a snapshot of its own. The ids

@@ -265,6 +265,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // which is what an empty rule-set map means; only
             // `UpdateProtectConfigurationCountryRuleSet` writes an entry here.
             country_rule_sets: ::std::collections::BTreeMap::new(),
+            // A fresh configuration overrides no destination number: only
+            // `PutProtectConfigurationRuleSetNumberOverride` writes an entry here.
+            rule_set_number_overrides: ::std::collections::BTreeMap::new(),
         };
         state.protect_configurations.insert(id.clone(), record);
         if let Some(token) = input.client_token.as_deref() {

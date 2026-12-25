@@ -29,6 +29,15 @@
 //! sample offset and accepts a frame only once its CRC agrees, so a stream spliced from
 //! several utterances yields one frame per utterance — in the order the audio holds
 //! them — and a stretch of audio that merely happens to spell a sync word yields nothing.
+//!
+//! WHAT ELSE A FRAME CARRIES: the words are what is said, and two properties of the SPEECH
+//! itself ride beside them, because they are properties of the audio rather than of either
+//! service's records — the LANGUAGE the utterance is spoken in and WHICH VOICE speaks it
+//! ([`SpokenSpeech`]). A listener reads both out of the samples: the language of a
+//! recording is what identifying its language answers, and a recording spliced from two
+//! voices is two speakers however it was assembled. Media that declares neither is media
+//! whose speech says nothing about them, and a reader then knows nothing about them rather
+//! than assuming.
 
 /// One spoken WORD of an utterance: the word, and when it is spoken.
 ///
@@ -47,12 +56,45 @@ pub struct SpokenWord {
 
 /// One UTTERANCE recovered from a stream: the words of one stretch of speech, with their
 /// times measured from the start of the whole stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpokenUtterance {
     /// When this utterance begins in the stream, in milliseconds.
     pub start_ms: u64,
+    /// The language this utterance is spoken in, as the speaker declared it
+    /// ([`SpokenSpeech::language`]); `None` for speech that declared none.
+    pub language: Option<String>,
+    /// Which voice speaks it ([`SpokenSpeech::voice`]); `None` for speech that declared
+    /// none.
+    pub voice: Option<String>,
     /// Its words, in the order they are spoken, timed from the start of the stream.
     pub words: Vec<SpokenWord>,
+}
+
+/// The SPEECH one utterance carries, as the speaker writes it into its samples: what is
+/// said, in which language, by which voice.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpokenSpeech {
+    /// The language the utterance is spoken in, spelled as the speaker spells a language
+    /// (`de-DE`); `None` where the speaker states none.
+    pub language: Option<String>,
+    /// Which voice speaks it, spelled as the speaker names its voices; `None` where the
+    /// speaker states none. Two utterances naming different voices are two speakers,
+    /// whichever stream they were spliced into.
+    pub voice: Option<String>,
+    /// The words, in the order they are spoken, timed from the start of the utterance.
+    pub words: Vec<SpokenWord>,
+}
+
+impl SpokenSpeech {
+    /// Speech that is `words` and declares nothing else about itself.
+    #[must_use]
+    pub fn of(words: &[SpokenWord]) -> Self {
+        Self {
+            language: None,
+            voice: None,
+            words: words.to_vec(),
+        }
+    }
 }
 
 impl SpokenUtterance {
@@ -94,14 +136,21 @@ pub const MAX_WORD_MS: u64 = 24 * 60 * 60 * 1000;
 /// length and its CRC-32, four bytes each, most significant byte first.
 const HEADER_BYTES: usize = 8;
 
-/// The frame carrying `words`: the sync word, the payload's length, its CRC-32 and the
+/// The frame carrying `words` and nothing else about the speech ([`speech_frame`]).
+#[must_use]
+pub fn frame(words: &[SpokenWord]) -> Vec<u8> {
+    speech_frame(&SpokenSpeech::of(words))
+}
+
+/// The frame carrying `speech`: the sync word, the payload's length, its CRC-32 and the
 /// payload itself.
 ///
 /// Public so a speaker can ask how long its frame is before it decides whether the stream
-/// it is about to write has room for one ([`write_into_pcm16le`] answers that itself).
+/// it is about to write has room for one ([`write_speech_into_pcm16le`] answers that
+/// itself).
 #[must_use]
-pub fn frame(words: &[SpokenWord]) -> Vec<u8> {
-    let payload = payload_bytes(words);
+pub fn speech_frame(speech: &SpokenSpeech) -> Vec<u8> {
+    let payload = payload_bytes(speech);
     let mut out = Vec::with_capacity(SYNC.len() + HEADER_BYTES + payload.len());
     out.extend_from_slice(&SYNC);
     out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -110,23 +159,34 @@ pub fn frame(words: &[SpokenWord]) -> Vec<u8> {
     out
 }
 
-/// The payload: the words and their times, as JSON — one maintained encoder for a
-/// structure two services read and write, rather than a layout spelled twice.
-fn payload_bytes(words: &[SpokenWord]) -> Vec<u8> {
-    let entries: Vec<::serde_json::Value> = words
+/// The payload: the words with their times, and what the speech declares about itself, as
+/// JSON — one maintained encoder for a structure two services read and write, rather than
+/// a layout spelled twice. A property the speech states nothing about is left OUT of the
+/// payload rather than written as a null, so a frame says only what its speaker knew.
+fn payload_bytes(speech: &SpokenSpeech) -> Vec<u8> {
+    let entries: Vec<::serde_json::Value> = speech
+        .words
         .iter()
         .map(|word| {
             ::serde_json::json!({"w": word.text, "s": word.start_ms, "e": word.end_ms})
         })
         .collect();
-    ::serde_json::Value::Array(entries).to_string().into_bytes()
+    let mut payload = ::serde_json::Map::new();
+    payload.insert("w".to_string(), ::serde_json::Value::Array(entries));
+    for (key, value) in [("l", speech.language.as_ref()), ("v", speech.voice.as_ref())] {
+        if let Some(value) = value {
+            payload.insert(key.to_string(), ::serde_json::Value::String(value.clone()));
+        }
+    }
+    ::serde_json::Value::Object(payload).to_string().into_bytes()
 }
 
-/// The words a payload carries, or `None` for bytes that are not one — a payload that is
+/// The speech a payload carries, or `None` for bytes that are not one — a payload that is
 /// not the structure, and one whose times are not times (a word that ends before it
 /// begins, or one placed past [`MAX_WORD_MS`]).
-fn payload_words(payload: &[u8]) -> Option<Vec<SpokenWord>> {
-    let entries: Vec<::serde_json::Value> = ::serde_json::from_slice(payload).ok()?;
+fn payload_speech(payload: &[u8]) -> Option<SpokenSpeech> {
+    let document: ::serde_json::Value = ::serde_json::from_slice(payload).ok()?;
+    let entries = document.get("w")?.as_array()?;
     let mut words = Vec::with_capacity(entries.len());
     for entry in entries {
         let text = entry.get("w")?.as_str()?.to_string();
@@ -141,7 +201,17 @@ fn payload_words(payload: &[u8]) -> Option<Vec<SpokenWord>> {
             end_ms,
         });
     }
-    Some(words)
+    // A property the payload does not state is one the speech says nothing about; one
+    // stated as anything but text is a payload that is not the structure.
+    let stated = |key: &str| match document.get(key) {
+        None => Some(None),
+        Some(value) => value.as_str().map(|text| Some(text.to_string())),
+    };
+    Some(SpokenSpeech {
+        language: stated("l")?,
+        voice: stated("v")?,
+        words,
+    })
 }
 
 /// The CRC-32 of `payload`, from the maintained implementation of that checksum.
@@ -159,10 +229,17 @@ fn crc32(payload: &[u8]) -> u32 {
 /// reader would accept, so the samples are left exactly as the synthesiser computed them.
 /// Every other sample keeps its own value to within its last bit.
 pub fn write_into_pcm16le(pcm: &mut [u8], words: &[SpokenWord]) -> bool {
-    if words.is_empty() {
+    write_speech_into_pcm16le(pcm, &SpokenSpeech::of(words))
+}
+
+/// Write `speech` — its words and what it declares about itself — into the least
+/// significant bits of the signed 16-bit little-endian samples in `pcm`, and report
+/// whether it was written ([`write_into_pcm16le`], which writes the words alone).
+pub fn write_speech_into_pcm16le(pcm: &mut [u8], speech: &SpokenSpeech) -> bool {
+    if speech.words.is_empty() {
         return false;
     }
-    let frame = frame(words);
+    let frame = speech_frame(speech);
     if frame.len() - SYNC.len() - HEADER_BYTES > MAX_PAYLOAD_BYTES || pcm.len() / 2 < frame.len() * 8
     {
         return false;
@@ -235,7 +312,7 @@ pub fn spoken_utterances(samples: &[i16], sample_rate: u32) -> Vec<SpokenUtteran
         if crc32(&payload) != declared {
             continue;
         }
-        let Some(words) = payload_words(&payload) else {
+        let Some(speech) = payload_speech(&payload) else {
             continue;
         };
         // Where the frame sits in the stream is when its utterance is spoken, so the
@@ -245,7 +322,10 @@ pub fn spoken_utterances(samples: &[i16], sample_rate: u32) -> Vec<SpokenUtteran
         let start_ms = (start as u64) * 1000 / rate;
         found.push(SpokenUtterance {
             start_ms,
-            words: words
+            language: speech.language,
+            voice: speech.voice,
+            words: speech
+                .words
                 .into_iter()
                 .map(|word| SpokenWord {
                     text: word.text,
@@ -355,6 +435,96 @@ mod tests {
                 recovered[0].words
             );
         }
+    }
+
+    /// RULE: what the speech declares about itself — the language it is spoken in and the
+    /// voice that speaks it — rides in the samples with its words, and a stream spliced
+    /// from two voices carries each utterance's own declaration.
+    ///
+    /// The rows differ along what the rule generalises over: both properties declared, one
+    /// of them, neither, and a declaration outside ASCII.
+    #[test]
+    fn a_stream_carries_back_what_the_speech_declares_about_itself() {
+        let rows: Vec<(&str, Option<&str>, Option<&str>)> = vec![
+            ("both declared", Some("de-DE"), Some("Vicki")),
+            ("the language alone", Some("ja-JP"), None),
+            ("the voice alone", None, Some("Matthew")),
+            ("neither", None, None),
+            ("a declaration outside ASCII", Some("zh-CN"), Some("Zhiyǔ")),
+        ];
+        for (case, language, voice) in rows {
+            let speech = SpokenSpeech {
+                language: language.map(str::to_string),
+                voice: voice.map(str::to_string),
+                words: words(&["Patient", "takes", "metformin"]),
+            };
+            let mut pcm = stream(200_000);
+            assert!(
+                write_speech_into_pcm16le(&mut pcm, &speech),
+                "case {case:?}: the stream has room for the frame"
+            );
+            let recovered = spoken_utterances(&samples_of(&pcm), 16_000);
+            assert_eq!(
+                recovered.len(),
+                1,
+                "case {case:?}: expected one utterance, got {recovered:?}"
+            );
+            assert_eq!(
+                (
+                    recovered[0].language.as_deref(),
+                    recovered[0].voice.as_deref()
+                ),
+                (language, voice),
+                "case {case:?}: expected {language:?} / {voice:?}, got {:?}",
+                recovered[0]
+            );
+            assert_eq!(
+                recovered[0].words, speech.words,
+                "case {case:?}: expected the words beside the declaration, got {:?}",
+                recovered[0].words
+            );
+        }
+    }
+
+    /// RULE: each utterance of a spliced stream keeps its OWN declaration, so a recording
+    /// assembled from two voices says which stretch each of them speaks.
+    #[test]
+    fn a_spliced_stream_keeps_each_utterance_s_own_voice() {
+        let mut head = stream(48_000);
+        let mut tail = stream(48_000);
+        assert!(
+            write_speech_into_pcm16le(
+                &mut head,
+                &SpokenSpeech {
+                    language: Some("en-US".to_string()),
+                    voice: Some("Joanna".to_string()),
+                    words: words(&["the", "patient", "arrived"]),
+                }
+            ),
+            "the head is written"
+        );
+        assert!(
+            write_speech_into_pcm16le(
+                &mut tail,
+                &SpokenSpeech {
+                    language: Some("en-US".to_string()),
+                    voice: Some("Matthew".to_string()),
+                    words: words(&["and", "was", "seen"]),
+                }
+            ),
+            "the tail is written"
+        );
+        let mut spliced = head.clone();
+        spliced.extend_from_slice(&tail);
+        let voices: Vec<Option<String>> = spoken_utterances(&samples_of(&spliced), 16_000)
+            .into_iter()
+            .map(|utterance| utterance.voice)
+            .collect();
+        assert_eq!(
+            voices,
+            vec![Some("Joanna".to_string()), Some("Matthew".to_string())],
+            "expected each utterance's own voice in audio order, got {voices:?}"
+        );
     }
 
     /// RULE: the words ride in the samples, so a stream spliced from several utterances

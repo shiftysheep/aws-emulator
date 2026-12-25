@@ -249,6 +249,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The payload the REQUEST ITSELF carries has to be the arm the `operationType` it names
+        // performs: nothing in the model ties the two members together, so the constraint walk
+        // that runs before this handler cannot refuse the pair, and a submission pairing an
+        // operation with the payload of the other one describes no ingestion at all. Refused on
+        // the INPUT, before anything is resolved or minted, with the rule single-homed in
+        // `crate::state::ingested_payload` — the out-of-line spelling of the same payload is
+        // held to that same rule when the object is read, which is the earliest a job reading
+        // one can be told.
+        if crate::state::ingested_payload::inline_payload_is_unperformed(
+            &input.input_configuration,
+            &input.operation_type,
+        ) {
+            return Err(
+                InvokeDataAutomationLibraryIngestionJobErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::library_ingestion::INVALID_INGESTION_INPUT_MESSAGE
+                                .to_string(),
+                        ),
+                        // The same sentence, and so the same absent field list, as this
+                        // service's other refusal of an invalid input parameter: it names no
+                        // member, so an entry invented here would report one the service does
+                        // not.
+                        field_list: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Every Amazon S3 location the submission names has to be a location of this
         // account's object store: the object store is what holds a bucket and the objects
         // under it, so whether a submitted `s3://` value addresses anything at all is a

@@ -32,19 +32,11 @@ const MIN_RESOURCE_ARN_LENGTH: usize = 1;
 const RESOURCE_ARN_MEMBER_PATH: &str = "resourceArn";
 
 /// The clause a `ResourceArn` outside the member's declared length earns: the crate's one
-/// constraint-refusal envelope ([`crate::refusal_classification::one_clause`]) over the value
-/// as the walk quotes it — the row one byte past the bound is 513 bytes, so what the clause
-/// carries for it is the elided form — the member path it was sent at and the bound it had to
-/// satisfy.
+/// constraint-refusal envelope ([`crate::refusal_classification::one_clause`]) over the value as
+/// the REQUEST carried it — an AWS constraint clause quotes that value in full, however long it
+/// was — the member path it was sent at and the bound it had to satisfy.
 fn expected_length_clause(value: &str, requirement: &str) -> String {
-    crate::refusal_classification::one_clause(
-        &::service_common::validation::quoted_echo_up_to(
-            value,
-            crate::refusal_classification::MAX_ECHOED_VALUE,
-        ),
-        RESOURCE_ARN_MEMBER_PATH,
-        requirement,
-    )
+    crate::refusal_classification::one_clause(value, RESOURCE_ARN_MEMBER_PATH, requirement)
 }
 
 /// Delete one record and answer the HTTP status and body.

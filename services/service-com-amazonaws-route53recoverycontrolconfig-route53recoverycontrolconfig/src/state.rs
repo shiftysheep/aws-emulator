@@ -644,6 +644,90 @@ impl SafetyRuleRecord {
     }
 }
 
+/// A stored record whose NAME identifies it within the parent that scopes it: a control
+/// panel within its cluster, a routing control within its control panel, a safety rule
+/// within its control panel.
+///
+/// The three kinds state ONE rule about their names, so they answer it through the one
+/// predicate [`holds_name_in_parent`] rather than each carrying a copy of it; this trait is
+/// what lets that predicate read the three members the rule is about off any of them.
+pub trait NamedInParent {
+    /// This record's own ARN — the identity a rename excludes itself by.
+    fn record_arn(&self) -> &str;
+
+    /// The name this record holds inside its parent.
+    fn record_name(&self) -> &str;
+
+    /// The ARN of the parent the record's name is unique within.
+    fn parent_arn(&self) -> &str;
+}
+
+impl NamedInParent for ControlPanelRecord {
+    fn record_arn(&self) -> &str {
+        &self.arn
+    }
+
+    fn record_name(&self) -> &str {
+        &self.name
+    }
+
+    /// A control panel is scoped by its cluster.
+    fn parent_arn(&self) -> &str {
+        &self.cluster_arn
+    }
+}
+
+impl NamedInParent for RoutingControlRecord {
+    fn record_arn(&self) -> &str {
+        &self.arn
+    }
+
+    fn record_name(&self) -> &str {
+        &self.name
+    }
+
+    /// A routing control is scoped by its control panel, not by the cluster above it.
+    fn parent_arn(&self) -> &str {
+        &self.control_panel_arn
+    }
+}
+
+impl NamedInParent for SafetyRuleRecord {
+    fn record_arn(&self) -> &str {
+        &self.arn
+    }
+
+    fn record_name(&self) -> &str {
+        &self.name
+    }
+
+    /// A safety rule is scoped by the control panel whose routing controls it guards.
+    fn parent_arn(&self) -> &str {
+        &self.control_panel_arn
+    }
+}
+
+/// Whether `record` is the resource holding `name` inside the parent `parent_arn` names,
+/// other than the resource `except_arn` names.
+///
+/// The ONE reading of "a resource's name identifies it within its parent, excluding the
+/// resource being renamed" this service has: the create of each kind asks it with
+/// `except_arn` `None`, the rename with the ARN of the resource it is renaming, so a
+/// rename onto the name that resource already carries is never refused as taken. Written
+/// against [`NamedInParent`] as a trait OBJECT, so the kinds share one compiled predicate
+/// and cannot drift apart on how a name is compared or how the renamed resource is
+/// excluded.
+pub fn holds_name_in_parent(
+    record: &dyn NamedInParent,
+    parent_arn: &str,
+    name: &str,
+    except_arn: Option<&str>,
+) -> bool {
+    record.parent_arn() == parent_arn
+        && record.record_name() == name
+        && except_arn.is_none_or(|arn| record.record_arn() != arn)
+}
+
 /// What a `ClientToken` the store has already seen means for the call replaying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenOutcome {
@@ -812,18 +896,17 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
     /// A rule's name identifies it within its control panel, so this is what the create
     /// and the update both ask before taking a name; the record is answered rather than a
     /// yes/no because the refusal names the colliding rule's own id. Scanned in place: no
-    /// ordering is needed to answer it.
+    /// ordering is needed to answer it. The predicate itself is [`holds_name_in_parent`],
+    /// the one reading of the rule every kind here shares.
     pub fn safety_rule_named(
         &self,
         control_panel_arn: &str,
         name: &str,
         except_arn: Option<&str>,
     ) -> Option<&SafetyRuleRecord> {
-        self.safety_rules.values().find(|rule| {
-            rule.control_panel_arn == control_panel_arn
-                && rule.name == name
-                && except_arn.is_none_or(|arn| rule.arn != arn)
-        })
+        self.safety_rules
+            .values()
+            .find(|rule| holds_name_in_parent(*rule, control_panel_arn, name, except_arn))
     }
 
     /// The control panel `cluster_arn` already holds under `name`, other than the panel
@@ -832,18 +915,16 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
     /// A control panel's name identifies it within its cluster, so this is what the create
     /// and the rename both ask before taking a name; the record is answered rather than a
     /// yes/no because the refusal names the colliding panel's own id. Scanned in place: no
-    /// ordering is needed to answer it.
+    /// ordering is needed to answer it. The predicate itself is [`holds_name_in_parent`].
     pub fn control_panel_named(
         &self,
         cluster_arn: &str,
         name: &str,
         except_arn: Option<&str>,
     ) -> Option<&ControlPanelRecord> {
-        self.control_panels.values().find(|panel| {
-            panel.cluster_arn == cluster_arn
-                && panel.name == name
-                && except_arn.is_none_or(|arn| panel.arn != arn)
-        })
+        self.control_panels
+            .values()
+            .find(|panel| holds_name_in_parent(*panel, cluster_arn, name, except_arn))
     }
 
     /// `control_panel_arn`'s safety rules in creation order — the order a list page walks,
@@ -877,18 +958,17 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
     /// A routing control's name identifies it within its control panel, so this is what
     /// the create and the update both ask before taking a name; the record is answered
     /// rather than a yes/no because the refusal names the colliding control's own id.
-    /// Scanned in place: no ordering is needed to answer it.
+    /// Scanned in place: no ordering is needed to answer it. The predicate itself is
+    /// [`holds_name_in_parent`].
     pub fn routing_control_named(
         &self,
         control_panel_arn: &str,
         name: &str,
         except_arn: Option<&str>,
     ) -> Option<&RoutingControlRecord> {
-        self.routing_controls.values().find(|rc| {
-            rc.control_panel_arn == control_panel_arn
-                && rc.name == name
-                && except_arn.is_none_or(|arn| rc.arn != arn)
-        })
+        self.routing_controls
+            .values()
+            .find(|rc| holds_name_in_parent(*rc, control_panel_arn, name, except_arn))
     }
 
     /// `control_panel_arn`'s routing controls in creation order.

@@ -108,7 +108,11 @@ const RULE: &str = "ecs-passrole-differential";
 
 /// The document allowing the RUN itself: `ecs:RunTask` on every revision of the family, scoped
 /// to the one cluster the run places into.
-fn run_task_grant(family_arn: &str, cluster_arn: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that reads the same hand-over decision for TWO targets
+/// sharing ONE role (`ecs_targets_sharing_one_invocation_role`) writes exactly these documents on
+/// the role it reads it for, and one spelling of each serves them both.
+pub(crate) fn run_task_grant(family_arn: &str, cluster_arn: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -123,7 +127,9 @@ fn run_task_grant(family_arn: &str, cluster_arn: &str) -> String {
 
 /// The document allowing the HAND-OVER: `iam:PassRole` on the execution role, scoped to the
 /// service the run hands it to.
-fn pass_role_grant(execution_role_arn: &str) -> String {
+///
+/// `pub(crate)` for the reason [`run_task_grant`] gives.
+pub(crate) fn pass_role_grant(execution_role_arn: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -139,7 +145,12 @@ fn pass_role_grant(execution_role_arn: &str) -> String {
 }
 
 /// Write one inline document onto a role.
-async fn put_role_policy(emulator: &Emulator, role_name: &str, name: &str, document: &str) {
+pub(crate) async fn put_role_policy(
+    emulator: &Emulator,
+    role_name: &str,
+    name: &str,
+    document: &str,
+) {
     let (status, written) = iam(
         emulator,
         "PutRolePolicy",
@@ -158,7 +169,7 @@ async fn put_role_policy(emulator: &Emulator, role_name: &str, name: &str, docum
 
 /// The task execution role every launch below names, carrying AWS's own managed policy for the
 /// purpose; answers the ARN IAM minted for it.
-async fn given_execution_role(emulator: &Emulator, name: &str) -> String {
+pub(crate) async fn given_execution_role(emulator: &Emulator, name: &str) -> String {
     let document = trust_policy(TASKS_SERVICE_PRINCIPAL);
     let (status, created) = iam(
         emulator,
@@ -182,7 +193,7 @@ async fn given_execution_role(emulator: &Emulator, name: &str) -> String {
 }
 
 /// A role trusting `events.amazonaws.com` with no document of its own yet; answers its ARN.
-async fn given_target_role(emulator: &Emulator, name: &str) -> String {
+pub(crate) async fn given_target_role(emulator: &Emulator, name: &str) -> String {
     let document = trust_policy(SERVICE_PRINCIPAL);
     let (status, created) = iam(
         emulator,
@@ -238,7 +249,7 @@ async fn given_logging_revision(emulator: &Emulator, execution_role: &str) -> St
 
 /// The ARN of the FAMILY one revision ARN belongs to: the revision ARN without its revision
 /// number, which is what a grant scoped to every revision of the family names.
-fn family_arn(revision_arn: &str) -> String {
+pub(crate) fn family_arn(revision_arn: &str) -> String {
     revision_arn
         .rsplit_once(':')
         .map(|(family, _)| family.to_string())
@@ -391,7 +402,7 @@ async fn placed_tasks(emulator: &Emulator, case: &str, cluster: &str) -> Vec<Val
 }
 
 /// The commands one task's container overrides carry, one list per overridden container.
-fn overridden_commands(task: &Value) -> Vec<Vec<String>> {
+pub(crate) fn overridden_commands(task: &Value) -> Vec<Vec<String>> {
     task["overrides"]["containerOverrides"]
         .as_array()
         .into_iter()

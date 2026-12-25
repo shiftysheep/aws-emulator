@@ -165,52 +165,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the channel store is unavailable".to_string()),
             })
         })?;
-        if !state.lock().taggable(&input.resource_arn) {
-            // This operation models no 404 shape, so an absent resource is refused with
-            // the modelled `BadRequestException` carrying the `NotFound` error code — the
-            // crate's ONE statement of that refusal ([`crate::state::withdrawal_for`]
-            // publishes the same one for an ARN a delete has just released).
-            return Err(ListTagsForResourceErrorModeled::BadRequestException(
-                BadRequestException {
-                    code: Some(crate::state::ABSENT_TAGGED_RESOURCE_CODE.to_string()),
-                    message: Some(crate::state::absent_tagged_resource_message(
-                        &input.resource_arn,
-                    )),
-                },
-            )
-            .into());
-        }
-        // An ARN whose OWNING member has deleted the resource it named is refused with that
-        // member's own refusal: the family's shared tagging routes are served by whichever
-        // member the request reached, which cannot read a sibling's store, so the fact that
-        // the resource is gone is read from the shared directory its owner recorded it in.
-        // Only the CLASS is mapped, onto the shape THIS model declares for it; the `Code` a
-        // client branches on and the sentence are the OWNER's, carried through unchanged.
-        let withdrawn = directory.lock().withdrawn_refusal(&input.resource_arn);
-        if let Some(::service_common::chime_tags::Withdrawal {
-            class,
-            code,
-            message,
-        }) = withdrawn
+        // WHETHER this call may address the ARN it named is the crate's ONE decision, read
+        // by the three tagging routes alike ([`crate::state::tagging_refusal`]); this
+        // handler only lifts the payload it chose into the variant of its own error enum.
+        if let Some(refusal) =
+            crate::state::tagging_refusal(&state, &directory, &input.resource_arn)
         {
-            return Err(match class {
-                ::service_common::chime_tags::WithdrawnClass::InvalidRequest => {
-                    ListTagsForResourceErrorModeled::BadRequestException(BadRequestException {
-                        code: Some(code),
-                        message: Some(message),
-                    })
+            return Err(match refusal {
+                crate::state::TaggingAddressRefusal::BadRequest(payload) => {
+                    ListTagsForResourceErrorModeled::BadRequestException(payload)
                 }
-                ::service_common::chime_tags::WithdrawnClass::Forbidden => {
-                    ListTagsForResourceErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some(code),
-                        message: Some(message),
-                    })
+                crate::state::TaggingAddressRefusal::Forbidden(payload) => {
+                    ListTagsForResourceErrorModeled::ForbiddenException(payload)
                 }
-                ::service_common::chime_tags::WithdrawnClass::NotFound => {
-                    ListTagsForResourceErrorModeled::NotFoundException(NotFoundException {
-                        code: Some(code),
-                        message: Some(message),
-                    })
+                crate::state::TaggingAddressRefusal::NotFound(payload) => {
+                    ListTagsForResourceErrorModeled::NotFoundException(payload)
                 }
             }
             .into());

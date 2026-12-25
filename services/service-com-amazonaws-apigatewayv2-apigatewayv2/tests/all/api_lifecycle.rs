@@ -59,8 +59,8 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
 }
 
 /// The `host:port` this emulator SERVES the custom domain name `domain` at: the socket the
-/// create opened for it, which is the address the record PUBLISHES
-/// (`DomainNameConfiguration$ApiGatewayDomainName`, [`publishes_an_endpoint_address`]).
+/// create opened for it, which is the address the name the record PUBLISHES
+/// (`DomainNameConfiguration$ApiGatewayDomainName`, [`names_an_endpoint_host`]) STANDS FOR.
 ///
 /// Read out of the SHARED ENGINE's own store, where the handle that keeps that socket open is
 /// held, so a suite can assert that the value the control plane published really is an address
@@ -78,11 +78,12 @@ pub(crate) fn served_domain_name_authority(
         .unwrap_or_else(|| panic!("expected a socket to be open for {domain}"))
 }
 
-/// Whether `name` is the NAME API Gateway gives the endpoint that serves a custom domain name:
+/// Whether `name` is the NAME API Gateway gives the endpoint that serves a custom domain name,
+/// which is what the record PUBLISHES as its `DomainNameConfiguration$ApiGatewayDomainName`:
 /// a PORTLESS, multi-label DNS name whose first label is the endpoint's own minted id behind
 /// `d-`, whose second is the `execute-api` label and which carries at least a Region label and
-/// a zone behind them — the form a caller can point a `CNAME` or a Route 53 ALIAS at, neither
-/// of which may carry a port or an address literal.
+/// a zone behind them — the form a caller can point a `CNAME` or a Route 53 ALIAS at, or hand
+/// another service as an origin's host, none of which may carry a port or an address literal.
 ///
 /// A host AWS publishes its OWN endpoints at is no value of it: a client handed one leaves the
 /// emulated environment carrying the credentials it holds.
@@ -97,21 +98,18 @@ pub(crate) fn names_an_endpoint_host(name: &str) -> bool {
         && !service_common::data_plane_addressing::addresses_an_aws_endpoint(name)
 }
 
-/// Whether `published` is the ADDRESS a custom domain name publishes for the endpoint that serves
-/// it — API Gateway's `DomainName$regionalDomainName` and API Gateway V2's
-/// `DomainNameConfiguration$ApiGatewayDomainName`: the `host:port` of the socket the owning
-/// service opened for the record — a host this emulator is reached at and the port the core
-/// assigned that socket — which is what a client handed the value DIALS.
+/// Whether `authority` is the ADDRESS the name a custom domain name publishes STANDS FOR: the
+/// `host:port` of the socket the owning service opened for the record — a host this emulator is
+/// reached at and the port the core assigned that socket — which is what a client that resolved
+/// the published name through a resolver of this emulator dials.
 ///
 /// Every record of these suites is created through a router reached IN PROCESS, so the socket
 /// lands on the loopback interface the core binds its listeners on, and the port is one the core
 /// assigned rather than a port a scheme implies.
 ///
-/// The NAME API Gateway gives that endpoint ([`names_an_endpoint_host`]) is kept beside the
-/// address rather than published in its place: nothing on the machine a client runs on resolves a
-/// name of this emulator's own, so a record that published one published an address no client
-/// could reach. It is announced as a name this emulator answers at, which is where a resolver of
-/// this emulator reads the address it stands for.
+/// It is NOT the value the member carries ([`names_an_endpoint_host`]): a DNS record's target and
+/// another service's origin host admit no port, so the published value is the endpoint's NAME and
+/// this address is what that name is announced as standing for.
 pub(crate) fn publishes_an_endpoint_address(published: &str) -> bool {
     published
         .parse::<std::net::SocketAddr>()
@@ -300,6 +298,66 @@ pub(crate) async fn deployable_route(
         "case {case:?}: expected 201 from CreateRoute for {route_key:?}, got {status} {created}"
     );
     route_key.to_string()
+}
+
+/// Give the api `api_id` one route for every key of the `routeSettings` map the stage write
+/// `request` carries, so that write is one AWS accepts.
+///
+/// A stage's route settings are "Route settings for the stage, by routeKey"
+/// (`CreateStage$RouteSettings`), so every key of the map names a route of the api being
+/// staged and a write keyed by a route the api does not hold is refused — the rule
+/// `crate::stage_route_settings_resolve_to_routes` asserts. A fixture that stages such a map
+/// therefore states the routes it means first. Keys the api already holds a route for are
+/// left alone, so a suite may stage the same map on several stages of one api — including a
+/// key whose method half is written in another case, which names the same route of an HTTP
+/// api and is stored with that half upper-cased
+/// (`service_..._apigatewayv2::state::normalized_route_key`), so the comparison is made in the
+/// form `GetRoutes` reports.
+pub(crate) async fn routes_for_staged_route_settings(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    api_id: &str,
+    request: &Value,
+) {
+    let Some(settings) = request.get("routeSettings").and_then(Value::as_object) else {
+        return;
+    };
+    let (status, api) = call(emulator, "GET", &format!("/v2/apis/{api_id}"), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from GetApi, got {status} {api}"
+    );
+    let protocol_type = as_str(&api, "protocolType");
+    let (status, listed) = call(emulator, "GET", &format!("/v2/apis/{api_id}/routes"), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from GetRoutes, got {status} {listed}"
+    );
+    let held: BTreeSet<String> = listed["items"]
+        .as_array()
+        .map(|items| items.iter().map(|item| as_str(item, "routeKey")).collect())
+        .unwrap_or_default();
+    for route_key in settings.keys() {
+        let stored = service_com_amazonaws_apigatewayv2_apigatewayv2::state::normalized_route_key(
+            &protocol_type,
+            route_key,
+        );
+        if held.contains(&stored) {
+            continue;
+        }
+        let (status, created) = call(
+            emulator,
+            "POST",
+            &format!("/v2/apis/{api_id}/routes"),
+            Some(json!({ "routeKey": route_key })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected 201 from CreateRoute for {route_key:?}, got {status} \
+             {created}"
+        );
+    }
 }
 
 /// Send one request, signed for [`REGION`], and return `(status, parsed body)`. An

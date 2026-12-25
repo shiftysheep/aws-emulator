@@ -223,6 +223,11 @@ pub fn version_rank(version: &str) -> (i32, i32) {
 /// may set finds the bounds to validate against, and one that reads a parameter
 /// the NODE TYPE fixes ([`node_type_specific_value`]) still finds the range the
 /// engine holds that value to.
+///
+/// The one row whose set is NOT written out in this column is the command-rename
+/// setting, whose published set is the engine's own command catalog rather than a
+/// literal ([`RENAME_COMMANDS_PARAMETER`]): its column is empty and the set is
+/// taken where the record is built ([`family_default_parameters`]).
 pub(super) struct ParameterRow(
     pub(super) &'static str,
     pub(super) &'static str,
@@ -270,6 +275,60 @@ const LIST_ENCODING_SIZE_DEFAULT: &str = "-2";
 /// default — what the engine holds the setting to — and reports it as a
 /// parameter a customer does not modify.
 const LIST_ENCODING_SIZE_IS_MODIFIABLE: bool = false;
+
+/// The published setting that RENAMES the engine's commands.
+///
+/// Named because it is the one row of either catalog whose published
+/// `Parameter$AllowedValues` lists the COMMANDS the setting may name rather than
+/// the values the setting may take, which both the read that reports it
+/// ([`renameable_commands`]) and the write that checks a value against it
+/// ([`check_parameter_value`]) answer from.
+pub const RENAME_COMMANDS_PARAMETER: &str = "rename-commands";
+
+/// The `Parameter$AllowedValues` the command-rename setting publishes: the
+/// commands a rename may name, in one order.
+///
+/// A rename can only name a command the engine HAS, so the set is this engine's
+/// own command catalog — the one statement of which commands a cache of this
+/// service answers
+/// ([`crate::state::cache_data_plane::commands::CATALOG`]) — spelled the way the
+/// published catalog spells a command name (upper case) and ordered by that
+/// name, so a client reading the set learns exactly the commands it may rename
+/// and the set cannot drift from the surface the data plane serves.
+pub(super) fn renameable_commands() -> String {
+    let mut commands: Vec<String> = super::cache_data_plane::commands::CATALOG
+        .iter()
+        .map(|command| command.name.to_ascii_uppercase())
+        .collect();
+    commands.sort();
+    commands.join(",")
+}
+
+/// Whether the engine takes `value` for the command-rename setting whose
+/// published set is `allowed` ([`renameable_commands`]), or the reason it does
+/// not.
+///
+/// The setting's value is a list of command / new-name PAIRS rather than one of
+/// the values its published set names, so the set bounds the COMMAND of each
+/// pair: an empty value renames nothing, every pair names a command the engine
+/// has, and a command named without the name it answers under afterwards names
+/// no rename at all. A command is matched ignoring case, the way a client sends
+/// it.
+fn check_renamed_commands(allowed: &str, value: &str) -> Result<(), String> {
+    let terms: Vec<&str> = value.split_whitespace().collect();
+    if !terms.len().is_multiple_of(2) {
+        return Err(published_set_refusal(allowed, value));
+    }
+    // The published set as a LOOKUP, so a value naming many renames is one
+    // lookup per command rather than a walk of the whole set per command.
+    let published: BTreeSet<&str> = allowed.split(',').collect();
+    for command in terms.iter().step_by(2) {
+        if !published.contains(command.to_ascii_uppercase().as_str()) {
+            return Err(published_set_refusal(allowed, command));
+        }
+    }
+    Ok(())
+}
 
 /// The parameters ElastiCache publishes for its Redis OSS-compatible engines
 /// (Redis OSS and Valkey).
@@ -1056,10 +1115,14 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "min-replicas-to-write",
         "0",
-        // The published description of the parameter, verbatim.
+        // The published description of the parameter, verbatim: the write-quorum
+        // COUNT states the condition with "Setting this to 0 means", where the
+        // LAG row above it states its own with "A value of 0 means" — two rows of
+        // one published table, each transcribed as it is worded rather than
+        // levelled into one sentence of this crate's.
         "The minimum number of replicas that must be present with lag no greater than \
-         min-replicas-max-lag for master to take writes. A value of 0 means the master always \
-         takes writes.",
+         min-replicas-max-lag for master to take writes. Setting this to 0 means the master \
+         always takes writes.",
         "integer",
         "0-",
         true,
@@ -1089,10 +1152,11 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "min-slaves-to-write",
         "0",
-        // See `min-slaves-max-lag` above.
+        // See `min-slaves-max-lag` above: the same published row as
+        // `min-replicas-to-write`, worded with the engine's own pre-rename term.
         "The minimum number of slaves that must be present with lag no greater than \
-         min-slaves-max-lag for master to take writes. A value of 0 means the master always \
-         takes writes.",
+         min-slaves-max-lag for master to take writes. Setting this to 0 means the master \
+         always takes writes.",
         "integer",
         "0-",
         true,
@@ -1125,6 +1189,29 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "1048576-536870912",
         true,
         "5.0.0",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
+        RENAME_COMMANDS_PARAMETER,
+        // No command is renamed until a customer names one, so the published
+        // default is the empty list.
+        "",
+        // The published wording for this row has NOT been transcribed yet; see
+        // `set-max-listpack-entries` below. What the row states about itself is
+        // the setting's own subject.
+        "The commands renamed on this cache, each followed by the name it answers under.",
+        "string",
+        // The value set of this row is not a literal: it is the commands the
+        // engine serves, taken from the engine's own command catalog where
+        // [`family_default_parameters`] builds the record (see
+        // [`renameable_commands`]), so the two cannot come to disagree about
+        // which commands exist.
+        "",
+        true,
+        // The release the published catalog first carries the setting in: the
+        // lines from it onward publish the row and the lines below it do not.
+        "5.0.3",
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
@@ -1836,14 +1923,19 @@ pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 78] = [
     ("cache.m6g.xlarge", 13_891_534_134, 4),
     ("cache.m6g.2xlarge", 27_966_763_008, 8),
     ("cache.m6g.4xlarge", 56_513_323_008, 16),
-    ("cache.m6g.8xlarge", 112_864_825_344, 32),
+    // The published capacity of the Graviton 8xlarge sizes, which the M5 family
+    // has no size of: it is the figure the published table states for them and
+    // not an interpolation between the 4xlarge and the 12xlarge rows.
+    ("cache.m6g.8xlarge", 111_325_552_312, 32),
     ("cache.m6g.12xlarge", 170_314_407_936, 48),
     ("cache.m6g.16xlarge", 225_757_691_904, 64),
     ("cache.m7g.large", 6_854_542_745, 2),
     ("cache.m7g.xlarge", 13_891_534_134, 4),
     ("cache.m7g.2xlarge", 27_966_763_008, 8),
     ("cache.m7g.4xlarge", 56_513_323_008, 16),
-    ("cache.m7g.8xlarge", 112_864_825_344, 32),
+    // The M7g size carries the memory of the M6g size it corresponds to; see
+    // `cache.m6g.8xlarge` above.
+    ("cache.m7g.8xlarge", 111_325_552_312, 32),
     ("cache.m7g.12xlarge", 170_314_407_936, 48),
     ("cache.m7g.16xlarge", 225_757_691_904, 64),
     ("cache.r3.large", 14_260_633_600, 2),
@@ -2310,6 +2402,12 @@ pub fn check_parameter_value(parameter: &ParameterRecord, value: &str) -> Result
         // parameter's own data type, which it already satisfies.
         return Ok(());
     };
+    // The command-rename setting's published set lists the commands its value
+    // may NAME rather than the values the value may be, so it is held to the set
+    // the way that row's own value is read ([`check_renamed_commands`]).
+    if parameter.name == RENAME_COMMANDS_PARAMETER {
+        return check_renamed_commands(allowed, value);
+    }
     for term in allowed.split(',') {
         let covered = match allowed_value_range(term) {
             Some((low, high)) => number
@@ -2561,7 +2659,15 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
             value: (!node_type_specific).then(|| value.to_string()),
             description: description.to_string(),
             data_type: data_type.to_string(),
-            allowed_values: (!allowed_values.is_empty()).then(|| allowed_values.to_string()),
+            // The one published row whose value set is not a literal of the
+            // table: the commands the rename setting may name are the commands
+            // the engine serves, so that set is taken from the engine's own
+            // command catalog ([`renameable_commands`]).
+            allowed_values: if name == RENAME_COMMANDS_PARAMETER {
+                Some(renameable_commands())
+            } else {
+                (!allowed_values.is_empty()).then(|| allowed_values.to_string())
+            },
             is_modifiable,
             minimum_engine_version: family_minimum_engine_version(floor, minimum_engine_version)
                 .to_string(),

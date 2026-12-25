@@ -427,8 +427,9 @@ pub const TERMINAL_EXECUTION_STATES: &[&str] = &[
 /// refuses any other count before a handler runs) and an execution shifts traffic from
 /// one of them to the other, which the same Region twice describes no such shift of.
 ///
-/// `Some(message)` is the refusal for a handler that takes a plan's Region pair — today
-/// `CreatePlan`, and `UpdatePlan` once it is written.
+/// `Some(message)` is the refusal for a handler that takes a plan's Region pair, which is
+/// `CreatePlan` alone: `regions` is not a member of any other request, so no later write
+/// can change the pair a plan was created with.
 ///
 /// The sentence is the service's own, and it is FIXED text: it states what is wrong with
 /// the plan and what to do about it, and interpolates nothing — the Region named twice is
@@ -457,8 +458,10 @@ pub const DUPLICATE_REGIONS_MESSAGE: &str =
 /// designates for a plan has to be one of them. The `Region` shape's pattern says what a
 /// Region LOOKS like and nothing about which Regions a plan covers, so the boundary
 /// validator cannot refuse a Region the plan does not cover and this is where that rule
-/// is read, for every member that designates one: `CreatePlan`'s `primaryRegion` and
-/// `StartPlanExecution`'s `targetRegion`.
+/// is read, for every member that designates one: `StartPlanExecution`'s `targetRegion`,
+/// and — through [`uncovered_plan_region_violation`], which reads it once per member of
+/// the configuration a plan write stores — a plan's `primaryRegion`, the `targetRegion` of
+/// each of its triggers and the `workflowTargetRegion` of each of its workflows.
 ///
 /// The sentence names the member the request spelled the Region in, that Region, and the
 /// Regions the plan covers — all of them values of the request and of the plan the
@@ -696,6 +699,19 @@ pub fn execution_not_found_message(execution_id: &str) -> String {
 /// wordings are read together.
 pub fn cancel_execution_not_found_message(execution_id: &str) -> String {
     format!("Execution not found: {execution_id}")
+}
+
+/// The `ResourceNotFoundException` message `ApprovePlanExecutionStep` renders for a
+/// decision addressed at an execution that has reached a state it never leaves, built
+/// from the plan ARN the REQUEST carried.
+///
+/// A decision applies to an execution that is still running, so one that has ended leaves
+/// the plan ongoing no execution the decision could apply to. The refusal is worded about
+/// the plan, the way this service's other ongoing-execution refusals are, and says nothing
+/// about the execution: one function so every ended execution of a plan is refused the
+/// same way, whatever OTHER execution of that plan happens to be running.
+pub fn no_ongoing_execution_message(plan_arn: &str) -> String {
+    format!("There is no active execution ongoing for plan {plan_arn}")
 }
 
 /// The HTTP status a Region-scoped (`...InRegion`) read answers a plan `arn` it cannot
@@ -1343,6 +1359,15 @@ pub struct StoredExecution {
     pub execution_id: String,
     /// The plan `version` this execution was started against.
     pub plan_version: String,
+    /// The plan AS IT STOOD at that version, captured when the execution started, with its
+    /// `version` member carrying [`Self::plan_version`].
+    ///
+    /// An execution runs ONE version of a plan: the version is pinned above and the steps
+    /// below are captured with it, so what this service reports about the run describes that
+    /// one version however often the plan is written afterwards. Reading the plan record
+    /// live instead would report a configuration the run never had beside the version it
+    /// did, and `stepStates` built from a workflow the reported `plan` no longer carries.
+    pub plan: Plan,
     pub comment: Option<String>,
     pub mode: String,
     pub action: String,
@@ -1610,9 +1635,11 @@ pub enum ApprovalOutcome {
     Applied,
     /// This emulator holds no plan under that ARN.
     NoSuchPlan,
-    /// The plan is ongoing no execution at all, so it has nothing to decide: every
-    /// execution it ever started has reached a state it never leaves.
-    NoOngoingExecution,
+    /// The addressed execution has reached a state it never leaves, so the plan is
+    /// ongoing no execution this decision could apply to — whatever OTHER execution of
+    /// the same plan may be running, which is no business of a decision addressed at this
+    /// one.
+    ExecutionEnded,
     /// This plan holds no execution with that id.
     NoSuchExecution,
     /// The execution runs no step of that name.
@@ -2227,11 +2254,18 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
 
     /// Apply a manual-approval decision to one step of one execution.
     ///
-    /// The decision applies to the execution the plan is ONGOING, and to the step that
-    /// execution is actually waiting on. An execution that has reached a state it never
-    /// leaves is past deciding, so once the plan is ongoing none there is nothing to
-    /// decide at all ([`ApprovalOutcome::NoOngoingExecution`]) — which is what a caller
-    /// deciding a step twice runs into when the first decision finished the execution.
+    /// The decision is addressed at the execution the request's `(planArn, executionId)`
+    /// pair names, and that pair is what resolves it — the plan's CURRENT execution
+    /// decides nothing here, so an execution the plan holds is answered about ITSELF
+    /// whatever else the plan is running, exactly as the operator calls beside this one
+    /// ([`Self::apply_execution_update`], [`Self::apply_step_update`],
+    /// [`Self::cancel_execution`]) resolve the same pair. Only a pair this emulator holds
+    /// no execution under is [`ApprovalOutcome::NoSuchExecution`].
+    ///
+    /// An execution that has reached a state it never leaves is past deciding: there is
+    /// no execution left for the decision to apply to ([`ApprovalOutcome::ExecutionEnded`])
+    /// — which is what a caller deciding a step twice runs into when the first decision
+    /// finished the execution.
     ///
     /// Approving releases the step — it reports [`STEP_COMPLETED`], the execution
     /// [`IN_PROGRESS`], and the clock owes the next step after [`EXECUTION_START_SPAN`],
@@ -2259,23 +2293,15 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         comment: Option<String>,
         now: SystemTime,
     ) -> ApprovalOutcome {
-        let Some(plan) = self.plans.get(&key.0) else {
+        if !self.plans.contains_key(&key.0) {
             return ApprovalOutcome::NoSuchPlan;
-        };
-        let ongoing = plan.active_execution.clone().filter(|execution_id| {
-            self.executions
-                .get(&(key.0.clone(), execution_id.clone()))
-                .is_some_and(|execution| !execution.is_terminal())
-        });
-        let Some(ongoing) = ongoing else {
-            return ApprovalOutcome::NoOngoingExecution;
-        };
-        if ongoing != key.1 {
-            return ApprovalOutcome::NoSuchExecution;
         }
         let Some(execution) = self.executions.get(key) else {
             return ApprovalOutcome::NoSuchExecution;
         };
+        if execution.is_terminal() {
+            return ApprovalOutcome::ExecutionEnded;
+        }
         let Some(index) = execution.step_named(step_name) else {
             return ApprovalOutcome::NoSuchStep;
         };
@@ -2754,15 +2780,17 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         self.queue_execution_report(key);
     }
 
-    /// Queue the report the END of `key` owes, if its plan configures one and it has not
-    /// been queued already.
+    /// Queue the report the END of `key` owes, if the plan version it ran configures one and
+    /// it has not been queued already.
     ///
     /// The document is built from the FINISHED record, so every caller reaches here with the
-    /// execution's state, timestamps and events already recorded.
+    /// execution's state, timestamps and events already recorded — and from the plan the
+    /// record pinned ([`StoredExecution::plan`]), so the report of a run describes the
+    /// configuration that run had.
     fn queue_execution_report(&mut self, key: &(String, String)) {
-        let pending = match (self.plans.get(&key.0), self.executions.get(key)) {
-            (Some(plan), Some(execution)) if !execution.report_requested => {
-                execution_reports::PendingReport::of(plan, execution)
+        let pending = match self.executions.get(key) {
+            Some(execution) if !execution.report_requested => {
+                execution_reports::PendingReport::of(execution)
             }
             _ => None,
         };

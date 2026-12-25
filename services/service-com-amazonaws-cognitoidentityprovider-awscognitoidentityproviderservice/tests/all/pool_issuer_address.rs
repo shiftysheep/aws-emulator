@@ -3,21 +3,20 @@
 //! End-to-end HTTP tests for the ISSUER a user pool's tokens name, and the address this
 //! emulator serves the documents under it at.
 //!
-//! The rule, one level above the recorded case (a pool whose tokens named the emulator's own
-//! listener authority, which carries neither the `cognito-idp` label nor the pool's Region
-//! and so can never be the pool's provider name):
+//! The rule, one level above the recorded case (a pool whose tokens named a host that
+//! publishes no OpenID Connect document at all):
 //!
-//! > A pool's token issuer is its PROVIDER NAME as an `https` URL —
-//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>`, with the `issuer-` label in
-//! > front of the endpoint prefix for the `UPDATED` issuer type — and that one string is the
-//! > `iss` claim of every token the pool mints, whatever endpoint the pool was created
-//! > through. The DOCUMENTS under an issuer (the discovery document and the key set it
-//! > locates) are served at an address this emulator answers on instead: the endpoint the
-//! > create reached for a client that resolves nothing else, and the documented host for one
-//! > that resolves AWS's own hostnames. The discovery document itself states as its `issuer`
-//! > the base it was FETCHED under, and the pool answers for either spelling of its issuer,
-//! > so a verifier holding a token's `iss` and one bootstrapped from the document resolve the
-//! > same pool.
+//! > A pool's token issuer is the URL it SERVES its OpenID Connect documents under — the
+//! > discovery document and the key set it locates — because that is the URL a verifier
+//! > dereferences after reading `iss` off a token: the endpoint the create reached for a
+//! > client that resolves nothing else, and the documented PROVIDER NAME
+//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` (with the `issuer-` label in
+//! > front of the endpoint prefix for the `UPDATED` issuer type) for one that resolves AWS's
+//! > own hostnames. That one string is the `iss` claim of every token the pool mints,
+//! > whatever endpoint each LATER caller reaches. The discovery document itself states as its
+//! > `issuer` the base it was FETCHED under, and the pool answers for the provider-name
+//! > spelling too, so a verifier holding a token's `iss`, one bootstrapped from the document
+//! > and one configured from AWS's documentation all resolve the same pool.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -40,11 +39,11 @@
 //! (none, `ORIGINAL`, `UPDATED`). The recorded case is ONE row.
 //!
 //! What each row asserts is the whole round trip the issuer exists for: both signed tokens
-//! name the pool's provider name as their `iss`, the discovery document served for the pool
-//! names the base it was fetched under and locates the key set on an address this emulator
-//! answers on, and the key set fetched from that locator holds the key the token's `kid`
-//! names. Every fetch is addressed at the authority the published locator itself names and
-//! carries no credential, exactly as a relying party's would.
+//! name the base the pool's documents are served under as their `iss`, the discovery document
+//! served for the pool names the base it was fetched under and locates the key set on an
+//! address this emulator answers on, and the key set fetched from that locator holds the key
+//! the token's `kid` names. Every fetch is addressed at the authority the published locator
+//! itself names and carries no credential, exactly as a relying party's would.
 //!
 //! `token_issuer_endpoint` holds the rest of the same member's rule: one pool announces ONE
 //! issuer however each LATER caller addresses this emulator, and
@@ -380,25 +379,26 @@ async fn signed_in(router: &MultiServiceRouter, row: &Row, index: usize) -> (Str
     )
 }
 
-/// Every token a pool mints names the pool's provider name as its issuer, and the documents
-/// under that issuer are served on the endpoint the pool was created through.
+/// Every token a pool mints names the base its documents are served under as its issuer, and
+/// those documents are served on the endpoint the pool was created through.
 #[tokio::test]
-async fn a_pool_mints_its_provider_name_as_iss_and_serves_its_documents_where_it_was_created() {
+async fn a_pool_mints_its_published_issuer_as_iss_and_serves_its_documents_where_it_was_created()
+{
     let router = router();
 
     for (index, row) in rows().iter().enumerate() {
         let case = row.case;
         let (user_pool_id, result) = signed_in(&router, row, index).await;
 
-        // Every token names the pool's provider name, whichever endpoint the create reached.
-        let expected = documented_issuer(row.region, row.issuer_type, &user_pool_id);
-        // The documents under it are served where a client of this emulator can fetch them:
-        // the endpoint the create reached for a client that resolves nothing else, and the
-        // documented host for one that resolves AWS's own.
+        // The documents under the issuer are served where a client of this emulator can
+        // fetch them: the endpoint the create reached for a client that resolves nothing
+        // else, and the documented host for one that resolves AWS's own.
         let served_base = match row.reaches_only_the_emulator {
             true => format!("https://{}/{user_pool_id}", row.announced_authority),
             false => documented_issuer(row.region, row.issuer_type, &user_pool_id),
         };
+        // Which is the issuer every token of the pool names.
+        let expected = served_base.clone();
 
         // Both signed tokens of one sign-in name that issuer.
         let mut key_ids = Vec::new();
@@ -463,15 +463,16 @@ async fn a_pool_mints_its_provider_name_as_iss_and_serves_its_documents_where_it
     }
 }
 
-/// A pool created through this emulator's own endpoint still mints its PROVIDER NAME as the
-/// `iss` of its tokens — while the endpoint that create reached is where the documents under
-/// the issuer are served, and still resolves this one pool for a verifier holding it.
+/// A pool created through this emulator's own endpoint mints THAT endpoint as the `iss` of
+/// its tokens — the base its documents are served under, so the key set a verifier following
+/// the claim asks for is answered — while its PROVIDER NAME still resolves this one pool for
+/// a verifier configured from AWS's own documentation.
 ///
 /// The assertion the recorded case needs, stated on its own so a failure says WHICH part of
-/// the issuer is wrong: the scheme, the `cognito-idp` label, the pool's Region as the second
-/// label, a non-empty zone under them, and the whole path being the pool's id.
+/// the issuer is wrong: the scheme, the authority being the endpoint the create reached, the
+/// whole path being the pool's id, and the key set being served under it.
 #[tokio::test]
-async fn a_locally_created_pool_still_mints_its_provider_name_as_iss() {
+async fn a_locally_created_pool_mints_the_endpoint_it_was_created_through_as_iss() {
     let router = router();
 
     for (index, row) in rows()
@@ -496,48 +497,36 @@ async fn a_locally_created_pool_still_mints_its_provider_name_as_iss() {
             .unwrap_or_else(|| panic!("case {case:?}: expected a path, got {announced:?}"));
         assert_eq!(
             announced,
-            documented_issuer(row.region, row.issuer_type, &user_pool_id),
-            "case {case:?}: the issuer must be the pool's provider name, got {announced:?}"
+            format!("https://{reached}/{user_pool_id}"),
+            "case {case:?}: the issuer must be the base the pool's documents are served \
+             under, got {announced:?}"
+        );
+        assert_eq!(
+            authority, reached,
+            "case {case:?}: the issuer's authority must be the endpoint the create reached, \
+             got {announced:?}"
         );
         assert_eq!(
             path, user_pool_id,
             "case {case:?}: the issuer's whole path must be the pool's id, got {announced:?}"
         );
-        let labels: Vec<&str> = authority.split('.').collect();
-        let expected_prefix = match row.issuer_type {
-            Some("UPDATED") => "issuer-cognito-idp",
-            _ => "cognito-idp",
-        };
-        assert_eq!(
-            labels.first().copied(),
-            Some(expected_prefix),
-            "case {case:?}: the issuer host's first label must be {expected_prefix:?}, got \
-             {announced:?}"
-        );
-        assert_eq!(
-            labels.get(1).copied(),
-            Some(row.region),
-            "case {case:?}: the issuer host's second label must be the pool's Region, got \
-             {announced:?}"
-        );
-        assert!(
-            labels.len() > 2 && labels[2..].iter().all(|label| !label.is_empty()),
-            "case {case:?}: the issuer host must carry a non-empty zone under its labels, got \
-             {announced:?}"
-        );
 
-        // The endpoint the create reached is where the pool's documents are served, and that
-        // spelling of the issuer still names this one pool — so a party bootstrapped from the
-        // document it fetched there resolves the tokens this issuer mints.
-        let served = format!("https://{reached}/{user_pool_id}");
+        // The claim leads a verifier to this pool's key set, and the pool's PROVIDER NAME —
+        // the spelling `CognitoIdentityProvider$ProviderName` carries — still names this one
+        // pool, so a client keying a `Logins` map by it reaches the same pool.
         assert!(
-            cognito_idp::state::is_pool_issuer(row.region, &user_pool_id, &served),
-            "case {case:?}: the served base {served:?} must still name this pool"
+            cognito_idp::state::is_pool_issuer(row.region, &user_pool_id, &announced),
+            "case {case:?}: the issuer {announced:?} must still name this pool"
         );
-        let (status, key_set) = fetch(&router, case, &format!("{served}{JWKS}")).await;
+        let provider_name = documented_issuer(row.region, row.issuer_type, &user_pool_id);
+        assert!(
+            cognito_idp::state::is_pool_issuer(row.region, &user_pool_id, &provider_name),
+            "case {case:?}: the provider name {provider_name:?} must still name this pool"
+        );
+        let (status, key_set) = fetch(&router, case, &format!("{announced}{JWKS}")).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: the key set must be served at {served}{JWKS}, got {status} with \
+            "case {case:?}: the key set must be served at {announced}{JWKS}, got {status} with \
              {key_set}"
         );
     }

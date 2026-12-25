@@ -25,14 +25,19 @@
 //! * `!{firehose:error-output-type}` says WHY a record is in the error output, so it belongs
 //!   to the error output prefix alone;
 //! * a `Prefix` carrying any expression needs an `ErrorOutputPrefix`: a record whose
-//!   expressions cannot be resolved has to have somewhere else to go.
+//!   expressions cannot be resolved has to have somewhere else to go;
+//! * the two namespaces whose value is a partition key of the record
+//!   ([`PARTITION_KEY_NAMESPACES`]) are expanded by DYNAMIC PARTITIONING and by nothing else,
+//!   so a `Prefix` naming one belongs to a LOCATION whose objects dynamic partitioning splits
+//!   ([`Location::partitioned`]) — the mirror of the rule stated over the enabled side, which
+//!   is that such a destination's prefix has to name one ([`super::destination_rules`]).
 //!
 //! Asked as ONE question ([`invalid_prefix_expressions`]) by both paths that write a
 //! destination configuration (`CreateDeliveryStream`, `UpdateDestination`), so neither can
 //! apply one rule and skip another, and reported as the modelled `InvalidArgumentException`
 //! both paths answer an argument fault with.
 
-use crate::ops::types::S3DestinationConfiguration;
+use crate::ops::types::{ExtendedS3DestinationConfiguration, S3DestinationConfiguration};
 use crate::state::DestinationConfigKind;
 
 /// The namespaces a prefix expression may name, each spelled as the expression language
@@ -81,9 +86,21 @@ const OPEN: &str = "!{";
 /// destination later does with it, so one that could never be evaluated is a bad argument
 /// now rather than a delivery that fails forever.
 pub fn invalid_prefix_expressions(config: &DestinationConfigKind) -> Option<String> {
-    prefix_pairs(config)
+    locations(config)
         .into_iter()
-        .find_map(|(prefix, error_output_prefix)| unevaluable_prefixes(prefix, error_output_prefix))
+        .find_map(|location| unevaluable_prefixes(&location))
+}
+
+/// Whether the destination `config` partitions what it delivers dynamically, which is what
+/// derives a partition key of the record for a prefix to be named by.
+///
+/// `DynamicPartitioningConfiguration` is a member of the EXTENDED Amazon S3 destination alone
+/// — no other destination shape of the model declares one — so every other kind, and every
+/// Amazon S3 location they stage their records through, partitions nothing. Read through the
+/// one reading of that member ([`super::destination_rules::partitions_dynamically`]), so the
+/// rule below and the rule stated over the enabled side agree on what "enabled" means.
+fn partitions_dynamically(config: &ExtendedS3DestinationConfiguration) -> bool {
+    super::destination_rules::partitions_dynamically(config)
 }
 
 /// Whether `prefix` derives at least one PARTITION KEY of the record it places — an
@@ -120,8 +137,26 @@ pub fn lambda_key_names(prefix: &str) -> ::std::collections::BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Every pair of prefixes `config` carries — one pair per Amazon S3 location, in the order
-/// the destination's shape declares them.
+/// One Amazon S3 location a destination configures, as the rules read it.
+struct Location<'a> {
+    /// `Prefix`, as the configuration wrote it.
+    prefix: &'a str,
+    /// `ErrorOutputPrefix`, likewise.
+    error_output_prefix: &'a str,
+    /// Whether the objects THIS location writes are split per partition key: its destination
+    /// is an extended Amazon S3 one whose `DynamicPartitioningConfiguration` is enabled, and
+    /// this is the location that destination delivers to itself.
+    ///
+    /// False for every other location, the record backup of a partitioned destination
+    /// included: dynamic partitioning splits the buffer the destination DELIVERS, and a
+    /// backup location takes the source records whole ([`crate::state::delivery`] builds that
+    /// location with no partitioning either), so a partition key in its prefix is one nothing
+    /// would ever expand.
+    partitioned: bool,
+}
+
+/// Every Amazon S3 location `config` writes objects from — in the order the destination's
+/// shape declares them, each with the pair of prefixes it carries.
 ///
 /// A destination writes objects to Amazon S3 from several locations at once: the one it
 /// delivers to itself, the intermediate location every other destination stages its records
@@ -130,15 +165,16 @@ pub fn lambda_key_names(prefix: &str) -> ::std::collections::BTreeSet<String> {
 /// `S3ErrorOutputPrefix` a destination table reports its own failures under. Each carries its
 /// OWN `Prefix`/`ErrorOutputPrefix` pair and is judged on its own, so a backup location's
 /// prefixes are no part of the destination's own pair.
-fn prefix_pairs(config: &DestinationConfigKind) -> Vec<(&str, &str)> {
+fn locations(config: &DestinationConfigKind) -> Vec<Location<'_>> {
     let mut pairs = Vec::new();
     match config {
         DestinationConfigKind::S3(config) => pairs.push(location_pair(config)),
         DestinationConfigKind::ExtendedS3(config) => {
-            pairs.push((
-                text(config.prefix.as_deref()),
-                text(config.error_output_prefix.as_deref()),
-            ));
+            pairs.push(Location {
+                prefix: text(config.prefix.as_deref()),
+                error_output_prefix: text(config.error_output_prefix.as_deref()),
+                partitioned: partitions_dynamically(config),
+            });
             pairs.extend(config.s3_backup_configuration.as_ref().map(location_pair));
         }
         DestinationConfigKind::Redshift(config) => {
@@ -174,19 +210,27 @@ fn prefix_pairs(config: &DestinationConfigKind) -> Vec<(&str, &str)> {
                     .destination_table_configuration_list
                     .iter()
                     .flatten()
-                    .map(|table| ("", text(table.s3_error_output_prefix.as_deref()))),
+                    .map(|table| Location {
+                        prefix: "",
+                        error_output_prefix: text(table.s3_error_output_prefix.as_deref()),
+                        partitioned: false,
+                    }),
             );
         }
     }
     pairs
 }
 
-/// The pair one Amazon S3 location carries.
-fn location_pair(location: &S3DestinationConfiguration) -> (&str, &str) {
-    (
-        text(location.prefix.as_deref()),
-        text(location.error_output_prefix.as_deref()),
-    )
+/// The pair one Amazon S3 location carries, as a location that splits nothing: every location
+/// read through here belongs to a destination kind that declares no
+/// `DynamicPartitioningConfiguration`, or is the record backup of one that does
+/// ([`Location::partitioned`]).
+fn location_pair(location: &S3DestinationConfiguration) -> Location<'_> {
+    Location {
+        prefix: text(location.prefix.as_deref()),
+        error_output_prefix: text(location.error_output_prefix.as_deref()),
+        partitioned: false,
+    }
 }
 
 /// A prefix member the configuration left out, as the rules read it: the empty prefix, which
@@ -195,14 +239,20 @@ fn text(prefix: Option<&str>) -> &str {
     prefix.unwrap_or_default()
 }
 
-/// The refusal the pair `prefix` / `error_output_prefix` earns, worded as the rule it breaks
-/// is worded; `None` for a pair Firehose compiles.
+/// The refusal the prefixes of `location` earn, worded as the rule they break is worded;
+/// `None` for a location Firehose compiles.
 ///
 /// Most of these rules are CONSTRAINTS on the supplied prefixes and are stated inside the one
-/// envelope that says so ([`constraint`]); the placement rule for the partition-key
-/// namespaces states its own sentence, because it is about what dynamic partitioning can do
-/// rather than about the text of a prefix.
-fn unevaluable_prefixes(prefix: &str, error_output_prefix: &str) -> Option<String> {
+/// envelope that says so ([`constraint`]); the two rules about the partition-key namespaces
+/// state their own sentence, because each is about what dynamic partitioning can do rather than
+/// about the text of a prefix — which is why a location carries whether it splits its objects
+/// per partition key ([`Location::partitioned`]).
+fn unevaluable_prefixes(location: &Location<'_>) -> Option<String> {
+    let Location {
+        prefix,
+        error_output_prefix,
+        partitioned,
+    } = *location;
     let data = match expressions(prefix) {
         Ok(expressions) => expressions,
         Err(broken) => return constraint(broken),
@@ -237,6 +287,13 @@ fn unevaluable_prefixes(prefix: &str, error_output_prefix: &str) -> Option<Strin
     if !error_output.iter().any(Expression::is_error_output_type) {
         return constraint(ERROR_OUTPUT_TYPE_REQUIRED.to_string());
     }
+    // And a partition key of the record is derived by dynamic partitioning and by nothing
+    // else: a destination that does not partition its objects dynamically would place every
+    // object under the expression AS WRITTEN, so a prefix naming one of those namespaces is a
+    // bad argument of the call that submits it rather than a delivery that never partitions.
+    if !partitioned && data.iter().any(Expression::is_partition_key) {
+        return Some(PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING.to_string());
+    }
     None
 }
 
@@ -252,6 +309,15 @@ fn constraint(broken: String) -> Option<String> {
 /// namespaces.
 const PARTITION_KEY_IN_ERROR_OUTPUT: &str =
     "Dynamic Partitioning Namespaces can't be part of an error prefix expression";
+
+/// The refusal a `Prefix` deriving a partition key of the record earns from a destination
+/// that does not partition its objects dynamically. Stated as the whole sentence rather than
+/// as a constraint clause, exactly as [`PARTITION_KEY_IN_ERROR_OUTPUT`] is: the fault is
+/// asking for a namespace the feature that expands it is not in force for, so Firehose states
+/// it as a fact about those namespaces and interpolates nothing the request carried.
+const PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING: &str =
+    "Dynamic Partitioning Namespaces can only be part of a prefix expression when Dynamic \
+     Partitioning is enabled.";
 
 /// The constraint a `Prefix` carrying expressions beside no `ErrorOutputPrefix` does not
 /// satisfy.

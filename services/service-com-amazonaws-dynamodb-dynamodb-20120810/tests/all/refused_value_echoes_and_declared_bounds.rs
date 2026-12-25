@@ -415,9 +415,9 @@ async fn an_empty_name_is_reported_by_the_bound_the_refusal_states_it_against() 
             "PutItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS"}),
             vec![
-                below_the_minimum.clone(),
-                capacity.clone(),
                 absent_clause("item"),
+                capacity.clone(),
+                below_the_minimum.clone(),
             ],
         ),
     ];

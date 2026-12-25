@@ -968,6 +968,26 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // it evidences the envelope the shape opens with and says nothing about what follows the
     // call's id — where the reasons above state the count explicitly.
     ("rds", "Rds", SdkDiagnostic::Attempts),
+    // Amazon Redshift's SDK names it `Redshift` — that model's own `sdkId` (`Redshift`), which
+    // is also the `cloudFormationName` the type names of its resources carry
+    // (`smithy_query(query="service_info")` on that service's model) — and words the
+    // ATTEMPT-counting shape, as the recorded `ResourceStatusReason` of an
+    // `AWS::Redshift::ClusterParameterGroup` whose declared `ParameterGroupFamily` that
+    // service publishes no engine version for carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check
+    // `cloudformation__redshift.cfn-redshift-clusterparametergroup-invalid-family-rejected`,
+    // whose reason reads `Resource handler returned message: "<the service's sentence>
+    // (Service: Redshift, Status Code: 400, Request ID: …) (SDK Attempt Count: …)"
+    // (RequestToken: …, HandlerErrorCode: GeneralServiceException)`). Every resource type this
+    // emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::redshift_parameter_groups`] and the arms beside it), and
+    // the diagnostic is the SDK's rather than one provider's, so it travels with every call
+    // they make — the cluster's and the subnet group's among them.
+    (
+        crate::state::provisioner::REDSHIFT_SIGNING_NAME,
+        "Redshift",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon Redshift Serverless' SDK names it `RedshiftServerless` — that model's own `sdkId`
     // (`Redshift Serverless`) written as one word, exactly as Neptune Analytics' above is —
     // and words the ATTEMPT-counting shape, as the recorded `ResourceStatusReason` of an

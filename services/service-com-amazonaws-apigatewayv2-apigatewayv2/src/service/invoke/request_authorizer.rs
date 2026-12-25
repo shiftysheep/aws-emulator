@@ -161,6 +161,25 @@ pub enum InvokedAs<'a> {
     Unassumable(String),
 }
 
+impl<'a> InvokedAs<'a> {
+    /// WHO the invocation is made as, read off what the ONE mint of a role session answered
+    /// ([`credentials::assumed_role_identity`]): a session of the role for one it minted, the
+    /// gateway itself where nothing can be shown about the role the authorizer names, and no
+    /// invocation at all for a role this emulator's IAM holds that API Gateway may not assume.
+    ///
+    /// One reading for BOTH data planes, because `AuthorizerCredentialsArn` is "supported only
+    /// for REQUEST authorizers" rather than only for one protocol's: an authorizer fronting a
+    /// WebSocket api's `$connect` route is invoked as the same principal an HTTP api's route's
+    /// is.
+    pub fn of(resolved: &'a Result<Option<SigningIdentity>, credentials::Unassumable>) -> Self {
+        match resolved {
+            Ok(Some(session)) => Self::Role(session),
+            Ok(None) => Self::Gateway,
+            Err(credentials::Unassumable(reason)) => Self::Unassumable(reason.clone()),
+        }
+    }
+}
+
 /// Which decision one call asks for: the authorizer that decides it, where it is cached,
 /// and the resource the policy document is evaluated against.
 ///
@@ -336,11 +355,7 @@ pub async fn decide<Eng: Send + Sync + 'static>(
         ctx.credential_store(),
         authorizer.authorizer_credentials_arn.as_deref(),
     );
-    let invoked_as = match &credentials {
-        Ok(Some(session)) => InvokedAs::Role(session),
-        Ok(None) => InvokedAs::Gateway,
-        Err(credentials::Unassumable(reason)) => InvokedAs::Unassumable(reason.clone()),
-    };
+    let invoked_as = InvokedAs::of(&credentials);
     let about = About {
         authorizer,
         api_id: &request.api_id,

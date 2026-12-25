@@ -13,11 +13,10 @@
 //!
 //! `ListAssessmentsRequest$FrameworkId` is such a member ("the unique identifier of a
 //! framework. When specified, only assessments performed against this framework are
-//! returned"), and the frameworks are the ones the model's `FrameworkSummary` and
-//! `FrameworkFilters` unions name between them — four, of which this catalog itself
-//! assesses against two. Starting an assessment is the OTHER direction of the same
-//! member ("the framework that defines the controls to run"), so a framework this
-//! catalog defines no controls of is refused there while it is selected by here.
+//! returned"), and the frameworks are the four the model's `FrameworkSummary` union
+//! declares a member for. Starting an assessment is the OTHER direction of the same
+//! member ("the framework that defines the controls to run"), and it reads the same set:
+//! every framework the model names is one this catalog assesses against.
 //!
 //! Every assertion goes over HTTP: routing, deserialization, the handler, the persisted
 //! state and serialization — the same path a client takes. Nothing seeds the store, and
@@ -42,8 +41,9 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      SignedHeaders=host, Signature=abc";
 
 /// Every framework the model names an assessment can have been performed against, with
-/// the entity type whose delivery options this catalog evaluates under it — `None` for a
-/// framework this catalog assesses nothing against.
+/// the entity type whose delivery options a change set submits under it — `None` for a
+/// framework that assesses the LISTING itself, which no change set produces an
+/// assessment of, so selecting by it reaches an empty page until a caller starts one.
 ///
 /// Spelled out here rather than imported from the crate, so a set the service invents
 /// fails this test instead of following it. The ids are the ones the model's own union
@@ -268,8 +268,9 @@ async fn entity_of_succeeded_change_set(
     }
 }
 
-/// One succeeded change set per framework this catalog assesses against, so the catalog
-/// holds exactly one assessment of each: the entity each one created, by framework.
+/// One succeeded change set per framework whose DELIVERY OPTIONS this catalog assesses,
+/// so the catalog holds exactly one assessment of each: the entity each one created, by
+/// framework.
 ///
 /// The change sets are started together and then waited for, so the fixture costs one
 /// run rather than one per framework.
@@ -313,11 +314,11 @@ fn reported_framework_ids(answer: &Answer) -> Vec<String> {
 }
 
 /// A `FrameworkId` naming ANY framework the model names narrows the page to the
-/// assessments of that framework — an empty page for a framework this catalog assesses
-/// nothing against, exactly as for one it assesses at another version.
+/// assessments of that framework — an empty page for a framework this catalog holds no
+/// assessment of, exactly as for one it assesses at another version.
 ///
 /// The rows differ along what the rule generalises over: which modelled framework is
-/// named, whether this catalog assesses against it at all, whether it is named
+/// named, whether this catalog holds an assessment of it at all, whether it is named
 /// unversioned or at a version, and whether a target filter accompanies it.
 #[tokio::test]
 async fn a_framework_id_naming_any_modelled_framework_selects_that_framework() {
@@ -542,97 +543,113 @@ async fn a_framework_id_naming_no_modelled_framework_is_refused() {
 }
 
 /// The other direction of the same member: `StartAssessment`'s `FrameworkId` is "the
-/// framework that defines the controls to run", so a framework this catalog assesses
-/// nothing against defines no controls to run and is refused — quoting the frameworks a
-/// start can run and not the ones only a selection reads — and starts nothing.
+/// framework that defines the controls to run", and every framework the model names is
+/// one this catalog assesses against — including the two that assess the listing, which
+/// no change set produces an assessment of — so a start naming one is SERVED, and what
+/// it records is then found by that framework id.
 ///
-/// The rows differ along which framework the model names but this catalog assesses
-/// nothing against, and whether it is named unversioned or at a version.
+/// The rows differ along which modelled framework is started, and which seeded product
+/// entity it is started against.
 #[tokio::test]
-async fn a_start_against_a_framework_this_catalog_does_not_assess_is_refused() {
+async fn a_start_against_every_modelled_framework_is_served_and_found_again() {
     let router = emulator();
     let seeded = seed_one_assessment_per_assessed_framework(&router).await;
-    let entity_id = seeded
-        .first()
+    let entities: Vec<String> = seeded
+        .iter()
         .map(|(_, entity_id)| entity_id.clone())
-        .expect("the fixture seeds at least one entity");
+        .collect();
+    assert!(
+        !entities.is_empty(),
+        "the fixture must seed at least one product entity to assess"
+    );
 
-    for (framework, entity_type) in MODELLED_FRAMEWORKS {
-        if entity_type.is_some() {
-            continue;
-        }
-        for framework_id in [framework.to_string(), format!("{framework}@1")] {
-            let case = format!("a start against {framework_id:?}");
-            let refused = call(
-                &router,
-                "/StartAssessment",
-                json!({
-                    "Catalog": CATALOG,
-                    "EntityId": entity_id.clone(),
-                    "FrameworkId": framework_id,
-                }),
-            )
-            .await;
-            assert_eq!(
-                (refused.status, refused.error_code()),
-                (422, "ValidationException"),
-                "case {case:?}: a framework with no controls to run must be refused, got \
-                 {} {:?} with {:?}",
-                refused.status,
-                refused.error_code(),
-                refused.body
-            );
-            let message = refused.message();
-            assert!(
-                message.contains(&framework_id),
-                "case {case:?}: the fault must name the rejected value {framework_id:?}, \
-                 got {message:?}"
-            );
-            for (assessed, entity_type) in MODELLED_FRAMEWORKS {
-                let runnable = entity_type.is_some();
-                assert_eq!(
-                    message.contains(assessed),
-                    runnable || assessed == framework,
-                    "case {case:?}: the fault must name the frameworks a start can run \
-                     and no other, so {assessed} must{} appear, got {message:?}",
-                    if runnable { "" } else { " not" }
-                );
+    for (framework, delivered_by) in MODELLED_FRAMEWORKS {
+        for (index, entity_id) in entities.iter().enumerate() {
+            // A security framework assesses the delivery form of ONE kind of product, so
+            // it is started against the entity of that kind alone; a listing framework
+            // assesses the listing of any product.
+            let assesses_this_entity = delivered_by.is_none()
+                || seeded
+                    .get(index)
+                    .is_some_and(|(seeded_framework, _)| seeded_framework == framework);
+            if !assesses_this_entity {
+                continue;
             }
+            let case = format!("a start of {framework} against {entity_id}");
+            // An entity an assessment is already running over is in use until that run
+            // finishes, so the start waits for the CONDITION it needs — the entity being
+            // free — under a generous deadline, rather than for a span.
+            let deadline = Instant::now() + POLL_DEADLINE;
+            let started = loop {
+                let answer = call(
+                    &router,
+                    "/StartAssessment",
+                    json!({
+                        "Catalog": CATALOG,
+                        "EntityId": entity_id,
+                        "FrameworkId": framework,
+                    }),
+                )
+                .await;
+                if answer.error_code() != "ResourceInUseException" {
+                    break answer;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "case {case:?}: the entity must stop being in use, got {:?}",
+                    answer.body
+                );
+                std::thread::sleep(POLL_INTERVAL);
+            };
             assert_eq!(
-                refused.body.pointer("/AssessmentId"),
-                None,
-                "case {case:?}: a refused start names no assessment, got {:?}",
-                refused.body
+                (started.status, started.error_code()),
+                (200, ""),
+                "case {case:?}: a framework the model names must be startable, got {} \
+                 {:?} with {:?}",
+                started.status,
+                started.error_code(),
+                started.body
+            );
+            let assessment_id = started.text("/AssessmentId");
+            assert!(
+                assessment_id.starts_with("assessment-"),
+                "case {case:?}: the start must answer the id of the assessment it \
+                 started, got {:?}",
+                started.body
             );
 
-            // Nothing was started: selecting by that framework still answers the empty
-            // page, and the entity's own assessments are as the fixture left them.
+            // Found again by the very value the start was given, and reported under the
+            // framework it ran.
             let selected = call(
                 &router,
                 "/ListAssessments",
                 json!({"Catalog": CATALOG, "MaxResults": 100, "FrameworkId": framework}),
             )
             .await;
-            assert_eq!(
-                (selected.status, reported_framework_ids(&selected)),
-                (200, Vec::new()),
-                "case {case:?}: a refused start records nothing to select, got {} with {:?}",
-                selected.status,
+            let found: Vec<String> = selected
+                .list("/AssessmentSummaryList")
+                .iter()
+                .map(|summary| {
+                    summary["AssessmentId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
+            assert!(
+                found.contains(&assessment_id),
+                "case {case:?}: the assessment started with {framework:?} must be \
+                 selected by {framework:?}, got {found:?} in {:?}",
+                selected.body
+            );
+            assert!(
+                reported_framework_ids(&selected)
+                    .iter()
+                    .all(|id| id.starts_with(&format!("{framework}@"))),
+                "case {case:?}: every assessment selected must be of that framework, got \
+                 {:?}",
                 selected.body
             );
         }
     }
-
-    let every = call(
-        &router,
-        "/ListAssessments",
-        json!({"Catalog": CATALOG, "MaxResults": 100}),
-    )
-    .await;
-    assert_eq!(
-        reported_framework_ids(&every).len(),
-        seeded.len(),
-        "the refused starts must leave the catalog as it was, got {:?}",
-        every.body
-    );
 }

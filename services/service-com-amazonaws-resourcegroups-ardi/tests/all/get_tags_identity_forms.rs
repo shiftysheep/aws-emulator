@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 
 use super::group_tags::{get_tags, group_arn, tag, tag_json, tag_pairs};
 use super::group_untag::untag;
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 use super::tag_sync_tasks::{application_segment, role_arn};
 
 /// The service-configuration type whose declaration makes a group an application
@@ -85,10 +85,10 @@ struct IdentityCase {
 fn identity_cases() -> Vec<IdentityCase> {
     vec![
         IdentityCase {
-            label: "a group with neither a configuration nor a query, carrying no tags",
+            label: "a group defined by a query alone, carrying no tags",
             region: "us-east-1",
             name: "plain-group",
-            request: json!({ "Name": "plain-group" }),
+            request: queried_group("plain-group"),
             hosts_task: false,
             tags: Vec::new(),
         },
@@ -96,7 +96,7 @@ fn identity_cases() -> Vec<IdentityCase> {
             label: "a group whose name carries the punctuation a group name admits",
             region: "us-west-2",
             name: "dots.and_dashes-1",
-            request: json!({ "Name": "dots.and_dashes-1" }),
+            request: queried_group("dots.and_dashes-1"),
             hosts_task: false,
             tags: vec![("Stage", "Test")],
         },
@@ -115,7 +115,7 @@ fn identity_cases() -> Vec<IdentityCase> {
             label: "a group that hosts a tag-sync task, which mints a qualifying id for it",
             region: "ap-southeast-2",
             name: "task-host",
-            request: json!({ "Name": "task-host" }),
+            request: queried_group("task-host"),
             hosts_task: true,
             tags: vec![("cost:center", "platform engineering"), ("Équipe", "Ωμέγα 42")],
         },
@@ -316,11 +316,11 @@ async fn get_tags_reports_the_map_each_mutator_left() {
         let emulator = Emulator::new();
         let name = "mutated";
         let created = emulator
-            .ok_in(
-                region,
-                "/groups",
-                &json!({ "Name": name, "Tags": { "Stage": "Test" } }),
-            )
+            .ok_in(region, "/groups", &{
+                let mut request = queried_group(name);
+                request["Tags"] = json!({ "Stage": "Test" });
+                request
+            })
             .await;
         let arn = group_arn(region, name);
         assert_eq!(
@@ -394,7 +394,7 @@ async fn get_tags_reports_the_map_each_mutator_left() {
         // A group created again under the same name carries only the map ITS
         // create stored, so the answer comes from the store and not from anything
         // the earlier group left behind.
-        emulator.ok_in(region, "/groups", &json!({ "Name": name })).await;
+        emulator.ok_in(region, "/groups", &queried_group(name)).await;
         let (status, body) = get_tags(&emulator, region, &arn).await;
         assert_eq!(
             status, 200,

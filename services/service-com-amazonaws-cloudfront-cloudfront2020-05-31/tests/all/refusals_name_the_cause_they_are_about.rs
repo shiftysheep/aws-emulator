@@ -434,8 +434,9 @@ async fn an_association_arn_outside_the_published_form_names_the_parameter() {
                  0f0e0d0c-0b0a-4909-8807-060504030201"
             ),
             format!(
-                "An argument is invalid: the key value store arn:aws:cloudfront::{ACCOUNT_ID}:\
-                 key-value-store/0f0e0d0c-0b0a-4909-8807-060504030201 does not exist"
+                "The parameter KeyValueStoreAssociationArn is invalid; \
+                 arn:aws:cloudfront::{ACCOUNT_ID}:key-value-store/\
+                 0f0e0d0c-0b0a-4909-8807-060504030201 was not found."
             ),
         ),
     ];

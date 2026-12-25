@@ -27,13 +27,20 @@
 //!
 //! Such a group is therefore refused rather than stored —
 //! `InvalidLoadBalancerInfoException` (HTTP 400), "an invalid load balancer name,
-//! or no load balancer name, was specified" — by every operation that WRITES a
-//! deployment group, so the groups this service holds all satisfy the condition
-//! however they were written. The refusal is judged from the configuration the
-//! group would HAVE (the compute platform of the application it belongs to, its
-//! materialised deployment style, and the load balancer it would end up with),
-//! never from which members one request happened to carry; AWS words it per
-//! platform, so the platform decides the SENTENCE ([`load_balancer_refusal`]).
+//! or no load balancer name, was specified" — by every operation that WRITES that
+//! load balancing: a create, which writes the whole group, and an update that
+//! states `loadBalancerInfo`, which replaces the group's whole specification with
+//! the one it states. An update that states NONE writes no load balancing at all —
+//! it leaves the group's exactly as it was — and is not refused for it, which is
+//! why CodeDeploy serves an update that moves a group onto the traffic-controlled
+//! option while restating no load balancer (recorded behaviour; a group may
+//! therefore hold the option with no load balancer named, which is what a
+//! subsequent write of its load balancing is judged against). The refusal is judged
+//! from the configuration the WRITE leaves behind (the compute platform of the
+//! application the group belongs to, its materialised deployment style, and the
+//! load balancer that write names), never from which other members one request
+//! happened to carry; AWS words it per platform, so the platform decides the
+//! SENTENCE ([`load_balancer_refusal`]).
 //!
 //! A group that routes no traffic behind a load balancer is unaffected, and so is a
 //! group on the compute platform whose traffic a load balancer does not move: a
@@ -129,7 +136,7 @@ fn load_balancer_or_target_group_required(deployment_option: &str) -> String {
 /// `deployment_style` the style the group would HAVE (materialised by
 /// [`super::effective_deployment_style`], so the server-side default decides for a
 /// request that named neither member), and `load_balancer_info` the load balancer
-/// configuration it would end up with.
+/// configuration the call WRITES onto the group.
 ///
 /// The condition is read off the style's `deploymentOption` — "whether to route
 /// deployment traffic behind a load balancer" — so it holds for every platform
@@ -143,10 +150,11 @@ fn load_balancer_or_target_group_required(deployment_option: &str) -> String {
 /// shift it with, so a Lambda group states the traffic-controlled option with no
 /// `loadBalancerInfo` at all and is left alone.
 ///
-/// Call it from every operation that writes a deployment group, BEFORE anything is
-/// stored and ahead of the gates that resolve the group's targets against the
-/// services owning them: a group that names no load balancer is refused for the
-/// load balancer it lacks, whatever those targets resolve to.
+/// Call it from every operation that writes a group's load balancing — a create,
+/// and an update that states `loadBalancerInfo` — BEFORE anything is stored and
+/// ahead of the gates that resolve the group's targets against the services owning
+/// them: a specification that names no load balancer is refused for the load
+/// balancer it lacks, whatever those targets resolve to.
 #[must_use]
 pub fn load_balancer_refusal(
     compute_platform: &str,

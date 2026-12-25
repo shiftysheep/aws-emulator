@@ -23,9 +23,13 @@
 //! the route. Ahead of every one of them sit the constraints the route's published
 //! contract declares — this model's `@pattern` on `platformId`, `@length` on the two
 //! ARNs and `@length` on a `certificateHashes` ENTRY, plus the required query
-//! parameters — which the framework's boundary walk refuses before this handler runs:
-//! the control plane's endpoint takes the ones its own copy of the model omits at that
-//! same point, so they preempt the rules below at either endpoint.
+//! parameters — which the framework's boundary walk refuses before this handler runs,
+//! for EVERY request addressed at this route: one that left a required query parameter
+//! out is served by the operation it addressed rather than answered from the routing
+//! seam, and every rule such a request broke — each absent member and each value outside
+//! a declared bound — is stated in one refusal (`crate::service`). The control plane's
+//! endpoint takes the constraints its own copy of the model omits at that same point, so
+//! they preempt the rules below at either endpoint.
 //!
 //! ## Shape of an operation
 //!

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProtectConfigurationRuleSetNumberOverrides
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProtectConfigurationRuleSetNumberOverrides`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProtectConfigurationRuleSetNumberOverrides::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the phone-number rule overrides one stored protect configuration
+//! holds ([`crate::state::RuleSetNumberOverride`]), narrowed by `Filters` and paged over the
+//! configuration's stable destination-number order. A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -91,6 +86,105 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The prefix every `NextToken` this operation issues carries, and the one it requires a
+/// cursor to carry, so a cursor another paginated read issued is not one of this one's.
+/// The cursor itself is minted and parsed by [`crate::state::page_cursor`] /
+/// [`crate::state::page_start`].
+const NEXT_TOKEN_PREFIX: &str = "pcnolist-";
+
+/// The input member a filter this service cannot read names in
+/// `ValidationException$Fields`.
+const FILTERS_FIELD: &str = "Filters";
+
+/// The attribute a filter narrows on, each one a value of the model's
+/// `ProtectConfigurationRuleSetNumberOverrideFilterName`, re-exported as
+/// [`crate::ops::types::PROTECT_CONFIGURATION_RULE_SET_NUMBER_OVERRIDE_FILTER_NAME_VALUES`].
+/// A name the enum does not hold is refused at the boundary, before this handler runs.
+const ACTION: &str = "action";
+/// See [`ACTION`].
+const ISO_COUNTRY_CODE: &str = "iso-country-code";
+/// See [`ACTION`].
+const DESTINATION_PHONE_NUMBER_BEGINS_WITH: &str = "destination-phone-number-begins-with";
+/// See [`ACTION`].
+const CREATED_AFTER: &str = "created-after";
+/// See [`ACTION`].
+const CREATED_BEFORE: &str = "created-before";
+/// See [`ACTION`].
+const EXPIRES_AFTER: &str = "expires-after";
+/// See [`ACTION`].
+const EXPIRES_BEFORE: &str = "expires-before";
+
+/// Whether one stored override matches one filter, or `None` when the filter carries a
+/// value this service cannot READ, which is refused rather than matched.
+///
+/// Within one filter any value matches (OR); the caller's several filters are combined by
+/// the handler (AND), the reading every filtered read of this service takes.
+fn matches(
+    record: &crate::state::RuleSetNumberOverride,
+    name: &str,
+    values: &[String],
+) -> Option<bool> {
+    match name {
+        ACTION => Some(values.contains(&record.action)),
+        // A record that carries no country matches no country filter: there is no value on
+        // it for one to match.
+        ISO_COUNTRY_CODE => Some(
+            record
+                .iso_country_code
+                .as_ref()
+                .is_some_and(|country| values.contains(country)),
+        ),
+        // The leading digits of the NUMBER, which is its content: a number and a prefix are
+        // each read through the one reading this service takes of a destination number
+        // ([`crate::state::destination_phone_number_key`]), so a prefix written with the
+        // optional `+` and one written without it select the same numbers.
+        DESTINATION_PHONE_NUMBER_BEGINS_WITH => {
+            let number =
+                crate::state::destination_phone_number_key(&record.destination_phone_number);
+            Some(values.iter().any(|value| {
+                number.starts_with(&crate::state::destination_phone_number_key(value))
+            }))
+        }
+        CREATED_AFTER | CREATED_BEFORE | EXPIRES_AFTER | EXPIRES_BEFORE => {
+            let bounds = instants(values)?;
+            let held = match name {
+                CREATED_AFTER | CREATED_BEFORE => Some(record.created_timestamp),
+                // A rule that does not expire carries no expiry, so no bound on one holds
+                // for it.
+                _ => record.expiration_timestamp,
+            };
+            let Some(held) = held else {
+                return Some(false);
+            };
+            // Weighed at the granularity this service REPORTS an instant at, so a bound a
+            // caller read off a reported timestamp holds for the very record they read it
+            // from.
+            let seconds = crate::state::to_timestamp(held).secs();
+            let at_or_after = matches!(name, CREATED_AFTER | EXPIRES_AFTER);
+            Some(bounds.iter().any(|bound| match at_or_after {
+                true => seconds >= *bound,
+                false => seconds <= *bound,
+            }))
+        }
+        // Unreachable: the boundary walk refuses a name the model does not declare.
+        _ => Some(false),
+    }
+}
+
+/// The instants a time-bound filter's values name, in UNIX epoch SECONDS, or `None` when
+/// any of them names no instant.
+///
+/// Every `Timestamp` of this service is documented "in UNIX epoch time format"
+/// (`smithy_query(query="shape",shape="ProtectConfigurationRuleSetNumberOverride")`:
+/// `CreatedTimestamp`), so a bound on one is read as seconds since the epoch — the form
+/// every timestamp it reports is written in.
+fn instants(values: &[String]) -> Option<Vec<i64>> {
+    values
+        .iter()
+        .map(|value| value.trim().parse::<i64>().ok())
+        .collect()
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -163,18 +257,137 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProtectConfigurationRuleSetNumberOverrides` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProtectConfigurationRuleSetNumberOverridesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProtectConfigurationRuleSetNumberOverrides"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListProtectConfigurationRuleSetNumberOverridesErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the protect-configuration store is unavailable".to_string(),
+                        ),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        // A read: the guard is taken for reading only and nothing below writes through it,
+        // so listing the overrides cannot change what a later caller sees.
+        let state = store.lock();
+
+        // The overrides are held ON one protect configuration, so the configuration must be
+        // one this account holds. `ProtectConfigurationId` is an `…IdOrArn`, so either form
+        // names it; the store is keyed by the bare id.
+        let protect_configuration_id =
+            crate::state::name_from_name_or_arn(&input.protect_configuration_id);
+        let Some(record) = state.protect_configurations.get(protect_configuration_id) else {
+            return Err(
+                ListProtectConfigurationRuleSetNumberOverridesErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::PROTECT_CONFIGURATION_RESOURCE,
+                            protect_configuration_id,
+                        )),
+                        resource_type: Some(
+                            crate::state::PROTECT_CONFIGURATION_RESOURCE.to_string(),
+                        ),
+                        resource_id: Some(protect_configuration_id.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Every filter must match (AND); within one filter any value matches (OR). A filter
+        // value this service cannot read narrows nothing — it is refused.
+        let filters = input.filters.unwrap_or_default();
+        let mut matching: Vec<&crate::state::RuleSetNumberOverride> = Vec::new();
+        for held in record.rule_set_number_overrides.values() {
+            let mut keep = true;
+            for filter in &filters {
+                let Some(matched) = matches(held, &filter.name, &filter.values) else {
+                    return Err(
+                        ListProtectConfigurationRuleSetNumberOverridesErrorModeled::ValidationException(
+                            ValidationException {
+                                message: Some(crate::state::invalid_parameters_message(&[
+                                    FILTERS_FIELD,
+                                ])),
+                                reason: Some("INVALID_FILTER_VALUES".to_string()),
+                                fields: Some(crate::state::invalid_member_fields(&[
+                                    FILTERS_FIELD,
+                                ])),
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                if !matched {
+                    keep = false;
+                    break;
+                }
+            }
+            if keep {
+                matching.push(held);
+            }
+        }
+
+        // `NextToken` is this emulator's own cursor, minted and parsed by the one shared
+        // helper every paginated read of this service uses.
+        let start = match crate::state::page_start(
+            NEXT_TOKEN_PREFIX,
+            input.next_token.as_deref(),
+            matching.len(),
+        ) {
+            Ok(start) => start,
+            Err(rejection) => {
+                return Err(
+                    ListProtectConfigurationRuleSetNumberOverridesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(rejection.message.to_string()),
+                            reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
+                            fields: Some(vec![ValidationExceptionField {
+                                name: crate::state::NEXT_TOKEN_FIELD.to_string(),
+                                message: crate::state::MEMBER_IS_INVALID.to_string(),
+                            }]),
+                        },
+                    )
+                    .into(),
+                )
+            }
+        };
+
+        // `MaxResults` caps one page; absent, the whole remainder is returned.
+        let end = crate::state::page_end(start, input.max_results, matching.len());
+        let page: Vec<ProtectConfigurationRuleSetNumberOverride> = matching[start..end]
+            .iter()
+            .copied()
+            .map(rule_set_number_override)
+            .collect();
+        let next_token =
+            (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
+
+        Ok(ListProtectConfigurationRuleSetNumberOverridesOutput {
+            protect_configuration_arn: record.arn.clone(),
+            protect_configuration_id: record.id.clone(),
+            // `ProtectConfigurationRuleSetNumberOverrideList` is modelled `len 1..100`, so
+            // a result set with nothing in it is reported as an absent list rather than an
+            // empty one, which the list's own minimum forbids.
+            rule_set_number_overrides: (!page.is_empty()).then_some(page),
+            next_token,
+        })
+    }
+}
+
+/// One stored override as the modelled `ProtectConfigurationRuleSetNumberOverride`, every
+/// member read from the record.
+fn rule_set_number_override(
+    record: &crate::state::RuleSetNumberOverride,
+) -> ProtectConfigurationRuleSetNumberOverride {
+    ProtectConfigurationRuleSetNumberOverride {
+        destination_phone_number: record.destination_phone_number.clone(),
+        created_timestamp: crate::state::to_timestamp(record.created_timestamp),
+        action: record.action.clone(),
+        iso_country_code: record.iso_country_code.clone(),
+        expiration_timestamp: record.expiration_timestamp.map(crate::state::to_timestamp),
     }
 }

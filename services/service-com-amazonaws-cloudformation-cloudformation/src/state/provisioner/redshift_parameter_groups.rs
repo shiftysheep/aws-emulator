@@ -36,6 +36,14 @@ pub(crate) const REDSHIFT_CLUSTER_PARAMETER_GROUP: &str =
 /// what an awsQuery client branches on.
 const PARAMETER_GROUP_NOT_FOUND: &str = "ClusterParameterGroupNotFound";
 
+/// The error code Amazon Redshift refuses a value one of its parameters does not take with
+/// (`InvalidParameterValue`, the awsQuery code its own parameter-value refusals carry — a
+/// `ParameterGroupFamily` it publishes no engine version for is one, a subnet identifier the
+/// account holds no subnet for is another), which the providers of this service's two
+/// cluster-GROUP types map to a class of their own
+/// ([`Provisioner::handler_error_class`]).
+pub(crate) const REDSHIFT_INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
+
 /// The members `CreateClusterParameterGroup` takes, from Amazon Redshift's own model
 /// (`smithy_query(query="operation", operation="CreateClusterParameterGroup")`), with the tag
 /// list's element name from its list shape's member `@xmlName`

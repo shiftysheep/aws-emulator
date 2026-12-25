@@ -11,7 +11,9 @@
 //!   holds — adding a key that is new and replacing the value of one that is not — and a
 //!   resource never comes to hold more tags than the model admits in ONE write (`TagMap`'s
 //!   own `@length` max), so a write that would push the STORED count past that bound is
-//!   refused `ValidationException` (HTTP 400) and persists nothing, while a write that lands
+//!   refused `ValidationException` (HTTP 400) and persists nothing, worded in the one
+//!   constraint-refusal envelope this service carries every refusal of a modelled bound in,
+//!   while a write that lands
 //!   exactly on it, or only replaces a value, is served; the bound is per resource, whatever
 //!   kind of resource the ARN names;
 //! * the call is decided against the identity-based policy documents in force on the
@@ -68,11 +70,17 @@ const MAX_TAGS: usize = 200;
 const OVERFLOW_KEY: &str = "one-too-many";
 
 /// The sentence this service refuses a tag write past that bound with, `bound` being the bound
-/// it was refused against. Written out HERE rather than read from the crate: the wording is the
-/// requirement, so a drift in what the handler answers fails this suite instead of travelling
-/// with it.
+/// it was refused against: this service's one constraint-refusal envelope — the counted wrapper
+/// over the clause naming the offending member path and the requirement it broke — because the
+/// bound IS the `TagMap` `@length` maximum the model declares, whether the request's own map
+/// broke it or the count the write would leave stored did. Written out HERE rather than read
+/// from the crate: the wording is the requirement, so a drift in what the handler answers fails
+/// this suite instead of travelling with it.
 fn tag_bound_reached_message(bound: usize) -> String {
-    format!("the number of tags on this resource has reached the quota of {bound}")
+    format!(
+        "1 validation error detected: Value at 'tags' failed to satisfy constraint: Member must \
+         have length less than or equal to {bound}"
+    )
 }
 
 /// An ARN as ONE URI path segment: `{resourceArn}` is a non-greedy `@httpLabel`, so the `:`
@@ -517,6 +525,107 @@ async fn a_resource_holds_no_more_tags_than_one_write_may_name() {
             tags_of(&router, case, &row.arn).await,
             expected,
             "case {case:?}: an empty write must leave every stored tag alone"
+        );
+    }
+}
+
+/// The tags a tag map VALUE names, as a read of the resource reports them — held to the same
+/// strictness [`tags_of`] holds the answer to, so a malformed fixture fails loudly rather
+/// than comparing equal to an empty value.
+fn stored(case: &str, map: &Value) -> BTreeMap<String, String> {
+    let entries = map
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: the fill is not a tag map: {map}"));
+    entries
+        .iter()
+        .map(|(key, value)| {
+            let value = value.as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: the value of tag {key:?} is not a string: {map}")
+            });
+            (key.clone(), value.to_string())
+        })
+        .collect()
+}
+
+/// One row of the wording table: what the resource already holds, and the write that must be
+/// refused against the bound.
+struct Refused {
+    case: &'static str,
+    arn: String,
+    fill: Option<Value>,
+    write: Value,
+}
+
+#[tokio::test]
+async fn the_tag_bound_is_refused_with_one_sentence_however_it_was_reached() {
+    let router = build_router();
+    let instance_id = given_instance(&router, "tag bound wording").await;
+    for namespace in ["over_by_many", "grown_past", "grown_by_several"] {
+        given_namespace(&router, &instance_id, namespace).await;
+    }
+    let namespace_arn = |name: &str| format!("{}/namespaces/{name}", instance_arn(&instance_id));
+
+    // The rows differ in WHAT established the refusal — a request carrying more entries than
+    // one write may name, and a write whose merge would leave the resource holding more than
+    // that — in how far past the bound each lands, and in the kind of resource the ARN names.
+    let rows = [
+        Refused {
+            case: "one request carrying one entry more than a write may name",
+            arn: instance_arn(&instance_id),
+            fill: None,
+            write: tag_map(0, MAX_TAGS + 1),
+        },
+        Refused {
+            case: "one request carrying twice what a write may name",
+            arn: namespace_arn("over_by_many"),
+            fill: None,
+            write: tag_map(0, MAX_TAGS * 2),
+        },
+        Refused {
+            case: "a filled resource grown by one new key",
+            arn: namespace_arn("grown_past"),
+            fill: Some(tag_map(0, MAX_TAGS)),
+            write: json!({ OVERFLOW_KEY: "later" }),
+        },
+        Refused {
+            case: "a resource five keys short of the bound grown by six",
+            arn: namespace_arn("grown_by_several"),
+            fill: Some(tag_map(0, MAX_TAGS - 5)),
+            write: tag_map(MAX_TAGS - 5, 6),
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let held = match &row.fill {
+            Some(fill) => {
+                let (status, body) = tag(&router, AMBIENT_KEY, &row.arn, fill).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the fill up to the bound expected 200, got {status} {body}"
+                );
+                stored(case, fill)
+            }
+            None => BTreeMap::new(),
+        };
+
+        let (status, body) = tag(&router, AMBIENT_KEY, &row.arn, &row.write).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: a write past the bound must be refused with the modelled 400, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            tag_bound_reached_message(MAX_TAGS),
+            "case {case:?}: the refusal must state the one constraint sentence this service \
+             words the bound in, got {body}"
+        );
+        assert_eq!(
+            tags_of(&router, case, &row.arn).await,
+            held,
+            "case {case:?}: a refused write must persist nothing"
         );
     }
 }

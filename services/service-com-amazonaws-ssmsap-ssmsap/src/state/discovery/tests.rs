@@ -11,9 +11,17 @@
 //! to answer for an instance is the one case nothing was observed in, and it judges the
 //! discovery neither way.
 //!
+//! The rule the WALK over the instances follows, tested here too: a discovery is carried out
+//! on every instance the registration named or on none of them, so a walk holding one hop
+//! nothing answered is unjudged as a whole — however the other instances were answered for
+//! and wherever in the walk that hop stands — and a walk every instance was answered for
+//! carries the refusal worded for the FIRST of them no document could be run on.
+//!
 //! The rows span what the rule generalises over: every lifecycle state EC2 reports for an
 //! instance and a value outside them, the shapes a reply can take around the instance the
-//! hop asked about, and the error codes a failed hop can carry — including no code at all.
+//! hop asked about, the error codes a failed hop can carry — including no code at all — and,
+//! for the walk, how many instances it covers, which answer each of them reached and in which
+//! order.
 
 use super::*;
 
@@ -22,6 +30,14 @@ const REGION: &str = "us-east-1";
 
 /// The instance a row's hop asks about.
 const INSTANCE: &str = "i-0abc1234567890def";
+
+/// A second and a third instance, so a walk's answer says WHICH of its instances it is
+/// about; both satisfy the modelled `InstanceId` form
+/// (`smithy_query(query="shape", shape="InstanceId",
+/// model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")`:
+/// `^i-[\w\d]{8}$|^i-[\w\d]{17}$`), in both lengths it admits.
+const SECOND: &str = "i-0fedcba9876543210";
+const THIRD: &str = "i-ffffffff";
 
 /// One instance as EC2 reports it, in `state` when a state is given at all.
 fn reported(instance_id: &str, state: Option<&str>) -> ::aws_sdk_ec2::types::Instance {
@@ -288,6 +304,180 @@ fn the_refusal_names_the_instance_the_document_could_not_reach() {
             refusal.starts_with("Error executing SSM document - AccessDeniedException User: "),
             "case {case:?}: expected the relayed refusal's own opening, got {refusal:?}"
         );
+    }
+}
+
+/// What one instance of a walk answered, named as the walk's rule reads it.
+#[derive(Debug, Clone, Copy)]
+enum Hop {
+    /// The owner answered and reported the instance ready to take a document.
+    Answered,
+    /// The owner answered that no document could be run on the instance.
+    Refused,
+    /// Nothing able to answer for the instance was reached.
+    Unreached,
+}
+
+/// What a walk holding `hop` for `instance_id` collected for it, built out of the per-instance
+/// helpers so a row is made of answers a real hop reaches.
+fn hop(hop: Hop, instance_id: &str) -> DocumentRun {
+    match hop {
+        Hop::Answered => reply_verdict(
+            REGION,
+            &reply(vec![vec![reported(instance_id, Some("running"))]]),
+            instance_id,
+        ),
+        Hop::Refused => refusal_verdict(REGION, Some("InvalidInstanceID.NotFound"), instance_id),
+        Hop::Unreached => refusal_verdict(REGION, None, instance_id),
+    }
+}
+
+/// What a row expects the walk to answer, and for a refused walk the instance whose refusal
+/// it must carry.
+#[derive(Debug)]
+enum Expected {
+    Ran,
+    Unanswered,
+    RefusedAbout(&'static str),
+}
+
+/// One row of the walk table: how the assertions name the case, the answer each instance of
+/// the walk reached in the order the walk reached them, and what the walk must answer.
+type WalkRow = (&'static str, &'static [(Hop, &'static str)], Expected);
+
+/// RULE: a discovery is carried out on every instance the registration named or on none of
+/// them — so one hop nothing able to answer was reached on leaves the WHOLE walk unjudged,
+/// however the other instances were answered for and wherever in the walk that hop stands,
+/// and only a walk every instance was answered for reports an outcome: the refusal worded for
+/// the FIRST instance no document could be run on, or a discovery that can be carried out
+/// where every instance was reported ready.
+#[test]
+fn one_hop_nobody_answered_leaves_the_whole_walk_unjudged() {
+    let rows: &[WalkRow] = &[
+        // A walk every instance was answered for reports an outcome, whatever its length.
+        ("no instance at all", &[], Expected::Ran),
+        (
+            "one instance reported ready",
+            &[(Hop::Answered, INSTANCE)],
+            Expected::Ran,
+        ),
+        (
+            "every instance reported ready",
+            &[
+                (Hop::Answered, INSTANCE),
+                (Hop::Answered, SECOND),
+                (Hop::Answered, THIRD),
+            ],
+            Expected::Ran,
+        ),
+        (
+            "one instance refused",
+            &[(Hop::Refused, INSTANCE)],
+            Expected::RefusedAbout(INSTANCE),
+        ),
+        (
+            "a refused instance after a ready one",
+            &[(Hop::Answered, INSTANCE), (Hop::Refused, SECOND)],
+            Expected::RefusedAbout(SECOND),
+        ),
+        (
+            "a refused instance ahead of a ready one",
+            &[(Hop::Refused, SECOND), (Hop::Answered, INSTANCE)],
+            Expected::RefusedAbout(SECOND),
+        ),
+        (
+            "two refused instances, the first of them deciding",
+            &[(Hop::Refused, SECOND), (Hop::Refused, THIRD)],
+            Expected::RefusedAbout(SECOND),
+        ),
+        // A hop nothing answered decides the walk, in any position and against any other
+        // answer the walk collected.
+        (
+            "one unreached instance",
+            &[(Hop::Unreached, INSTANCE)],
+            Expected::Unanswered,
+        ),
+        (
+            "an unreached instance ahead of a refused one",
+            &[(Hop::Unreached, INSTANCE), (Hop::Refused, SECOND)],
+            Expected::Unanswered,
+        ),
+        (
+            "an unreached instance after a refused one",
+            &[(Hop::Refused, SECOND), (Hop::Unreached, INSTANCE)],
+            Expected::Unanswered,
+        ),
+        (
+            "an unreached instance between a ready and a refused one",
+            &[
+                (Hop::Answered, INSTANCE),
+                (Hop::Unreached, SECOND),
+                (Hop::Refused, THIRD),
+            ],
+            Expected::Unanswered,
+        ),
+        (
+            "an unreached instance after a refused and a ready one",
+            &[
+                (Hop::Refused, SECOND),
+                (Hop::Answered, INSTANCE),
+                (Hop::Unreached, THIRD),
+            ],
+            Expected::Unanswered,
+        ),
+        (
+            "an unreached instance beside ready ones only",
+            &[
+                (Hop::Answered, INSTANCE),
+                (Hop::Unreached, SECOND),
+                (Hop::Answered, THIRD),
+            ],
+            Expected::Unanswered,
+        ),
+    ];
+
+    for (case, hops, expected) in rows {
+        let verdicts: Vec<DocumentRun> = hops
+            .iter()
+            .map(|(answer, instance_id)| hop(*answer, instance_id))
+            .collect();
+        let answer = walk_verdict(verdicts);
+        match expected {
+            Expected::Ran => assert_eq!(
+                answer,
+                DocumentRun::Ran,
+                "case {case:?}: expected a discovery that can be carried out, got {}",
+                described(&answer)
+            ),
+            Expected::Unanswered => {
+                assert_eq!(
+                    answer,
+                    DocumentRun::Unanswered,
+                    "case {case:?}: expected a hop nobody answered, got {}",
+                    described(&answer)
+                );
+                let refusal = answer.refusal();
+                assert!(
+                    refusal.is_none(),
+                    "case {case:?}: a walk nobody answered for words no refusal, got {refusal:?}"
+                );
+            }
+            Expected::RefusedAbout(instance_id) => {
+                let refusal = answer.clone().refusal().unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the refusal of {instance_id}, got {}",
+                        described(&answer)
+                    )
+                });
+                let expected_resource =
+                    format!("on resource: {}", ec2_instance_arn(REGION, instance_id));
+                assert!(
+                    refusal.contains(&expected_resource),
+                    "case {case:?}: expected the walk's refusal to name {expected_resource:?}, \
+                     got {refusal:?}"
+                );
+            }
+        }
     }
 }
 

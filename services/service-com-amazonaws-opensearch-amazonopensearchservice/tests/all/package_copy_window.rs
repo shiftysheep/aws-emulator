@@ -13,10 +13,10 @@
 //! answers the record as its last content import left it, so it names the revision that
 //! import superseded, exactly as that import's own answer did.
 //!
-//! The copy itself is work the importing call PERFORMS: it reads the bytes of the Amazon S3
-//! object the request names inside that call (`crate::state::PACKAGE_COPY`), so nothing is
-//! left outstanding for a later caller to wait out and no revision is promoted between two
-//! of a client's own calls with nothing having landed it.
+//! The copy itself is work the service performs over a window of its own
+//! (`crate::state::PACKAGE_COPY`): the package rests `COPYING` for it, and the first read
+//! taken past it reports the revision in place — so a client waits for that CONDITION and
+//! no revision is promoted between two of its calls with nothing having landed it.
 //!
 //! The rows differ along what the rule generalises over: how many revisions the package's
 //! content has had (one, two, three). Each row asserts the listing read just before the
@@ -31,12 +31,14 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::domain_lifecycle::{Answer, Emulator, PREFIX};
 use super::package_associations::{
-    create_package, member, PACKAGE_BUCKET, PACKAGE_CONTENT, PACKAGE_TYPES,
+    create_package, member, settled_package, PACKAGE_BUCKET, PACKAGE_CONTENT, PACKAGE_TYPES,
 };
 
 /// `UpdatePackage`: `POST /2021-01-01/packages/update` — the call that imports the next
-/// revision of a package's content. Answers with the details it reported.
+/// revision of a package's content, issued once a read has found the revision before it in
+/// place, because a package whose copy is still outstanding takes no further import.
 async fn import_next_revision(emulator: &Emulator, package_id: &str, case: &str) -> Value {
+    settled_package(emulator, package_id).await;
     let key = format!("{package_id}-next.txt");
     emulator.given_object(PACKAGE_BUCKET, &key, PACKAGE_CONTENT);
     let answer = emulator
@@ -144,17 +146,18 @@ async fn a_revision_is_available_to_every_call_after_the_import_that_landed_it()
             );
         }
 
-        // Every READ after it names the revision that import put in place. A listing made
-        // just before the delete reports it, which is what the delete's own answer below is
-        // pinned against.
+        // Every READ taken once that copy has landed names the revision that import put in
+        // place. A listing made just before the delete reports it, which is what the
+        // delete's own answer below is pinned against.
         let expected = package_version_label(row.revisions);
+        settled_package(&emulator, &package_id).await;
         let before = listed(&emulator, &package_id, row.case)
             .await
             .unwrap_or_else(|| panic!("case {:?}: expected the listing to report it", row.case));
         assert_eq!(
             before["PackageStatus"].as_str(),
             Some(PACKAGE_STATUS_AVAILABLE),
-            "case {:?}: the import is accounted for, so the read after it reports the package \
+            "case {:?}: once the copy has landed the read after it reports the package \
              available, got {before}",
             row.case
         );

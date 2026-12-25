@@ -61,6 +61,11 @@ use service_com_amazonaws_agentregistry_agentregistry::state::owner::{
 use service_com_amazonaws_agentregistry_agentregistry::state::DESCRIPTOR_TYPE_KEYS;
 use smithy_server_runtime::MultiServiceRouter;
 
+// The modelled maximum a `filters` entry's `values` may carry, and a value no filter
+// dimension has, both read off the sibling suite that states them from the model
+// (`tests/all/registry_read_refusals.rs`).
+use crate::registry_read_refusals::{MOST_FILTER_VALUES, NO_DIMENSION_HAS_IT};
+
 /// The Region every call below signs for.
 const REGION: &str = "us-west-2";
 
@@ -82,6 +87,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// suite's own table walks every member of `SearchType` over
 /// (`tests/all/discovery_read_path.rs`).
 const SEARCH_TYPE: &str = "HYBRID";
+
+/// The `SearchType` whose RESULT SET the query's terms decide, which a row that looks a
+/// record up by a term of its text names.
+const KEYWORD_SEARCH_TYPE: &str = "KEYWORD";
 
 /// The `BatchGetDiscoverableRegistryRecordErrorCode` reported for a record a batch-get
 /// could not retrieve (`smithy_query(query="shape")` lists the whole enum:
@@ -666,14 +675,19 @@ async fn the_search_answer_carries_its_search_type_and_the_batch_answer_both_mem
     }
 
     // `searchType` is reported on EVERY successful search, whatever the query matched, so
-    // the rows differ along how many records the answer carries: both, one, none.
+    // the rows differ along how many records the answer carries: both, one, none. The count
+    // is read under `KEYWORD`, the one method whose result set the query's terms decide; the
+    // method a request naming none is served by combines that ranking with the similarity
+    // one, so it answers with the registry's other records as well — which the row below the
+    // table reads, beside the search type it reports.
     let rows: [(&str, &str, usize); 3] = [
         ("a query both records match", "agent", 2),
         ("a query one record matches", "alpha", 1),
         ("a query no record matches", "nothing-matches-this", 0),
     ];
     for (row, query, matched) in rows {
-        let searched = search_discoverable(&router, &registry_id, query).await;
+        let searched =
+            search_discoverable_by(&router, &registry_id, query, Some(KEYWORD_SEARCH_TYPE)).await;
         assert_eq!(
             searched.status, 200,
             "case {row:?}: a search over an existing registry answers 200, got {} {:?}",
@@ -687,7 +701,7 @@ async fn the_search_answer_carries_its_search_type_and_the_batch_answer_both_mem
         );
         assert_eq!(
             searched.str_field("searchType"),
-            SEARCH_TYPE,
+            KEYWORD_SEARCH_TYPE,
             "case {row:?}: every successful search reports its search type, got {:?}",
             searched.body
         );
@@ -697,6 +711,25 @@ async fn the_search_answer_carries_its_search_type_and_the_batch_answer_both_mem
             searched.content_type
         );
     }
+
+    // And the method a request naming none is served by reports ITSELF, over a query whose
+    // terms match no record of the registry: the records it answers with are the ones its
+    // similarity half ranks, which the data plane's own suite pins.
+    let defaulted = search_discoverable(&router, &registry_id, "nothing-matches-this").await;
+    assert_eq!(
+        (defaulted.status, defaulted.str_field("searchType")),
+        (200, SEARCH_TYPE),
+        "case \"a search naming no searchType\": it reports the Region's default, got {} {:?}",
+        defaulted.status,
+        defaulted.body
+    );
+    assert_eq!(
+        defaulted.record_ids().map(|ids| ids.len()),
+        Some(record_ids.len()),
+        "case \"a search naming no searchType\": the combined ranking carries the records its \
+         similarity half ranks, got {:?}",
+        defaulted.body
+    );
 
     // `errors` is REQUIRED on the batch answer and "is empty when all requested records
     // were returned": the rows differ along how many of the requested ids resolve.
@@ -1007,10 +1040,11 @@ async fn a_list_read_carries_a_page_of_the_registry_the_control_plane_holds() {
 }
 
 /// Whether a filter is well formed is a property of the REQUEST: a `filters` entry carrying
-/// any number of values other than one is refused with its own 400 `ValidationException`
-/// before the registry the path names is resolved — so whatever that registry holds, and
-/// whether the control plane holds it at all, never turns the refusal into a 404. A filter
-/// carrying one value the dimension it names has narrows the page instead.
+/// a value the dimension it names does not have is refused with its own 400
+/// `ValidationException` before the registry the path names is resolved — so whatever that
+/// registry holds, and whether the control plane holds it at all, never turns the refusal
+/// into a 404. A filter carrying values the dimension HAS narrows the page instead, matching
+/// a record whose value in that dimension is any one of them.
 #[tokio::test]
 async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
     let router = both_planes();
@@ -1021,15 +1055,15 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
     submit_record(&router, &registry_id, &record_id).await;
     record_reaching(&router, case, &registry_id, &record_id, "APPROVED").await;
 
-    // Both members of `RegistryRecordFilterName`, each carrying a value count
-    // `DiscoverableFilterValues` (@length 1..10) admits but a filter does not — every count
-    // other than one, at the modelled maximum and just above one — against a registry the
-    // control plane holds a discoverable record in and one it holds nothing under. The
-    // values are admissible for the dimension the filter names, so their NUMBER is the only
-    // defect.
+    // Both members of `RegistryRecordFilterName`, each carrying a value no dimension has
+    // beside value counts `DiscoverableFilterValues` (@length 1..10) admits — one value, two
+    // and the modelled maximum — against a registry the control plane holds a discoverable
+    // record in and one it holds nothing under. Every other value of the entry is one the
+    // dimension HAS, so the offending VALUE is the only defect.
     for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES {
-        for count in [2, 10] {
-            let values = filter_values(filter_name, count);
+        for admitted in [0_usize, 1, MOST_FILTER_VALUES - 1] {
+            let mut values = filter_values(filter_name, admitted);
+            values.push(NO_DIMENSION_HAS_IT);
             for (target, registry) in [
                 ("a registry the control plane holds", registry_id.as_str()),
                 (
@@ -1037,9 +1071,13 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
                     UNHELD_REGISTRY_ID,
                 ),
             ] {
-                let row = format!("{filter_name} carrying {count} values, against {target}");
+                let row = format!(
+                    "{filter_name} carrying {} values, the last one no dimension has, against \
+                     {target}",
+                    values.len()
+                );
                 let expected_message =
-                    format!("Filter {filter_name} must specify exactly one value.");
+                    format!("Invalid value for filter {filter_name}: {NO_DIMENSION_HAS_IT}");
                 let reply = list_discoverable_with(
                     &router,
                     registry,
@@ -1069,50 +1107,85 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
         }
     }
 
-    // The other direction: one value the dimension has narrows the page. The rows span both
-    // dimensions and both answers — the record matches, or nothing does and the page is
-    // present and empty.
+    // The other direction: the values a filter carries are the values to match, so an entry
+    // matches a record whose value in that dimension is ANY of them. The rows span both
+    // dimensions, one value and several, and both answers — the record matches, or nothing
+    // does and the page is present and empty.
     let other_record_type = RECORD_TYPE_VALUES
         .iter()
         .copied()
         .find(|value| *value != CREATED_RECORD_TYPE)
         .expect("RecordType declares more than one value");
+    let third_record_type = RECORD_TYPE_VALUES
+        .iter()
+        .copied()
+        .find(|value| *value != CREATED_RECORD_TYPE && *value != other_record_type)
+        .expect("RecordType declares more than two values");
     let other_descriptor_key = DESCRIPTOR_TYPE_KEYS
         .iter()
         .copied()
         .find(|key| *key != CARRIED_DESCRIPTOR_KEY)
         .expect("Descriptors declares more than one entry key");
-    let rows: [(&str, &str, &str, bool); 4] = [
+    let third_descriptor_key = DESCRIPTOR_TYPE_KEYS
+        .iter()
+        .copied()
+        .find(|key| *key != CARRIED_DESCRIPTOR_KEY && *key != other_descriptor_key)
+        .expect("Descriptors declares more than two entry keys");
+    let rows: [(&str, &str, Vec<&str>, bool); 8] = [
         (
             "the record's own type",
             "recordType",
-            CREATED_RECORD_TYPE,
+            vec![CREATED_RECORD_TYPE],
             true,
         ),
         (
             "another type the enum declares",
             "recordType",
-            other_record_type,
+            vec![other_record_type],
+            false,
+        ),
+        (
+            "the record's own type beside another the enum declares",
+            "recordType",
+            vec![CREATED_RECORD_TYPE, other_record_type],
+            true,
+        ),
+        (
+            "two types the record does not have",
+            "recordType",
+            vec![other_record_type, third_record_type],
             false,
         ),
         (
             "the descriptor entry key the record carries",
             "descriptorType",
-            CARRIED_DESCRIPTOR_KEY,
+            vec![CARRIED_DESCRIPTOR_KEY],
             true,
         ),
         (
             "a descriptor entry key it does not carry",
             "descriptorType",
-            other_descriptor_key,
+            vec![other_descriptor_key],
+            false,
+        ),
+        (
+            "a key it does not carry beside the one it does",
+            "descriptorType",
+            vec![other_descriptor_key, CARRIED_DESCRIPTOR_KEY],
+            true,
+        ),
+        (
+            "two keys it does not carry",
+            "descriptorType",
+            vec![other_descriptor_key, third_descriptor_key],
             false,
         ),
     ];
-    for (row, filter_name, value, matches) in rows {
+    for (row, filter_name, values, matches) in rows {
         let reply = list_discoverable_with(
             &router,
             &registry_id,
-            json!({ "filters": [{ "name": filter_name, "values": [value] }] }),
+            json!({ "filters": [{ "name": filter_name, "values": values }] }),
         )
         .await;
         let expected = if matches {
@@ -1526,8 +1599,11 @@ async fn a_batch_get_reports_the_stored_skill_package_of_the_record_it_serves() 
 
         // "Only BatchGetDiscoverableRegistryRecord returns this member, not
         // SearchDiscoverableRegistryRecords": the same record in a search answer carries no
-        // artifact, whatever it was packaged with.
-        let searched = search_discoverable(&router, &registry_id, &name).await;
+        // artifact, whatever it was packaged with. Looked up by a term of its name under the
+        // method whose result set those terms decide, so what the row reads is one record
+        // while the registry holds the records of every row before it.
+        let searched =
+            search_discoverable_by(&router, &registry_id, &name, Some(KEYWORD_SEARCH_TYPE)).await;
         assert_eq!(
             (searched.status, searched.record_ids()),
             (200, Some(vec![record_id.clone()])),
@@ -2069,10 +2145,11 @@ fn url_naming_the_withheld_scheme(term: &str) -> String {
 /// The term every record of the rows below carries in its name.
 const SOURCE_RECORD_PREFIX: &str = "source-scheme";
 
-/// The ranking methods whose result set the query's terms decide, so a term carried by a
-/// descriptor source URL is looked for under each of them (the `HYBRID` default of a
-/// request naming no `searchType` among them).
-const TERM_RANKED_SEARCH_TYPES: [Option<&str>; 2] = [None, Some("KEYWORD")];
+/// The one ranking method whose RESULT SET the query's terms decide, so a term carried by a
+/// descriptor source URL is looked for under it: `KEYWORD`. The method a request naming no
+/// `searchType` is served by combines that ranking with the similarity one, and so answers
+/// with the registry's other records beside the ones the term matched.
+const TERM_MATCHED_SEARCH_TYPES: [Option<&str>; 1] = [Some(KEYWORD_SEARCH_TYPE)];
 
 /// One row: a record whose descriptors carry source URLs, what the owning plane is handed,
 /// what a discovery read owes for it, and the terms those URLs put in the record's text.
@@ -2431,7 +2508,7 @@ async fn a_discovery_read_withholds_a_descriptor_source_url_in_the_scheme_the_mo
             } else {
                 Vec::new()
             };
-            for search_type in TERM_RANKED_SEARCH_TYPES {
+            for search_type in TERM_MATCHED_SEARCH_TYPES {
                 let case = format!(
                     "{}: searchType={search_type:?} over the term {term:?}",
                     row.case

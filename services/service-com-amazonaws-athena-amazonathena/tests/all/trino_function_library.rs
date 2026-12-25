@@ -476,10 +476,13 @@ async fn the_date_time_readings_of_athenas_library_answer_over_the_text_they_are
     // the column reports)
     let rows: Vec<(&str, &str, &str, &str)> = vec![
         (
+            // Trino's signature for the reading is
+            // `from_iso8601_timestamp(string) → timestamp(3) with time zone`: the text it
+            // reads may state a zone, so the column it leaves is the ZONED instant's type.
             "the instant an ISO 8601 text names",
             "from_iso8601_timestamp(ts)",
             "2024-03-05 06:07:08.000",
-            "timestamp",
+            "timestamp with time zone",
         ),
         (
             "the calendar day it names",

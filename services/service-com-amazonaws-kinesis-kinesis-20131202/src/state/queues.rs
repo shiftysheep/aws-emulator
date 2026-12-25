@@ -191,6 +191,44 @@ pub enum QueueRecordPath {
     DeadLetter,
 }
 
+impl QueueRecordPath {
+    /// The receive that serves this path, as the API names it — which is what a batch entry
+    /// reports when the handle it carried names a record on the OTHER path
+    /// ([`receipt_handle_of_the_other_path_message`]).
+    pub fn receive_operation(self) -> &'static str {
+        match self {
+            Self::Queue => "ReceiveQueueRecords",
+            Self::DeadLetter => "ReceiveDeadLetterQueueRecords",
+        }
+    }
+
+    /// The queue's other record path.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Queue => Self::DeadLetter,
+            Self::DeadLetter => Self::Queue,
+        }
+    }
+}
+
+/// How ONE entry of a record batch that names a record by its receipt handle ended — the
+/// acknowledgements and the restore: "The result for each entry is reported individually in the
+/// response" (`AcknowledgeQueueRecords`), so each of these is an entry of `Successful` or of
+/// `Failed` inside a 200 rather than a refusal of the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordEntry {
+    /// The handle named a record of this queue on the path the operation addresses, and the
+    /// operation acted on it.
+    Done,
+    /// The handle is the one a record of this queue is in its CURRENT delivery under, but that
+    /// record is on the queue's other record path, which another operation addresses
+    /// ([`receipt_handle_of_the_other_path_message`]).
+    OnTheOtherPath(QueueRecordPath),
+    /// No record of this queue is held under that handle at all
+    /// ([`receipt_handle_not_valid_message`]).
+    HandleNotValid,
+}
+
 /// How ONE entry of a visibility-update batch ended, which is what the operation reports for
 /// that entry: "The result for each entry is reported individually in the response", and
 /// "because the request can result in a combination of successful and unsuccessful entries,
@@ -204,13 +242,20 @@ pub enum QueueRecordPath {
 pub enum VisibilityChange {
     /// The record the entry named is in flight for the timeout it asked for.
     Changed,
-    /// The receipt handle the entry carried names no record of this queue on that path
-    /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
+    /// The receipt handle the entry carried names no record of this queue at all
+    /// ([`receipt_handle_not_valid_message`]).
     HandleNotValid,
+    /// The handle names a record of this queue that is on its other record path
+    /// ([`receipt_handle_of_the_other_path_message`]).
+    OnTheOtherPath(QueueRecordPath),
     /// The handle named a record the queue can act on, and the timeout the entry asked for is
     /// outside the range its member admits
     /// ([`visibility_timeout_outside_its_range_message`]).
     TimeoutOutsideItsRange,
+    /// The handle named a record the queue can act on, and the timeout the entry asked for
+    /// would take the record's total time in flight past the limit
+    /// ([`visibility_timeout_total_beyond_the_limit_message`]).
+    TotalBeyondTheLimit,
 }
 
 /// What ONE receive out of a queue asks for: which of the queue's records it serves, how many
@@ -499,28 +544,51 @@ impl Queue {
             .find(|delivery| delivery.receipt_handle.as_deref() == Some(handle))
     }
 
-    /// The tracked record `handle` names ON `path`, if any: the two paths address disjoint
-    /// sets of a queue's records, because each is reached by its own set of operations "that
-    /// use the same queue ARN" (`CreateQueue`) — the receive path addresses what
-    /// `ReceiveQueueRecords` can return, and the dead-letter path what has reached the
-    /// queue's receive ceiling.
+    /// Which of the queue's two record paths the record `handle` names is ON at `now`, or
+    /// `None` when this queue holds no record under that handle.
+    ///
+    /// The two paths address DISJOINT sets of a queue's records, because each is reached by its
+    /// own set of operations "that use the same queue ARN" (`CreateQueue`), and every record the
+    /// queue tracks is on exactly one of them at any instant:
+    ///
+    /// * while the delivery the handle was issued for is in flight, the record is on the path
+    ///   of the RECEIVE that issued it — its consumer holds that handle and has until the
+    ///   visibility timeout to acknowledge, extend or restore the record through the operations
+    ///   of that path, whatever the receive count says;
+    /// * once that delivery is over, the record is a dead-letter record when it has been
+    ///   received `MaxReceiveCount` times without being acknowledged
+    ///   ([`QueueDelivery::is_dead_letter_at`]) and on the receive path otherwise.
+    ///
+    /// Only the CURRENT handle of a delivery names a record: "A new receipt handle is issued
+    /// each time the record is received" (`QueueRecord$ReceiptHandle`).
+    pub fn path_of_handle(&self, handle: &str, now: SystemTime) -> Option<QueueRecordPath> {
+        let ceiling = self.max_receive_count;
+        self.tracked
+            .iter()
+            .find(|delivery| delivery.receipt_handle.as_deref() == Some(handle))
+            .map(|delivery| match delivery.issued_on {
+                Some(issued_on) if delivery.is_in_flight(now) => issued_on,
+                _ if delivery.reached_receive_ceiling(ceiling) => QueueRecordPath::DeadLetter,
+                _ => QueueRecordPath::Queue,
+            })
+    }
+
+    /// The tracked record `handle` names ON `path`, or why the entry carrying it fails: no
+    /// record of this queue at all, or a record that is on the queue's OTHER path, which the
+    /// other operation of the pair addresses ([`RecordEntry`]).
     fn delivery_on_path_mut(
         &mut self,
         path: QueueRecordPath,
         handle: &str,
         now: SystemTime,
-    ) -> Option<&mut QueueDelivery> {
-        let ceiling = self.max_receive_count;
-        self.tracked.iter_mut().find(|delivery| {
-            delivery.receipt_handle.as_deref() == Some(handle)
-                && match path {
-                    // A record whose last delivery took it to the ceiling is still on the
-                    // receive path while that delivery lasts: its consumer holds a valid
-                    // handle and has until the visibility timeout to acknowledge it.
-                    QueueRecordPath::Queue => !delivery.is_dead_letter_at(ceiling, now),
-                    QueueRecordPath::DeadLetter => delivery.reached_receive_ceiling(ceiling),
-                }
-        })
+    ) -> Result<&mut QueueDelivery, RecordEntry> {
+        match self.path_of_handle(handle, now) {
+            None => Err(RecordEntry::HandleNotValid),
+            Some(on) if on != path => Err(RecordEntry::OnTheOtherPath(on)),
+            Some(_) => self
+                .delivery_by_handle_mut(handle)
+                .ok_or(RecordEntry::HandleNotValid),
+        }
     }
 
     /// Serve up to `limit` of the queue's records on `path` at `now`, each for
@@ -544,16 +612,19 @@ impl Queue {
             if served.len() >= limit {
                 break;
             }
+            let in_flight = delivery.is_in_flight_for(now, visibility_timeout);
             let serves = match path {
                 QueueRecordPath::Queue => {
-                    !delivery.is_in_flight(now) && !delivery.is_dead_letter_at(ceiling, now)
+                    !in_flight && !delivery.reached_receive_ceiling(ceiling)
                 }
-                QueueRecordPath::DeadLetter => delivery.is_dead_letter_at(ceiling, now),
+                QueueRecordPath::DeadLetter => {
+                    delivery.reached_receive_ceiling(ceiling) && !in_flight
+                }
             };
             if !serves {
                 continue;
             }
-            served.push(delivery.deliver(&arn, now, visibility_timeout));
+            served.push(delivery.deliver(&arn, now, visibility_timeout, path));
         }
         served
     }
@@ -561,15 +632,25 @@ impl Queue {
     /// Acknowledge the record `handle` names on `path`: "After a record is acknowledged, the
     /// queue does not deliver it again" (`AcknowledgeQueueRecords`), so the queue stops
     /// tracking it — which is also what acknowledging a dead-letter record does, where it
-    /// "discards it" (`ReceiveDeadLetterQueueRecords`). `true` when the handle named a record
-    /// on that path.
-    pub fn acknowledge_on(&mut self, path: QueueRecordPath, handle: &str, now: SystemTime) -> bool {
-        let Some(delivery) = self.delivery_on_path_mut(path, handle, now) else {
-            return false;
+    /// "discards it" (`ReceiveDeadLetterQueueRecords`).
+    ///
+    /// An entry whose handle names a record on the queue's OTHER path is reported for the entry
+    /// and the record is NOT consumed ([`RecordEntry::OnTheOtherPath`]): the record stays
+    /// exactly as it was, so the handle still acknowledges it through the operation that
+    /// addresses the path it is on.
+    pub fn acknowledge_on(
+        &mut self,
+        path: QueueRecordPath,
+        handle: &str,
+        now: SystemTime,
+    ) -> RecordEntry {
+        let delivery = match self.delivery_on_path_mut(path, handle, now) {
+            Ok(delivery) => delivery,
+            Err(failure) => return failure,
         };
         let record_id = delivery.record_id.clone();
         self.tracked.retain(|delivery| delivery.record_id != record_id);
-        true
+        RecordEntry::Done
     }
 
     /// Change the visibility timeout of the record `handle` names on `path`: "The new
@@ -578,12 +659,13 @@ impl Queue {
     /// visible in the queue immediately"
     /// (`UpdateQueueRecordsVisibilityRequestEntry$VisibilityTimeoutSeconds`).
     ///
-    /// The ORDER the entry's two requirements are read in is the rule
+    /// The ORDER the entry's requirements are read in is the rule
     /// ([`VisibilityChange`]): the receipt handle is resolved FIRST, so an entry whose handle
-    /// names no record of this queue reports that whatever timeout it asked for, and the
-    /// timeout the entry carries is read only for an entry naming a record the queue can act
-    /// on. One place for both paths, so the live and the dead-letter batch cannot order them
-    /// differently.
+    /// names no record of this queue, or one on its other path, reports that whatever timeout
+    /// it asked for, and the timeout the entry carries is read only for an entry naming a
+    /// record the queue can act on — its own range first, then what it would make of the
+    /// record's total time in flight. One place for both paths, so the live and the dead-letter
+    /// batch cannot order them differently.
     pub fn change_visibility_on(
         &mut self,
         path: QueueRecordPath,
@@ -592,13 +674,18 @@ impl Queue {
         now: SystemTime,
     ) -> VisibilityChange {
         let timeout = visibility_timeout(visibility_timeout_seconds);
-        let Some(delivery) = self.delivery_on_path_mut(path, handle, now) else {
-            return VisibilityChange::HandleNotValid;
+        let delivery = match self.delivery_on_path_mut(path, handle, now) {
+            Ok(delivery) => delivery,
+            Err(RecordEntry::OnTheOtherPath(on)) => return VisibilityChange::OnTheOtherPath(on),
+            Err(_) => return VisibilityChange::HandleNotValid,
         };
         if !(MIN_VISIBILITY_TIMEOUT_SECONDS..=MAX_VISIBILITY_TIMEOUT_SECONDS)
             .contains(&visibility_timeout_seconds)
         {
             return VisibilityChange::TimeoutOutsideItsRange;
+        }
+        if delivery.in_flight_total_beyond_the_limit(now, timeout) {
+            return VisibilityChange::TotalBeyondTheLimit;
         }
         delivery.visible_at = now.checked_add(timeout).unwrap_or(now);
         VisibilityChange::Changed
@@ -614,16 +701,18 @@ impl Queue {
     /// delivery was issued under is spent — the next receive issues a new one. The instant the
     /// record was FIRST received stays as it was: that delivery happened, and the member
     /// reports "the approximate time the record was first received from the queue"
-    /// (`QueueRecord$FirstReceiveTimestamp`). `true` when the handle named a dead-letter
-    /// record of this queue.
-    pub fn restore(&mut self, handle: &str, now: SystemTime) -> bool {
-        let Some(delivery) = self.delivery_on_path_mut(QueueRecordPath::DeadLetter, handle, now)
-        else {
-            return false;
+    /// (`QueueRecord$FirstReceiveTimestamp`). [`RecordEntry::Done`] when the handle named a
+    /// dead-letter record of this queue.
+    pub fn restore(&mut self, handle: &str, now: SystemTime) -> RecordEntry {
+        let delivery = match self.delivery_on_path_mut(QueueRecordPath::DeadLetter, handle, now) {
+            Ok(delivery) => delivery,
+            Err(failure) => return failure,
         };
         delivery.receive_count = 0;
         delivery.receipt_handle = None;
         delivery.visible_at = now;
-        true
+        delivery.delivered_at = None;
+        delivery.issued_on = None;
+        RecordEntry::Done
     }
 }

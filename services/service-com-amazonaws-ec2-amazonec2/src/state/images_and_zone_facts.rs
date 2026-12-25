@@ -2906,8 +2906,11 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
     ]);
     // Every Windows AMI family Amazon publishes a public parameter for, one row per published
     // family ([`super::published_windows_server_specs`]) — the hierarchy a client that cannot
-    // hardcode a Windows AMI id enumerates to find one.
+    // hardcode a Windows AMI id enumerates to find one — and the container-host builds of that
+    // same namespace, each published under the `image_id` leaf of its own metadata document
+    // ([`super::published_windows_container_image_specs`]).
     specs.extend(super::published_windows_server_specs());
+    specs.extend(super::published_windows_container_image_specs());
     // The distributions AWS publishes beside its own, discovered by owner and name pattern
     // rather than through an alias hierarchy.
     specs.extend(super::published_distribution_specs());

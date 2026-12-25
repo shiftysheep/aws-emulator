@@ -254,9 +254,9 @@ async fn a_task_type_is_validated_for_a_model_evaluation_only() {
                     400,
                     "ValidationException",
                     &format!(
-                        "1 validation error detected: Value at '{path}' failed to satisfy \
-                         constraint: Member must satisfy enum value set: \
-                         {MODEL_EVALUATION_TASK_TYPES}"
+                        "1 validation error detected: Value '{KNOWLEDGE_BASE_TASK_TYPE}' at \
+                         '{path}' failed to satisfy constraint: Member must satisfy enum value \
+                         set: {MODEL_EVALUATION_TASK_TYPES}"
                     ),
                 );
                 assert!(

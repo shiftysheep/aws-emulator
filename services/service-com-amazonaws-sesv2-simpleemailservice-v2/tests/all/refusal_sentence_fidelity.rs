@@ -33,7 +33,7 @@
 
 use serde_json::{json, Value};
 
-use crate::configuration_sets::{Reply, Ses};
+use crate::configuration_sets::{reported_delivery_options, Reply, Ses};
 
 /// Tags one resource may carry, from the crate's own constant: the model's `Tag`
 /// documentation states "A resource can have as many as 50 tags"
@@ -537,7 +537,7 @@ async fn every_published_tls_policy_is_accepted_and_read_back() {
         );
         assert_eq!(
             ses.get_set(set).await.member("DeliveryOptions"),
-            json!({"TlsPolicy": policy}),
+            reported_delivery_options(json!({"TlsPolicy": policy})),
             "case {policy:?}: expected the written policy to be read back, got {:?}",
             ses.get_set(set).await.member("DeliveryOptions")
         );
@@ -648,8 +648,8 @@ async fn a_second_custom_verification_template_under_one_name_is_refused_without
 }
 
 /// One row of the delivery read-back table: the members a write carries, and the
-/// `DeliveryOptions` a read must report afterwards — those members, and the empty structure
-/// for a write that configured none.
+/// `DeliveryOptions` a read must report afterwards — those members, beside the shared-pool
+/// delivery mode a set that stated none is delivered under.
 struct DeliveryCase {
     case: &'static str,
     set: &'static str,
@@ -667,30 +667,30 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             case: "the TLS policy alone",
             set: "delivery-tls",
             written: json!({"TlsPolicy": "OPTIONAL"}),
-            reported: json!({"TlsPolicy": "OPTIONAL"}),
+            reported: reported_delivery_options(json!({"TlsPolicy": "OPTIONAL"})),
         },
         DeliveryCase {
             case: "the policy and the delivery window together",
             set: "delivery-both",
             written: json!({"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": MIN_DELIVERY_SECONDS}),
-            reported: json!({
+            reported: reported_delivery_options(json!({
                 "TlsPolicy": "REQUIRE",
                 "MaxDeliverySeconds": MIN_DELIVERY_SECONDS,
-            }),
+            })),
         },
         DeliveryCase {
             case: "the delivery window alone",
             set: "delivery-window",
             written: json!({"MaxDeliverySeconds": MAX_DELIVERY_SECONDS}),
-            reported: json!({
+            reported: reported_delivery_options(json!({
                 "MaxDeliverySeconds": MAX_DELIVERY_SECONDS,
-            }),
+            })),
         },
         DeliveryCase {
             case: "no member at all",
             set: "delivery-none",
             written: json!({}),
-            reported: json!({}),
+            reported: reported_delivery_options(json!({})),
         },
     ];
 
@@ -703,12 +703,13 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             case.case
         );
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so the read reports the structure EMPTY.
+        // own, so the read reports the structure stating only the mode such a set is
+        // delivered under.
         assert_eq!(
             ses.get_set(case.set).await.member("DeliveryOptions"),
-            json!({}),
-            "case {:?}: a set nobody configured delivery for must report an empty structure, \
-             got {:?}",
+            reported_delivery_options(json!({})),
+            "case {:?}: a set nobody configured delivery for must report the structure under \
+             the account's mode, got {:?}",
             case.case,
             ses.get_set(case.set).await.member("DeliveryOptions")
         );
@@ -725,7 +726,7 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
         );
         assert_eq!(
             ses.get_set(case.set).await.member("DeliveryOptions"),
-            json!({"TlsPolicy": "REQUIRE"}),
+            reported_delivery_options(json!({"TlsPolicy": "REQUIRE"})),
             "case {:?}: expected the first write to be read back, got {:?}",
             case.case,
             ses.get_set(case.set).await.member("DeliveryOptions")

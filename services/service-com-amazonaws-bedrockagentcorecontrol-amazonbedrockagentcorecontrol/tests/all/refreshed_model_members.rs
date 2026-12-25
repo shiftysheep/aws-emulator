@@ -665,13 +665,16 @@ async fn a_dataset_created_without_a_source_or_a_schema_type_holds_no_examples()
             Value::Null,
         ),
         (
+            // `schemaType` describes the form of the examples a read is reporting, so a
+            // version holding none reports no schema type — the member the model leaves
+            // optional is simply absent.
             "a schema type and no source",
             json!({
                 "datasetName": "SchemaOnlyDataset",
                 "schemaType": "AGENTCORE_EVALUATION_PREDEFINED_V1",
             }),
             json!(0),
-            json!("AGENTCORE_EVALUATION_PREDEFINED_V1"),
+            Value::Null,
         ),
         (
             "a source and no schema type",

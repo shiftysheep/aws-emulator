@@ -1004,60 +1004,11 @@ pub fn run_over(
     // (see [`projection`]) and the width an arithmetic expression over one is computed at
     // (see [`checked_arithmetic`]).
     let source_types = source_column_types(objects);
-    // An inline table whose ROWS are written as one expression each — a production this
-    // dialect has none of — names the same rows in the production it has, BEFORE anything
-    // below reads the statement; one whose rows are written as this dialect writes them is run
-    // exactly as submitted.
-    let rows = super::catalog_sql::values_rows::parenthesised(sql);
-    let sql = rows.as_deref().unwrap_or(sql);
-    // The SYNTAX FORMS this dialect has no production for — the current instant written as a
-    // keyword, a time span, a zone conversion and a position — are named as the calls of
-    // Athena's own readings for them, BEFORE the date/time literals standing in them are read;
-    // a statement carrying none is run exactly as submitted.
-    let formed = trino_syntax::as_calls(sql);
-    let sql = formed.as_deref().unwrap_or(sql);
-    // A typed date/time literal — a production this dialect has none of at all — is read as
-    // the value it names; a statement carrying none is run exactly as submitted.
-    let temporal = typed_literals::as_values(sql);
-    let sql = temporal.as_deref().unwrap_or(sql);
-    // A statement reading its rows from a table function this dialect lacks names those
-    // same rows in a production it has; one carrying none is run exactly as submitted.
-    let expanded = table_functions::expanded(sql);
-    let sql = expanded.as_deref().unwrap_or(sql);
-    // An ARRAY written out becomes the document this engine carries a collection as, AFTER the
-    // table functions that read their rows from one have been expanded.
-    let arrays = trino_syntax::as_documents(sql);
-    let sql = arrays.as_deref().unwrap_or(sql);
-    // A relation whose alias names its own COLUMNS names them where this dialect names the
-    // columns of a relation instead; one whose aliases name none is, again, run as written.
-    let aliased = relation_columns::named_columns(sql);
-    let sql = aliased.as_deref().unwrap_or(sql);
-    // An exact-numeric value the statement PROJECTS is read as the digits it has rather
-    // than through this engine's double; a statement projecting none is, again, run as
-    // submitted.
-    let exact = exact_decimal::exactly_projected(sql);
-    let sql = exact.as_deref().unwrap_or(sql);
-    // A `TRY_CAST` — the form that answers NULL rather than failing, which this dialect has no
-    // production for — is named as the cast it has, with the value judged first.
-    let tried = try_casts::as_casts(sql);
-    let sql = tried.as_deref().unwrap_or(sql);
-    // A cast to a DATE/TIME type reads the whole value that cast names, rather than falling to
-    // this engine's numeric affinity for a type it does not have.
-    let read_temporal = temporal_casts::as_readings(sql);
-    let sql = read_temporal.as_deref().unwrap_or(sql);
-    // A cast to a number or a boolean has its argument judged before the cast reads it, so a
-    // value that is not a value of that type fails the query as Athena fails it.
-    let checked = strict_casts::checked(sql);
-    let sql = checked.as_deref().unwrap_or(sql);
-    // ARITHMETIC over operands the statement types is computed at that expression's own width,
-    // so an answer outside it and a division by zero fail the query as Athena fails them.
-    let arithmetic = checked_arithmetic::checked(sql, &source_types);
-    let sql = arithmetic.as_deref().unwrap_or(sql);
-    // A SORT that states no null ordering carries the one Athena states for it, so the rows
-    // whose key is NULL come back where AWS puts them; a statement that sorts by nothing, or
-    // states an ordering for every key, is run exactly as submitted.
-    let ordered = null_ordering::ordered(sql);
-    let sql = ordered.as_deref().unwrap_or(sql);
+    // Every form Athena's own SQL states differently from this engine's dialect, named in the
+    // production this engine has for it; a statement carrying none of them is run exactly as
+    // submitted ([`engine_dialect`], where each of those translations is written down).
+    let written = engine_dialect(sql, &source_types);
+    let sql = written.as_deref().unwrap_or(sql);
     // A statement whose whole answer is the ROW COUNT of an equi-join is asked for as that
     // join's key groups, which is the same number from one pass over each side rather than
     // from the pairs themselves; a statement that is anything else is run as submitted.
@@ -1184,6 +1135,70 @@ pub fn run_over(
         // by the resolution that did it (see `super::catalog_sql::execute`).
         planning_time: std::time::Duration::ZERO,
     }
+}
+
+/// ONE translation of a statement into this engine's dialect: the text it is given, written in
+/// the production this engine has for the form it names, or `None` for text that does not carry
+/// that form at all.
+type DialectStep<'s> = &'s dyn Fn(&str) -> Option<String>;
+
+/// `sql` written in the production THIS engine's dialect has for each form Athena's own SQL
+/// states differently, or `None` for text every form of which this engine already reads — which
+/// is run exactly as it was written.
+///
+/// The ONE place those translations are named, and the one order they are applied in, so the
+/// statement a run executes and the query a VIEW is materialised as go through exactly the same
+/// ones: a view's body is Athena's SQL too, and a form this engine has no production for means
+/// the same thing wherever it is written (see [`materialise`]).
+fn engine_dialect(sql: &str, source_types: &SourceColumnTypes) -> Option<String> {
+    let steps: [DialectStep<'_>; 12] = [
+        // An inline table whose ROWS are written as one expression each — a production this
+        // dialect has none of — names the same rows in the production it has, BEFORE anything
+        // below reads the statement.
+        &super::catalog_sql::values_rows::parenthesised,
+        // The SYNTAX FORMS this dialect has no production for — the current instant written as
+        // a keyword, a time span, a zone conversion and a position — are named as the calls of
+        // Athena's own readings for them, BEFORE the date/time literals standing in them are
+        // read.
+        &trino_syntax::as_calls,
+        // A typed date/time literal — a production this dialect has none of at all — is read as
+        // the value it names.
+        &typed_literals::as_values,
+        // Text reading its rows from a table function this dialect lacks names those same rows
+        // in a production it has.
+        &table_functions::expanded,
+        // An ARRAY written out becomes the document this engine carries a collection as, AFTER
+        // the table functions that read their rows from one have been expanded.
+        &trino_syntax::as_documents,
+        // A relation whose alias names its own COLUMNS names them where this dialect names the
+        // columns of a relation instead.
+        &relation_columns::named_columns,
+        // An exact-numeric value the text PROJECTS is read as the digits it has rather than
+        // through this engine's double.
+        &exact_decimal::exactly_projected,
+        // A `TRY_CAST` — the form that answers NULL rather than failing, which this dialect has
+        // no production for — is named as the cast it has, with the value judged first.
+        &try_casts::as_casts,
+        // A cast to a DATE/TIME type reads the whole value that cast names, rather than falling
+        // to this engine's numeric affinity for a type it does not have.
+        &temporal_casts::as_readings,
+        // A cast to a number or a boolean has its argument judged before the cast reads it, so
+        // a value that is not a value of that type fails the query as Athena fails it.
+        &strict_casts::checked,
+        // ARITHMETIC over operands the text types is computed at that expression's own width,
+        // so an answer outside it and a division by zero fail the query as Athena fails them.
+        &|sql: &str| checked_arithmetic::checked(sql, source_types),
+        // A SORT that states no null ordering carries the one Athena states for it, so the rows
+        // whose key is NULL come back where AWS puts them.
+        &null_ordering::ordered,
+    ];
+    let mut written: Option<String> = None;
+    for step in steps {
+        if let Some(rewritten) = step(written.as_deref().unwrap_or(sql)) {
+            written = Some(rewritten);
+        }
+    }
+    written
 }
 
 /// How many rows one run READ from the stored objects it was handed: the rows materialised
@@ -1364,6 +1379,7 @@ fn published_class(message: &str) -> Option<FailureCause> {
 fn materialise(
     connection: &rusqlite::Connection,
     objects: &[LocalObject],
+    source_types: &SourceColumnTypes,
 ) -> Result<(), RunFailure> {
     for object in objects {
         let name = match object {
@@ -1414,6 +1430,12 @@ fn materialise(
                 filtered?;
             }
             LocalObject::View { sql, .. } => {
+                // A view's own query is Athena's SQL as much as the submitted statement is, so
+                // every form this dialect has no production for is named here too
+                // ([`engine_dialect`]) — a view whose query casts to a date/time type would
+                // otherwise answer whatever this engine reads that cast as.
+                let written = engine_dialect(sql, source_types);
+                let sql = written.as_deref().unwrap_or(sql);
                 connection.execute_batch(&format!("CREATE VIEW {quoted} AS {sql};"))?;
             }
         }
@@ -1553,7 +1575,7 @@ fn run_statement(
     parameters: &[String],
     source_types: &SourceColumnTypes,
 ) -> Result<(Produced, Option<i64>), RunFailure> {
-    materialise(connection, objects)?;
+    materialise(connection, objects, source_types)?;
     let Some(plan) = runs else {
         return execute_once(connection, sql, parameters, source_types).map(|produced| (produced, None));
     };

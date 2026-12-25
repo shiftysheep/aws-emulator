@@ -293,7 +293,7 @@ async fn the_protected_job_plane_is_denied_to_a_collaboration_with_no_job_runner
 /// RULE 1, continued: the denial is about the COLLABORATION and not about the caller. In a
 /// collaboration where another member can run jobs, the caller's own reads and listings are
 /// served, and only the start — which the caller's own `CAN_RUN_JOB` ability decides — is
-/// denied, with the sentence that names the principal and the action instead.
+/// denied, with the member-ability sentence that names the caller's own membership instead.
 #[tokio::test]
 async fn a_caller_without_the_ability_is_denied_by_its_own_grant_not_by_the_collaboration() {
     let emulator = Emulator::new();
@@ -347,14 +347,6 @@ async fn a_caller_without_the_ability_is_denied_by_its_own_grant_not_by_the_coll
     );
 
     // The start is denied by the caller's own grant.
-    let membership_arn = {
-        let (status, membership) = emulator.get_membership(membership_id).await;
-        assert_eq!(status, 200, "setup: GetMembership answered {membership}");
-        membership["membership"]["arn"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no membership.arn in {membership}"))
-            .to_string()
-    };
     let (status, answered) = emulator
         .call(
             "POST",
@@ -371,8 +363,13 @@ async fn a_caller_without_the_ability_is_denied_by_its_own_grant_not_by_the_coll
     );
     assert_eq!(
         error_message(&answered),
-        cleanrooms_state::authorization_denied_message("StartProtectedJob", &membership_arn),
-        "the denial must name the principal, the action and the resource, got {answered}"
+        cleanrooms_state::member_ability_denied_message(
+            membership_id,
+            &joined.collaboration_id,
+            cleanrooms_state::ABILITY_CAN_RUN_JOB
+        ),
+        "the denial must name the membership, its collaboration and the ability to add, got \
+         {answered}"
     );
 }
 

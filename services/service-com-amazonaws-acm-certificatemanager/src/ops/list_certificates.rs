@@ -738,16 +738,18 @@ const CURSOR_SEPARATOR: char = '\u{1f}';
 
 /// The sentence `ListCertificates` refuses a `NextToken` it did not issue with.
 ///
-/// The fixed text is `Invalid Next Token received `, followed by the token the request
+/// The fixed text is the sentence this service refuses an unusable pagination token with
+/// (`crate::state::INVALID_NEXT_TOKEN_RECEIVED`), followed by the token the request
 /// carried, exactly as it carried it: this operation's refusal names the value it
 /// could not read, so a caller paging with a stale or hand-built token sees WHICH
 /// token was rejected. Only the caller's own input is interpolated — nothing is read
 /// out of the store — and the token is opaque, so the message leaks no state. The
 /// newer reads of this service word the same class differently
-/// (`crate::state::INVALID_NEXT_TOKEN_MESSAGE`), so the sentence lives with the
-/// operation it belongs to rather than beside theirs.
+/// (`crate::state::INVALID_NEXT_TOKEN_MESSAGE`), and the sibling search operation states
+/// the fixed sentence alone, so the part that varies lives with the operation it belongs
+/// to.
 fn invalid_next_token_message(token: &str) -> String {
-    format!("Invalid Next Token received {token}")
+    format!("{} {token}", crate::state::INVALID_NEXT_TOKEN_RECEIVED)
 }
 
 /// The [`Cursor`] inside a `NextToken`, or `InvalidArgsException` when the token did not

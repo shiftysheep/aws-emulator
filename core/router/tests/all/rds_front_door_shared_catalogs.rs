@@ -13,10 +13,14 @@
 //! `DescribeOrderableDBInstanceOptions` are reference reads of the door's own published
 //! catalog, so the answer a client gets cannot depend on how it addressed the door.
 //!
-//! What a view answers is still the members ITS OWN model declares: the shared catalog is the
-//! rows, their order, and the members both models declare. A member only the Amazon RDS
-//! model declares is reported by that view and left out by the DocumentDB one rather than
-//! invented there — the per-member tables below say which is which.
+//! What a view answers is the members ITS OWN model declares PLUS the elements the door writes
+//! on the record whichever view answers: the shared catalog is the rows, their order, the
+//! members both models declare, and the door's own record elements
+//! (`service_common::rds_front_door_catalog_elements`) — so a member only the Amazon RDS model
+//! declares is still reported by the DocumentDB view, as an element of the door's record rather
+//! than as a member that view's model has. A member the door writes on no record of this engine
+//! at all is reported by the view whose model declares it and by no other — the per-member
+//! tables below say which is which.
 //!
 //! The rules the tests in this file assert, all four over the same assembled router:
 //!
@@ -185,46 +189,52 @@ const DOCDB_VERSIONS: &[DocdbVersion] = &[
         version: "3.6.0",
         major: "3.6",
         family: "docdb3.6",
-        upgrade_targets: &["5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"],
+        upgrade_targets: &["5.0.0", "5.0.1", "5.0.2", "8.0.0"],
     },
     DocdbVersion {
         version: "4.0.0",
         major: "4.0",
         family: "docdb4.0",
-        upgrade_targets: &["4.0.1", "5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"],
+        upgrade_targets: &["4.0.1", "4.0.2", "4.0.3", "5.0.0", "5.0.1", "5.0.2", "8.0.0"],
     },
     DocdbVersion {
         version: "4.0.1",
         major: "4.0",
         family: "docdb4.0",
-        upgrade_targets: &["5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"],
+        upgrade_targets: &["4.0.2", "4.0.3", "5.0.0", "5.0.1", "5.0.2", "8.0.0"],
+    },
+    DocdbVersion {
+        version: "4.0.2",
+        major: "4.0",
+        family: "docdb4.0",
+        upgrade_targets: &["4.0.3", "5.0.0", "5.0.1", "5.0.2", "8.0.0"],
+    },
+    DocdbVersion {
+        version: "4.0.3",
+        major: "4.0",
+        family: "docdb4.0",
+        upgrade_targets: &["5.0.0", "5.0.1", "5.0.2", "8.0.0"],
     },
     DocdbVersion {
         version: "5.0.0",
         major: "5.0",
         family: "docdb5.0",
-        upgrade_targets: &["5.0.1", "5.0.2", "8.0.0", "8.0.1"],
+        upgrade_targets: &["5.0.1", "5.0.2", "8.0.0"],
     },
     DocdbVersion {
         version: "5.0.1",
         major: "5.0",
         family: "docdb5.0",
-        upgrade_targets: &["5.0.2", "8.0.0", "8.0.1"],
+        upgrade_targets: &["5.0.2", "8.0.0"],
     },
     DocdbVersion {
         version: "5.0.2",
         major: "5.0",
         family: "docdb5.0",
-        upgrade_targets: &["8.0.0", "8.0.1"],
+        upgrade_targets: &["8.0.0"],
     },
     DocdbVersion {
         version: "8.0.0",
-        major: "8.0",
-        family: "docdb8.0",
-        upgrade_targets: &["8.0.1"],
-    },
-    DocdbVersion {
-        version: "8.0.1",
         major: "8.0",
         family: "docdb8.0",
         upgrade_targets: &[],
@@ -242,26 +252,36 @@ const DOCDB_DESCRIPTION: &str = "Amazon DocumentDB (with MongoDB compatibility)"
 const SHARED_VERSION_CAPABILITIES: &[(&str, bool)] =
     &[("SupportsCertificateRotationWithoutRestart", true)];
 
-/// The engine-version members only the Amazon RDS view's model declares, each with the value
-/// that view reports for this engine.
+/// The engine-version members the front door publishes on a record of this engine through EVERY
+/// view of it, each with the value it reports for this engine.
 ///
-/// A view answers the members ITS model declares, so the catalog the views SHARE is the rows
-/// and the members both declare: the Amazon DocumentDB model's own `DBEngineVersion` declares
-/// none of these, and that view reports none of them rather than inventing one.
-const RDS_ONLY_VERSION_MEMBERS: &[(&str, &str)] = &[
+/// The door answers a catalog read from its OWN record whichever view a client addressed: the
+/// Amazon RDS view's model declares these members and that view projects them, the Amazon
+/// DocumentDB view's model declares none of them, and the door writes them on that view's record
+/// as elements of its own (`service_common::rds_front_door_catalog_elements`). A client reading
+/// this engine's catalog therefore reads ONE record, whichever view it addressed.
+const SHARED_VERSION_MEMBERS: &[(&str, &str)] = &[
+    ("Status", "available"),
     ("SupportsReadReplica", "false"),
     ("SupportsGlobalDatabases", "false"),
     ("SupportsParallelQuery", "false"),
     ("SupportsBabelfish", "false"),
     ("SupportsLimitlessDatabase", "false"),
+    ("SupportsDataGroups", "false"),
+    ("SupportsIntegrations", "false"),
+    ("SupportsLocalWriteForwarding", "false"),
+    ("SupportsRDSProxy", "false"),
+    ("SupportsCluster", "false"),
 ];
 
 /// The capability members only the Amazon RDS view's model declares on an ORDERABLE OPTION
 /// of this engine, each with the value that view reports: the instance takes no Multi-AZ
 /// standby, no read replica and no Enhanced Monitoring of its own, while the cluster it joins
 /// is what makes the class part of a cluster and able to join a global cluster. The Amazon
-/// DocumentDB model's own `OrderableDBInstanceOption` declares none of them; see
-/// [`RDS_ONLY_VERSION_MEMBERS`].
+/// DocumentDB model's own `OrderableDBInstanceOption` declares none of them, and the door
+/// publishes no element of its own for them, so that view reports none rather than inventing
+/// one — unlike the elements the door DOES write on every view's option record
+/// ([`OPTION_ELEMENTS`]).
 const RDS_ONLY_OPTION_MEMBERS: &[(&str, bool)] = &[
     ("MultiAZCapable", false),
     ("ReadReplicaCapable", false),
@@ -282,7 +302,7 @@ const RDS_ONLY_OPTION_MEMBERS: &[(&str, bool)] = &[
 /// publishes them, after the one capacity MODE it is ordered in. They are the unnamed
 /// `<member>` lists an option of this engine carries: `SupportedNetworkTypes` and
 /// `SupportedEngineModes` are members only the Amazon RDS view's model declares (see
-/// [`RDS_ONLY_VERSION_MEMBERS`]), and the mode is the one this engine's own catalog publishes
+/// [`RDS_ONLY_OPTION_MEMBERS`]), and the mode is the one this engine's own catalog publishes
 /// for a cluster member of it (`provisioned`).
 const OPTION_LIST_MEMBERS: [&str; 3] = ["provisioned", "IPV4", "DUAL"];
 
@@ -617,11 +637,14 @@ fn every_view_of_the_rds_front_door_publishes_one_catalog() {
                 );
                 for (row, expected) in rows.iter().zip(DOCDB_VERSIONS) {
                     let case = format!("{key} {}", expected.version);
-                    let rds_only = key == SHARED_SIGNING_NAME;
+                    // The record's OWN members, read with its upgrade-target list cut out: a
+                    // target carries members of the same names, and the door writes the elements
+                    // of a record after the members that view's model declares.
+                    let own = without(row, "ValidUpgradeTarget");
                     let got = (
-                        text(row, "Engine"),
-                        text(row, "DBParameterGroupFamily"),
-                        text(row, "DBEngineVersionDescription"),
+                        text(&own, "Engine"),
+                        text(&own, "DBParameterGroupFamily"),
+                        text(&own, "DBEngineVersionDescription"),
                     );
                     assert_eq!(
                         got,
@@ -633,31 +656,41 @@ fn every_view_of_the_rds_front_door_publishes_one_catalog() {
                         "case {case:?}: expected the published family and description, got \
                          {got:?}"
                     );
-                    // The major line a version belongs to is a member only the Amazon RDS
-                    // view's model declares; see `RDS_ONLY_VERSION_MEMBERS`.
-                    {
-                        let member = "MajorEngineVersion";
-                        let got = text(row, member);
-                        let want = rds_only.then(|| expected.major.to_string());
-                        assert_eq!(
-                            got, want,
-                            "case {case:?}: expected {member} {want:?}, got {got:?}"
-                        );
-                    }
+                    // The line the release belongs to and the release within that line: two
+                    // members of the door's record that the Amazon DocumentDB model declares
+                    // nowhere and that every view of the door publishes all the same; see
+                    // [`SHARED_VERSION_MEMBERS`].
+                    let minor = expected
+                        .version
+                        .strip_prefix(&format!("{}.", expected.major))
+                        .unwrap_or_default();
+                    let components = (
+                        text(&own, "MajorEngineVersion"),
+                        text(&own, "MinorEngineVersion"),
+                    );
+                    assert_eq!(
+                        components,
+                        (
+                            Some(expected.major.to_string()),
+                            Some(minor.to_string()),
+                        ),
+                        "case {case:?}: expected the line and the release within it, got \
+                         {components:?}"
+                    );
                     for (member, flag) in SHARED_VERSION_CAPABILITIES {
-                        let got = text(row, member);
+                        let got = text(&own, member);
                         assert_eq!(
                             got,
                             Some(flag.to_string()),
                             "case {case:?}: expected {member} {flag}, got {got:?}"
                         );
                     }
-                    for (member, value) in RDS_ONLY_VERSION_MEMBERS {
-                        let got = text(row, member);
-                        let want = rds_only.then(|| (*value).to_string());
+                    for (member, value) in SHARED_VERSION_MEMBERS {
+                        let got = text(&own, member);
                         assert_eq!(
-                            got, want,
-                            "case {case:?}: expected {member} {want:?}, got {got:?}"
+                            got,
+                            Some((*value).to_string()),
+                            "case {case:?}: expected {member} {value:?}, got {got:?}"
                         );
                     }
                     let targets = subtrees(row, "UpgradeTarget");
@@ -887,7 +920,7 @@ fn the_view_an_sdk_document_client_reaches_publishes_the_front_door_catalog_elem
             }
 
             // ---------------------------------------------------------------
-            // The peer view, for the one fact that distinguishes it
+            // The peer view, which the door writes the same elements on
             // ---------------------------------------------------------------
             let body = call(
                 &router,
@@ -905,12 +938,14 @@ fn the_view_an_sdk_document_client_reaches_publishes_the_front_door_catalog_elem
                 "the DocumentDB view answers this read too, got {body}"
             );
             for option in &options {
-                for (name, _) in OPTION_ELEMENTS {
+                for (name, value) in OPTION_ELEMENTS {
                     let reported = text(option, name);
                     assert_eq!(
-                        reported, None,
-                        "the DocumentDB view projects the member set its own model declares, \
-                         so {name} is not reported there, got {reported:?} in {option}"
+                        reported,
+                        Some(value.to_string()),
+                        "the door publishes its own elements on the option record of every view \
+                         that answers for this engine, so {name} is reported here too, got \
+                         {reported:?} in {option}"
                     );
                 }
             }

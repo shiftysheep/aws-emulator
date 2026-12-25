@@ -24,8 +24,11 @@
 //!   their own, and deleting one leaves the others where they were;
 //! * an operation that requires an attached policy answers the resource that carries none —
 //!   before a create and after a delete alike — with the error its model declares;
-//! * an `resourceArn` naming no bot or bot alias of this control plane attaches nothing;
-//! * a `policy` outside the IAM JSON policy language is refused rather than stored.
+//! * an `resourceArn` naming no bot or bot alias of this control plane attaches nothing,
+//!   and is refused with the sentence that names that ARN and says to create the resource
+//!   before a policy is created for it;
+//! * a `policy` outside the IAM JSON policy language is refused rather than stored, with the
+//!   one FIXED sentence that names no part of the document.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
@@ -234,6 +237,25 @@ fn no_resource_sentence(resource_arn: &str) -> String {
          Create the resource before creating a policy for it."
     )
 }
+
+/// The sentence AWS answers a CREATE of a policy on a resource that already carries one
+/// with: what could not be done, the ARN the request carried, and the two ways out of it.
+/// Written out here rather than taken from the crate, so the wording itself is what is
+/// asserted.
+fn policy_exists_sentence(resource_arn: &str) -> String {
+    format!(
+        "Couldn't create policy because one exists for resourceArn {resource_arn}. To create \
+         a new policy for the resource, either update the existing policy or remove the \
+         existing policy before creating a new one."
+    )
+}
+
+/// The one sentence AWS answers a `policy` outside the IAM JSON policy language with:
+/// FIXED text, naming neither the clause that was broken nor any part of the document.
+/// Written out here rather than taken from the crate, so the wording itself is what is
+/// asserted.
+const INVALID_POLICY_SENTENCE: &str =
+    "The resource policy isn't valid. Check the policy format and try your request again.";
 
 /// The document a response reports, parsed — what a client reads out of the `policy`
 /// member, whatever whitespace the document was submitted with.
@@ -554,6 +576,12 @@ async fn a_create_on_a_resource_that_already_has_a_policy_is_refused() {
                 "PreconditionFailedException",
                 "case {case:?}: expected the modelled precondition error, got {refused:?}"
             );
+            assert_eq!(
+                text(&refused, "message"),
+                policy_exists_sentence(&resource_arn),
+                "case {case:?}: expected the sentence naming the resource that carries a \
+                 policy, got {refused:?}"
+            );
 
             let (_, described) = describe_policy(&router, &resource_arn).await;
             assert_eq!(
@@ -692,8 +720,9 @@ async fn an_arn_naming_no_bot_or_bot_alias_attaches_nothing() {
         );
         assert_eq!(
             text(&refused, "message"),
-            state::RESOURCE_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected the service's absent-resource sentence, got {refused:?}"
+            no_resource_sentence(&resource_arn),
+            "case {case:?}: expected the sentence naming the resource to create first, got \
+             {refused:?}"
         );
 
         // And nothing was stored under it: the read finds no policy either.
@@ -897,6 +926,12 @@ async fn a_document_outside_the_policy_language_is_refused() {
             "ValidationException",
             "case {case:?}: expected the modelled validation error, got {refused:?}"
         );
+        assert_eq!(
+            text(&refused, "message"),
+            INVALID_POLICY_SENTENCE,
+            "case {case:?}: expected the one sentence for a document outside the language, \
+             got {refused:?}"
+        );
 
         let (status, missing) = describe_policy(&router, &resource_arn).await;
         assert_eq!(
@@ -919,6 +954,11 @@ async fn a_document_outside_the_policy_language_is_refused() {
     assert_eq!(
         status, 400,
         "the replace refuses a document outside the language, got {status} {refused:?}"
+    );
+    assert_eq!(
+        text(&refused, "message"),
+        INVALID_POLICY_SENTENCE,
+        "the replace states the same one sentence, got {refused:?}"
     );
     let (_, described) = describe_policy(&router, &resource_arn).await;
     assert_eq!(

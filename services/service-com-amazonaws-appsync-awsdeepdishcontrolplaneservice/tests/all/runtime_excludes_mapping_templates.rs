@@ -57,10 +57,10 @@ const TEMPLATES_WITH_RUNTIME: &str =
 
 /// AppSync's text for a runtime that comes with neither code nor template — the refusal
 /// the combination above must NOT be answered with.
-const CODE_REQUIRED: &str = "Invalid code given. Code is required when a runtime is specified.";
+const CODE_REQUIRED: &str = "Code must be provided for the provided runtime.";
 
 /// AppSync's text for code that names no runtime.
-const RUNTIME_REQUIRED: &str = "Invalid runtime given. A runtime is required when code is specified.";
+const RUNTIME_REQUIRED: &str = "Runtime must be supplied.";
 
 /// AppSync's text for a VTL definition that carries no template version.
 const VERSION_REQUIRED: &str =

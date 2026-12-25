@@ -181,10 +181,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// envelope, member paths and requirements, with the renderings AWS differs from the
 /// framework in:
 ///
-/// * a `@pattern` requirement is quoted as the expression the SERVICE validates against
-///   ([`as_this_service_names_it`]), without the whole-value anchors the model wraps it in
-///   and with a top-level alternation left grouped, so the quoted expression still describes
-///   the whole value this service matches against it;
+/// * a `@pattern` requirement is quoted as the expression the SERVICE publishes for the
+///   member's shape ([`as_this_service_names_it`] for the two ARN segments it validates wider
+///   than its published model spells them, [`as_this_service_publishes_it`] for the anchors):
+///   the model's own text for the expressions this service publishes as declared, and
+///   otherwise the text inside the whole-value pair the model wraps it in, with a top-level
+///   alternation left grouped so the quoted expression still describes the whole value this
+///   service matches against it;
 /// * NO clause quotes the value the request carried ([`states_no_value`]);
 /// * a constraint one of a tag MAP's VALUES broke is stated once at the map member over that
 ///   value shape's whole declared set ([`tag_map_clauses`]);
@@ -217,7 +220,7 @@ fn constraint_refusal(violations: &[Violation]) -> Refused {
         message:
             ::service_common::validation_message::aws_validation_refusal_over_collections_withholding_violations(
                 &stated,
-                ::service_common::validation::unanchored_grouping_alternation,
+                as_this_service_publishes_it,
                 states_no_value,
                 tag_map_clauses::tag_map_value_clause,
             )
@@ -323,6 +326,41 @@ const NAMED_BY_THE_SERVICE: [(&str, &str); 2] = [
     (":resource-groups:", ":resource-groups(-(test|beta|gamma))?:"),
     (r"[a-z]{2}(-[a-z]+)+-\d{1}", r"[a-z]{2,4}(-[a-z]+)+-\d{1}"),
 ];
+
+/// The `@pattern`s of this model this service publishes EXACTLY as the model declares them,
+/// anchors included.
+///
+/// A clause quotes the expression the service publishes for the member's SHAPE, and this one
+/// API publishes both forms: the group-identifier and ARN expressions are published as the
+/// text inside the whole-value `^`…`$` pair the model wraps them in (the recorded refusals of
+/// `group` and `taskArn` quote them that way), while the character-class expression its
+/// tag-style members share is published as the model writes it. Which of the two a shape
+/// takes cannot be read off the text — both are spelled `^…$` in the model — so it is
+/// reference data about the shape, keyed by the EXPRESSION.
+///
+/// Keyed by the expression, the row holds for every member targeting a shape that declares
+/// it: `Owner`, `DisplayName`, `TagKey` and `TagValue`
+/// (`smithy_query(query="shape",shape="Owner,DisplayName,TagKey,TagValue")`), on whatever
+/// operation carries them — `CreateGroup`, `UpdateGroup`, `StartTagSyncTask`, `Tag` and
+/// `Untag`. It is also the text the bracketed set stated about a tag VALUE already quotes
+/// ([`tag_map_clauses`]), so one expression reads the same whichever clause states it.
+const PUBLISHED_AS_DECLARED: [&str; 1] = [r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$"];
+
+/// The expression a `@pattern` clause of this service quotes for the model text `regex`: the
+/// model's own text for an expression this service publishes as declared
+/// ([`PUBLISHED_AS_DECLARED`]), and the text inside the model's whole-value pair for every
+/// other, with a top-level alternation left grouped.
+///
+/// Neither the drop nor the list lookup is written here: both are
+/// `service_common::validation`'s one statement of them, so this service cannot word the
+/// anchors of a requirement differently from any other service stating the same rule. The
+/// CHECK is unaffected — a value is always held to the model's pattern as written.
+fn as_this_service_publishes_it(regex: &str) -> String {
+    ::service_common::validation::unanchored_grouping_alternation_unless_published_as_declared(
+        regex,
+        &PUBLISHED_AS_DECLARED,
+    )
+}
 
 /// `violation` as this service states it: a `@pattern` requirement carrying the expression
 /// the SERVICE validates against ([`NAMED_BY_THE_SERVICE`]), and every other violation

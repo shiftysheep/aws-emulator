@@ -530,7 +530,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing else, so a reference whose name is no resource of the template is one
         // CloudFormation refuses up front — on this read as much as on the operations that
         // deploy the body, which is what makes a template this call accepts a deployable one
-        // (`crate::state::template_validation::substitution_attribute_refusal`).
+        // (`crate::state::template_validation::substitution_attribute_refusal`). What a
+        // variable REFERS to is asked only of one whose spelling the function admits, so the
+        // characters its name carries are read first.
+        if let Some(refusal) =
+            crate::state::template_validation::substitution_variable_refusal(&declared)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
+        }
         if let Some(refusal) =
             crate::state::template_validation::substitution_attribute_refusal(&declared)
         {

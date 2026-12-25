@@ -8,9 +8,10 @@
 //!
 //! > An API Gateway execution log is a fixed sequence of steps — what the log is for, that the
 //! > execution started, the verb and resource path, the method request's path parameters, query
-//! > string, headers and body, the two transformation points of the integration call, then the
-//! > method response's body and headers, how the execution ended and the status it completed
-//! > with — and a HEADER MAP of any of those steps is stated AS A MAP,
+//! > string, headers and body, the integration request the integration's templates made of it,
+//! > the ANSWER the integration gave — its status beside the latency of the call, its headers
+//! > and its payload — then the method response's body and headers, how the execution ended and
+//! > the status it completed with — and a HEADER MAP of any of those steps is stated AS A MAP,
 //! > `{Name=value, Other=value}`, with the empty braces where the call carried none. The log
 //! > states no step naming the integration's type, and no value of a header a caller's
 //! > credential travels under. A call the method's own request validator REFUSED states that
@@ -41,7 +42,11 @@ use crate::test_invoke_execution_log_shape::{method_with, reported_log, simulate
 ///
 /// The four transformation points of the call are among them, in the order the call crossed
 /// them: the method request, the integration request the integration's own templates made of
-/// it, the answer that came back, and the method response the integration response mapped.
+/// it, the answer that came back, and the method response the integration response mapped. The
+/// ANSWER itself is stated between the last two — the status it carried beside the latency of
+/// the call, and the headers it carried — because the integration answered, whether or not a
+/// request of it was put on a wire; the two steps about CARRYING one to an endpoint belong to an
+/// integration that addressed one (`crate::test_invoke_execution_log_endpoint_leg`).
 const SERVED_STEPS: &[&str] = &[
     "Starting execution for request: ",
     "HTTP Method: ",
@@ -50,6 +55,8 @@ const SERVED_STEPS: &[&str] = &[
     "Method request headers: ",
     "Method request body before transformations: ",
     "Endpoint request body after transformations: ",
+    "Received response. Status: ",
+    "Endpoint response headers: ",
     "Endpoint response body before transformations: ",
     "Method response body after transformations: ",
     "Method response headers: ",

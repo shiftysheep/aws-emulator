@@ -4,17 +4,18 @@
 //!
 //! RULE 1 — a clause about a length bound, an enum value set or a value range states the
 //! requirement and the member path alone, whatever kind of value it refused (a string, a
-//! number, or a collection, whose rendering is a count) — with ONE exception: a `@range`
-//! clause about a member the request carried in its BODY states the rejected value as it was
-//! sent, which is the second rule below. The reported `@pattern` is the other clause of this
-//! service that shows a value, and [`crate::identifier_pattern_refusals`] is where that one
-//! is pinned.
+//! number, or a collection, whose rendering is a count) — with ONE exception: the `@range`
+//! clause of a search over a domain's user or group profiles states the rejected value as it
+//! was sent, which is the second rule below. The reported `@pattern` is the other clause of
+//! this service that shows a value, and [`crate::identifier_pattern_refusals`] is where that
+//! one is pinned.
 //!
-//! RULE 2 — a value outside a modelled `@range` is stated in the clause when the BODY carried
-//! the member (`Value '<v>' at '<member>' …`) and withheld when the model binds that member to
-//! the request URI (`Value at '<member>' …`): the live wire states it for the searches, which
-//! take `maxResults` in the body, and withholds it for the listings, which bind the same
-//! member of the same shape `@httpQuery("maxResults")`.
+//! RULE 2 — a value outside a modelled `@range` is stated in the clause by the searches over
+//! a domain's USER and GROUP profiles (`Value '<v>' at '<member>' …`) and withheld by every
+//! other operation of this service (`Value at '<member>' …`), wherever the member arrived: the
+//! live wire states it for the user-profile search, which takes `maxResults` in the body, and
+//! withholds it both for the type search, which takes that same member of that same shape in
+//! the body too, and for the listings, which bind it `@httpQuery("maxResults")`.
 //!
 //! RULE 3 — an enum clause LISTS its value set in the order the service states it, which is
 //! the order the model declares the enum's members, except for the one set the live wire
@@ -123,7 +124,7 @@ fn expected_message_stating(member: &str, rejected: &str, requirement: &str) -> 
 }
 
 /// Every call the rules are asserted over. SOURCE for every constraint named below:
-/// `smithy_query(query="operation", operation="SearchTypes,QueryGraph,ListDataSources")`.
+/// `smithy_query(query="operation", operation="Search,SearchListings,SearchTypes,QueryGraph,ListDataSources")`.
 fn rows() -> Vec<Row> {
     let long_token = "a".repeat(8193);
     let long_text = "s".repeat(513);
@@ -218,9 +219,10 @@ fn rows() -> Vec<Row> {
             rejected: long_token,
             requirement: "Member must have length less than or equal to 8192".to_string(),
         },
-        // A NUMBER's range, at each bound, on the operations whose model binds the member to
-        // the query string. The same bound broken in a request BODY is the stating half of
-        // the rule ([`body_carried_rows`]).
+        // A NUMBER's range, at each bound, on the operations that name the member alone —
+        // whether the request line carried the value or the body did. The same bound broken
+        // in the body of a PROFILE search is the stating half of the rule
+        // ([`value_stating_rows`]).
         Row {
             case: "a maxResults above the modelled range (ListDataSources)",
             method: "GET",
@@ -255,16 +257,77 @@ fn rows() -> Vec<Row> {
             rejected: "100".to_string(),
             requirement: "Member must have value less than or equal to 50".to_string(),
         },
+        // The same member of the same shape, broken in the request BODY by an operation that
+        // is no profile search: the recorded case of RULE 2's withholding half. The binding
+        // the value arrived in decides nothing — the operation does.
+        Row {
+            case: "a maxResults above the modelled range in the body (SearchTypes)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/types-search"),
+            body: Some(search_types_body(json!({ "maxResults": 51 }))),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        Row {
+            case: "a maxResults below the modelled range in the body (SearchTypes)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/types-search"),
+            body: Some(search_types_body(json!({ "maxResults": 0 }))),
+            member: "maxResults",
+            rejected: "0".to_string(),
+            requirement: "Member must have value greater than or equal to 1".to_string(),
+        },
+        Row {
+            case: "the same member in the inventory search's body (Search)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/search"),
+            body: Some(json!({ "searchScope": "ASSET", "maxResults": 51 })),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        Row {
+            case: "the same member in the listing search's body (SearchListings)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/listings/search"),
+            body: Some(json!({ "maxResults": 51 })),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        // A range member NESTED inside a body member, on an operation that is no profile
+        // search: everything below a member of such an operation names the member alone too.
+        // The MINIMUM is the bound stated here: this service does not apply that member's
+        // modelled maximum to the value a request states — a traversal asking for more hops
+        // than the maximum is served at the deepest walk the service runs
+        // (`src/service/unenforced_traversal_depth.rs`), which `tests/all/graph_query.rs`
+        // drives — so a value above it is no refusal to word.
+        Row {
+            case: "a range member nested in a match clause (QueryGraph)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/graph/query"),
+            body: Some(json!({ "match": [
+                entity_clause("somelineagenode"),
+                json!({ "relationPattern": {
+                    "relationType": "LINEAGE",
+                    "relationDirection": "OUT",
+                    "maxPathLength": 0,
+                } }),
+            ] })),
+            member: "match.2.member.relationPattern.maxPathLength",
+            rejected: "0".to_string(),
+            requirement: "Member must have value greater than or equal to 1".to_string(),
+        },
     ]
 }
 
-/// Every call RULE 2's stating half is asserted over: a `@range` the BODY carried the
-/// member of. SOURCE for every binding named: `smithy_query(query="operation",
-/// operation="Search,SearchGroupProfiles,SearchListings,SearchTypes,SearchUserProfiles")`
-/// reports `maxResults` with no binding trait on each, and
-/// `smithy_query(query="shape", shape="RelationPattern")` reports `maxPathLength`
-/// `@range` 1..5 inside the graph query's `match`.
-fn body_carried_rows() -> Vec<Row> {
+/// Every call RULE 2's stating half is asserted over: a `@range` broken in a search over a
+/// domain's user or group profiles. SOURCE for the member and its bound:
+/// `smithy_query(query="operation", operation="SearchGroupProfiles,SearchUserProfiles")`
+/// reports `maxResults` targeting `MaxResults` on each, and
+/// `smithy_query(query="shape", shape="MaxResults")` reports its `@range` of 1..50.
+fn value_stating_rows() -> Vec<Row> {
     vec![
         // The recorded case, at each bound of the range.
         Row {
@@ -295,36 +358,9 @@ fn body_carried_rows() -> Vec<Row> {
             rejected: "1000".to_string(),
             requirement: "Member must have value less than or equal to 50".to_string(),
         },
-        // The same member, in the body of every other operation that carries it there.
+        // The other search over the same plane: the profiles of a domain's GROUPS.
         Row {
-            case: "the same member in another search's body (SearchTypes)",
-            method: "POST",
-            uri: format!("/v2/domains/{DOMAIN}/types-search"),
-            body: Some(search_types_body(json!({ "maxResults": 51 }))),
-            member: "maxResults",
-            rejected: "51".to_string(),
-            requirement: "Member must have value less than or equal to 50".to_string(),
-        },
-        Row {
-            case: "the same member in the inventory search's body (Search)",
-            method: "POST",
-            uri: format!("/v2/domains/{DOMAIN}/search"),
-            body: Some(json!({ "searchScope": "ASSET", "maxResults": 51 })),
-            member: "maxResults",
-            rejected: "51".to_string(),
-            requirement: "Member must have value less than or equal to 50".to_string(),
-        },
-        Row {
-            case: "the same member in the listing search's body (SearchListings)",
-            method: "POST",
-            uri: format!("/v2/domains/{DOMAIN}/listings/search"),
-            body: Some(json!({ "maxResults": 51 })),
-            member: "maxResults",
-            rejected: "51".to_string(),
-            requirement: "Member must have value less than or equal to 50".to_string(),
-        },
-        Row {
-            case: "the same member in the group search's body (SearchGroupProfiles)",
+            case: "a maxResults above the modelled range (SearchGroupProfiles)",
             method: "POST",
             uri: format!("/v2/domains/{DOMAIN}/search-group-profiles"),
             body: Some(json!({ "groupType": "DATAZONE_SSO_GROUP", "maxResults": 51 })),
@@ -332,25 +368,12 @@ fn body_carried_rows() -> Vec<Row> {
             rejected: "51".to_string(),
             requirement: "Member must have value less than or equal to 50".to_string(),
         },
-        // A range member NESTED inside a body member: a structure travels in the body, so
-        // everything below a member is carried there too. The MINIMUM is the bound stated
-        // here: this service does not apply that member's modelled maximum to the value a
-        // request states — a traversal asking for more hops than the maximum is served at the
-        // deepest walk the service runs (`src/service/unenforced_traversal_depth.rs`), which
-        // `tests/all/graph_query.rs` drives — so a value above it is no refusal to state.
         Row {
-            case: "a range member nested in a match clause (QueryGraph)",
+            case: "a maxResults below the modelled range (SearchGroupProfiles)",
             method: "POST",
-            uri: format!("/v2/domains/{DOMAIN}/graph/query"),
-            body: Some(json!({ "match": [
-                entity_clause("somelineagenode"),
-                json!({ "relationPattern": {
-                    "relationType": "LINEAGE",
-                    "relationDirection": "OUT",
-                    "maxPathLength": 0,
-                } }),
-            ] })),
-            member: "match.2.member.relationPattern.maxPathLength",
+            uri: format!("/v2/domains/{DOMAIN}/search-group-profiles"),
+            body: Some(json!({ "groupType": "DATAZONE_SSO_GROUP", "maxResults": 0 })),
+            member: "maxResults",
             rejected: "0".to_string(),
             requirement: "Member must have value greater than or equal to 1".to_string(),
         },
@@ -358,7 +381,7 @@ fn body_carried_rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn a_range_clause_states_the_value_a_body_member_carried() {
+async fn a_range_clause_states_the_value_a_profile_search_refused() {
     let dz = Emulator::new();
 
     for Row {
@@ -369,7 +392,7 @@ async fn a_range_clause_states_the_value_a_body_member_carried() {
         member,
         rejected,
         requirement,
-    } in body_carried_rows()
+    } in value_stating_rows()
     {
         let answer = dz.call(method, &uri, body).await;
         assert_eq!(

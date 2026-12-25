@@ -98,15 +98,15 @@ async fn a_retry_naming_the_same_identities_is_the_replay_the_token_exists_for()
             setup: None,
             first: json!({
                 "remoteResourcesToAdd":
-                    resources(&[("AWS::AWSService", "S3"), ("AWS::Region", "us-east-2")])
+                    resources(&[("AWS::AWSService", "S3"), ("AWS::Region", REGION)])
             }),
             undo: json!({
                 "remoteResourcesToRemove":
-                    resources(&[("AWS::AWSService", "S3"), ("AWS::Region", "us-east-2")])
+                    resources(&[("AWS::AWSService", "S3"), ("AWS::Region", REGION)])
             }),
             retry: json!({
                 "remoteResourcesToAdd":
-                    resources(&[("AWS::Region", "us-east-2"), ("AWS::AWSService", "S3")])
+                    resources(&[("AWS::Region", REGION), ("AWS::AWSService", "S3")])
             }),
         },
         ReplayRow {
@@ -147,21 +147,21 @@ async fn a_retry_naming_the_same_identities_is_the_replay_the_token_exists_for()
             first: json!({
                 "remoteResourcesToAdd": resources(&[
                     ("AWS::AWSService", "SQS"),
-                    ("AWS::Region", "ap-south-1"),
+                    ("AWS::AvailabilityZone", "us-west-2c"),
                     ("AWS::EC2::VPC", "vpc-remote"),
                 ])
             }),
             undo: json!({
                 "remoteResourcesToRemove": resources(&[
                     ("AWS::AWSService", "SQS"),
-                    ("AWS::Region", "ap-south-1"),
+                    ("AWS::AvailabilityZone", "us-west-2c"),
                     ("AWS::EC2::VPC", "vpc-remote"),
                 ])
             }),
             retry: json!({
                 "remoteResourcesToAdd": resources(&[
                     ("AWS::EC2::VPC", "vpc-remote"),
-                    ("AWS::Region", "ap-south-1"),
+                    ("AWS::AvailabilityZone", "us-west-2c"),
                     ("AWS::AWSService", "SQS"),
                 ])
             }),
@@ -170,14 +170,14 @@ async fn a_retry_naming_the_same_identities_is_the_replay_the_token_exists_for()
             case: "an addition list and a removal list of one request, both reordered",
             setup: Some(json!({
                 "remoteResourcesToAdd": resources(&[
-                    ("AWS::Region", "sa-east-1"),
-                    ("AWS::Region", "ca-central-1"),
+                    ("AWS::EC2::Subnet", "subnet-east"),
+                    ("AWS::EC2::Subnet", "subnet-west"),
                 ])
             })),
             first: json!({
                 "remoteResourcesToRemove": resources(&[
-                    ("AWS::Region", "sa-east-1"),
-                    ("AWS::Region", "ca-central-1"),
+                    ("AWS::EC2::Subnet", "subnet-east"),
+                    ("AWS::EC2::Subnet", "subnet-west"),
                 ]),
                 "remoteResourcesToAdd": resources(&[
                     ("AWS::AWSService", "DynamoDB"),
@@ -186,8 +186,8 @@ async fn a_retry_naming_the_same_identities_is_the_replay_the_token_exists_for()
             }),
             undo: json!({
                 "remoteResourcesToAdd": resources(&[
-                    ("AWS::Region", "sa-east-1"),
-                    ("AWS::Region", "ca-central-1"),
+                    ("AWS::EC2::Subnet", "subnet-east"),
+                    ("AWS::EC2::Subnet", "subnet-west"),
                 ]),
                 "remoteResourcesToRemove": resources(&[
                     ("AWS::AWSService", "DynamoDB"),
@@ -196,8 +196,8 @@ async fn a_retry_naming_the_same_identities_is_the_replay_the_token_exists_for()
             }),
             retry: json!({
                 "remoteResourcesToRemove": resources(&[
-                    ("AWS::Region", "ca-central-1"),
-                    ("AWS::Region", "sa-east-1"),
+                    ("AWS::EC2::Subnet", "subnet-west"),
+                    ("AWS::EC2::Subnet", "subnet-east"),
                 ]),
                 "remoteResourcesToAdd": resources(&[
                     ("AWS::EC2::Subnet", "subnet-paired"),
@@ -232,24 +232,24 @@ async fn a_retry_naming_the_same_identities_is_the_replay_the_token_exists_for()
             setup: Some(json!({
                 "localResourcesToAdd": resources(&[
                     ("AWS::EKS::Cluster", "cluster-1"),
-                    ("AWS::Region", "us-west-1"),
+                    ("AWS::Region", REGION),
                 ])
             })),
             first: json!({
                 "localResourcesToRemove": resources(&[
                     ("AWS::EKS::Cluster", "cluster-1"),
-                    ("AWS::Region", "us-west-1"),
+                    ("AWS::Region", REGION),
                 ])
             }),
             undo: json!({
                 "localResourcesToAdd": resources(&[
                     ("AWS::EKS::Cluster", "cluster-1"),
-                    ("AWS::Region", "us-west-1"),
+                    ("AWS::Region", REGION),
                 ])
             }),
             retry: json!({
                 "localResourcesToRemove": resources(&[
-                    ("AWS::Region", "us-west-1"),
+                    ("AWS::Region", REGION),
                     ("AWS::EKS::Cluster", "cluster-1"),
                 ])
             }),
@@ -357,7 +357,7 @@ async fn a_token_reused_for_another_identity_set_is_still_refused() {
             json!({
                 "clientToken": token,
                 "remoteResourcesToAdd":
-                    resources(&[("AWS::AWSService", "S3"), ("AWS::Region", "us-east-2")]),
+                    resources(&[("AWS::AWSService", "S3"), ("AWS::Region", REGION)]),
             }),
         )
         .await;

@@ -187,7 +187,12 @@ fn rows() -> Vec<WordingRow> {
         WordingRow {
             case: "a list on a document naming no permission type",
             document: format!(r#"{{"sourceQueueArns": {}}}"#, arn_list(1)),
-            refusal: Some((INVALID_PARAMETER_VALUE, SOURCES_NEED_BY_QUEUE)),
+            refusal: Some((INVALID_ATTRIBUTE_VALUE, UNSUPPORTED_FORMAT)),
+        },
+        WordingRow {
+            case: "an empty object, which names no permission type",
+            document: "{}".to_string(),
+            refusal: Some((INVALID_ATTRIBUTE_VALUE, UNSUPPORTED_FORMAT)),
         },
         // The list's arity, one past the published ceiling and far past it.
         WordingRow {

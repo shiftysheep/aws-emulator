@@ -10,11 +10,11 @@
 //! The rules these cases pin:
 //!
 //! * A set's delivery configuration is reported for every existing set — a set no create and
-//!   no `PutConfigurationSetDeliveryOptions` gave one reads back as an EMPTY `DeliveryOptions`
-//!   structure (recorded response) — carrying exactly the members a write configured and
-//!   nothing else, `SharedPoolDeliveryMode` included, whose `ACCOUNT` value a caller states to
-//!   say the set is delivered under the account's own mode. A write that states no member
-//!   leaves the structure empty again.
+//!   no `PutConfigurationSetDeliveryOptions` gave one reads back WITH the `DeliveryOptions`
+//!   structure (recorded response) — carrying the members a write configured and, always, the
+//!   mode the set is delivered under: the `SharedPoolDeliveryMode` a write stated, or the
+//!   `ACCOUNT` value the member documents for a set that states none. A write that states no
+//!   member leaves the set following the account's mode again.
 //! * `ReputationOptions$LastFreshStart` states WHEN the set's reputation metrics were last
 //!   given a fresh start, which disabling sending for the set and later re-enabling it is
 //!   what does, so a set that has had none reports none and the member appears on the
@@ -29,7 +29,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::SHARED_POOL_DELIVERY_MODE_VALUES;
 
-use crate::configuration_sets::{Reply, Ses};
+use crate::configuration_sets::{reported_delivery_options, Reply, Ses};
 
 /// Write one configuration set's delivery options (`PutConfigurationSetDeliveryOptions`:
 /// `PUT /v2/email/configuration-sets/{ConfigurationSetName}/delivery-options`).
@@ -87,7 +87,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             set: "delivery-absent".to_string(),
             created_with: json!({"ConfigurationSetName": "delivery-absent"}),
             written: None,
-            reported: json!({}),
+            reported: reported_delivery_options(json!({})),
         },
         DeliveryCase {
             case: "a create whose delivery structure states nothing".to_string(),
@@ -97,7 +97,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 "DeliveryOptions": {},
             }),
             written: None,
-            reported: json!({}),
+            reported: reported_delivery_options(json!({})),
         },
         DeliveryCase {
             case: "another member configured, the mode left to the account".to_string(),
@@ -107,7 +107,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 "DeliveryOptions": {"TlsPolicy": "REQUIRE"},
             }),
             written: None,
-            reported: json!({"TlsPolicy": "REQUIRE"}),
+            reported: reported_delivery_options(json!({"TlsPolicy": "REQUIRE"})),
         },
         DeliveryCase {
             case: "the delivery window configured, the mode left to the account".to_string(),
@@ -117,17 +117,18 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 "DeliveryOptions": {"MaxDeliverySeconds": 300},
             }),
             written: None,
-            reported: json!({"MaxDeliverySeconds": 300}),
+            reported: reported_delivery_options(json!({"MaxDeliverySeconds": 300})),
         },
         DeliveryCase {
-            case: "a later write that states no member leaves the structure empty".to_string(),
+            case: "a later write that states no member resets the set to the account's mode"
+                .to_string(),
             set: "delivery-reset".to_string(),
             created_with: json!({
                 "ConfigurationSetName": "delivery-reset",
                 "DeliveryOptions": {"SharedPoolDeliveryMode": "REGIONAL", "TlsPolicy": "REQUIRE"},
             }),
             written: Some(json!({})),
-            reported: json!({}),
+            reported: reported_delivery_options(json!({})),
         },
     ];
     // One row per value the member's own enum declares
@@ -141,7 +142,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             case: format!("the mode {mode} written on its own"),
             created_with: json!({"ConfigurationSetName": set}),
             written: Some(json!({"SharedPoolDeliveryMode": mode})),
-            reported: json!({"SharedPoolDeliveryMode": mode}),
+            reported: reported_delivery_options(json!({"SharedPoolDeliveryMode": mode})),
             set,
         });
     }

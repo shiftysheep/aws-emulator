@@ -362,7 +362,8 @@ struct WordingRow {
 
 /// One row per kind of member a connector's own account replaces: the two halves of an
 /// account's own credential as the provider calls them, the version of a product's API, the
-/// entity a job works on, and the scope an access token is asked for.
+/// entity a job works on, and the scope an access token is asked for — the last two read on
+/// several products, because what each of them is, is recorded per connector and not shared.
 const WORDING_ROWS: &[WordingRow] = &[
     WordingRow {
         case: "the user name of a service account of the project",
@@ -414,8 +415,42 @@ const WORDING_ROWS: &[WordingRow] = &[
         connection_type: "MICROSOFTTEAMS",
         member: "OAuth2Properties",
         key: "Scope",
-        display_name: Some("OAuth Scopes"),
+        // The catalog records no label of its own for this member, so it is published under
+        // the label composed from the member's own name.
+        display_name: Some("Scope"),
         default_value: Some("offline_access https://graph.microsoft.com/.default"),
+        validated: false,
+    },
+    WordingRow {
+        case: "the scopes a support platform's access token is asked for, as that provider \
+               names them",
+        connection_type: "ZENDESK",
+        member: "OAuth2Properties",
+        key: "Scope",
+        display_name: None,
+        default_value: Some("read write"),
+        validated: false,
+    },
+    WordingRow {
+        case: "the version of a support platform's API a job reads through",
+        connection_type: "ZENDESK",
+        member: "ConnectionOptions",
+        key: "API_VERSION",
+        display_name: None,
+        default_value: Some("v2"),
+        validated: false,
+    },
+    WordingRow {
+        case: "the scopes an analytics suite's access token is asked for, which that provider \
+               separates with commas",
+        connection_type: "ADOBEANALYTICS",
+        member: "OAuth2Properties",
+        key: "Scope",
+        display_name: None,
+        default_value: Some(
+            "openid,read_organizations,additional_info.projectedProductContext,\
+             additional_info.job_function",
+        ),
         validated: false,
     },
 ];
@@ -516,6 +551,98 @@ async fn the_published_port_form_admits_the_ports_an_engine_listens_on() {
                 patterns.first()
             );
         }
+    }
+}
+
+/// One descriptor of a provider's own endpoint, and the account the catalog publishes of it.
+struct EndpointAccountRow {
+    /// What the row is about, named in every assertion it makes.
+    case: &'static str,
+    /// The type read.
+    connection_type: &'static str,
+    /// The member of the OAuth2 configuration read.
+    key: &'static str,
+    /// What the catalog publishes the endpoint IS: the connector's own account where its entry
+    /// records one, and the account every connector authorized through an OAuth2 authorization
+    /// server carries where it records none.
+    description: &'static str,
+    /// Whether the endpoint is published as an address the SERVICE supplies and the caller
+    /// reads, which is what an endpoint the connector's catalog publishes the address of is.
+    published_by_the_service: bool,
+}
+
+/// The account every connector whose own entry records none carries for the endpoint the user
+/// is sent to.
+const SHARED_AUTHORIZATION_ENDPOINT_ACCOUNT: &str =
+    "The URL of the provider's authorization server the user is sent to, to issue an \
+     authorization code for the AUTHORIZATION_CODE grant.";
+
+/// The rows: two connectors whose entry records its own account of the endpoint the user is
+/// sent to — one that names the environment of the product the published address addresses,
+/// one that names the product alone — and a connector whose entry records none, which carries
+/// the shared account instead.
+const ENDPOINT_ACCOUNT_ROWS: &[EndpointAccountRow] = &[
+    EndpointAccountRow {
+        case: "a support platform whose entry names the environment its address addresses",
+        connection_type: "ZENDESK",
+        key: "AuthorizationCodeUrl",
+        description: "Select an authentication code URL to access Zendesk Production (default \
+                      option).",
+        published_by_the_service: true,
+    },
+    EndpointAccountRow {
+        case: "an analytics suite whose entry names the product",
+        connection_type: "ADOBEANALYTICS",
+        key: "AuthorizationCodeUrl",
+        description: "Adobe Analytics auth code URL.",
+        published_by_the_service: true,
+    },
+    EndpointAccountRow {
+        case: "a connector whose entry records no account of the endpoint",
+        connection_type: "SLACK",
+        key: "AuthorizationCodeUrl",
+        description: SHARED_AUTHORIZATION_ENDPOINT_ACCOUNT,
+        published_by_the_service: true,
+    },
+];
+
+/// What a provider's endpoint IS, is published from the connector's OWN entry where the catalog
+/// records one for it, and from the account every connector authorized the same way carries
+/// where it records none — so a client reading a connection type learns what THAT provider's
+/// endpoint is.
+#[tokio::test]
+async fn a_connectors_own_account_of_its_providers_endpoint_is_published_for_it() {
+    let router = emulator();
+
+    for row in ENDPOINT_ACCOUNT_ROWS {
+        let case = row.case;
+        let read = describe(&router, row.connection_type).await;
+        let descriptor = &read["AuthenticationConfiguration"]["OAuth2Properties"][row.key];
+        assert_eq!(
+            descriptor.get("Description").and_then(Value::as_str),
+            Some(row.description),
+            "case {case:?}: {} publishes its own account of {}, got {descriptor}",
+            row.connection_type,
+            row.key
+        );
+        assert_eq!(
+            descriptor.get("PropertyType").and_then(Value::as_str),
+            Some(if row.published_by_the_service {
+                "READ_ONLY"
+            } else {
+                "USER_INPUT"
+            }),
+            "case {case:?}: an address the catalog publishes is read rather than stated, got \
+             {descriptor}"
+        );
+        assert!(
+            descriptor
+                .get("DefaultValue")
+                .and_then(Value::as_str)
+                .is_some_and(|address| address.starts_with("https://")),
+            "case {case:?}: the address the catalog publishes is the value the endpoint takes \
+             when a create states none, got {descriptor}"
+        );
     }
 }
 

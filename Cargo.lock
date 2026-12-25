@@ -1973,6 +1973,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-elasticache"
+version = "1.135.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a12d9099a795ac44610bef7af5bb974a7bd309e46847d1f12cc01ab351b1921"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.2",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.3.1",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-elasticloadbalancing"
 version = "1.127.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2068,6 +2094,29 @@ dependencies = [
  "bytes",
  "fastrand",
  "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-fsx"
+version = "1.141.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0beeebe0c1d84c49241fb125d33d1d665c6aca9fa3530ab19a6e17224b04c170"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.2",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.3.1",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
  "regex-lite",
  "tracing",
 ]
@@ -2857,6 +2906,29 @@ dependencies = [
  "aws-types",
  "fastrand",
  "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-vpclattice"
+version = "1.135.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3dd56fcb22ffcd72984b9243f8c76b0aa88d1da6488733330061176c1887d6c"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.2",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.3.1",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
  "regex-lite",
  "tracing",
 ]
@@ -13041,6 +13113,7 @@ dependencies = [
  "hex",
  "html-escape",
  "http",
+ "p256",
  "percent-encoding",
  "rand 0.9.5",
  "serde_json",
@@ -13651,6 +13724,7 @@ dependencies = [
  "service-com-amazonaws-dynamodb-dynamodb-20120810",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-iot-awsiotservice",
  "service-com-amazonaws-kinesis-kinesis-20131202",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
@@ -13819,6 +13893,7 @@ dependencies = [
  "service-com-amazonaws-route53-awsdnsv20130401",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-s3tables-s3tablebuckets",
+ "service-com-amazonaws-scheduler-awschronosservice",
  "service-com-amazonaws-secretsmanager-secretsmanager",
  "service-com-amazonaws-servicediscovery-route53autonaming-v20170314",
  "service-com-amazonaws-sfn-awsstepfunctions",
@@ -13842,6 +13917,7 @@ name = "service-com-amazonaws-cloudfront-cloudfront2020-05-31"
 version = "0.1.0"
 dependencies = [
  "automod",
+ "aws-credential-types",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -13856,6 +13932,7 @@ dependencies = [
  "aws-sdk-kinesis",
  "aws-sdk-lambda",
  "aws-sdk-s3",
+ "aws-sigv4",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
@@ -14113,6 +14190,9 @@ dependencies = [
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-cloudwatchlogs",
  "aws-sdk-ec2",
+ "aws-sdk-ecs",
+ "aws-sdk-eks",
+ "aws-sdk-elasticache",
  "aws-sdk-eventbridge",
  "aws-sdk-firehose",
  "aws-sdk-kms",
@@ -14145,6 +14225,9 @@ dependencies = [
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-dynamodb-dynamodb-20120810",
  "service-com-amazonaws-ec2-amazonec2",
+ "service-com-amazonaws-ecs-amazonec2containerservicev20141113",
+ "service-com-amazonaws-eks-awswesleyfrontend",
+ "service-com-amazonaws-elasticache-amazonelasticachev9",
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-firehose-firehose-20150804",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -14269,6 +14352,7 @@ dependencies = [
  "regex",
  "rusqlite",
  "serde_json",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-identitystore-awsidentitystore",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
@@ -14822,6 +14906,7 @@ dependencies = [
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
+ "service-com-amazonaws-ses-simpleemailservice",
  "service-com-amazonaws-sesv2-simpleemailservice-v2",
  "service-com-amazonaws-sqs-amazonsqs",
  "service-com-amazonaws-wafv2-awswaf-20190729",
@@ -15065,12 +15150,14 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-kms",
  "aws-sdk-lambda",
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
+ "chrono",
  "hex",
  "hound",
  "http",
@@ -15696,7 +15783,9 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-ec2",
  "aws-sdk-efs",
+ "aws-sdk-fsx",
  "aws-sdk-iam",
  "aws-sdk-s3",
  "aws-smithy-cbor 0.62.2",
@@ -15706,10 +15795,13 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "md-5 0.10.6",
  "percent-encoding",
  "regex",
  "serde_json",
+ "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-efs-magnolioapiservice-v20150201",
+ "service-com-amazonaws-fsx-awssimbaapiservice-v20180301",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
@@ -15884,7 +15976,6 @@ dependencies = [
  "bytes",
  "hex",
  "http",
- "mime_guess",
  "percent-encoding",
  "rand 0.9.5",
  "serde_json",
@@ -16226,6 +16317,7 @@ dependencies = [
 name = "service-com-amazonaws-dynamodbstreams-dynamodbstreams-20120810"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -16239,7 +16331,10 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "percent-encoding",
  "serde_json",
+ "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",
  "tokio",
@@ -16309,6 +16404,7 @@ dependencies = [
  "http",
  "mailparse",
  "md-5 0.10.6",
+ "percent-encoding",
  "pkcs1",
  "pkcs8 0.10.2",
  "rand 0.9.5",
@@ -16323,6 +16419,7 @@ dependencies = [
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-firehose-firehose-20150804",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-iamtoolbox-authrequestservice",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-organizations-awsorganizationsv20161128",
  "service-com-amazonaws-rbin-amazonrecyclebin",
@@ -16489,6 +16586,7 @@ dependencies = [
  "rand 0.9.5",
  "regex",
  "rquickjs",
+ "semver",
  "serde_json",
  "service-com-amazonaws-account-account",
  "service-com-amazonaws-acm-certificatemanager",
@@ -18056,6 +18154,7 @@ dependencies = [
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sns-amazonsimplenotificationservice",
+ "service-com-amazonaws-sqs-amazonsqs",
  "service-com-amazonaws-ssm-amazonssm",
  "service-common",
  "sha2 0.10.9",
@@ -19414,6 +19513,7 @@ dependencies = [
  "percent-encoding",
  "rquickjs",
  "serde_json",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
@@ -19421,6 +19521,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ulid",
  "zip",
 ]
 
@@ -22903,7 +23004,6 @@ dependencies = [
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
- "hex",
  "http",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -24165,6 +24265,7 @@ dependencies = [
  "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
+ "service-com-amazonaws-codebuild-codebuild-20161006",
  "service-com-amazonaws-dynamodb-dynamodb-20120810",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-ecs-amazonec2containerservicev20141113",
@@ -25314,6 +25415,7 @@ dependencies = [
  "aws-sdk-lambda",
  "aws-sdk-s3",
  "aws-sdk-secretsmanager",
+ "aws-sdk-vpclattice",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
@@ -25335,6 +25437,7 @@ dependencies = [
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-secretsmanager-secretsmanager",
  "service-com-amazonaws-ssoadmin-swbexternalservice",
+ "service-com-amazonaws-vpclattice-mercurycontrolplane",
  "service-common",
  "sha2 0.10.9",
  "ssh-key 0.6.7",
@@ -25415,6 +25518,7 @@ dependencies = [
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
+ "flate2",
  "hex",
  "http",
  "serde_json",

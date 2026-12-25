@@ -446,7 +446,7 @@ fn compile_stage(
             }
         }
         if lowercased == LIMIT {
-            check_limit_count(arguments, arguments_offset, clause)?;
+            check_limit_count(query, arguments, arguments_offset, clause)?;
         }
         // A `filterIndex` command selects on a field an index is kept over, so its operand
         // compares that field with a VALUE: a call computes a value per record, which no index
@@ -464,30 +464,6 @@ fn compile_stage(
         // not finish writing — the compiler stops where that clause was owed.
         if lowercased == UNNEST {
             unnest_target(query, arguments, arguments_offset)?;
-        }
-        // `anomaly` reports the anomalous ones AMONG THE PATTERNS of the window, so it reads
-        // the clusters the `pattern` command before it produced: it is a command OVER those
-        // clusters, so the stage it follows has to be that command — after anything else, and
-        // with no such command in the pipeline at all, there are no clusters in hand for it to
-        // report the anomalous ones among, and the command does not compile.
-        if lowercased == ANOMALY
-            && compiled.commands.last().map(String::as_str) != Some(PATTERN)
-        {
-            // Such a query PARSES: `anomaly` is a command of the language and the word is a
-            // legal command word where it stands, so the diagnostic is the COMPILE FAILURE of
-            // that command rather than a symbol the parser stopped on — the form this service
-            // states a compile failure in ([`COMPILE_ERROR_PREFIX`]): what failed to compile,
-            // then the rule it broke. The location is the clause at fault, which is the
-            // command word: this command acts on the records the stage before it produced and
-            // carries no operand.
-            let (start_char_offset, end_char_offset) =
-                (command_offset, command_offset + command.chars().count());
-            return Err(QueryCompileFailure {
-                message: ANOMALY_AFTER_PATTERN_MESSAGE.to_string(),
-                refusal: Some(format!("{COMPILE_ERROR_PREFIX}{ANOMALY_AFTER_PATTERN_MESSAGE}")),
-                start_char_offset,
-                end_char_offset,
-            });
         }
         // A `lookup` command reads one lookup table, which its first argument names. The name
         // is collected here and resolved against state by the caller, so a table this
@@ -599,11 +575,46 @@ fn compile_stage(
         // pipeline already defined cannot be defined again, because the two definitions would
         // name one field. A command that only READS a field (`display`, `stats`, `sort`,
         // `filter`, `dedup`) reads the one the pipeline already carries and declares nothing.
+        //
+        // The names are taken into what the pipeline carries only once the stage COMPILES, so a
+        // stage that does not contributes no field to it, the way it contributes no command.
+        let mut defining: BTreeSet<String> = BTreeSet::new();
         for field in defined_fields(&lowercased, arguments) {
-            if !compiled.defined_fields.insert(field.clone()) {
+            if compiled.defined_fields.contains(&field) || !defining.insert(field.clone()) {
                 return Err(already_defined_failure(&field, clause));
             }
         }
+        // `anomaly` reports the anomalous ones AMONG THE PATTERNS of the window, so it reads
+        // the clusters the `pattern` command before it produced: it is a command OVER those
+        // clusters, so the stage it follows has to be that command — after anything else, and
+        // with no such command in the pipeline at all, there are no clusters in hand for it to
+        // report the anomalous ones among, and the command does not compile.
+        //
+        // It is judged AFTER the fields the stage defines, because the fields a command
+        // declares are read as the command itself is read: a command re-declaring a field the
+        // pipeline already carries is reported as that redefinition, whatever its stage may go
+        // on to read (recorded: a pipeline writing this command twice is refused for the
+        // ephemeral field the second one defines again, not for where it stands).
+        if lowercased == ANOMALY
+            && compiled.commands.last().map(String::as_str) != Some(PATTERN)
+        {
+            // Such a query PARSES: `anomaly` is a command of the language and the word is a
+            // legal command word where it stands, so the diagnostic is the COMPILE FAILURE of
+            // that command rather than a symbol the parser stopped on — the form this service
+            // states a compile failure in ([`COMPILE_ERROR_PREFIX`]): what failed to compile,
+            // then the rule it broke. The location is the clause at fault, which is the
+            // command word: this command acts on the records the stage before it produced and
+            // carries no operand.
+            let (start_char_offset, end_char_offset) =
+                (command_offset, command_offset + command.chars().count());
+            return Err(QueryCompileFailure {
+                message: ANOMALY_AFTER_PATTERN_MESSAGE.to_string(),
+                refusal: Some(format!("{COMPILE_ERROR_PREFIX}{ANOMALY_AFTER_PATTERN_MESSAGE}")),
+                start_char_offset,
+                end_char_offset,
+            });
+        }
+        compiled.defined_fields.extend(defining);
         compiled.stages.push(CompiledStage {
             command: lowercased.clone(),
             arguments: arguments.to_string(),
@@ -1439,7 +1450,11 @@ fn output_clause(arguments: &str) -> Option<String> {
 /// The count may be preceded by `any`, which asks for that many of the MATCHING records
 /// rather than for the first that many of an order (`limit any <n>`): the keyword says which
 /// records the bound takes, and the bound itself is still one positive integer.
+///
+/// `query` is the whole query the compiler read, which is the text a fault's place is a place
+/// in ([`not_a_count_failure`]).
 fn check_limit_count(
+    query: &str,
     arguments: &str,
     arguments_offset: usize,
     clause: (usize, usize),
@@ -1450,12 +1465,16 @@ fn check_limit_count(
         Some((count, after)) => (count, offset + after),
         None => (trimmed, offset),
     };
-    let span = (counted_offset, counted_offset + counted.chars().count());
-    let Ok(count) = counted.parse::<u64>() else {
-        return Err(not_a_count_failure(counted, span));
+    // A count is written as its DIGITS: a SIGN before them is an operator of the language's
+    // arithmetic rather than part of the number, and the grammar reads no operator where this
+    // command takes its count — so a signed operand is no count of log events whichever sign it
+    // carries, and the compiler stops on that operator ([`not_a_count_failure`]).
+    let digits = !counted.is_empty() && counted.bytes().all(|byte| byte.is_ascii_digit());
+    let Some(count) = counted.parse::<u64>().ok().filter(|_| digits) else {
+        return Err(not_a_count_failure(query, counted, counted_offset));
     };
     if count == 0 {
-        return Err(not_a_count_failure(counted, span));
+        return Err(not_a_count_failure(query, counted, counted_offset));
     }
     // A count PAST the most rows a query returns is a count the query cannot be run under: the
     // refusal states the bound the query broke and the count it asked for, both read off the
@@ -1479,13 +1498,20 @@ fn check_limit_count(
 /// The failure a `limit` whose operand counts no log event is refused with: the operand is no
 /// count, so the compiler stopped ON it and the caller states it as the symbol it stopped on
 /// ([`QueryCompileFailure::refusal`] being `None`).
-fn not_a_count_failure(counted: &str, span: (usize, usize)) -> QueryCompileFailure {
-    QueryCompileFailure {
-        message: format!("The limit {counted} is not a positive number of log events."),
-        refusal: None,
-        start_char_offset: span.0,
-        end_char_offset: span.1,
-    }
+///
+/// A symbol is ONE TOKEN of the text the compiler stopped at, which is the placement every
+/// syntax fault of this module reports ([`stopped_at`]): a run of word characters, and any
+/// other character as a token of its own. So an operand written with a SIGN is named as that
+/// sign — the operator the compiler read there, which is where it stopped — rather than as the
+/// whole of the text that follows it, while an operand that is one word is named as that word.
+/// The modelled detail beside it carries the compiler's own account, which names the whole
+/// operand the command wrote.
+fn not_a_count_failure(query: &str, counted: &str, at: usize) -> QueryCompileFailure {
+    stopped_at(
+        query,
+        format!("The limit {counted} is not a positive number of log events."),
+        at,
+    )
 }
 
 /// The most log events a `limit` command may ask for.
@@ -1634,6 +1660,13 @@ fn trimmed_name(text: &str) -> String {
 /// after the first are the items they belong to, which the stage reads rather than defines.
 fn defined_fields(command: &str, arguments: &str) -> Vec<String> {
     let mut defined: Vec<String> = Vec::new();
+    // An `anomaly` command reports the anomalous ones among the clusters in hand, and the
+    // account it gives each of them is a field of the command's OWN making: the command defines
+    // that ephemeral field, so a pipeline writing the command twice defines one field twice.
+    if command == ANOMALY {
+        defined.push(ANOMALY_DESCRIPTION_FIELD.to_string());
+        return defined;
+    }
     if command == PARSE {
         for literal in command_regex_literals(PARSE, arguments, 0) {
             defined.extend(capture_group_names(&literal.pattern));
@@ -1694,6 +1727,16 @@ fn already_defined_failure(field: &str, clause: (usize, usize)) -> QueryCompileF
 /// The fixed text such a refusal opens with, the name the pipeline already carries following
 /// it.
 const EPHEMERAL_FIELD_DEFINED_PREFIX: &str = "Ephemeral field is already defined: ";
+
+/// The ephemeral field an `anomaly` command defines: the account it gives each anomalous
+/// cluster it reports.
+///
+/// A field a COMMAND creates for itself carries the character the query language reserves for a
+/// name of its own making, which is no character a caller may write in a field name — so a
+/// generated name and the names a query writes in its `as` clauses share one namespace without
+/// a query ever being able to collide with one (recorded: a pipeline writing the command twice
+/// is refused for this name).
+const ANOMALY_DESCRIPTION_FIELD: &str = "\u{fdef}description";
 
 /// The fields a stage DECLARES by projecting them.
 ///

@@ -304,7 +304,10 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             // list of the types offered NitroTPM leaves its generation out.
             hypervisor_feature: "unsupported",
             ena_srd: false,
-            clock_ghz: "2.4",
+            // Its row publishes the processor of its own specification page — the 2nd
+            // generation Intel Xeon Platinum its host carries — rather than the figure its
+            // generation would give.
+            clock_ghz: "3.0",
             // Its EBS volumes are attached to EBS hardware of the type's own rather than out of
             // the pool its interfaces and its eight local devices share, so the limit it
             // publishes is the volumes' own.

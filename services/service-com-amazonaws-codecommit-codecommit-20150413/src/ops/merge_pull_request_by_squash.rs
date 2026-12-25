@@ -981,8 +981,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the merged content readable there by a later caller — and every OPEN
         // pull request reading from that branch follows it, through the one
         // place a branch tip moves.
-        let mut published =
-            repository.set_branch_tip(&destination_branch, &merge_commit_id, now, Some(&merged_by));
+        let mut published = repository.commit_on_branch(
+            &destination_branch,
+            &merge_commit_id,
+            now,
+            Some(&merged_by),
+        );
         // The merge this call made is recorded against the pair of commits it
         // merged, so `GetMergeCommit` reports the commit this merge wrote for
         // that pair.

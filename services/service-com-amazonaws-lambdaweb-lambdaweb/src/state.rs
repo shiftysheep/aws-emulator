@@ -39,6 +39,10 @@ pub mod web_runtime;
 pub mod endpoint_plane;
 pub use endpoint_plane::{open_endpoint_plane, EndpointPlane};
 
+/// What a run of a revision's code leaves in the log groups its logging configuration
+/// names: the code's own output and the record of what its initialization came to.
+pub mod function_logs;
+
 /// The endpoint slice: what an endpoint of a web function is, and the rules the
 /// create paths validate it against.
 mod endpoints;
@@ -581,6 +585,11 @@ pub struct ComAmazonawsLambdawebLambdawebState {
     /// after the call that opened it returned and is handed this store alone, so the key
     /// service and the account's event history are reached through these handles.
     pub key_leg: revision_key::KeyLeg,
+    /// The in-process transport a run's log records are delivered to CloudWatch Logs over,
+    /// established where an endpoint's data plane is opened ([`open_endpoint_plane`]) for
+    /// the same reason [`Self::key_leg`] is: a published endpoint answers requests long
+    /// after the call that opened it returned and holds no request context of its own.
+    pub log_transport: function_logs::LogTransport,
 }
 
 impl ComAmazonawsLambdawebLambdawebState {

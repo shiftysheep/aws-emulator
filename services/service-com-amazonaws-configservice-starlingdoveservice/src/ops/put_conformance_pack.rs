@@ -1520,9 +1520,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store
             .conformance_packs
             .get(&name)
-            .is_some_and(|pack| {
-                pack.state_at(now) == crate::state::CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS
-            })
+            .is_some_and(|pack| !pack.deployment_finished(now))
         {
             return Err(PutConformancePackErrorModeled::ResourceInUseException(
                 ResourceInUseException {
@@ -1541,6 +1539,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot be updated with this operation"). Only a NEW pack has to fit under this
         // Region's conformance pack quota.
         let existing = store.conformance_packs.get(&name).cloned();
+        // A deployment requested for a pack that is ALREADY there is an UPDATE of that
+        // pack rather than a creation of one, which is what the states its deployment
+        // moves through say
+        // ([`crate::state::ConformancePackEntry::deployment_updates_the_pack`]).
+        let updates_the_pack = existing.is_some();
 
         // What this pack had already reached: the instant its last FINISHED workflow
         // finished, which the deployment this call starts does not take away while it
@@ -1774,6 +1777,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input_parameters,
                 deployed_rule_names,
                 failure_reason,
+                deployment_updates_the_pack: updates_the_pack,
                 last_update_requested_at: now,
                 deployment_completes_at: completes_at,
                 previous_deployment_finished_at,

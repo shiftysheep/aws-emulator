@@ -80,7 +80,12 @@ fn full_settings() -> Value {
 }
 
 /// A multiplex created with [`full_settings`] under `name`, as its minted id and
-/// the multiplex the create answered with.
+/// the multiplex a READ of it reports.
+///
+/// The read rather than the create's own answer, because that is the body an
+/// update's answer is compared against here: the create reports the multiplex as
+/// it was just created, before the per-pipeline MediaConnect entitlements it is
+/// granted are published, and every read of it reports those.
 async fn multiplex_with_full_settings(
     router: &MultiServiceRouter,
     case: &str,
@@ -93,7 +98,12 @@ async fn multiplex_with_full_settings(
     )
     .await;
     let id = multiplex["id"].as_str().unwrap_or_default().to_string();
-    (id, multiplex)
+    let (status, described) = describe_multiplex(router, &id).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeMultiplex: expected 200, got {status}: {described}"
+    );
+    (id, described)
 }
 
 /// One row of the replacement table: the case, the `Name` the update carries and

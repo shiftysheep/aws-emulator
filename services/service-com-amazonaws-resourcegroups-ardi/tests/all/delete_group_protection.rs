@@ -19,7 +19,7 @@
 use serde_json::{json, Value};
 
 use super::group_tags::stored_tags;
-use super::resource_group_lifecycle::{error_code, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator, ACCOUNT};
 
 /// The resources a case groups, as many as its row asks for.
 ///
@@ -174,26 +174,25 @@ fn protection_cases() -> Vec<ProtectionCase> {
             // own: a group outside the catalog `GroupResources` serves cannot
             // hold a static membership, so it is always deletable.
             label: "the protecting value on a configuration that holds no static members",
-            configuration: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
-                "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
-            }]),
+            configuration: json!([
+                { "Type": "AWS::CloudFormation::Stack" },
+                {
+                    "Type": "AWS::ResourceGroups::Generic",
+                    "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
+                }
+            ]),
             protects: true,
             static_members: false,
         },
         ProtectionCase {
             label: "a configuration item carrying no parameters at all",
-            configuration: json!([{ "Type": "AWS::ResourceGroups::Generic" }]),
+            configuration: json!([{ "Type": "AWS::CloudFormation::Stack" }]),
             protects: false,
             static_members: false,
         },
         ProtectionCase {
-            label: "an empty configuration list, which configures nothing",
-            configuration: json!([]),
-            protects: false,
-            static_members: false,
-        },
-        ProtectionCase {
+            // A group defined by a resource query instead of a configuration: it
+            // declares no parameter at all.
             label: "no configuration member at all",
             configuration: Value::Null,
             protects: false,
@@ -205,13 +204,16 @@ fn protection_cases() -> Vec<ProtectionCase> {
 /// Create the case's group, name it `name`, and group its first `members`
 /// resources. Returns the created `Group` structure.
 async fn create_group(emulator: &Emulator, case: &ProtectionCase, name: &str, members: usize) -> Value {
-    let mut request = json!({
-        "Name": name,
-        "Description": "Probe deletion protection",
-        "Tags": tags(),
-    });
+    let mut request = queried_group(name);
+    request["Description"] = json!("Probe deletion protection");
+    request["Tags"] = tags();
     if !case.configuration.is_null() {
         request["Configuration"] = case.configuration.clone();
+        // A group holds either a configuration or a query, never both.
+        request
+            .as_object_mut()
+            .expect("the create request is an object")
+            .remove("ResourceQuery");
     }
     let created = emulator.ok("/groups", &request).await;
     if members > 0 {

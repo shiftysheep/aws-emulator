@@ -420,16 +420,16 @@ impl PerformedLeg {
     /// the ANSWER as it came back: the status it carried beside the latency of the call, its
     /// headers, and its payload before the integration response mapped it.
     ///
-    /// The steps of a call PUT ON A WIRE — the endpoint it was addressed at, that it was
-    /// carried there, and the status, latency and headers it was answered with — are stated
-    /// only for an integration that addressed an endpoint: an integration answered from the
-    /// api's own records reached none, so no request of it was sent and no answer of one came
-    /// back. What CROSSED the integration's two transformation points is stated whichever
-    /// answered it, because both points are crossed either way: the integration's own
-    /// `requestTemplates` and `passthroughBehavior` make the integration request out of the
-    /// method request, and what the integration answers is read back before its integration
-    /// responses map it. The request's own header line is stated only where the serving set a
-    /// header on it. A step that did not happen is not stated.
+    /// The two steps about CARRYING a request to an endpoint — the endpoint it was addressed
+    /// at, and that it was sent there — are stated only for an integration that addressed one:
+    /// an integration answered from the api's own records reached no endpoint, so no request of
+    /// it was put on a wire. Everything else is stated whichever answered the call, because the
+    /// integration was performed either way: its own `requestTemplates` and
+    /// `passthroughBehavior` make the integration request out of the method request, the
+    /// integration ANSWERED — with a status, after a measured span, carrying headers — and what
+    /// it answered is read back before its integration responses map it. The request's own
+    /// header line is stated only where the serving set a header on it. A step that did not
+    /// happen is not stated.
     fn stated(&self, log: &mut ExecutionLog) {
         let stage_logs = |what: &str, headers: &[(String, String)]| {
             crate::service::invoke::stage_logs::traced_header_map_line(what, headers)
@@ -451,15 +451,15 @@ impl PerformedLeg {
             log.line(crate::service::invoke::stage_logs::sending_request_line(
                 addressed,
             ));
-            log.line(crate::service::invoke::stage_logs::received_response_line(
-                self.status,
-                self.latency,
-            ));
-            log.line(stage_logs(
-                crate::service::invoke::stage_logs::ENDPOINT_RESPONSE_HEADERS_STEP,
-                &self.answered_headers,
-            ));
         }
+        log.line(crate::service::invoke::stage_logs::received_response_line(
+            self.status,
+            self.latency,
+        ));
+        log.line(stage_logs(
+            crate::service::invoke::stage_logs::ENDPOINT_RESPONSE_HEADERS_STEP,
+            &self.answered_headers,
+        ));
         log.line(crate::service::invoke::stage_logs::traced_payload_line(
             "Endpoint response body before transformations",
             &self.received,

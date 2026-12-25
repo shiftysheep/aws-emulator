@@ -1257,31 +1257,24 @@ fn is_negative_zero_decimal(lexeme: &str) -> bool {
 /// that value's own root ([`ValuePosition`]): a statement spells its numbers itself, so a
 /// client is told WHERE the number it cannot store sits.
 ///
-/// A literal whose EXPONENT this surface's own reader cannot state at all — one outside the
-/// integer it reads one into ([`statement_number_fault`]) — is no number the SCANNER could
-/// read, so such a statement is refused as the text this parser could not read
-/// ([`ParseDefect::Lexeme`]) rather than as a value: a literal is part of the statement's text,
-/// where a `Parameters` entry is a value the request handed over and is refused as the
-/// parameter it is.
+/// A literal whose EXPONENT this surface's own reader cannot state — one outside the integer it
+/// reads one into, or one whose stated SHIFT that integer cannot carry ([`statement_number_fault`])
+/// — is no number the SCANNER could read, so such a statement is refused as the text this parser
+/// could not read ([`ParseDefect::Lexeme`]) rather than as a value: a literal is part of the
+/// statement's text, where a `Parameters` entry is a value the request handed over and is refused
+/// as the parameter it is.
 ///
-/// A magnitude outside the documented range is read and refused as the VALUE it is, with the
-/// path of the number inside the item named after it — at both ends of that range: a literal
-/// too small to store and one too large break the same documented rule about the magnitude a
-/// stored number may have, so both are stated as that rule rather than as text the parse could
-/// not read.
+/// A magnitude the reader DOES state and the documented range excludes is read and refused as the
+/// VALUE it is, with the path of the number inside the item named after it — at both ends of that
+/// range: a literal too small to store and one too large break the same documented rule about the
+/// magnitude a stored number may have, so both are stated as that rule rather than as text the
+/// parse could not read.
 fn statement_number(lexeme: &str, path: &str) -> Result<String, RequestError> {
-    if let Some(fault) = statement_number_fault(lexeme) {
-        return match fault {
-            // The reader's own shift left the magnitude below the documented range, which is
-            // the value rule the literal breaks.
-            NumberFault::Underflow => Err(under_key(
-                unenveloped(number_rejection(lexeme, fault)),
-                path,
-            )),
-            // An exponent this surface's reader cannot state at all is no number the SCANNER
-            // could read, so the statement is refused as the text the parse stopped on.
-            _ => Err(statement_parse_error(ParseDefect::Lexeme)),
-        };
+    if statement_number_fault(lexeme).is_some() {
+        // An exponent this surface's reader cannot state, or a shift it cannot carry, is no
+        // number the SCANNER could read, so the statement is refused as the text the parse
+        // stopped on.
+        return Err(statement_parse_error(ParseDefect::Lexeme));
     }
     match NumberKey::try_parse(lexeme) {
         Ok(number) => Ok(number.canonical_text()),
@@ -2038,9 +2031,13 @@ pub fn parse_statement(
             DuplicateCollectionForm::Bare,
         )?;
         // The canonical text is what the markers bind, so one number has one spelling
-        // however the request wrote it. Nothing here can fail: the rules above have
-        // already refused every value outside the stored domain.
+        // however the request wrote it. A text that denotes no number this store can hold is
+        // refused here, stated the way this surface states a clause about a value a statement
+        // carries: as the sentence it is ([`unenveloped`]), naming the text it could not
+        // convert only where the request carried one
+        // ([`naming_only_a_text_the_request_carried`]).
         canonicalize_attribute_value_as(value, DuplicateCollectionForm::Bare)
+            .map_err(naming_only_a_text_the_request_carried)
             .map_err(unenveloped)?;
     }
     let lexemes = tokenize(statement)?;

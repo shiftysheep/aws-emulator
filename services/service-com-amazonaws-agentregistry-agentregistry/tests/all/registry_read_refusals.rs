@@ -18,9 +18,10 @@
 //!    the element shape's whole declared set nested inside the clause, and a `@pattern`
 //!    inside or outside that set is quoted as the service advertises the expression:
 //!    without the pair of whole-value anchors the model wraps it in;
-//! 4. a registry-record filter narrows ONE dimension to ONE of the values that
-//!    dimension has, so a `filters` entry carrying any other number of values, or a
-//!    value the dimension it names does not have, is refused with
+//! 4. a registry-record filter narrows ONE dimension to the values its own entry carries,
+//!    so a `filters` entry matches a record whose value in that dimension is ANY of them —
+//!    the page it returns is the union of what its values return one at a time — while a
+//!    value the dimension it names does not have is refused with
 //!    `400 ValidationException` before the caller is authorized, before the registry is
 //!    resolved and before any record is read — over both members of
 //!    `RegistryRecordFilterName`, every value count the modelled list admits, every
@@ -648,7 +649,7 @@ pub(crate) const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 /// `DiscoverableFilterValues` is modelled `@length{min:1,max:10}`
 /// (`smithy_query(query="shape", shape="DiscoverableFilterValues")`), so ten values is
 /// the most one `filters` entry can carry before the modelled bound refuses it first.
-const MOST_FILTER_VALUES: usize = 10;
+pub(crate) const MOST_FILTER_VALUES: usize = 10;
 
 /// `FilterValue` is modelled `@length{min:1,max:255}`, so a value of this length is at
 /// the published maximum: it is refused for what it NAMES, not for its length.
@@ -675,12 +676,6 @@ pub(crate) fn dimension_values(filter_name: &str) -> Vec<&'static str> {
 /// whose offending element sits somewhere else.
 pub(crate) fn admissible_value(filter_name: &str) -> &'static str {
     dimension_values(filter_name)[0]
-}
-
-/// The sentence a filter carrying any number of values other than one is refused with:
-/// fixed text whose only variable part is the filter name the request carried.
-fn exactly_one_value(filter_name: &str) -> String {
-    format!("Filter {filter_name} must specify exactly one value.")
 }
 
 /// The sentence a value the named dimension does not have is refused with: fixed text
@@ -742,35 +737,108 @@ async fn assert_filter_refused(
     );
 }
 
-/// A filter narrows its dimension to ONE value, so a `values` list of any other length
-/// the modelled list admits is refused — over both members of
-/// `RegistryRecordFilterName`, every count from two up to the list's own maximum, and
-/// values the dimension HAS, so the count is the only thing wrong.
+/// The page the list read of `registry` answers `filters` with: asserted served, and
+/// reported as the record ids it carried, in page order.
+async fn served_page(
+    router: &MultiServiceRouter,
+    case: &str,
+    registry: &str,
+    filters: Vec<Value>,
+) -> Vec<String> {
+    let (status, body) = post(router, &list_path(registry), &json!({ "filters": filters })).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status}: {body}"
+    );
+    record_ids(case, &body)
+}
+
+/// A `filters` entry carries "[t]he values to match for the attribute", each element
+/// being "[a] single filter value", so ONE filter holds for a record whose own value in
+/// the dimension it names is ANY of the values that entry carries: the page a filter of
+/// several values returns is exactly the UNION of the pages its values return one at a
+/// time.
+///
+/// The rows span both members of `RegistryRecordFilterName`, every value count
+/// `DiscoverableFilterValues` (`@length{min:1,max:10}`) admits — one, two, three and its
+/// published maximum — distinct values and one value repeated, and both orders of the
+/// same values; one past that maximum is refused by the modelled bound. The page each row
+/// is owed is READ BACK from the single-value reads rather than spelled here, so it
+/// follows from whatever the store holds.
 #[tokio::test]
-async fn a_filter_carrying_any_number_of_values_but_one_is_refused() {
+async fn a_filter_matches_a_record_carrying_any_one_of_its_values() {
     let router = seeded_router();
     for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
         let values = dimension_values(filter_name);
-        let expected = exactly_one_value(filter_name);
-        for count in [2_usize, 3, MOST_FILTER_VALUES] {
+
+        // What each single value of this dimension admits on its own: the oracle the
+        // multi-value rows below are compared against.
+        let mut alone: Vec<(&str, Vec<String>)> = Vec::with_capacity(values.len());
+        for value in values.iter().copied() {
+            let case = format!("{filter_name}={value} alone");
+            let page = served_page(
+                &router,
+                &case,
+                REGISTRY,
+                vec![filter(filter_name, &[value])],
+            )
+            .await;
+            alone.push((value, page));
+        }
+
+        // The dimension admits more than one value with a record behind it, so a union
+        // below is observably wider than either value on its own — which is what a
+        // conjunction over the same values could never report.
+        let with_records = alone.iter().filter(|(_, ids)| !ids.is_empty()).count();
+        assert!(
+            with_records >= 2,
+            "case {filter_name:?}: this store must hold records under at least two values \
+             of the dimension for a union to be observable, got {alone:?}"
+        );
+
+        // (what the entry carries, how the row reads)
+        let mut carried: Vec<(Vec<&str>, String)> = Vec::new();
+        for count in [1_usize, 2, 3, MOST_FILTER_VALUES] {
             // Distinct values of the dimension, cycling once it has fewer than `count`.
-            let carried: Vec<&str> = (0..count)
+            let distinct: Vec<&str> = (0..count)
                 .map(|index| values[index % values.len()])
                 .collect();
-            let case = format!("{filter_name} carrying {count} of its own values");
-            let body = json!({ "filters": [filter(filter_name, &carried)] });
-            assert_filter_refused(&router, &case, REGISTRY, &body, &expected).await;
+            carried.push((distinct.clone(), format!("{count} of its own values")));
+            let mut reversed = distinct.clone();
+            reversed.reverse();
+            carried.push((reversed, format!("{count} of its own values, reversed")));
+            carried.push((
+                vec![values[0]; count],
+                format!("{count} copies of one value"),
+            ));
+        }
 
-            // The same count of ONE value repeated: repeating a value is still not
-            // narrowing to one value.
-            let repeated = vec![values[0]; count];
-            let case = format!("{filter_name} carrying {count} copies of one value");
-            let body = json!({ "filters": [filter(filter_name, &repeated)] });
-            assert_filter_refused(&router, &case, REGISTRY, &body, &expected).await;
+        for (entry, reads) in carried {
+            let case = format!("{filter_name} carrying {reads}: {entry:?}");
+            // Every record any one of the carried values admits, in the record-id order
+            // every page of this read is reported in.
+            let expected: Vec<String> = {
+                let mut union: std::collections::BTreeSet<String> =
+                    std::collections::BTreeSet::new();
+                for value in &entry {
+                    let (_, ids) = alone
+                        .iter()
+                        .find(|(admitted, _)| admitted == value)
+                        .expect("every carried value is one the dimension admits");
+                    union.extend(ids.iter().cloned());
+                }
+                union.into_iter().collect()
+            };
+            let ids = served_page(&router, &case, REGISTRY, vec![filter(filter_name, &entry)]).await;
+            assert_eq!(
+                ids, expected,
+                "case {case:?}: expected the union {expected:?} of what its values admit \
+                 one at a time, got {ids:?}"
+            );
         }
 
         // One past the list's modelled maximum is refused by that bound before the
-        // handler states a sentence of its own, so this row asserts the refusal only.
+        // handler reads a value at all, so this row asserts the refusal only.
         let over_long = vec![values[0]; MOST_FILTER_VALUES + 1];
         let case = format!("{filter_name} carrying one value past the modelled maximum");
         let (status, response) = post(
@@ -788,6 +856,45 @@ async fn a_filter_carrying_any_number_of_values_but_one_is_refused() {
             code.contains("ValidationException"),
             "case {case:?}: expected a ValidationException, got {code:?}: {response}"
         );
+    }
+
+    // Separate filters narrow separate dimensions and stay CONJUNCTIVE: a record is on
+    // the page only when every entry holds for it, however many values each one carries.
+    // The rows pair a multi-value entry per dimension with the page that pairing is owed,
+    // read back from each entry applied on its own.
+    for first in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
+        for second in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
+            if first == second {
+                continue;
+            }
+            let first_values: Vec<&str> = dimension_values(first).into_iter().take(2).collect();
+            let second_values: Vec<&str> = dimension_values(second).into_iter().take(2).collect();
+            let case = format!("{first}={first_values:?} together with {second}={second_values:?}");
+            let first_alone =
+                served_page(&router, &case, REGISTRY, vec![filter(first, &first_values)]).await;
+            let second_alone =
+                served_page(&router, &case, REGISTRY, vec![filter(second, &second_values)]).await;
+            let expected: Vec<String> = first_alone
+                .iter()
+                .filter(|id| second_alone.contains(id))
+                .cloned()
+                .collect();
+            let ids = served_page(
+                &router,
+                &case,
+                REGISTRY,
+                vec![
+                    filter(first, &first_values),
+                    filter(second, &second_values),
+                ],
+            )
+            .await;
+            assert_eq!(
+                ids, expected,
+                "case {case:?}: two filters are conjunctive, so the page is the \
+                 intersection {expected:?} of what each admits, got {ids:?}"
+            );
+        }
     }
 }
 
@@ -850,19 +957,29 @@ async fn a_filter_value_the_named_dimension_does_not_have_is_refused() {
     }
 }
 
-/// Both refusals read alike at EVERY position the filter list admits, so the sentence is
-/// about the offending filter and not about where it sits: one offender walked across a
-/// full-length list, every other element a filter the service applies.
+/// Both forms of an offending `values` entry read alike at EVERY position the filter list
+/// admits, so the sentence is about the offending filter and not about where it sits: one
+/// offender walked across a full-length list, every other element a filter the service
+/// applies.
 #[tokio::test]
 async fn a_filter_refusal_reads_alike_at_every_position_the_list_admits() {
     let router = seeded_router();
     for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
         let admissible = admissible_value(filter_name);
         let outside = "no-such-value";
-        // (what the offending element carries, the sentence it is refused with)
-        let offenders: [(Vec<&str>, String); 2] = [
-            (vec![admissible, admissible], exactly_one_value(filter_name)),
+        // (what the offending element carries, the sentence it is refused with) — the
+        // offending value alone, and beside a value the dimension HAS, since every value a
+        // multi-value entry carries is read.
+        let offenders: [(Vec<&str>, String); 3] = [
             (vec![outside], invalid_value(filter_name, outside)),
+            (
+                vec![admissible, outside],
+                invalid_value(filter_name, outside),
+            ),
+            (
+                vec![outside, admissible],
+                invalid_value(filter_name, outside),
+            ),
         ];
         for (carried, expected) in offenders {
             for position in 1..=MOST_FILTERS {
@@ -895,8 +1012,14 @@ async fn a_filter_refusal_reads_alike_at_every_position_the_list_admits() {
 async fn a_filter_is_refused_before_the_registry_is_resolved_or_a_record_is_read() {
     let router = seeded_router();
     let filter_name = "recordType";
-    let offending = json!([filter(filter_name, &["MCP", "AGENT"])]);
-    let expected = exactly_one_value(filter_name);
+    // A value the dimension does not have, carried beside one it does, so what is wrong
+    // with the entry is the value and not how many it names.
+    let outside = "no-such-value";
+    let offending = json!([filter(
+        filter_name,
+        &[admissible_value(filter_name), outside]
+    )]);
+    let expected = invalid_value(filter_name, outside);
     // A `RegistryIdentifier` the model admits that the store does not hold.
     let absent_registry = "zzz999999999";
     let arn_form = owner::registry_arn(REGION, REGISTRY);
@@ -1442,7 +1565,7 @@ const FILTER_TABLE_REGISTRY: &str = "filtertbl001";
 
 /// A `FilterValue` no member of `RegistryRecordFilterName` has, so it is refused whichever
 /// dimension names it.
-const NO_DIMENSION_HAS_IT: &str = "no-such-value";
+pub(crate) const NO_DIMENSION_HAS_IT: &str = "no-such-value";
 
 /// 2026-01-01T00:00:00Z, the instant every record below was created: this rule is about
 /// which dimension a filter reads, so no row varies over a timestamp.
@@ -1792,9 +1915,9 @@ async fn the_names_a_filter_may_carry_are_the_dimensions_whose_values_it_narrows
         );
     }
 
-    // One loop decides a filter's name, its value count and its value, so a request carrying
-    // two filters is refused about the first offending filter in request order — and a
-    // request whose filters are all well formed is served.
+    // One loop decides a filter's name and its values, so a request carrying two filters is
+    // refused about the first offending filter in request order — and a request whose filters
+    // are all well formed is served.
     let first_name = REGISTRY_RECORD_FILTER_NAME_VALUES[0];
     let second_name = REGISTRY_RECORD_FILTER_NAME_VALUES
         .iter()
@@ -1806,12 +1929,12 @@ async fn the_names_a_filter_may_carry_are_the_dimensions_whose_values_it_narrows
     // (case, the two filters the request carries, the sentence it is refused with)
     let ordered: [(&str, Value, String); 3] = [
         (
-            "the first filter's value count offends and the second's value does too",
+            "the first filter's multi-value entry offends and the second's value does too",
             json!([
-                filter(first_name, &[admitted_first, admitted_first]),
+                filter(first_name, &[admitted_first, NO_DIMENSION_HAS_IT]),
                 filter(second_name, &[NO_DIMENSION_HAS_IT]),
             ]),
-            exactly_one_value(first_name),
+            invalid_value(first_name, NO_DIMENSION_HAS_IT),
         ),
         (
             "the first filter is well formed and the second's value offends",
@@ -1822,10 +1945,10 @@ async fn the_names_a_filter_may_carry_are_the_dimensions_whose_values_it_narrows
             invalid_value(second_name, NO_DIMENSION_HAS_IT),
         ),
         (
-            "the first filter's value offends and the second's count does too",
+            "the first filter's value offends and the second's multi-value entry does too",
             json!([
                 filter(first_name, &[NO_DIMENSION_HAS_IT]),
-                filter(second_name, &[admitted_second, admitted_second]),
+                filter(second_name, &[admitted_second, NO_DIMENSION_HAS_IT]),
             ]),
             invalid_value(first_name, NO_DIMENSION_HAS_IT),
         ),
@@ -2244,5 +2367,107 @@ fn one_class_of_refused_token_takes_one_shape_whichever_read_answers_it() {
             vec![("nextToken", rule)],
             "case {rule:?}: fieldList must name nextToken and state the rule, got {refused:?}"
         );
+    }
+}
+
+/// Both paginated reads frame the position inside their `nextToken` by ONE rule — a version
+/// tag, then the fields of the position — and each read un-frames its own position by the
+/// number of fields it writes, so a payload framed over any other count names no position of
+/// it. That is what tells one read's position from its sibling's, and it is decided by the
+/// framing the two share rather than by a layout either module declares for itself.
+///
+/// Every row below is a position framed through that shared rule under the store's OWN key,
+/// so the authenticator accepts all of them and what each read answers is decided by the
+/// framing alone. The rows span what the rule generalises over: the field count framed (what
+/// the list read writes, what the search read writes, fewer, and more). Each count is sent to
+/// BOTH reads, so the one it belongs to serves it and the other answers the single
+/// `CannotParse` verdict the framing gives.
+#[tokio::test]
+async fn a_position_framed_over_another_field_count_names_no_page_of_either_read() {
+    let (router, engine) = seeded_router_with_engine();
+    let key = store_token_key(&engine);
+
+    // The search the rows resume, at a page well inside the documented lifetime — so a row
+    // the search read refuses is refused for its framing and not for its expiry.
+    let fingerprint =
+        SearchFingerprint::of(BULK_QUERY, &[BULK_REGISTRY.to_string()], None, KEYWORD);
+    let expires_at =
+        (search_page::now_secs() + search_page::TOKEN_LIFETIME.as_secs() / 2).to_string();
+    let served = BULK_PAGE.to_string();
+    let mut search_request = search_body(BULK_REGISTRY, BULK_QUERY, Some(KEYWORD));
+    search_request["maxResults"] = json!(BULK_PAGE);
+
+    // The fields each read frames a position of its own over: the registry a walk belongs to
+    // and the record its page stopped on, and a search's expiry, served count and digest.
+    let list_position: [&str; 2] = [REGISTRY, DISCOVERABLE[0]];
+    let search_position: [&str; 3] = [
+        expires_at.as_str(),
+        served.as_str(),
+        fingerprint.as_str(),
+    ];
+    let fewer: [&str; 1] = [REGISTRY];
+    let more: [&str; 4] = [REGISTRY, DISCOVERABLE[0], expires_at.as_str(), "0"];
+
+    let framings: [(&str, &[&str]); 4] = [
+        ("a position of two fields", &list_position),
+        ("a position of three fields", &search_position),
+        ("a position of one field", &fewer),
+        ("a position of four fields", &more),
+    ];
+
+    for (case, fields) in framings {
+        let token = page_tokens::framed(&key, fields);
+
+        let (status, body) = post(
+            &router,
+            &list_path(REGISTRY),
+            &json!({ "nextToken": token, "maxResults": 1 }),
+        )
+        .await;
+        if fields.len() == list_position.len() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the list read frames its position over {} fields, so it must \
+                 resume this one, got {status}: {body}",
+                list_position.len()
+            );
+            assert_eq!(
+                record_ids(case, &body),
+                vec![DISCOVERABLE[1].to_string()],
+                "case {case:?}: the walk must resume after the record the position names, got \
+                 {body}"
+            );
+        } else {
+            assert_token_refused(
+                &format!("the list read sent {case}"),
+                TokenClass::NotIssued,
+                status,
+                &body,
+            );
+        }
+
+        let mut request = search_request.clone();
+        request["nextToken"] = json!(token);
+        let (status, response) = post(&router, SEARCH_PATH, &request).await;
+        if fields.len() == search_position.len() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the search read frames its position over {} fields, so it must \
+                 resume this one, got {status}: {response}",
+                search_position.len()
+            );
+            assert!(
+                !record_ids(case, &response).is_empty(),
+                "case {case:?}: a resumed search page carries the records after the ones already \
+                 served, got {response}"
+            );
+        } else {
+            assert_token_refused(
+                &format!("the search read sent {case}"),
+                TokenClass::NotIssued,
+                status,
+                &response,
+            );
+        }
     }
 }

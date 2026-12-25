@@ -199,7 +199,8 @@ pub fn document_carries_the_shard_key(
         return Ok(());
     };
     // A value that is not a document at all is the shared command layer's to refuse, as it is
-    // for an unsharded collection.
+    // for an unsharded collection: that layer refuses the WHOLE command for it, which is the
+    // reply the client reads (`super::sharded_writes::Screening::report`).
     let Bson::Document(document) = value else {
         return Ok(());
     };

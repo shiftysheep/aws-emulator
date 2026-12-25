@@ -4,7 +4,7 @@
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
 //! RULE: the operation reports one `DomainValidationSummary` per name on the STORED
-//! certificate, in the order the record holds them, each one's
+//! certificate, in this operation's own domain-name order, each one's
 //! `RequestedValidationConfiguration` projected from that domain's persisted
 //! validation — the method the certificate was requested with, the status it currently
 //! stands at, and the challenge the model describes for that method — bounded by
@@ -13,11 +13,11 @@
 //! not valid (an ARN that is not a certificate's, a token this service did not issue
 //! for that certificate) draws `ValidationException`.
 //!
-//! `ActiveValidationConfiguration` is reported for NO summary: it is the configuration
-//! "currently in effect", which differs from the requested one only for a domain
-//! MIGRATED onto another validation method, and no operation this service models
-//! performs such a migration — so a client polling
-//! `RequestedValidationConfiguration.ValidationStatus` is the client that sees the
+//! The REQUESTED configuration carries none of the evidence ACM published for the name:
+//! that is the business of `ActiveValidationConfiguration`, the configuration "currently in
+//! effect", which the configuration a certificate was requested with becomes a span after the
+//! request ([`crate::dns_validation_challenge_record`] is where that split is the subject).
+//! A client polling `RequestedValidationConfiguration.ValidationStatus` still sees the
 //! outcome, and it terminates.
 //!
 //! The tables span what the rule generalises over: every `ValidationMethod` and the
@@ -35,8 +35,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_acm_certificatemanager::state::VALIDATION_SETTLE_DELAY;
 
 use crate::certificate_lifecycle::{
-    call, describe, error_code, error_message, hold_pending_validations, request_certificate,
-    router, router_with_engine, ACCOUNT, REGION,
+    call, describe, error_code, error_message, hold_pending_validations,
+    put_validation_configurations_in_effect_now, request_certificate, router, router_with_engine,
+    ACCOUNT, REGION,
 };
 use crate::certificate_validation_state_machine::make_validation_due_now;
 use crate::dns_validation_record_sharing::proven_name;
@@ -68,11 +69,11 @@ pub(crate) const PENDING_VALIDATION: &str = "PENDING_VALIDATION";
 /// (`com.amazonaws.acm#DomainStatus`).
 pub(crate) const FAILED: &str = "FAILED";
 
-/// The member of `DomainValidationSummary` that carries a domain's validation
-/// configuration, and the one no summary of an unmigrated domain carries
+/// The member of `DomainValidationSummary` that carries the configuration a certificate was
+/// REQUESTED with, and the one that carries the configuration currently IN EFFECT
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#DomainValidationSummary")`).
 pub(crate) const CONFIGURATION_MEMBER: &str = "RequestedValidationConfiguration";
-pub(crate) const UNREPORTED_CONFIGURATION_MEMBER: &str = "ActiveValidationConfiguration";
+pub(crate) const ACTIVE_CONFIGURATION_MEMBER: &str = "ActiveValidationConfiguration";
 
 /// One row of the projection table: what it is, the `RequestCertificate` body, the
 /// names the certificate covers in stored order, and the `ValidationMethod` its
@@ -164,16 +165,33 @@ pub(crate) fn assert_resource_record(case: &str, record: &Value, domain: &Value)
     );
 }
 
-/// Assert one summary against the `DescribeCertificate` record of the same domain:
-/// same method, same status, and the challenge the model describes for that method,
-/// naming the evidence that method asks for.
+/// The mailboxes a challenge arm reports, as the list the member serialises to — an arm that
+/// reports the member absent and one that reports it empty name the same thing: no mailbox.
+pub(crate) fn reported_mailboxes(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|entry| entry.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Assert one summary against the `DescribeCertificate` record of the same domain: same
+/// method, same status, the challenge the model describes for that method, and the SPLIT
+/// between the two configuration members — the requested one names the challenge and carries
+/// none of the evidence ACM published, while the configuration in effect, reported only once
+/// it is (`in_effect`), carries exactly the evidence the certificate's own detail publishes
+/// for the name.
 pub(crate) fn assert_summary_matches_record(
     case: &str,
     summary: &Value,
     described: &Value,
     method: &str,
+    in_effect: bool,
 ) {
-    let requested = &summary["RequestedValidationConfiguration"];
+    let requested = &summary[CONFIGURATION_MEMBER];
     assert_eq!(
         requested["ValidationMethod"].as_str(),
         Some(method),
@@ -190,30 +208,52 @@ pub(crate) fn assert_summary_matches_record(
         "case {case}: the requested status must be the one DescribeCertificate reports, got {summary}"
     );
 
-    // The configuration a domain is validated under is the one the certificate was
-    // requested with; a separate configuration "currently in effect" exists only for a
-    // domain migrated onto another method, which no operation this service models does.
-    assert!(
-        summary["ActiveValidationConfiguration"].is_null(),
-        "case {case}: no domain was migrated onto another method, so no active configuration exists, got {summary}"
+    // The configuration currently IN EFFECT is reported once the one the request asked for
+    // has become it, and not before.
+    let active = &summary[ACTIVE_CONFIGURATION_MEMBER];
+    assert_eq!(
+        !active.is_null(),
+        in_effect,
+        "case {case}: {ACTIVE_CONFIGURATION_MEMBER} is reported exactly while a configuration \
+         is in effect (in effect: {in_effect}), got {summary}"
     );
+    if in_effect {
+        assert_eq!(
+            active["ValidationMethod"], requested["ValidationMethod"],
+            "case {case}: both configurations stand under the one stored method, got {summary}"
+        );
+        assert_eq!(
+            active["ValidationStatus"], requested["ValidationStatus"],
+            "case {case}: both configurations report the one stored status, got {summary}"
+        );
+    }
 
     let challenge = &requested["ValidationChallenge"];
     match method {
         // `DnsValidationChallenge` says the domain is proved by publishing a CNAME and
         // carries that record: "contains the CNAME record that you must add to your DNS
-        // configuration to validate domain ownership". It is the same record the
-        // certificate's detail reports at
-        // `DomainValidationOptions[*].ResourceRecord` for the name.
+        // configuration to validate domain ownership". The record is the one the
+        // certificate's detail reports at `DomainValidationOptions[*].ResourceRecord` for
+        // the name, and the summary publishes it through the configuration in effect.
         "DNS" => {
             let arm = &challenge["DnsValidationChallenge"];
-            assert_eq!(
-                &arm["ResourceRecord"],
-                &described["ResourceRecord"],
-                "case {case}: a DNS-validated domain's arm carries the CNAME the detail \
-                 publishes for the name, got {summary}"
+            assert!(
+                arm.is_object(),
+                "case {case}: a DNS-validated domain names the DNS arm, got {summary}"
+            );
+            assert!(
+                arm["ResourceRecord"].is_null(),
+                "case {case}: the requested configuration publishes no record, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
+            if in_effect {
+                assert_eq!(
+                    &active["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
+                    &described["ResourceRecord"],
+                    "case {case}: the configuration in effect carries the CNAME the detail \
+                     publishes for the name, got {summary}"
+                );
+            }
         }
         // `EmailValidationChallenge` carries the addresses ACM used and the domain this
         // summary is about; the mail SUFFIX ACM writes to for that domain is the
@@ -221,9 +261,10 @@ pub(crate) fn assert_summary_matches_record(
         "EMAIL" => {
             let email = &challenge["EmailValidationChallenge"];
             assert_eq!(
-                email["ValidationEmails"],
-                described["ValidationEmails"],
-                "case {case}: expected the stored validation mailboxes, got {summary}"
+                reported_mailboxes(&email["ValidationEmails"]),
+                Vec::<String>::new(),
+                "case {case}: the requested configuration names no mailbox ACM wrote to, got \
+                 {summary}"
             );
             assert_eq!(
                 email["ValidationDomain"],
@@ -234,6 +275,17 @@ pub(crate) fn assert_summary_matches_record(
                 !described["ValidationDomain"].is_null(),
                 "case {case}: the detail must still report the suffix ACM mails, got {described}"
             );
+            if in_effect {
+                assert_eq!(
+                    reported_mailboxes(
+                        &active["ValidationChallenge"]["EmailValidationChallenge"]
+                            ["ValidationEmails"]
+                    ),
+                    reported_mailboxes(&described["ValidationEmails"]),
+                    "case {case}: the configuration in effect reports the mailboxes the detail \
+                     reports, got {summary}"
+                );
+            }
         }
         // `ValidationChallenge` is a union over EMAIL and DNS only
         // (`smithy_query(query="shape", shape="com.amazonaws.acm#ValidationChallenge")`),
@@ -343,11 +395,41 @@ async fn summaries_project_every_stored_domain_validation() {
             let record = described
                 .get(domain)
                 .unwrap_or_else(|| panic!("case {case}: {domain} is not a described domain"));
-            assert_summary_matches_record(&format!("{case}/{domain}"), summary, record, method);
-            // A DNS-validated name's CNAME is reported by the summary's arm and by the
-            // certificate detail alike, as the one record the store holds for the name.
+            // Read straight after the request, so the configuration it asked for is not in
+            // effect yet: the summary carries the requested one alone.
+            assert_summary_matches_record(
+                &format!("{case}/{domain}"),
+                summary,
+                record,
+                method,
+                false,
+            );
+            assert_eq!(
+                summary["RequestedValidationConfiguration"]["ValidationStatus"].as_str(),
+                Some("PENDING_VALIDATION"),
+                "case {case}/{domain}: an unproven domain is PENDING_VALIDATION, got {summary}"
+            );
+        }
+
+        // Once that configuration is in effect, every name's summary also carries it, with
+        // the evidence ACM published for the name — the CNAME a DNS-validated name is proved
+        // by publishing, which is the record the certificate's own detail reports.
+        put_validation_configurations_in_effect_now(&engine);
+        let (in_effect, _) = summaries(&router, &json!({ "CertificateArn": arn })).await;
+        for summary in &in_effect {
+            let domain = summary["DomainName"].as_str().unwrap_or_default();
+            let record = described
+                .get(domain)
+                .unwrap_or_else(|| panic!("case {case}: {domain} is not a described domain"));
+            assert_summary_matches_record(
+                &format!("{case}/{domain}/in effect"),
+                summary,
+                record,
+                method,
+                true,
+            );
             if *method == "DNS" {
-                let arm = &summary["RequestedValidationConfiguration"]["ValidationChallenge"]
+                let arm = &summary["ActiveValidationConfiguration"]["ValidationChallenge"]
                     ["DnsValidationChallenge"];
                 assert!(
                     !record["ResourceRecord"].is_null(),
@@ -356,15 +438,10 @@ async fn summaries_project_every_stored_domain_validation() {
                 assert_eq!(
                     &arm["ResourceRecord"],
                     &record["ResourceRecord"],
-                    "case {case}/{domain}: the arm carries the record the detail publishes, \
-                     got {summary}"
+                    "case {case}/{domain}: the configuration in effect carries the record the \
+                     detail publishes, got {summary}"
                 );
             }
-            assert_eq!(
-                summary["RequestedValidationConfiguration"]["ValidationStatus"].as_str(),
-                Some("PENDING_VALIDATION"),
-                "case {case}/{domain}: an unproven domain is PENDING_VALIDATION, got {summary}"
-            );
         }
     }
 }

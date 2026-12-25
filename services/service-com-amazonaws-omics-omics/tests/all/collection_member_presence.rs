@@ -6,10 +6,10 @@
 //! RULE: a collection member this API has nothing to report in is stated with NULL, never as
 //! an empty array: a page that produced no item states the item member its `@paginated` trait
 //! binds with null, and the per-item outcome report of a batch mutation — which every answer
-//! of such a call carries — is stated with null when every item succeeded. The convention is
-//! the PLANE's, so the workflow-plane listings named in `PAGES_STATING_AN_EMPTY_ARRAY`
+//! of such a call carries — is stated with null when every item succeeded. Which form an empty
+//! page takes is the OPERATION's own, so the listings named in `PAGES_STATING_AN_EMPTY_ARRAY`
 //! carry their item member as the empty array instead (`tests/all/workflow_plane_page_items.rs`
-//! owns that side). Nothing else
+//! and `tests/all/upload_page_empty_arrays.rs` own that side). Nothing else
 //! changes: a map with no entries is still carried as `{}`, and a collection a response echoes
 //! back is carried as it was stated.
 //!

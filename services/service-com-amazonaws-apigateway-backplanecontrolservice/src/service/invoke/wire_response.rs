@@ -158,7 +158,7 @@ impl PreparedRefusal {
     /// through for the stage's own access log.
     pub(super) fn answered(self, recorded: &mut stage_logs::Recorded) -> RtResponse {
         if let Some(response_type) = self.response_type {
-            recorded.refused_through = Some(response_type);
+            recorded.answered_through(response_type);
         }
         self.response
     }

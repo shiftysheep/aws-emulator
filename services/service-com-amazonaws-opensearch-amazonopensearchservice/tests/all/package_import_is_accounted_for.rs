@@ -8,18 +8,19 @@
 //!
 //! ONE rule:
 //!
-//! > the copy a package import starts is work the IMPORTING CALL performs — this service
-//! > reads the bytes of the Amazon S3 object the request names inside that call — so that
-//! > call reports the import it accepted (`PackageStatus` `COPYING`, naming the revision
-//! > that was in place before it, if any) and EVERY read taken after it reports the package
-//! > `AVAILABLE` at the revision it imported, with no call having asked for the move and
-//! > nothing left for a client to wait out.
+//! > the copy a package import starts is OUTSTANDING for a window of its own
+//! > (`crate::state::PACKAGE_COPY`): the importing call reports the import it accepted
+//! > (`PackageStatus` `COPYING`, naming the revision that was in place before it, if any),
+//! > and the first read taken once that window has passed reports the package `AVAILABLE`
+//! > at the revision it imported — with no call having asked for the move, so a client's
+//! > wait ends on the read that finds it and not on a call it has to make.
 //!
 //! What a client does with it is why it matters: the documented way to use an imported
 //! package is to read it back until it reports itself available and only then to put it on a
-//! domain or release it, so a package that answered a read with the import still in flight
-//! would leave that read loop with nothing to terminate on, and the calls gated on the
-//! package being available — the association, a further import, the delete — unreachable.
+//! domain or release it, so the move has to land on the clock — a package waiting for a
+//! client-driven step would leave that read loop with nothing to terminate on, and the calls
+//! gated on the package being available — the association, a further import, the delete —
+//! unreachable.
 //!
 //! The rows differ along what the rule generalises over: the `PackageType` the package
 //! carries (every value of the model's enum), which call performed the import (the create,
@@ -40,7 +41,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX};
 use super::package_associations::{
-    create_package, member, package_key, PACKAGE_BUCKET, PACKAGE_CONTENT,
+    create_package, member, package_key, settled_package, PACKAGE_BUCKET, PACKAGE_CONTENT,
 };
 
 /// `DescribePackages`: `POST /2021-01-01/packages/describe`, carrying whatever filter the
@@ -158,10 +159,12 @@ fn read_paths(package_id: &str, name: &str) -> Vec<(String, Value)> {
     ]
 }
 
-/// Assert the rule's read half for `package_id` on every read path: each one reports the
-/// package available at `revision`, the revision the import put in place.
+/// Assert the rule's read half for `package_id` on every read path: the first read taken
+/// once the copy has landed reports the package available at `revision`, the revision the
+/// import put in place, and so does every other read path.
 async fn every_read_reports(emulator: &Emulator, package_id: &str, name: &str, revision: u32) {
     let expected = package_version_label(revision);
+    settled_package(emulator, package_id).await;
     for (path, filter) in read_paths(package_id, name) {
         let case = format!("{name} read back {path}");
         let found = read_back(emulator, package_id, filter, &case)
@@ -170,7 +173,7 @@ async fn every_read_reports(emulator: &Emulator, package_id: &str, name: &str, r
         assert_eq!(
             found["PackageStatus"].as_str(),
             Some(PACKAGE_STATUS_AVAILABLE),
-            "case {case}: expected the import to be accounted for, got {found:?}"
+            "case {case}: expected the copy to have landed on the clock, got {found:?}"
         );
         assert_eq!(
             found["AvailablePackageVersion"].as_str(),
@@ -189,9 +192,9 @@ fn package_types() -> Vec<&'static str> {
     PACKAGE_TYPE_VALUES.to_vec()
 }
 
-/// RULE: the call that imports a package's content reports that import, and the FIRST read
-/// taken after it — on every read path — reports the package available at the revision the
-/// import put in place.
+/// RULE: the call that imports a package's content reports that import, and the first read
+/// taken once the copy has landed — on every read path — reports the package available at
+/// the revision the import put in place.
 #[tokio::test]
 async fn the_call_that_imports_content_accounts_for_it_and_the_next_read_sees_it() {
     let emulator = Emulator::new();
@@ -214,8 +217,8 @@ async fn the_call_that_imports_content_accounts_for_it_and_the_next_read_sees_it
         );
         let package_id = member(&created, "PackageID", &case);
 
-        // Nothing waited for and no call asking for the move: the reads that follow the
-        // create report the revision it imported.
+        // Nothing but the client's own reads in between, and no call asking for the move:
+        // the read that finds the copy landed reports the revision the create imported.
         every_read_reports(&emulator, &package_id, &name, 1).await;
 
         // === the import an UPDATE performs ===
@@ -237,10 +240,10 @@ async fn the_call_that_imports_content_accounts_for_it_and_the_next_read_sees_it
     }
 }
 
-/// RULE, the half a client acts on: because the import is accounted for by the time it
-/// answers, the whole sequence a client runs on a package — read it back, release it, read
-/// the listing again, release it a second time — is served from the call after the import
-/// on, ending in the refusal an id that resolves to no package earns.
+/// RULE, the half a client acts on: because the copy lands on the clock, the whole sequence
+/// a client runs on a package — read it back, release it, read the listing again, release it
+/// a second time — is served from the read that found it available on, ending in the refusal
+/// an id that resolves to no package earns.
 #[tokio::test]
 async fn the_sequence_a_client_runs_after_an_import_is_served_from_the_next_call_on() {
     let emulator = Emulator::new();

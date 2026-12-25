@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! `DescribeEndpointSettings` over the real wire path (`POST /` with
+//! `X-Amz-Target: AmazonDMSv20160101.DescribeEndpointSettings`).
+//!
+//! The rules under test:
+//!
+//! 1. The report publishes one entry per SETTING the named engine has — the members of that
+//!    engine's own settings structure in the model — each carrying the setting's name, its
+//!    modelled type as one of the values `EndpointSettingTypeValue` publishes, the value set
+//!    the model constrains it to when it constrains it to one, the `@sensitive` marking where
+//!    the model marks it, and the endpoint direction the setting is valid in.
+//! 2. That published set is the one `ExtraConnectionAttributes` is held to: a name the report
+//!    carries is accepted on a create, and a name it does not is refused.
+//! 3. A setting the report publishes a value set for is one the create accepts exactly those
+//!    values for.
+//! 4. `Applicability` is the direction the setting is valid in: the direction the setting's
+//!    own documentation restricts it to, and otherwise the directions DMS runs that engine in.
+//! 5. An engine the service runs no endpoint for publishes nothing, and the report refuses
+//!    only a `MaxRecords` that could not page at all; a `Marker` walks the catalog once.
+//! 6. The report is a read: two calls in a row answer the same thing.
+//!
+//! The rows span what the rules generalise over: which engine the question is about (one per
+//! settings family, engines DMS runs in both directions and in one, and a second spelling of
+//! one data store), which type a setting carries, which direction it is valid in, and which
+//! page size a request asks for.
+
+use std::collections::BTreeSet;
+
+use serde_json::{json, Value};
+
+use crate::migration_task_slice::{error_code, text, Emulator};
+
+/// The error code a value this service will not accept is refused with.
+const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
+
+/// The value set of `EndpointSettingTypeValue`, as
+/// `smithy_query(query="shape",shape="EndpointSettingTypeValue")` publishes it.
+const SETTING_TYPES: &[&str] = &["string", "boolean", "integer", "enum"];
+
+/// The directions an endpoint runs in, which `EndpointSetting$Applicability` names a setting's
+/// relevance "for an engine name and its endpoint type" by.
+const APPLICABILITIES: &[&str] = &["SOURCE_ONLY", "TARGET_ONLY", "BOTH"];
+
+/// The settings `DescribeEndpointSettings` publishes for `engine_name`, asserting a 200.
+async fn settings_of(emulator: &Emulator, case: &str, engine_name: &str) -> Vec<Value> {
+    emulator
+        .ok(
+            case,
+            "DescribeEndpointSettings",
+            &json!({ "EngineName": engine_name }),
+        )
+        .await
+        .pointer("/EndpointSettings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The entry named `name` among `settings`, or `None` where the report carries no such
+/// setting.
+fn setting_named(settings: &[Value], name: &str) -> Option<Value> {
+    settings
+        .iter()
+        .find(|entry| text(entry, "/Name") == name)
+        .cloned()
+}
+
+/// The `Name` of every entry, in report order.
+fn names(settings: &[Value]) -> Vec<String> {
+    settings
+        .iter()
+        .map(|entry| text(entry, "/Name"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_report_publishes_the_settings_of_the_named_engines_own_settings_structure() {
+    let emulator = Emulator::new();
+
+    // One engine per settings family the model carries, so every settings structure is read:
+    // the MySQL- and PostgreSQL-compatible families, the one-direction engines, the
+    // non-database data stores, and a second spelling of one data store (`documentdb`).
+    let engines = [
+        "mysql",
+        "mariadb",
+        "aurora",
+        "gcp-mysql",
+        "postgres",
+        "aurora-postgresql",
+        "babelfish",
+        "oracle",
+        "sqlserver",
+        "azuredb",
+        "sybase",
+        "db2",
+        "db2-zos",
+        "mongodb",
+        "docdb",
+        "documentdb",
+        "s3",
+        "dynamodb",
+        "kinesis",
+        "kafka",
+        "elasticsearch",
+        "opensearch",
+        "neptune",
+        "redshift",
+        "redis",
+        "timestream",
+        "dms-transfer",
+    ];
+
+    for engine_name in engines {
+        let settings = settings_of(&emulator, engine_name, engine_name).await;
+        assert!(
+            !settings.is_empty(),
+            "case {engine_name:?}: expected the engine's settings to be published, got none"
+        );
+
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for entry in &settings {
+            let name = text(entry, "/Name");
+            assert!(
+                !name.is_empty() && name != "<missing>",
+                "case {engine_name:?}: expected every entry to name its setting, got {entry}"
+            );
+            assert!(
+                seen.insert(name.clone()),
+                "case {engine_name:?}: expected each setting once, got {name:?} twice"
+            );
+
+            // A member whose shape none of the four modelled types names — a list of
+            // identifiers — carries no type rather than one the model does not have for it.
+            let setting_type = entry.get("Type").and_then(Value::as_str);
+            assert!(
+                setting_type.is_none_or(|value| SETTING_TYPES.contains(&value)),
+                "case {engine_name:?}/{name:?}: expected a modelled setting type, got {entry}"
+            );
+
+            let applicability = text(entry, "/Applicability");
+            assert!(
+                APPLICABILITIES.contains(&applicability.as_str()),
+                "case {engine_name:?}/{name:?}: expected an endpoint direction, got {entry}"
+            );
+
+            // A value set and the `enum` type travel together: the set is what makes the
+            // setting one a caller chooses a value from.
+            let has_values = entry.get("EnumValues").is_some();
+            assert_eq!(
+                has_values,
+                setting_type == Some("enum"),
+                "case {engine_name:?}/{name:?}: expected the value set exactly where the type \
+                 is enum, got {entry}"
+            );
+        }
+    }
+
+    // Each row is a setting and the modelled type the report publishes it under, spanning the
+    // four values `EndpointSettingTypeValue` carries plus the shape none of them names.
+    let typed: &[(&str, &str, Option<&str>)] = &[
+        ("postgres", "ServerName", Some("string")),
+        ("postgres", "Port", Some("integer")),
+        ("postgres", "HeartbeatEnable", Some("boolean")),
+        ("postgres", "PluginName", Some("enum")),
+        ("s3", "DataFormat", Some("enum")),
+        ("mysql", "EventsPollInterval", Some("integer")),
+        // `OracleSettings$ExtraArchivedLogDestIds` is a list of destination ids, which none
+        // of the four modelled types names.
+        ("oracle", "ExtraArchivedLogDestIds", None),
+    ];
+    for (engine_name, setting, expected) in typed {
+        let settings = settings_of(&emulator, engine_name, engine_name).await;
+        let entry = setting_named(&settings, setting).unwrap_or_else(|| {
+            panic!("case {engine_name:?}/{setting:?}: expected the setting to be published")
+        });
+        assert_eq!(
+            entry.get("Type").and_then(Value::as_str),
+            *expected,
+            "case {engine_name:?}/{setting:?}: expected {expected:?}, got {entry}"
+        );
+    }
+
+    // The two spellings of one data store publish one set of settings.
+    let docdb = names(&settings_of(&emulator, "docdb", "docdb").await);
+    let documentdb = names(&settings_of(&emulator, "documentdb", "documentdb").await);
+    assert_eq!(
+        docdb, documentdb,
+        "case \"the two spellings of one data store\": expected one published set"
+    );
+
+    // Asking twice answers the same thing: the report reads a catalog and writes nothing.
+    let again = names(&settings_of(&emulator, "a second reading", "docdb").await);
+    assert_eq!(
+        docdb, again,
+        "case \"a second reading\": expected the report to answer the same twice"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_the_service_runs_no_endpoint_for_publishes_no_setting() {
+    let emulator = Emulator::new();
+
+    // A value that names no engine DMS runs an endpoint for: a database the service does not
+    // migrate, and a near-miss spelling of one it does.
+    for engine_name in ["sqlite", "my-sql", "POSTGRESQL"] {
+        let settings = settings_of(&emulator, engine_name, engine_name).await;
+        assert!(
+            settings.is_empty(),
+            "case {engine_name:?}: expected no settings at all, got {settings:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_published_set_is_the_one_a_connection_attribute_bag_is_held_to() {
+    let emulator = Emulator::new();
+
+    // One row per settings family whose engine a create can name, with the direction the
+    // endpoint is created in.
+    let rows: &[(&str, &str)] = &[
+        ("mysql", "source"),
+        ("postgres", "source"),
+        ("oracle", "source"),
+        ("sqlserver", "target"),
+        ("s3", "target"),
+        ("kafka", "target"),
+        ("redshift", "target"),
+        ("mongodb", "source"),
+    ];
+
+    for (index, (engine_name, endpoint_type)) in rows.iter().enumerate() {
+        let published = names(&settings_of(&emulator, engine_name, engine_name).await);
+
+        // A bag built out of the report's own first three names is accepted, and the created
+        // endpoint carries it.
+        let bag = published
+            .iter()
+            .take(3)
+            .map(|name| format!("{name}=1"))
+            .collect::<Vec<String>>()
+            .join(";");
+        let identifier = format!("settings-report-{index}");
+        let created = emulator
+            .ok(
+                engine_name,
+                "CreateEndpoint",
+                &json!({
+                    "EndpointIdentifier": identifier,
+                    "EndpointType": endpoint_type,
+                    "EngineName": engine_name,
+                    "ExtraConnectionAttributes": bag,
+                }),
+            )
+            .await;
+        assert_eq!(
+            text(&created, "/Endpoint/ExtraConnectionAttributes"),
+            bag,
+            "case {engine_name:?}: expected the advertised settings to be accepted as \
+             attributes, got {created}"
+        );
+
+        // And a name the report does not carry is refused, with DMS's own sentence.
+        let absent = "noSuchSettingName";
+        assert!(
+            !published.iter().any(|name| name.eq_ignore_ascii_case(absent)),
+            "case {engine_name:?}: expected the report to publish no setting called \
+             {absent:?}, got {published:?}"
+        );
+        let (status, response) = emulator
+            .call(
+                "CreateEndpoint",
+                &json!({
+                    "EndpointIdentifier": format!("settings-report-absent-{index}"),
+                    "EndpointType": endpoint_type,
+                    "EngineName": engine_name,
+                    "ExtraConnectionAttributes": format!("{absent}=1"),
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, INVALID_PARAMETER_VALUE),
+            "case {engine_name:?}: expected an unadvertised attribute to refuse the create, \
+             got {status} {response}"
+        );
+        assert_eq!(
+            text(&response, "/message"),
+            format!("Unsupported value '{absent}' for extra connection attributes"),
+            "case {engine_name:?}: expected DMS's unsupported-value sentence, got {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_setting_published_with_a_value_set_takes_exactly_those_values() {
+    let emulator = Emulator::new();
+
+    let settings = settings_of(&emulator, "postgres", "postgres").await;
+    let plugin_name = setting_named(&settings, "PluginName")
+        .unwrap_or_else(|| panic!("case \"PluginName\": expected the setting, got {settings:?}"));
+
+    // The values `PluginNameValue` publishes, as
+    // `smithy_query(query="shape",shape="PluginNameValue")` carries them.
+    let published: BTreeSet<String> = plugin_name
+        .pointer("/EnumValues")
+        .and_then(Value::as_array)
+        .map(|values| values.iter().map(|value| text(value, "")).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        published,
+        ["no-preference", "pglogical", "test-decoding"]
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect::<BTreeSet<String>>(),
+        "case \"PluginName\": expected the modelled value set, got {plugin_name}"
+    );
+
+    // Every advertised value is one the create takes.
+    for (index, value) in published.iter().enumerate() {
+        let created = emulator
+            .ok(
+                value,
+                "CreateEndpoint",
+                &json!({
+                    "EndpointIdentifier": format!("plugin-name-{index}"),
+                    "EndpointType": "source",
+                    "EngineName": "postgres",
+                    "PostgreSQLSettings": { "PluginName": value },
+                }),
+            )
+            .await;
+        assert_eq!(
+            text(&created, "/Endpoint/PostgreSQLSettings/PluginName"),
+            *value,
+            "case {value:?}: expected the advertised plugin to be accepted, got {created}"
+        );
+    }
+
+    // And a value outside the advertised set is refused rather than stored.
+    for value in ["wal2json", "PGLOGICAL", ""] {
+        let (status, response) = emulator
+            .call(
+                "CreateEndpoint",
+                &json!({
+                    "EndpointIdentifier": "plugin-name-outside",
+                    "EndpointType": "source",
+                    "EngineName": "postgres",
+                    "PostgreSQLSettings": { "PluginName": value },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {value:?}: expected a value outside the advertised set to be refused, got \
+             {status} {response}"
+        );
+        assert!(
+            text(&response, "/message")
+                .to_ascii_lowercase()
+                .contains("pluginname"),
+            "case {value:?}: expected the refusal to name the setting, got {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn applicability_is_the_direction_the_setting_is_valid_in() {
+    let emulator = Emulator::new();
+
+    // Each row is one setting of an engine DMS runs in BOTH directions, so the direction
+    // reported is the setting's own: the ones whose model documentation places them on the
+    // source, the ones it places on the target, and the ones it places on neither.
+    let rows: &[(&str, &str, &str)] = &[
+        // "storage full situations on the source" (`PostgreSQLSettings$HeartbeatEnable`).
+        ("postgres", "HeartbeatEnable", "SOURCE_ONLY"),
+        // "a change data capture (CDC) load of the PostgreSQL source instance".
+        ("postgres", "SlotName", "SOURCE_ONLY"),
+        // "used to transfer data to PostgreSQL" — the data goes to the target.
+        ("postgres", "MaxFileSize", "TARGET_ONLY"),
+        // "on both the source and target endpoints for it to take effect".
+        ("postgres", "MapBooleanAsBoolean", "BOTH"),
+        // A connection parameter, which an endpoint of either direction carries.
+        ("postgres", "ServerName", "BOTH"),
+        // "the time zone for the source MySQL database" (`MySQLSettings$ServerTimezone`).
+        ("mysql", "ServerTimezone", "SOURCE_ONLY"),
+        // "loading data into the MySQL-compatible target database".
+        ("mysql", "ParallelLoadThreads", "TARGET_ONLY"),
+        // "For an Oracle source endpoint, your ASM user name".
+        ("oracle", "AsmUser", "SOURCE_ONLY"),
+        // "increase the commit rate on the Oracle target database".
+        ("oracle", "DirectPathNoLog", "TARGET_ONLY"),
+        // "Specifies how tables are defined in the S3 source files only".
+        ("s3", "ExternalTableDefinition", "SOURCE_ONLY"),
+        // "An optional parameter to use GZIP to compress the target files".
+        ("s3", "CompressionType", "TARGET_ONLY"),
+        // "for both source and target" (`S3Settings$CsvDelimiter`).
+        ("s3", "CsvDelimiter", "BOTH"),
+        // "Use the TrimSpaceInChar source endpoint setting" (SQL Server's own wording).
+        ("sqlserver", "TrimSpaceInChar", "SOURCE_ONLY"),
+        // "operations performed by DMS on the Db2 target".
+        ("db2", "LoadTimeout", "TARGET_ONLY"),
+    ];
+
+    for (engine_name, setting, expected) in rows {
+        let settings = settings_of(&emulator, engine_name, engine_name).await;
+        let entry = setting_named(&settings, setting).unwrap_or_else(|| {
+            panic!("case {engine_name:?}/{setting:?}: expected the setting to be published")
+        });
+        assert_eq!(
+            text(&entry, "/Applicability"),
+            *expected,
+            "case {engine_name:?}/{setting:?}: expected {expected:?}, got {entry}"
+        );
+    }
+
+    // An engine DMS runs in ONE direction publishes every setting for that direction, unless
+    // the setting's own documentation restricts it: one row per direction.
+    for (engine_name, expected) in [
+        ("dynamodb", "TARGET_ONLY"),
+        ("kinesis", "TARGET_ONLY"),
+        ("redis", "TARGET_ONLY"),
+        ("mongodb", "SOURCE_ONLY"),
+        ("gcp-mysql", "SOURCE_ONLY"),
+    ] {
+        for entry in settings_of(&emulator, engine_name, engine_name).await {
+            assert_eq!(
+                text(&entry, "/Applicability"),
+                expected,
+                "case {engine_name:?}: expected every setting of a one-direction engine to be \
+                 {expected:?}, got {entry}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sensitive_setting_is_marked_and_no_other_is() {
+    let emulator = Emulator::new();
+
+    // Each row is a setting of one engine and whether the model marks it `@sensitive`: a
+    // password, a secret-bearing value, and the plain members beside them.
+    let rows: &[(&str, &str, bool)] = &[
+        ("postgres", "Password", true),
+        ("postgres", "ServerName", false),
+        ("oracle", "AsmPassword", true),
+        ("oracle", "SecurityDbEncryption", true),
+        ("oracle", "SecretsManagerSecretId", false),
+        ("mysql", "Password", true),
+        ("mysql", "Username", false),
+        ("s3", "BucketName", false),
+    ];
+
+    for (engine_name, setting, sensitive) in rows {
+        let settings = settings_of(&emulator, engine_name, engine_name).await;
+        let entry = setting_named(&settings, setting).unwrap_or_else(|| {
+            panic!("case {engine_name:?}/{setting:?}: expected the setting to be published")
+        });
+        assert_eq!(
+            entry.get("Sensitive").and_then(Value::as_bool),
+            sensitive.then_some(true),
+            "case {engine_name:?}/{setting:?}: expected the sensitive marking to be carried \
+             exactly where the model marks it, got {entry}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_marker_walks_the_published_settings_once() {
+    let emulator = Emulator::new();
+
+    let whole = names(&settings_of(&emulator, "the whole report", "postgres").await);
+
+    // Each page size is a reading of the catalog the whole report has to agree with: one
+    // setting per page, a few, and more than the catalog holds.
+    for size in [1, 5, whole.len() + 10] {
+        let mut walked: Vec<String> = Vec::new();
+        let mut marker: Option<String> = None;
+        loop {
+            let mut request = json!({ "EngineName": "postgres", "MaxRecords": size });
+            if let Some(marker) = &marker {
+                request["Marker"] = json!(marker);
+            }
+            let page = emulator
+                .ok(&format!("page size {size}"), "DescribeEndpointSettings", &request)
+                .await;
+            let entries = page
+                .pointer("/EndpointSettings")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                entries.len() <= size,
+                "case {size}: expected at most one page of settings, got {}",
+                entries.len()
+            );
+            walked.extend(names(&entries));
+            marker = page
+                .pointer("/Marker")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if marker.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            walked, whole,
+            "case {size}: expected the pages to walk the catalog once, in order"
+        );
+    }
+
+    // A size that could not hold a setting is refused rather than served as an empty page.
+    for size in [0, -1] {
+        let (status, response) = emulator
+            .call(
+                "DescribeEndpointSettings",
+                &json!({ "EngineName": "postgres", "MaxRecords": size }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {size}: expected a page size that cannot page to be refused, got {status} \
+             {response}"
+        );
+    }
+
+    // A marker this emulator did not mint resumes nothing.
+    let (status, response) = emulator
+        .call(
+            "DescribeEndpointSettings",
+            &json!({ "EngineName": "postgres", "Marker": "not-a-marker" }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"a marker no response minted\": expected a refusal, got {status} {response}"
+    );
+}

@@ -69,6 +69,7 @@ pub fn tagged_resource_not_found(region: &str, resource_arn: &str) -> String {
         COMPUTE_QUOTA_KIND => compute_quota_not_found(region, name),
         // The families wording a sentence of their own over the ARN.
         MODEL_CARD_KIND => model_card_not_found(region, resource_arn),
+        LEADERBOARD_KIND => leaderboard_not_found(resource_arn),
         NOTEBOOK_INSTANCE_ARN_KIND => notebook_instance_does_not_exist(resource_arn),
         NOTEBOOK_LIFECYCLE_CONFIG_ARN_KIND => {
             notebook_instance_lifecycle_config_not_found(region, name)

@@ -3,12 +3,14 @@
 //! Which identifiers `CountTokens` answers a count for, end to end over the router.
 //!
 //! The rule under test: **the count is the TOKENIZER's of the foundation model it is made
-//! for, so `CountTokens` is served only where `modelId` names a foundation model whose
-//! tokenizer Amazon Bedrock counts with, and every other identifier that resolves to a
-//! model is refused with the operation's modelled `ValidationException` (400) carrying the
-//! fixed capability sentence.** Two kinds of identifier are outside it: one naming a model
-//! whose tokenizer is not published for counting, and one naming its model THROUGH an
-//! inference profile — a routing resource, which has no tokenizer of its own — where this
+//! for, so `CountTokens` is served only where `modelId` names, by its model id, a
+//! foundation model whose tokenizer Amazon Bedrock counts with, and every other
+//! identifier that resolves to a model is refused with the operation's modelled
+//! `ValidationException` (400) carrying the fixed capability sentence.** Three kinds of
+//! identifier are outside it: one naming a model whose tokenizer is not published for
+//! counting, one naming its model THROUGH an inference profile — a routing resource,
+//! which has no tokenizer of its own — and one naming it by ARN, which names a resource
+//! of an account rather than the model id this operation counts for, where this
 //! operation's `modelId` is "the unique identifier or ARN of the foundation model to use
 //! for token counting" (`smithy_query(query="operation",operation="CountTokens")`, whose
 //! member targets `FoundationModelVersionIdentifier` while the inference operations take
@@ -79,9 +81,9 @@ fn rows() -> Vec<Row> {
             case: "the foundation-model ARN of that same model",
             model_id:
                 "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-5-sonnet-20241022-v2:0",
-            status: 200,
-            code: "",
-            message: None,
+            status: 400,
+            code: "ValidationException",
+            message: Some(state::COUNT_TOKENS_UNSUPPORTED_MESSAGE),
         },
         Row {
             case: "that same model named through a cross-region inference profile",
@@ -130,10 +132,11 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: `CountTokens` answers a count only where `modelId` names a foundation model whose
-/// tokenizer Amazon Bedrock counts with; an identifier that resolves to a model outside
-/// that set — one of another family or modality, or the model named through an inference
-/// profile rather than as the foundation model — is refused with `ValidationException`
+/// RULE: `CountTokens` answers a count only where `modelId` names, by its model id, a
+/// foundation model whose tokenizer Amazon Bedrock counts with; an identifier that
+/// resolves to a model outside that set — one of another family or modality, the model
+/// named through an inference profile rather than as the foundation model, or named by
+/// ARN rather than by its model id — is refused with `ValidationException`
 /// (400) and the capability sentence, while an identifier that resolves to no model keeps
 /// the refusal resolution itself owes. Each form of the input is asserted to earn the same
 /// answer, since what is decided here is the MODEL and not the input.

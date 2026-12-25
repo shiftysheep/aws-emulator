@@ -274,6 +274,52 @@ const SPILL_ENCRYPTION_SWITCH: PropertySpec = PropertySpec::new(
 .admitting(BOOLEAN_CHOICES)
 .defaulting_to("false");
 
+/// The compute environments of the WIDE-COLUMN STORE a federated query reaches through a
+/// connector of this service's own: the connector is handed the bucket a query spills through,
+/// as every source queried that way is ([`FEDERATED_QUERY_SPILL_PROPERTIES`]), and beside it
+/// the Kerberos configuration the cluster authenticates its callers with — whether the cluster
+/// requires Kerberos at all, the principal a call is made as, the configuration files the
+/// client reads it from, and the protection the cluster's own RPCs are made under. The same
+/// connector is what the Python shell runtime loads, so it is configured there with the same
+/// keys: they are the CONNECTOR's own parameters and not one engine's.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const HBASE_ENVIRONMENTS: &[EnvironmentProfile] = &[
+    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(HBASE_CONNECTOR_PROPERTIES),
+    environment(COMPUTE_ENVIRONMENT_PYTHON).properties(HBASE_CONNECTOR_PROPERTIES),
+];
+
+/// What the connector reaching a wide-column store is configured with; see
+/// [`HBASE_ENVIRONMENTS`].
+const HBASE_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
+    SPILL_BUCKET,
+    SPILL_PREFIX,
+    PropertySpec::new(
+        "spill_kms_key_id",
+        "The KMS key the spilled rows are encrypted with.",
+    ),
+    SPILL_ENCRYPTION_SWITCH,
+    PropertySpec::new(
+        "kerberos_auth_enabled",
+        "Whether the cluster authenticates the connector's calls with Kerberos.",
+    )
+    .admitting(BOOLEAN_CHOICES)
+    .defaulting_to("false"),
+    PropertySpec::new(
+        "principal_name",
+        "The Kerberos principal the connector's calls to the cluster are made as.",
+    ),
+    PropertySpec::new(
+        "kerberos_config_files_s3_reference",
+        "The Amazon S3 location the connector reads the cluster's Kerberos configuration files \
+         from.",
+    ),
+    PropertySpec::new(
+        "hbase_rpc_protection",
+        "The protection the connector's own calls to the cluster are made under.",
+    ),
+];
+
 /// The keys the Glue runtimes address a FEDERATED JDBC engine's create properties by. Both
 /// runtimes reach such an engine through a JDBC driver of this service's own, which is handed
 /// the address it connects to and the encryption of that connection under the keys the legacy

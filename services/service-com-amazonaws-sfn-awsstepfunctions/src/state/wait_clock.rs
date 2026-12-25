@@ -197,6 +197,10 @@ async fn run_on<Eng: Send + Sync + 'static>(
         state_name: parked.state_name.clone(),
         state_input: parked.state_input.clone(),
     };
+    // The `Parallel` states that `Wait` state sits inside, which the continuation re-enters
+    // to reach it: empty for one at the top level of the definition
+    // ([`super::PlannedWait::frames`]).
+    let frames = parked.frames.clone();
 
     // Phase 2, OUTSIDE the lock: the continuation is interpreted, from the `Wait` state
     // itself. The states after it may be service integrations, so their calls are made
@@ -231,6 +235,7 @@ async fn run_on<Eng: Send + Sync + 'static>(
                 now,
                 &context,
                 &from,
+                &frames,
                 entered_at,
                 previous_event_id,
                 tasks,

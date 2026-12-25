@@ -1109,12 +1109,14 @@ impl FunctionRecord {
     ///
     /// A qualifier a `PutFunctionScalingConfig` call has set bounds on reports that record
     /// ([`FunctionScalingConfigRecord::reported`]). A qualifier nobody has configured
-    /// reports the configuration the SERVICE manages for it: a Managed Instances function
-    /// is scaled by the service from the moment it exists, so the bounds in effect for it
-    /// are [`service_managed_function_scaling_config`] — "the actual scaling settings in
-    /// effect" — and they are also the bounds that were asked for it, because the service
-    /// asked for its own: a read of such a qualifier reports the one configuration as both,
-    /// rather than withholding a member it has an answer for.
+    /// reports the configuration the SERVICE manages for it as the one in EFFECT: a Managed
+    /// Instances function is scaled by the service from the moment it exists, so the bounds
+    /// in effect for it are [`service_managed_function_scaling_config`] — "the actual
+    /// scaling settings in effect". It reports NO requested configuration, because "the
+    /// scaling configuration that was requested for the function" is an outstanding request
+    /// and nobody has asked for anything here — the same reading of that member a qualifier
+    /// whose request the clock has already applied is reported under
+    /// ([`FunctionScalingConfigRecord::reported`]).
     ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
     /// are not reported as still only requested, and only through a qualifier
@@ -1132,7 +1134,7 @@ impl FunctionRecord {
         GetFunctionScalingConfigOutput {
             function_arn: Some(function_arn),
             applied_function_scaling_config: Some(service_managed_function_scaling_config()),
-            requested_function_scaling_config: Some(service_managed_function_scaling_config()),
+            requested_function_scaling_config: None,
         }
     }
 

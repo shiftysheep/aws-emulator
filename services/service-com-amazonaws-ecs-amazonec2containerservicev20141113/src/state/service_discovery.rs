@@ -230,7 +230,7 @@ fn task_serves(task: &TaskRecord) -> bool {
 
 /// The Region segment of an ARN (`arn:aws:<service>:<region>:…`), or `None` for a value that
 /// is not one.
-fn arn_region(arn: &str) -> Option<String> {
+pub(super) fn arn_region(arn: &str) -> Option<String> {
     let mut segments = arn.split(':');
     (segments.next()? == "arn")
         .then(|| segments.nth(2).map(str::to_string))

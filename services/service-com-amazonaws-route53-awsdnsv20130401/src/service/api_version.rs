@@ -58,13 +58,35 @@ pub const EARLIER: &[&str] = &["2012-12-12", "2012-02-29", "2011-05-05", "2010-1
 /// version exactly as it is at the modelled one. Deriving the real per-version element sets
 /// needs each version's published schema, which is not in this checkout; until it is, the list
 /// stays a statement about this model's own additions rather than a schema per version.
-pub const ADDED_SINCE_THE_EARLIER_VERSIONS: &[&str] = &["Failover"];
+pub const ADDED_SINCE_THE_EARLIER_VERSIONS: &[UndefinedElement] = &[UndefinedElement {
+    element: "Failover",
+    instead: &["Weight", "Region", "AliasTarget", "ResourceRecords"],
+}];
+
+/// One element an earlier version's request schema does not define, with the elements that
+/// schema DOES admit where it was found.
+///
+/// A schema validator's refusal of undefined content names both: the element it found, and the
+/// alternatives the content model has a place for at that position — which is what tells the
+/// caller what the version accepts instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndefinedElement {
+    /// The element as a request body spells it.
+    pub element: &'static str,
+    /// The sibling elements the earlier version's schema admits where this one stands, in the
+    /// order that schema declares them — which is the order the refusal names them in.
+    ///
+    /// For `Failover` these are the other members a `ResourceRecordSet` of that schema carries
+    /// at the position the element was found: the routing members the version does define and
+    /// the record data that follows them.
+    pub instead: &'static [&'static str],
+}
 
 /// The elements the request schema of the version the request being served was sent at does
 /// not define: none at the modelled version, and [`ADDED_SINCE_THE_EARLIER_VERSIONS`] at an
 /// earlier one.
 #[must_use]
-pub fn elements_not_defined_here() -> &'static [&'static str] {
+pub fn elements_not_defined_here() -> &'static [UndefinedElement] {
     if request_predates_modelled() {
         ADDED_SINCE_THE_EARLIER_VERSIONS
     } else {

@@ -392,7 +392,7 @@ async fn what_cannot_be_run_in_process_fails_rather_than_being_faked() {
     let cases = [
         RunCase {
             case: "a Task state whose Resource names an integration no call is made for",
-            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#,
+            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}}}"#,
             input: "{}",
             expected: Expected::Failure("States.Runtime"),
         },
@@ -426,7 +426,7 @@ async fn what_cannot_be_run_in_process_fails_rather_than_being_faked() {
             // execution to fail. A retry or catch on States.ALL won't catch
             // States.Runtime errors."
             case: "a Catch on States.ALL does not catch States.Runtime",
-            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ItemProcessor":{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}},"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Report"}],"End":true},"Report":{"Type":"Pass","Result":"caught","End":true}}}"#,
+            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ItemProcessor":{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}}},"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Report"}],"End":true},"Report":{"Type":"Pass","Result":"caught","End":true}}}"#,
             input: "[1]",
             expected: Expected::Failure("States.Runtime"),
         },

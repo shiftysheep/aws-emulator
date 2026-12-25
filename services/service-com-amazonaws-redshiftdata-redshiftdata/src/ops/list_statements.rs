@@ -114,7 +114,7 @@
 use super::types::*;
 use crate::state::{
     decode_cursor, encode_cursor, listing_continues, mutually_exclusive_message, non_empty,
-    to_timestamp, Statement, CURSOR_STATEMENTS, DEFAULT_LIST_PAGE_SIZE,
+    to_timestamp, Statement, ABSENT_ENDPOINT_MESSAGE, CURSOR_STATEMENTS, DEFAULT_LIST_PAGE_SIZE,
     INVALID_PAGINATION_TOKEN_MESSAGE,
 };
 
@@ -200,7 +200,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListStatementsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -227,6 +226,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation(&mutually_exclusive_message(
                 &EXCLUSIVE_TARGET_FILTERS,
             )));
+        }
+
+        // "The serverless workgroup name or Amazon Resource Name (ARN). Only
+        // statements that ran on this workgroup are returned": an ARN ADDRESSES
+        // the workgroup resource, so it is dereferenced against the control
+        // plane that owns it before any statement is reported — one addressing
+        // no workgroup of this Region addresses no endpoint at all. A bare NAME
+        // addresses nothing and is the value this service records on a
+        // statement, so it filters those records and selects an empty page when
+        // no statement carries it. A reference whose owner could not be asked is
+        // UNDECIDED, and is listed rather than refused.
+        if crate::state::warehouse::names_absent_workgroup_arn(ctx, input.workgroup_name.as_ref())
+            .await
+        {
+            return Err(validation(ABSENT_ENDPOINT_MESSAGE));
         }
 
         // The cursor is the submission sequence number the previous page stopped

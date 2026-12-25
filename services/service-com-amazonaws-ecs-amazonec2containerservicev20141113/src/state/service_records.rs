@@ -74,6 +74,16 @@ pub struct ServiceRecord {
     pub placement_strategy: Vec<PlacementStrategy>,
     pub network_configuration: Option<NetworkConfiguration>,
     pub service_connect_configuration: Option<ServiceConnectConfiguration>,
+    /// The Service Connect resources the service's CURRENT deployment publishes:
+    /// `Deployment$serviceConnectResources` is "the list of Service Connect resources that are
+    /// associated with this deployment. Each list entry maps a discovery name to a Cloud Map
+    /// service name".
+    ///
+    /// Written by the call that settles the configuration above into Cloud Map
+    /// ([`super::settle_service_connect_resources`]), so each entry names a Cloud Map service
+    /// that service's own reads answer for, and empty for a service that does not use Service
+    /// Connect.
+    pub service_connect_resources: Vec<ServiceConnectServiceResource>,
     pub volume_configurations: Vec<ServiceVolumeConfiguration>,
     pub vpc_lattice_configurations: Vec<VpcLatticeConfiguration>,
     /// The GATEWAY CONNECTORS the service declares — `CreateServiceRequest$gatewayConnectors`:
@@ -317,6 +327,10 @@ pub struct SupersededDeployment {
     pub platform_version: Option<String>,
     pub network_configuration: Option<NetworkConfiguration>,
     pub service_connect_configuration: Option<ServiceConnectConfiguration>,
+    /// The Service Connect resources this deployment published while it was the service's
+    /// current one ([`ServiceRecord::service_connect_resources`]), captured when it was
+    /// superseded so a client reading the replaced deployment reads what it published.
+    pub service_connect_resources: Vec<ServiceConnectServiceResource>,
     pub volume_configurations: Vec<ServiceVolumeConfiguration>,
     pub vpc_lattice_configurations: Vec<VpcLatticeConfiguration>,
     /// Whether this rollout had already reached its steady state when it was superseded,
@@ -529,6 +543,7 @@ impl ServiceRecord {
                 platform_version: self.platform_version.clone(),
                 network_configuration: self.network_configuration.clone(),
                 service_connect_configuration: self.service_connect_configuration.clone(),
+                service_connect_resources: self.service_connect_resources.clone(),
                 volume_configurations: self.volume_configurations.clone(),
                 vpc_lattice_configurations: self.vpc_lattice_configurations.clone(),
                 rollout_completed: self.deployment_rollout_completed,
@@ -1356,6 +1371,11 @@ pub struct AttachmentRecord {
     /// ([`AttachmentRecord::report_allocated_interface`]). `None` until the allocation pass
     /// has created it, and for an attachment whose subnet Amazon VPC holds no record of.
     pub allocated: Option<AllocatedInterface>,
+    /// Whether a pass is already CREATING the interface above in Amazon VPC: the create is
+    /// made with this store's lock released, so the claim is what keeps two passes that both
+    /// read this attachment as unallocated from creating one interface each
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::interfaces_awaiting_allocation`]).
+    pub interface_allocation_taken: bool,
     /// Whether the interface above has been DELETED in Amazon VPC, which the stop of the
     /// task that held it is what does: the record keeps the details it reported (they are
     /// what a client reading a stopped task resolves the interface it held by), and this is

@@ -57,6 +57,11 @@ pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// The member path every listing of this service asks for a page size at.
 pub(crate) const MAX_RESULTS: &str = "maxResults";
 
+/// The member path every tagging operation of this service carries a resource's tags at,
+/// and so the path a refusal of the `TagMap` `@length` sits at whether the boundary walk or
+/// a handler established it.
+pub(crate) const TAGS: &str = "tags";
+
 /// The page size every listing of this service PUBLISHES, which is what one page of any of
 /// them holds and the bound a refusal quotes.
 ///
@@ -203,6 +208,21 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
         }),
         _ => None,
     }
+}
+
+/// The message a HANDLER refuses a `@length` MAXIMUM with, for a bound it counts itself:
+/// the same clause and the same envelope the boundary walk words that member's modelled
+/// `@length` in, so one modelled bound answers ONE sentence whatever established it.
+///
+/// `path` is the member path the violation sits at, as the request spells the member, and
+/// `maximum` the bound as the handler counts it.
+pub(crate) fn max_length_message(path: &str, maximum: usize) -> String {
+    // The bound is a count of stored entries, which [`ViolationKind`] carries as the width the
+    // walk reports a modelled `@length` in; the conversion lives here, so every
+    // handler-enforced length bound of this service quotes its number exactly as a modelled
+    // one does.
+    let maximum = i64::try_from(maximum).unwrap_or(i64::MAX);
+    one_violation_message(path, ViolationKind::MaxLength(maximum))
 }
 
 /// The message a HANDLER refuses one violation with, when the constraint it enforces is

@@ -322,13 +322,23 @@ pub async fn open_cluster_document_plane<Eng: Send + Sync + 'static>(
         Arc::clone(&volume),
         encrypted,
         Some(record.port),
+        document_wire::PublishedPath::AsBound,
     )
     .await?;
     // The second socket over the SAME cluster volume, which the reader endpoint publishes. It
-    // carries its own port, so nothing is published beside it for a client to compose.
-    let reader =
-        document_wire::open_endpoint_data_plane(engine, reader_facts, volume, encrypted, None)
-            .await;
+    // carries its own port, so nothing is published beside it for a client to compose: this
+    // view's own cluster-endpoint projection reports the read path as a whole authority
+    // ([`super::DbClusterRecord::reader_endpoint`]), which it also does for the engine wires of
+    // its own cluster engines.
+    let reader = document_wire::open_endpoint_data_plane(
+        engine,
+        reader_facts,
+        volume,
+        encrypted,
+        None,
+        document_wire::PublishedPath::AsBound,
+    )
+    .await;
     Some(ClusterDocumentPlane { writer, reader })
 }
 

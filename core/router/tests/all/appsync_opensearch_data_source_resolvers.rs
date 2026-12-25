@@ -10,19 +10,22 @@
 //! > A resolver step whose data source is an Amazon OpenSearch Service domain MAKES the
 //! > search-engine request its request half described against the endpoint the data source
 //! > configures: the `operation` it states as the HTTP method, the `path` under the endpoint's
-//! > own, and the `params` it carries — its `queryString`, its `headers` and its `body`. What
-//! > the domain answered is the document the response half is handed. A request object the data
-//! > source CANNOT act on is never sent at all: a value that is not what one HTTP field, one
-//! > query-string parameter or one request body carries, and a content type that is not JSON,
-//! > are each refused as a fault of the half that produced the object, naming the field at
-//! > fault. Those rules belong to the REQUEST object alone — the object a RESPONSE half returns
-//! > is the field's value, so it is never judged by them.
+//! > own, and the `params` it carries — its `queryString`, its `headers` (the `Content-Type` it
+//! > frames the body in among them) and its `body`. What the domain answered is the document the
+//! > response half is handed, and a call the domain REFUSED is reported as AppSync's own statement
+//! > that the search service answered with a failure, naming the status by its reason phrase,
+//! > under the OpenSearch family's class. A request object the data source CANNOT act on is never
+//! > sent at all: a value that is not what one HTTP field, one query-string parameter or one
+//! > request body carries is refused as a fault of the half that produced the object, naming the
+//! > field at fault. Those rules belong to the REQUEST object alone — the object a RESPONSE half
+//! > returns is the field's value, so it is never judged by them.
 //!
 //! The rows span what that rule generalises over: the operation the object states (a read and
 //! two writes), which member carries an offending value (`headers`, `queryString`, `body`), what
 //! that value is (a number, a flag, text where an object is required), the content type stated
-//! (JSON, plain text, form encoding), whether the offending object came from the request half or
-//! the response half, and whether the call reached the domain at all.
+//! (JSON, plain text, form encoding), whether the refusal was the DOMAIN's or the request
+//! object's, whether the offending object came from the request half or the response half, and
+//! whether the call reached the domain at all.
 //!
 //! Two services have to agree for the rule to hold — OpenSearch provisions the domain, serves
 //! its REST data plane and authorizes the signed call, while AppSync builds the request, signs it
@@ -80,6 +83,11 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// The class AppSync reports a request object its data source cannot act on under, when the half
 /// that produced it is a mapping template.
 const MAPPING_TEMPLATE_ERROR: &str = "MappingTemplate";
+
+/// The class AppSync reports an answer the DOMAIN refused the call with under, and its statement
+/// that the search service answered with a failure.
+const ANSWERED_ERROR: &str = "OpenSearch:UserIllegalArgumentException";
+const NOT_ACCEPTABLE: &str = "OpenSearch responded with an error: Not Acceptable";
 
 /// The whole estate over ONE engine: OpenSearch holds the domain, IAM and the token service hold
 /// the data source's role and vend its session, and AppSync publishes the endpoint and makes the
@@ -431,14 +439,17 @@ async fn post_published(case: &str, api: &Api, body: &Value) -> (u16, Value) {
     .await
 }
 
-/// What a row expects of its field: the answer the domain produced, or the refusal the request
-/// object was never sent for.
+/// What a row expects of its field: the answer the domain produced, the refusal the request
+/// object was never sent for, or the refusal the domain itself answered the call with.
 enum Expected {
     /// The field resolved, and its value carries this text somewhere in it.
     Carries(&'static str),
     /// The field did not resolve: the error's message carries this text, under
     /// [`MAPPING_TEMPLATE_ERROR`].
     Refused(&'static str),
+    /// The field did not resolve because the DOMAIN refused the call: the error's message IS this
+    /// text, under [`ANSWERED_ERROR`].
+    Answered(&'static str),
 }
 
 /// One row: the field it drives, the request half rendering its request object, the response
@@ -477,22 +488,22 @@ const ROWS: &[Row] = &[
         expected: Expected::Carries(r#""_id":"b-2""#),
     },
     Row {
-        case: "a read stating a content type that is not JSON",
+        case: "a read framing its body in a media type the cluster does not read",
         field: "textContentType",
         request: r#"{"version":"2017-02-28","operation":"GET","path":"/catalog/_search",
                     "params":{"headers":{"Content-Type":"text/plain"},
                     "body":{"query":{"match_all":{}}}}}"#,
         response: RESPONSE,
-        expected: Expected::Refused("$[params][headers][Content-Type]"),
+        expected: Expected::Answered(NOT_ACCEPTABLE),
     },
     Row {
-        case: "a write stating a content type that is not JSON",
+        case: "a write framing its body in a media type the cluster does not read",
         field: "textContentTypePut",
         request: r#"{"version":"2017-02-28","operation":"PUT","path":"/catalog/_doc/c-3",
                     "params":{"headers":{"Content-Type":"application/x-www-form-urlencoded"},
                     "body":{"title":"never written"}}}"#,
         response: RESPONSE,
-        expected: Expected::Refused("$[params][headers][Content-Type]"),
+        expected: Expected::Answered(NOT_ACCEPTABLE),
     },
     Row {
         case: "a write whose body is not an object",
@@ -501,7 +512,7 @@ const ROWS: &[Row] = &[
                     "params":{"headers":{"Content-Type":"application/json"},
                     "body":"{\"title\":\"never written\"}"}}"#,
         response: RESPONSE,
-        expected: Expected::Refused("$[params][body]"),
+        expected: Expected::Refused("Unable to transform for the body: $[params][body]."),
     },
     Row {
         case: "a write stating a header value that is not a string",
@@ -581,6 +592,33 @@ async fn an_opensearch_data_source_resolver_calls_the_domain_and_refuses_what_it
                     row.case
                 );
             }
+            Expected::Answered(stated) => {
+                let errors = answered["errors"].as_array().map(Vec::len).unwrap_or_default();
+                assert_eq!(
+                    errors, 1,
+                    "case {:?}: a call the domain refused is exactly one field error, got \
+                     {answered}",
+                    row.case
+                );
+                let error = &answered["errors"][0];
+                assert_eq!(
+                    error["message"].as_str(),
+                    Some(stated),
+                    "case {:?}: expected the message {stated:?}, got {answered}",
+                    row.case
+                );
+                assert_eq!(
+                    error["errorType"].as_str(),
+                    Some(ANSWERED_ERROR),
+                    "case {:?}: expected the OpenSearch family's class, got {answered}",
+                    row.case
+                );
+                assert!(
+                    answered["data"][row.field].is_null(),
+                    "case {:?}: a call the domain refused resolves to nothing, got {answered}",
+                    row.case
+                );
+            }
         }
     }
     // The write the one accepted write row made is in the domain's own store, read back through
@@ -598,7 +636,8 @@ async fn an_opensearch_data_source_resolver_calls_the_domain_and_refuses_what_it
         "the document the resolver wrote must be the one the domain holds, got {}",
         read.body
     );
-    // ... and no document a refused request named was ever written: nothing was sent for it.
+    // ... and no document a refused call named was ever written: either nothing was sent for it,
+    // or the domain refused what was sent before it wrote anything.
     for id in ["c-3", "d-4", "e-5"] {
         let missing = es(
             &router,

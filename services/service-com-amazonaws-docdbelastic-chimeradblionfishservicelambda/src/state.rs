@@ -46,7 +46,7 @@ pub mod idempotency;
 /// It is NOT how long the transient status is withheld from a call that only REPORTS the
 /// resource: the settled status is owed from the moment the call that started the change
 /// answers, so a reporting operation materialises it however soon it looks
-/// ([`ClusterRecord::settle_reported`]). The emulator never sleeps for either — the
+/// ([`SettlingRecord::settle_reported`]). The emulator never sleeps for either — the
 /// instant is stored on the record.
 ///
 /// A resource a call MINTS has no such span at all: see [`mint_in_flight_until`].
@@ -123,8 +123,8 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     /// cannot word the two refusals differently.
     ///
     /// The reader itself writes NOTHING — a caller that acts on the record settles it
-    /// ([`ClusterRecord::settle_unless_in_flight`]) and a caller that reports it settles it
-    /// as a report ([`ClusterRecord::settle_reported`]), because which of the two a call
+    /// ([`SettlingRecord::settle_unless_in_flight`]) and a caller that reports it settles
+    /// it as a report ([`SettlingRecord::settle_reported`]), because which of the two a call
     /// owes the record is the calling operation's own contract.
     pub fn cluster_mut(
         &mut self,
@@ -184,8 +184,8 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     ///
     /// The ONE write this lookup makes by itself is the settle: the record it resolves
     /// completes the status move the clock has owed it since the call that started that
-    /// move answered ([`ClusterRecord::settle_reported`],
-    /// [`SnapshotRecord::settle_reported`]), which is what every other call reaching a
+    /// move answered ([`SettlingRecord::settle_reported`]), which is what every other call
+    /// reaching a
     /// record of this store does, so which call a client happens to make never decides
     /// what status its next call meets.
     pub fn tags_of_mut(&mut self, arn: &str) -> Option<&mut BTreeMap<String, String>> {
@@ -454,6 +454,70 @@ impl ::std::fmt::Debug for ClusterRecord {
     }
 }
 
+/// A record of this store that carries a pending status transition.
+///
+/// ONE rule decides whether a stored transition is materialised, for every kind of
+/// resource this store holds: the change a record carries stays in flight until the
+/// instant the call that started it fixed
+/// ([`change_in_flight_until`](Self::change_in_flight_until)), so a call that ACTS on the
+/// record completes the move only once that instant has passed
+/// ([`settle_unless_in_flight`](Self::settle_unless_in_flight)), while a call that REPORTS
+/// the record completes it however soon it looks
+/// ([`settle_reported`](Self::settle_reported)). Both decisions are stated here and
+/// nowhere else, so what makes a transition due cannot be one thing for a cluster and
+/// another for a snapshot.
+///
+/// Only WHAT completing the move writes is per record
+/// ([`apply_settled`](Self::apply_settled)): a cluster's settled status is fanned out over
+/// every shard it owns, a snapshot's is [`STATUS_ACTIVE`].
+///
+/// It is the seam [`page_of`] settles through as well, so a listing pages whichever
+/// collection it is walking without each listing remembering to settle the records the
+/// walk looks at.
+pub trait SettlingRecord {
+    /// The instant until which the change this record is carrying stays in flight for a
+    /// call that ACTS on it, or `None` when it carries no change at all.
+    fn change_in_flight_until(&self) -> Option<Instant>;
+
+    /// Complete the transition this record is carrying: the settled status wherever this
+    /// kind of record reports one, and no change left in flight.
+    ///
+    /// The one per-record part of the rule, reached through the two methods below — they
+    /// are what decide WHETHER the move is owed yet.
+    fn apply_settled(&mut self);
+
+    /// Materialise the transition for a call that ACTS on this record, once the change it
+    /// carries is no longer in flight.
+    ///
+    /// A resource carries one change at a time, so until then the transient status is what
+    /// such a call is answered from — the state refusal [`ensure_modifiable`],
+    /// [`ensure_available`], [`ensure_startable`] and [`ensure_deletable`] answer
+    /// ([`SETTLE_AFTER`]).
+    fn settle_unless_in_flight(&mut self) {
+        if self
+            .change_in_flight_until()
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.apply_settled();
+        }
+    }
+
+    /// Materialise the transition for a call that REPORTS this record.
+    ///
+    /// The settled status is owed from the moment the call that started the transition
+    /// answered — that response is the one answer which observed the resource mid
+    /// transition — so by the time any later call arrives the move is one this record was
+    /// owed whether or not anybody looked, and a client that polls for the settled
+    /// resource converges on its FIRST poll whatever its poll interval is. Nothing is
+    /// brought forward: reporting the resource is the service announcing the change it
+    /// already made.
+    fn settle_reported(&mut self) {
+        if self.change_in_flight_until().is_some() {
+            self.apply_settled();
+        }
+    }
+}
+
 impl ClusterRecord {
     /// Start a status transition of a cluster this store already holds: the transient
     /// `status` now, the settled status that transient one leads to ([`settled_status`])
@@ -488,54 +552,13 @@ impl ClusterRecord {
     /// every shard it owns, so no caller can be answered a cluster whose shards report
     /// something else. Both ends of a transition go through here — the transient status
     /// ([`begin_transition_in_flight_until`](Self::begin_transition_in_flight_until)) and
-    /// the settled one ([`apply_settled`](Self::apply_settled)) — so a value the fan-out
-    /// grows is fanned out by every lifecycle path at once.
+    /// the settled one ([`SettlingRecord::apply_settled`]) — so a value the fan-out grows
+    /// is fanned out by every lifecycle path at once.
     fn write_status(&mut self, status: &str) {
         self.status = status.to_string();
         for shard in &mut self.shards {
             shard.status = status.to_string();
         }
-    }
-
-    /// Materialise the transition for a call that ACTS on this cluster, once the change
-    /// it carries is no longer in flight.
-    ///
-    /// A cluster carries one change at a time, so until then the transient status is what
-    /// such a call is answered from — the state refusal [`ensure_modifiable`],
-    /// [`ensure_available`], [`ensure_startable`] and [`ensure_deletable`] state
-    /// ([`SETTLE_AFTER`]).
-    pub fn settle_unless_in_flight(&mut self) {
-        if self
-            .change_in_flight_until
-            .is_some_and(|until| Instant::now() >= until)
-        {
-            self.apply_settled();
-        }
-    }
-
-    /// Materialise the transition for a call that REPORTS this cluster.
-    ///
-    /// The settled status is owed from the moment the call that started the transition
-    /// answered — that response is the one answer which observed the cluster mid
-    /// transition — so by the time any later call arrives the move is one this cluster
-    /// was owed whether or not anybody looked, and a client that polls for the settled
-    /// cluster converges on its FIRST poll whatever its poll interval is. Nothing is
-    /// brought forward: reporting the cluster is the service announcing the change it
-    /// already made.
-    pub fn settle_reported(&mut self) {
-        if self.change_in_flight_until.is_some() {
-            self.apply_settled();
-        }
-    }
-
-    /// Complete the transition: the settled status the transient one leads to
-    /// ([`settled_status`]) on the cluster and on every shard it owns, and no change left
-    /// in flight. A cluster that is being stopped settles stopped, and one that is being
-    /// built, changed or restarted settles available.
-    fn apply_settled(&mut self) {
-        let settled = settled_status(&self.status);
-        self.change_in_flight_until = None;
-        self.write_status(settled);
     }
 
     /// Whether this cluster is in its settled available status, so a call that acts
@@ -544,8 +567,8 @@ impl ClusterRecord {
     /// The one predicate both status refusals ask ([`ensure_modifiable`] and
     /// [`ensure_available`]), so the two cannot disagree about which cluster is settled
     /// while answering the refusal each of their operations models. Ask it after
-    /// [`settle_unless_in_flight`](Self::settle_unless_in_flight), so the answer is about
-    /// the status the cluster is owed rather than the one it was left in.
+    /// [`SettlingRecord::settle_unless_in_flight`], so the answer is about the status the
+    /// cluster is owed rather than the one it was left in.
     pub fn is_settled_available(&self) -> bool {
         self.status == STATUS_ACTIVE
     }
@@ -620,6 +643,22 @@ impl ClusterRecord {
     }
 }
 
+impl SettlingRecord for ClusterRecord {
+    fn change_in_flight_until(&self) -> Option<Instant> {
+        self.change_in_flight_until
+    }
+
+    /// The settled status the transient one leads to ([`settled_status`]), written on the
+    /// cluster and on every shard it owns, and no change left in flight. A cluster that is
+    /// being stopped settles stopped, and one that is being built, changed or restarted
+    /// settles available.
+    fn apply_settled(&mut self) {
+        let settled = settled_status(&self.status);
+        self.change_in_flight_until = None;
+        self.write_status(settled);
+    }
+}
+
 impl SnapshotRecord {
     /// Start the transition a MINT owes the snapshot it has just built: the transient
     /// `status` for this call's own response (`CREATING` for a snapshot taken of a
@@ -642,39 +681,12 @@ impl SnapshotRecord {
     /// — the transient status a minting or deleting call reports
     /// ([`begin_mint_transition`](Self::begin_mint_transition),
     /// [`begin_terminal_transition`](Self::begin_terminal_transition)) and the settled one
-    /// ([`apply_settled`](Self::apply_settled)) — so the status and how long the change it
+    /// ([`SettlingRecord::apply_settled`]) — so the status and how long the change it
     /// starts stays in flight are written together and no site can set one and forget the
     /// other.
     fn write_transition(&mut self, status: &str, in_flight_until: Option<Instant>) {
         self.status = status.to_string();
         self.change_in_flight_until = in_flight_until;
-    }
-
-    /// Materialise the transition for a call that ACTS on this snapshot, once the change
-    /// it carries is no longer in flight; see
-    /// [`ClusterRecord::settle_unless_in_flight`].
-    pub fn settle_unless_in_flight(&mut self) {
-        if self
-            .change_in_flight_until
-            .is_some_and(|until| Instant::now() >= until)
-        {
-            self.apply_settled();
-        }
-    }
-
-    /// Materialise it for a call that REPORTS this snapshot; see
-    /// [`ClusterRecord::settle_reported`]. Every transition a snapshot takes is started
-    /// by the call that MINTS it, so the two agree here — the readers still go through
-    /// the reporting path, so one rule paces every resource this store holds.
-    pub fn settle_reported(&mut self) {
-        if self.change_in_flight_until.is_some() {
-            self.apply_settled();
-        }
-    }
-
-    /// Complete the transition: the settled status, and no change left in flight.
-    fn apply_settled(&mut self) {
-        self.write_transition(STATUS_ACTIVE, None);
     }
 
     /// The modelled `ClusterSnapshot` for this record.
@@ -705,6 +717,19 @@ impl SnapshotRecord {
             status: self.status.clone(),
             snapshot_creation_time: self.snapshot_creation_time.clone(),
         }
+    }
+}
+
+impl SettlingRecord for SnapshotRecord {
+    fn change_in_flight_until(&self) -> Option<Instant> {
+        self.change_in_flight_until
+    }
+
+    /// The settled status, and no change left in flight. Every transition a snapshot takes
+    /// is started by the call that MINTS it, and the one that takes it away leaves no
+    /// record behind, so [`STATUS_ACTIVE`] is the only status a snapshot settles into.
+    fn apply_settled(&mut self) {
+        self.write_transition(STATUS_ACTIVE, None);
     }
 }
 
@@ -777,7 +802,7 @@ pub fn request_region(parts: &::smithy_server_runtime::http::request::Parts) -> 
 ///
 /// The settled status the change leads to is owed from the moment the call that started
 /// it answers, so a call that REPORTS the resource materialises the transition however
-/// soon it looks ([`ClusterRecord::settle_reported`]); this instant only decides how long
+/// soon it looks ([`SettlingRecord::settle_reported`]); this instant only decides how long
 /// the resource is unavailable for the NEXT change.
 pub fn in_flight_until() -> Instant {
     Instant::now() + SETTLE_AFTER
@@ -945,30 +970,6 @@ pub fn page_start_bound(
     }
 }
 
-/// A record of this store a listing walks over.
-///
-/// The walk completes the transition the clock already owes every record it looks at
-/// ([`ClusterRecord::settle_reported`], [`SnapshotRecord::settle_reported`]), so the
-/// trait is what lets [`page_of`] do that itself for whichever collection it is paging,
-/// rather than leaving each listing to remember to.
-pub trait PagedRecord {
-    /// Materialise the transition this record has been owed since the call that started
-    /// it answered.
-    fn settle_reported(&mut self);
-}
-
-impl PagedRecord for ClusterRecord {
-    fn settle_reported(&mut self) {
-        ClusterRecord::settle_reported(self);
-    }
-}
-
-impl PagedRecord for SnapshotRecord {
-    fn settle_reported(&mut self) {
-        SnapshotRecord::settle_reported(self);
-    }
-}
-
 /// One page of a listing: the entries the request is answered with, and the cursor the
 /// NEXT page of THAT listing resumes at — `None` once no further record the request's
 /// filters select is left.
@@ -986,7 +987,7 @@ pub struct Page<T> {
 /// beside the way they all read the cursor back in ([`page_start_bound`]):
 ///
 /// * every record the walk LOOKS AT has the move the clock owed it completed
-///   ([`PagedRecord::settle_reported`]) before anything about the entry is decided, so
+///   ([`SettlingRecord::settle_reported`]) before anything about the entry is decided, so
 ///   neither which listing a client happens to call, nor which filter it happens to
 ///   send, nor where its page happens to end decides what status its next call meets;
 /// * a record the request's filters exclude contributes no entry and the walk carries
@@ -1001,7 +1002,7 @@ pub struct Page<T> {
 ///
 /// Only the records up to the end of the page are visited, so the work done — and the
 /// lock held — is bounded by the page size rather than by the store.
-pub fn page_of<R: PagedRecord, T>(
+pub fn page_of<R: SettlingRecord, T>(
     records: &mut BTreeMap<String, R>,
     token_key: &PageTokenKey,
     tag: &str,
@@ -1615,7 +1616,7 @@ pub const CLUSTER_IN_USE: &str = "Can't perform operation on cluster as it's in 
 /// That is what makes the outcome of two overlapping calls decided rather than a race:
 /// exactly one is accepted.
 ///
-/// Call [`ClusterRecord::settle_unless_in_flight`] first, so a cluster whose change is no
+/// Call [`SettlingRecord::settle_unless_in_flight`] first, so a cluster whose change is no
 /// longer in flight is judged by the status it is owed and not by the one it was left in.
 /// The refusal is worded by [`CLUSTER_IN_USE`], so every state-refused call on every
 /// cluster states it identically.
@@ -1643,7 +1644,7 @@ pub fn ensure_modifiable(record: &ClusterRecord) -> Result<(), ConflictException
 /// `action` is the past participle of the action being refused, so the sentence names
 /// what the caller asked for; the status the cluster is actually in is reported too, so
 /// a caller can tell "not settled yet" from "already stopped". Call
-/// [`ClusterRecord::settle_unless_in_flight`] first, so the judgement is on the status the
+/// [`SettlingRecord::settle_unless_in_flight`] first, so the judgement is on the status the
 /// cluster is owed rather than the one it was left in.
 pub fn ensure_available(record: &ClusterRecord, action: &str) -> Result<(), ValidationException> {
     if record.is_settled_available() {
@@ -1673,7 +1674,7 @@ pub fn ensure_available(record: &ClusterRecord, action: &str) -> Result<(), Vali
 /// service states this one as fixed text that interpolates nothing — not the cluster, not
 /// the status it is in.
 ///
-/// Call [`ClusterRecord::settle_unless_in_flight`] first, so a cluster whose stop is no
+/// Call [`SettlingRecord::settle_unless_in_flight`] first, so a cluster whose stop is no
 /// longer in flight is judged by the status it is owed rather than the one it was left in.
 pub fn ensure_startable(record: &ClusterRecord) -> Result<(), ValidationException> {
     if record.status == STATUS_STOPPED {
@@ -1703,7 +1704,7 @@ pub const UNDELETABLE_STATUSES: &[&str] = &[STATUS_STOPPING, STATUS_STOPPED];
 /// models for a request it will not act on (`smithy_query(query="operation",
 /// operation="DeleteCluster")`) — and the service states it as one sentence whose only
 /// variable part is the status the cluster is stored in. Ask it after
-/// [`ClusterRecord::settle_unless_in_flight`] and BEFORE anything is removed, so the
+/// [`SettlingRecord::settle_unless_in_flight`] and BEFORE anything is removed, so the
 /// judgement is on the status the cluster is owed and a refused delete leaves the record
 /// readable in that status.
 pub fn ensure_deletable(record: &ClusterRecord) -> Result<(), ValidationException> {

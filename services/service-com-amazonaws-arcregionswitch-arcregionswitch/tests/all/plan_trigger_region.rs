@@ -131,6 +131,27 @@ const ROWS: &[Row] = &[
         workflow_regions: &[Some("eu-west-2"), None],
         expected: Some(("triggers[0].targetRegion", "eu-west-1")),
     },
+    Row {
+        case: "the workflows of a reversed pair targeting one covered Region each, crosswise",
+        regions: ["us-east-2", "ca-central-1"],
+        trigger_regions: &["ca-central-1", "us-east-2"],
+        workflow_regions: &[Some("ca-central-1"), Some("us-east-2")],
+        expected: None,
+    },
+    Row {
+        case: "the first of two workflows targeting a Region the plan does not cover",
+        regions: ["eu-central-1", "eu-west-1"],
+        trigger_regions: &["eu-west-1"],
+        workflow_regions: &[Some("ap-northeast-1"), Some("eu-west-1")],
+        expected: Some(("workflows[0].workflowTargetRegion", "ap-northeast-1")),
+    },
+    Row {
+        case: "the only workflow targeting an uncovered Region, with no triggers at all",
+        regions: ["us-east-1", "us-west-2"],
+        trigger_regions: &[],
+        workflow_regions: &[Some("ap-south-1")],
+        expected: Some(("workflows[0].workflowTargetRegion", "ap-south-1")),
+    },
 ];
 
 /// The trigger list a row designates, in the form `TriggerList`'s member takes
@@ -202,6 +223,34 @@ fn reported_trigger_regions(plan: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The `workflowTargetRegion` of every workflow a read of the plan reports, with the
+/// workflows that designate none left out of the list, in the order the plan carries them.
+fn reported_workflow_regions(plan: &Value) -> Vec<String> {
+    plan["workflows"]
+        .as_array()
+        .map(|workflows| {
+            workflows
+                .iter()
+                .filter_map(|workflow| {
+                    workflow["workflowTargetRegion"]
+                        .as_str()
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The Regions a row designates for its workflows, as a read of the stored plan reports
+/// them.
+fn designated_workflow_regions(workflow_regions: &[Option<&str>]) -> Vec<String> {
+    workflow_regions
+        .iter()
+        .flatten()
+        .map(|region| (*region).to_string())
+        .collect()
+}
+
 /// The execution role every request here names.
 fn role() -> String {
     format!("arn:aws:iam::{ACCOUNT}:role/ArcRegionSwitchRole")
@@ -253,6 +302,13 @@ async fn create_plan_accepts_only_designated_regions_the_plan_covers() {
                 expected_regions,
                 "case {case:?}: expected GetPlan to report the stored trigger Regions \
                  {expected_regions:?}, got {fetched}"
+            );
+            let expected_workflow_regions = designated_workflow_regions(row.workflow_regions);
+            assert_eq!(
+                reported_workflow_regions(&fetched["plan"]),
+                expected_workflow_regions,
+                "case {case:?}: expected GetPlan to report the stored workflow Regions \
+                 {expected_workflow_regions:?}, got {fetched}"
             );
 
             // The stored plan is coherent: the execution its first trigger would ask for is
@@ -359,6 +415,26 @@ async fn update_plan_accepts_only_designated_regions_the_plan_covers() {
                 expected_regions,
                 "case {case:?}: expected the updated trigger Regions {expected_regions:?}, \
                  got {body}"
+            );
+            // The accepted update is what a later reader sees: the Regions its workflows
+            // designate read back through `GetPlan`, member for member.
+            let expected_workflow_regions = designated_workflow_regions(row.workflow_regions);
+            let (status, fetched) = call(&router, "GetPlan", &json!({"arn": arn})).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GetPlan expected 200, got {status} with {fetched}"
+            );
+            assert_eq!(
+                reported_workflow_regions(&fetched["plan"]),
+                expected_workflow_regions,
+                "case {case:?}: expected GetPlan to report the updated workflow Regions \
+                 {expected_workflow_regions:?}, got {fetched}"
+            );
+            assert_eq!(
+                reported_trigger_regions(&fetched["plan"]),
+                expected_regions,
+                "case {case:?}: expected GetPlan to report the updated trigger Regions \
+                 {expected_regions:?}, got {fetched}"
             );
             continue;
         };

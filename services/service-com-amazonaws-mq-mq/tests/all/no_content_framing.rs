@@ -345,9 +345,9 @@ async fn an_answer_that_carries_content_is_left_as_its_renderer_wrote_it() {
         "setup: the write must be served, got {status}"
     );
 
-    // Rows: a reader, a resource read, a create, an ARN that names nothing (400), an id
-    // that names nothing (404) and a tag map past the documented quota (400) — one per
-    // status class this service answers with a document.
+    // Rows: a reader, a resource read, a create, an ARN naming a resource this service
+    // does not hold (404), an id that names nothing (404) and a tag map past the
+    // documented quota (400) — one per status class this service answers with a document.
     let quota_breaking_tags = (0..=service_com_amazonaws_mq_mq::state::MAX_TAGS)
         .map(|index| (format!("key-{index}"), json!(format!("value-{index}"))))
         .collect::<serde_json::Map<String, Value>>();
@@ -374,7 +374,7 @@ async fn an_answer_that_carries_content_is_left_as_its_renderer_wrote_it() {
         ),
         (
             "CreateTags on an ARN that names nothing",
-            400,
+            404,
             mq.call_raw(
                 "POST",
                 "/v1/tags/arn:aws:mq:us-east-1:000000000000:broker:absent:b-0",
@@ -384,7 +384,7 @@ async fn an_answer_that_carries_content_is_left_as_its_renderer_wrote_it() {
         ),
         (
             "DeleteTags on an ARN that names nothing",
-            400,
+            404,
             mq.call_raw(
                 "DELETE",
                 "/v1/tags/arn:aws:mq:us-east-1:000000000000:broker:absent:b-0?tagKeys=team",

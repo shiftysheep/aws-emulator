@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::MULTIPLEX_AVAILABILITY_ZONES;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, error_code, medialive, ACCOUNT};
+use crate::wire::{call, error_code, medialive, ACCOUNT, DEFAULT_REGION};
 
 /// The collection URI `CreateMultiplex` is bound to
 /// (`smithy_query(query="operation", operation="CreateMultiplex")`:
@@ -146,13 +146,10 @@ pub(crate) async fn multiplex_once_in(
     }
 }
 
-/// Assert that `multiplex` reports NO output destination: the member is on the
-/// wire holding none, whatever state the multiplex is in.
-///
-/// The entries of that list are MediaConnect entitlements — a resource of the
-/// MediaConnect service — and nothing in this emulator grants one for a
-/// multiplex, so this service names none rather than naming an entitlement the
-/// service that owns entitlements does not hold.
+/// Assert that `multiplex` publishes NO output destination: the member is on the
+/// wire holding none, which is what the body answering the CREATE of a multiplex
+/// carries — the entitlements its pipelines are granted come with bringing it
+/// up, so the multiplex at the instant it was created publishes none of them.
 pub(crate) fn assert_no_output_destinations(case: &str, multiplex: &Value) {
     assert_eq!(
         multiplex["destinations"],
@@ -162,12 +159,61 @@ pub(crate) fn assert_no_output_destinations(case: &str, multiplex: &Value) {
     );
 }
 
+/// Assert that `multiplex` publishes ONE output destination per PIPELINE it
+/// runs — one per availability zone it was created in — each carrying the
+/// MediaConnect entitlement a flow subscribes to that pipeline through, in
+/// pipeline order.
+///
+/// The entitlement's own identity is opaque — a value the service generates per
+/// entitlement, which no client composes — so what is asserted around it is the
+/// ARN's fixed text: the MediaConnect service and the emulator's account and the
+/// signed region, the `entitlement` resource type, and the trailing name of the
+/// multiplex and the pipeline index the entitlement publishes.
+pub(crate) fn assert_output_destinations(case: &str, multiplex: &Value) {
+    assert_output_destinations_in(case, DEFAULT_REGION, multiplex);
+}
+
+/// [`assert_output_destinations`] for a multiplex created against `region`'s
+/// endpoint, which is the region its entitlement ARNs name.
+pub(crate) fn assert_output_destinations_in(case: &str, region: &str, multiplex: &Value) {
+    let id = multiplex["id"].as_str().unwrap_or_default();
+    let pipelines = multiplex["availabilityZones"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let destinations = multiplex["destinations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        destinations.len(),
+        pipelines,
+        "case {case:?}: expected one destination per pipeline of the multiplex, got {:?}",
+        multiplex["destinations"]
+    );
+    for (pipeline, destination) in destinations.iter().enumerate() {
+        let arn = destination["mediaConnectSettings"]["entitlementArn"]
+            .as_str()
+            .unwrap_or_default();
+        let prefix = format!("arn:aws:mediaconnect:{region}:{ACCOUNT}:entitlement:");
+        let suffix = format!(":Multiplex-{id}-pipeline-{pipeline}");
+        assert!(
+            arn.starts_with(&prefix)
+                && arn.ends_with(&suffix)
+                && arn.len() > prefix.len() + suffix.len(),
+            "case {case:?}: expected the entitlement of pipeline {pipeline} to be \
+             {prefix}<entitlement-id>{suffix}, got {arn:?}"
+        );
+    }
+}
+
 /// Rule: `CreateMultiplex` mints a numeric `Id`, builds the `Arn` from the
 /// region the request was signed for and that id, stores the `Name`, the
 /// `AvailabilityZones` in the order the request listed them, the
 /// `MultiplexSettings` and the `Tags` verbatim, and answers with the multiplex
-/// `CREATING` — no program in it and no pipeline running — which settles to
-/// `IDLE`; `DescribeMultiplex` reads that same stored multiplex back.
+/// `CREATING` — no program in it, no pipeline running and no output destination
+/// published yet — which settles to `IDLE`; `DescribeMultiplex` reads that same
+/// stored multiplex back, with the per-pipeline MediaConnect entitlement the
+/// service granted each of its pipelines.
 ///
 /// The rows differ along the settings members the request names and their values
 /// at each published bound, along the zone pair and its order, and along whether
@@ -296,29 +342,30 @@ async fn a_created_multiplex_is_read_back_by_describe() {
             "case {case:?}: expected no pipeline running on a CREATING multiplex, got {:?}",
             multiplex["pipelinesRunningCount"]
         );
-        // The MediaConnect entitlements the real service provisions for a
-        // multiplex are not this service's to name, so the member is on the wire
-        // holding none — beside the passthrough interfaces no multiplex of this
-        // emulator has.
-        for member in ["destinations", "passthroughInterfaces"] {
-            assert_eq!(
-                multiplex[member],
-                json!([]),
-                "case {case:?}: expected a new multiplex to report no {member}, got {:?}",
-                multiplex[member]
-            );
-        }
+        // The create answers the multiplex as it was just created, which
+        // publishes no output destination yet, beside the passthrough interfaces
+        // no multiplex of this emulator has.
+        assert_no_output_destinations(case, &multiplex);
+        assert_eq!(
+            multiplex["passthroughInterfaces"],
+            json!([]),
+            "case {case:?}: expected a new multiplex to report no passthroughInterfaces, got {:?}",
+            multiplex["passthroughInterfaces"]
+        );
 
         // The round trip: the reader answers with the stored multiplex, member
         // for member, not with anything derived from its own request. `State` is
-        // the one member the clock may have moved on by now.
+        // the one member the clock may have moved on by now, and `Destinations`
+        // the one a READ of the multiplex reports and the create does not.
         let (status, described) = describe_multiplex(&router, &id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: DescribeMultiplex: expected 200, got {status}: {described}"
         );
+        assert_output_destinations(case, &described);
         let mut expected = multiplex.clone();
         expected["state"] = described["state"].clone();
+        expected["destinations"] = described["destinations"].clone();
         assert_eq!(
             described, expected,
             "case {case:?}: expected DescribeMultiplex to report the created multiplex, got {described}"
@@ -332,8 +379,8 @@ async fn a_created_multiplex_is_read_back_by_describe() {
         // The transition the clock owes: `CREATING` settles to `IDLE`, and
         // nothing else about the multiplex changes with it.
         let settled = multiplex_once_in(&router, case, &id, "IDLE").await;
-        assert_no_output_destinations(case, &settled);
-        let mut expected = multiplex.clone();
+        assert_output_destinations(case, &settled);
+        let mut expected = described.clone();
         expected["state"] = json!("IDLE");
         assert_eq!(
             settled, expected,

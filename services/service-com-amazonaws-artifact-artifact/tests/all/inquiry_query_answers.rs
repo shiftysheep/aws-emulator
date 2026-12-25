@@ -54,6 +54,8 @@ use service_com_amazonaws_artifact_artifact::state::{
 use service_com_amazonaws_artifact_artifact::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::harness::settled_inquiry_status;
+
 /// The endpoint the test addresses the emulator on, which every URL this service announces
 /// has to name for the announced URL to resolve.
 const HOST: &str = "artifact.eu-west-1.amazonaws.com";
@@ -71,16 +73,6 @@ const READING_ENDPOINTS: &[&str] = &[
 const SIGNED: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/artifact/aws4_request, \
      SignedHeaders=host, Signature=abc";
-
-/// The span after which an inquiry's processing is due to be over, plus slack. The handler
-/// stores the due instant rather than sleeping, so only the test waits.
-///
-/// Must stay above `crate::state::INQUIRY_PROCESSING_SPAN` (500 ms at the time of
-/// writing): if that span is ever raised, raise this with it.
-///
-/// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio without
-/// its `time` feature.
-const PAST_THE_PROCESSING_SPAN: Duration = Duration::from_millis(900);
 
 /// The most passages one answer cites — the bound the answer plane states
 /// (`crate::state::ANSWER_CITATION_CAPACITY`), spelled out here so a raised bound fails
@@ -494,7 +486,7 @@ async fn an_answer_quotes_the_published_sources_the_query_matched() {
 }
 
 #[tokio::test]
-async fn an_answer_is_released_by_the_clock_and_then_never_changes() {
+async fn an_answer_is_held_from_submission_and_then_never_changes() {
     let router = emulator();
     let id = create(
         &router,
@@ -502,27 +494,37 @@ async fn an_answer_is_released_by_the_clock_and_then_never_changes() {
     )
     .await;
 
-    // Inside the processing span the query reports no answer: the response is released
-    // when the processing that produced it is over, not when somebody looks. The handler
-    // stores the due instant rather than sleeping, so the read that follows the create is
-    // inside the span.
+    // The retrieval that answers a submitted query runs on the create call, so the FIRST
+    // read of the query — taken inside the inquiry's own processing span, because the
+    // handler stores the due instant rather than sleeping — already reports the terminal
+    // status and the answer it produced.
     let inside = list_queries(&router, &id).await;
     let query = &inside[0];
     assert_eq!(
         query["status"].as_str(),
-        Some("PROCESSING"),
-        "a query read inside the inquiry's processing span is still in progress, got {query:?}"
+        Some("COMPLETED"),
+        "a query is answered where it is submitted, so its first read reports its terminal \
+         status, got {query:?}"
     );
     assert!(
-        query["response"].is_null() && query["citations"].is_null(),
-        "a query whose processing is still in progress reports no answer, got {query:?}"
+        query["response"].as_str().is_some() && query["citations"].is_array(),
+        "the first read of an answered query must report its response and the citations \
+         supporting it, got {query:?}"
     );
 
-    std::thread::sleep(PAST_THE_PROCESSING_SPAN);
+    // The inquiry's own transition is waited out by POLLING for it — the status the clock
+    // owes it — rather than by resting for the span.
+    let became = settled_inquiry_status(&router, "the answer a submitted query holds", &id).await;
+    assert_ne!(
+        became, "PROCESSING",
+        "the inquiry must reach a terminal status, got {became:?}"
+    );
     let first = list_queries(&router, &id).await;
-    assert!(
-        first[0]["response"].as_str().is_some(),
-        "past the processing span the query must report its answer, got {:?}",
+    assert_eq!(
+        (query["response"].clone(), query["citations"].clone()),
+        (first[0]["response"].clone(), first[0]["citations"].clone()),
+        "the inquiry's own transition must leave the answer as it was, got {:?} then {:?}",
+        query,
         first[0]
     );
 
@@ -784,6 +786,11 @@ async fn walk_queries(
 /// export announced exactly as a client fetches it: the path that URL names, with no
 /// credential at all.
 async fn exported_document(router: &MultiServiceRouter, case: &str, inquiry_id: &str) -> Value {
+    // A document can be rendered only from an inquiry whose own processing is over, and
+    // that transition is the INQUIRY's — its queries were answered where they were
+    // submitted. Polled for the CONDITION through the crate harness's one poll-until
+    // helper, so the suite waits on the status rather than on how fast the host runs.
+    settled_inquiry_status(router, case, inquiry_id).await;
     let body = json!({ "complianceInquiryId": inquiry_id, "includeCitations": true });
     let exported = send(
         router,

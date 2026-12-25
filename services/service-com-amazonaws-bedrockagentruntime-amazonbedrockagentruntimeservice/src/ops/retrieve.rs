@@ -19,7 +19,10 @@
 //!   `s3://<bucket>/<key>` URI the ingestion read the chunk from, and for a document of a
 //!   custom data source the id it was ingested under, which is what a later read of that
 //!   document names it by; `metadata` carries that chunk's own id, the id of the data
-//!   source it came from and the modality of its source file. Nothing here reads an object
+//!   source it came from and the modality of its source file. A chunk the store records no
+//!   provenance for — a vector a caller put into the knowledge base's own index themselves,
+//!   which IS content of that knowledge base — is reported with its text and with those two
+//!   members absent, rather than with a citation invented for it. Nothing here reads an object
 //!   store or re-derives a chunk, so a source deleted after it was ingested is still cited
 //!   exactly as the ingestion took it in, until another ingestion replaces what the store
 //!   holds;
@@ -312,10 +315,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ..RetrievalResultContent::default()
                     },
                     // Recorded with the chunk by the ingestion that took its source in, so
-                    // it names the object a client following the citation can read back.
-                    location: Some(chunk.location),
+                    // it names the object a client following the citation can read back; a
+                    // chunk the store holds no provenance of its source for is reported with
+                    // the member absent rather than with a location invented for it.
+                    location: chunk.location,
                     score: Some(chunk.score),
-                    metadata: Some(chunk.metadata.into_iter().collect()),
+                    // `RetrievalResultMetadata` is `@length(min: 1)`, so a chunk the store
+                    // records nothing about is reported with the member absent rather than
+                    // with an empty map the model does not admit.
+                    metadata: Some(
+                        chunk
+                            .metadata
+                            .into_iter()
+                            .collect::<::std::collections::HashMap<_, _>>(),
+                    )
+                    .filter(|metadata| !metadata.is_empty()),
                 })
                 .collect(),
             // No guardrail is evaluated on this path — a request naming one is refused

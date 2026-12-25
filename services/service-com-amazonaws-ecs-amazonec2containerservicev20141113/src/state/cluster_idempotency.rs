@@ -43,8 +43,10 @@ pub const CLUSTER_ARGUMENTS_INCONSISTENT_MESSAGE: &str =
 /// member but `clusterName`, which is the identity the repeat is keyed on.
 ///
 /// Borrowed straight off the deserialized request: an empty list and an absent one are
-/// both "nothing supplied for this member", and `service_connect_namespace` is the
-/// request's `serviceConnectDefaults.namespace` as it was sent.
+/// both "nothing supplied for this member", and `service_connect_namespace` is what the
+/// cluster would STORE for the request's `serviceConnectDefaults` — the resolved namespace's
+/// ARN, whichever of the member's two forms the request spelled it in, and the empty string
+/// for a request that clears the default.
 #[derive(Debug, Default)]
 pub struct RequestedClusterArguments<'a> {
     pub tags: &'a [Tag],

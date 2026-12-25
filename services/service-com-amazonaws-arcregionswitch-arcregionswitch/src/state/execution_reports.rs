@@ -138,11 +138,18 @@ impl Destination {
 }
 
 impl PendingReport {
-    /// The report `plan` has generated for `execution`, or `None` when the plan configures
-    /// no report generation at all — nothing is generated for a plan that asked for none.
+    /// The report `execution` has generated, or `None` when the plan version it ran
+    /// configures no report generation at all — nothing is generated for a plan that asked
+    /// for none.
+    ///
+    /// The plan is the one the record PINNED at its start ([`StoredExecution::plan`]), not
+    /// the plan record as it now stands: the report is of one run, so the configuration it
+    /// carries, the alarms it reads and the destination it goes to are the ones that run
+    /// had, whatever has been written to the plan since.
     #[must_use]
-    pub fn of(plan: &StoredPlan, execution: &StoredExecution) -> Option<Self> {
-        let configuration = plan.plan.report_configuration.as_ref()?;
+    pub fn of(execution: &StoredExecution) -> Option<Self> {
+        let plan = &execution.plan;
+        let configuration = plan.report_configuration.as_ref()?;
         let alarms = associated_alarms(plan);
         Some(Self {
             key: (execution.plan_arn.clone(), execution.execution_id.clone()),
@@ -291,7 +298,7 @@ fn failed_output(code: Option<&str>, message: String) -> ReportOutput {
 /// Where `configuration` sends the report of `execution`.
 fn destination_of(
     configuration: &ReportConfiguration,
-    plan: &StoredPlan,
+    plan: &Plan,
     execution: &StoredExecution,
 ) -> Destination {
     // `reportOutput` is `@length(1..1)`, so a configuration that carries one carries exactly
@@ -317,10 +324,7 @@ fn destination_of(
     };
     Destination::Object {
         bucket,
-        key: format!(
-            "{prefix}{}/{}.json",
-            plan.plan.name, execution.execution_id
-        ),
+        key: format!("{prefix}{}/{}.json", plan.name, execution.execution_id),
         owner: s3.bucket_owner.clone(),
     }
 }
@@ -359,14 +363,10 @@ fn bucket_and_prefix(bucket_path: &str) -> Option<(String, String)> {
 /// The alarms are rendered through the one renderer [`PendingReport::document`] re-renders
 /// them with CloudWatch's answer, so the member set of an `associatedAlarms` entry cannot
 /// differ between the two.
-fn report_document(
-    plan: &StoredPlan,
-    execution: &StoredExecution,
-    alarms: &[ReportedAlarm],
-) -> Value {
+fn report_document(plan: &Plan, execution: &StoredExecution, alarms: &[ReportedAlarm]) -> Value {
     json!({
         "planArn": execution.plan_arn,
-        "planName": plan.plan.name,
+        "planName": plan.name,
         "planVersion": execution.plan_version,
         "executionId": execution.execution_id,
         "execution": {
@@ -391,14 +391,13 @@ fn report_document(
                 .collect::<Vec<Value>>(),
         },
         "planConfiguration": {
-            "regions": plan.plan.regions,
-            "recoveryApproach": plan.plan.recovery_approach,
-            "primaryRegion": plan.plan.primary_region,
-            "executionRole": plan.plan.execution_role,
-            "recoveryTimeObjectiveMinutes": plan.plan.recovery_time_objective_minutes,
+            "regions": plan.regions,
+            "recoveryApproach": plan.recovery_approach,
+            "primaryRegion": plan.primary_region,
+            "executionRole": plan.execution_role,
+            "recoveryTimeObjectiveMinutes": plan.recovery_time_objective_minutes,
             "associatedAlarms": alarm_documents(alarms, &AlarmStates::new()),
             "workflows": plan
-                .plan
                 .workflows
                 .iter()
                 .map(|workflow| json!({
@@ -441,8 +440,8 @@ const ASSOCIATED_ALARMS: &str = "associatedAlarms";
 
 /// The alarms the plan associates, by alarm name in ascending order so one execution's
 /// report is one document however the map is iterated.
-fn associated_alarms(plan: &StoredPlan) -> Vec<ReportedAlarm> {
-    let alarms = plan.plan.associated_alarms.iter().flatten();
+fn associated_alarms(plan: &Plan) -> Vec<ReportedAlarm> {
+    let alarms = plan.associated_alarms.iter().flatten();
     let mut named: Vec<(&String, &crate::ops::types::AssociatedAlarm)> = alarms.collect();
     named.sort_by_key(|(name, _)| *name);
     named
@@ -567,7 +566,6 @@ mod tests {
     /// names no usable destination reports `configurationError` rather than an object key.
     #[test]
     fn a_configuration_with_nowhere_to_write_is_a_configuration_error() {
-        let execution = execution_of("us-west-2/0123456789abcdef");
         // The rows differ along which part of the destination is missing.
         let cases: [DestinationCase; 5] = [
             ("no report configured at all", None, None),
@@ -596,7 +594,8 @@ mod tests {
         ];
         for (case, configuration, expected) in cases {
             let plan = plan_with(configuration);
-            let pending = PendingReport::of(&plan, &execution);
+            let execution = execution_of("us-west-2/0123456789abcdef", &plan);
+            let pending = PendingReport::of(&execution);
             let reported = pending
                 .as_ref()
                 .map(|pending| pending.destination.refusal());
@@ -636,7 +635,7 @@ mod tests {
         let keys: Vec<String> = ["us-west-2/0123456789abcdef", "us-east-1/fedcba9876543210"]
             .into_iter()
             .map(|execution_id| {
-                let pending = PendingReport::of(&plan, &execution_of(execution_id))
+                let pending = PendingReport::of(&execution_of(execution_id, &plan))
                     .expect("a configured plan generates a report");
                 match pending.destination {
                     Destination::Object { bucket, key, owner } => {
@@ -680,9 +679,9 @@ mod tests {
                 cross_account_role: None,
             },
         )]));
-        let execution = execution_of("us-west-2/0123456789abcdef");
-        let alarms = associated_alarms(&plan);
-        let document = report_document(&plan, &execution, &alarms);
+        let execution = execution_of("us-west-2/0123456789abcdef", &plan);
+        let alarms = associated_alarms(&execution.plan);
+        let document = report_document(&execution.plan, &execution, &alarms);
         for (pointer, expected) in [
             ("/planName", json!("Switch")),
             ("/executionId", json!("us-west-2/0123456789abcdef")),
@@ -811,13 +810,15 @@ mod tests {
         }
     }
 
-    /// A finished execution that took two seconds.
-    fn execution_of(execution_id: &str) -> StoredExecution {
+    /// A finished execution that took two seconds, pinned to `plan` as a start pins the
+    /// plan version it runs.
+    fn execution_of(execution_id: &str, plan: &StoredPlan) -> StoredExecution {
         let started = DateTime::from_millis(1_700_000_000_000);
         StoredExecution {
             plan_arn: "arn:aws:arc-region-switch::000000000000:plan/Switch:abc123".to_string(),
             execution_id: execution_id.to_string(),
-            plan_version: "1".to_string(),
+            plan_version: plan.version(),
+            plan: plan.as_plan(),
             comment: None,
             mode: MODE_GRACEFUL.to_string(),
             action: "activate".to_string(),

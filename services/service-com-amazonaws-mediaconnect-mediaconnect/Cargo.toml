@@ -34,6 +34,11 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # `arn::region_label`: the ONE reading of a caller-supplied Region as a Region LABEL,
 # which is what the endpoint the EC2 call above is made at is built from.
 service-common = { path = "../common" }
+# The account's Availability Zone inventory, which Amazon EC2 owns: the pairing of a zone's
+# NAME with its ID is a fact of the account, so an endpoint's `AvailabilityZoneId` is read
+# through that service's own reading of the pair (`state::availability_zone_id`) rather than
+# derived a second time here.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The AWS SDK for EventBridge, driven over the in-process callback
 # (`OperationContext::callback`): MediaConnect publishes a `MediaConnect Flow Status Change`
 # event onto the account's default event bus as a flow moves between statuses
@@ -53,14 +58,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-# The OWNER of the subnets and security groups a VPC placement names, mounted beside this
-# service in the test harness: Amazon EC2 holds the account's network, so the resolution
-# can only be driven end to end with it on the same engine.
-# DEV-ONLY: this crate depends on no other service's crate outside its tests.
-service-com-amazonaws-ec2-amazonec2 = { workspace = true }
-# The OWNER of the roles a flow's VPC interfaces are created under, mounted the same way:
-# `tests/all/vpc_interface_role_assumption.rs` creates each role with a real `CreateRole`,
-# so the resolution under test answers out of IAM's own records.
+# The OWNER of the roles a flow's VPC interfaces are created under, mounted beside this
+# service in the test harness: `tests/all/vpc_interface_role_assumption.rs` creates each role
+# with a real `CreateRole`, so the resolution under test answers out of IAM's own records.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # IAM's protocol is form-encoded, so that suite builds its `CreateRole` body with the one
 # `application/x-www-form-urlencoded` serializer rather than a hand-rolled encoder.

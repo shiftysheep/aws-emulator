@@ -2002,9 +2002,12 @@ async fn pagination_walks_the_whole_collection_through_the_marker() {
         "case walk every page: expected creation order with no gap or repeat, got {walked:?}"
     );
 
-    // A marker nobody handed out names no position in the sequence at all: the
-    // read is REFUSED rather than served as an empty last page — a decimal offset
-    // the caller invented included, since the cursor is not just a number.
+    // A marker nobody handed out names no position in the sequence at all. What
+    // THIS read answers for one is the empty END of the sequence (HTTP 200 with no
+    // cluster), which is its own recorded answer — a decimal offset the caller
+    // invented included, since the cursor is not just a number. The reads recorded
+    // REFUSING such a cursor are driven in
+    // `crate::describe_clusters_identifier_filter`.
     for (case, cursor) in [
         ("not a number", "not-a-cursor"),
         ("an invented offset", "7"),
@@ -2013,18 +2016,17 @@ async fn pagination_walks_the_whole_collection_through_the_marker() {
         let bogus = emulator.call("DescribeClusters", &[("Marker", cursor)]).await;
         assert_eq!(
             (bogus.status, bogus.error_code().as_deref()),
-            (400, Some("InvalidParameterValue")),
-            "case marker {case} ({cursor:?}): expected 400 / InvalidParameterValue, got {} / {:?} \
-             with body {}",
+            (200, None),
+            "case marker {case} ({cursor:?}): expected the empty end of the sequence, got {} / \
+             {:?} with body {}",
             bogus.status,
             bogus.error_code(),
             bogus.body
         );
-        assert_eq!(
-            bogus.text("Message").as_deref(),
-            Some(invalid_marker_message(cursor).as_str()),
-            "case marker {case} ({cursor:?}): expected the invalid-marker sentence, got {:?}",
-            bogus.text("Message")
+        assert!(
+            all_text(&bogus.body, "ClusterIdentifier").is_empty(),
+            "case marker {case} ({cursor:?}): expected no cluster reported, got {}",
+            bogus.body
         );
     }
 

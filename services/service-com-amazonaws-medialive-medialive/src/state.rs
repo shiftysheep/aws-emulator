@@ -4927,6 +4927,10 @@ struct Mints {
     /// `MultiplexAlert$Id` is "The unique ID for this alert instance", so two
     /// multiplexes cannot raise an alert under the same id.
     multiplex_alert: u64,
+    /// Behind the MediaConnect entitlement ids the multiplex slice's
+    /// `mint_multiplex_destinations` hands out: one entitlement per pipeline of
+    /// a multiplex, and no two of them share an identity.
+    multiplex_entitlement: u64,
     /// Behind the cluster slice's `mint_cluster_id`.
     cluster: u64,
     /// Behind the channel placement group slice's

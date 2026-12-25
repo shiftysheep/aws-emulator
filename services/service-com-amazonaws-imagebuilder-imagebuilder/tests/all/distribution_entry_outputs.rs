@@ -234,8 +234,16 @@ fn output_members() -> Vec<(&'static str, Value)> {
             )]),
         ),
         (
+            // `accountId` is "the account ID that this configuration applies to", which the
+            // service resolves to the calling account when a request names none — so the entry
+            // names it, this row being about the member that carries it rather than about that
+            // default (`tests/all/launch_template_configurations.rs` is about the default).
             "launchTemplateConfigurations",
-            json!([{ "launchTemplateId": "lt-00000000000000001", "setDefaultVersion": true }]),
+            json!([{
+                "launchTemplateId": "lt-00000000000000001",
+                "accountId": ACCOUNT,
+                "setDefaultVersion": true,
+            }]),
         ),
         (
             "s3ExportConfiguration",

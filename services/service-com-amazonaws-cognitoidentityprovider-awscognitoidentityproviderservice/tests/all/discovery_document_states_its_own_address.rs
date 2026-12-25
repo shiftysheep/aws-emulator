@@ -15,8 +15,8 @@
 //! > base, which is an address this emulator answers on, because the request that fetched the
 //! > document just arrived there. The issuer a document states NAMES the pool whose document
 //! > it is, so a party that bootstrapped from it accepts that pool's tokens — whose own `iss`
-//! > claim is the pool's provider name, the issuer every caller that federates the pool
-//! > presents, and which names that same pool.
+//! > claim is the base that pool publishes those documents under, which names that same pool,
+//! > as does the pool's documented provider name.
 //!
 //! Neither the discovery document nor the `iss` claim is a modelled shape — the surrounding
 //! control-plane call is `CreateUserPoolDomain{Domain, UserPoolId, ManagedLoginVersion?,
@@ -461,7 +461,7 @@ async fn a_discovery_document_states_the_base_it_was_fetched_under() {
 
 /// ONE pool, read at several addresses in turn: each answer states the address of its own
 /// fetch, the reads change nothing the pool holds, and the `iss` claim its tokens carry stays
-/// the pool's provider name — the two values a relying party joins.
+/// the base the pool publishes its documents under — the two values a relying party joins.
 #[tokio::test]
 async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer() {
     let case = "one pool read at every address this emulator answers on";
@@ -470,9 +470,10 @@ async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer()
     let user_pool_id = pool(&router, case, created_at, 500, true).await;
     let (client_id, result) = signed_in(&router, case, created_at, &user_pool_id).await;
 
-    // The issuer BOTH signed tokens of that sign-in name: the pool's provider name, which
-    // names the pool whatever address its documents are read at.
-    let published = documented_issuer(REGION, None, &user_pool_id);
+    // The issuer BOTH signed tokens of that sign-in name: the base this pool publishes its
+    // documents under, which is the endpoint the create reached and stays that base whatever
+    // address a later caller reads the pool at.
+    let published = format!("https://{created_at}/{user_pool_id}");
     for token_member in TOKEN_MEMBERS {
         let token = member(case, &result, token_member);
         let announced = member(case, &header_and_claims(case, &token).1, "iss");
@@ -481,6 +482,14 @@ async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer()
             "case {case:?}: {token_member} must name iss {published:?}, got {announced:?}"
         );
     }
+
+    // The pool's documented PROVIDER NAME names the pool too, whatever address its documents
+    // are read at.
+    let provider_name = documented_issuer(REGION, None, &user_pool_id);
+    assert!(
+        publishes_issuer(&engine, &user_pool_id, &provider_name),
+        "case {case:?}: the provider name {provider_name:?} must name the pool {user_pool_id}"
+    );
 
     // The addresses a later caller reaches this emulator at, with the first one read again at
     // the end: a read states the address of its own fetch and moves nothing, so the same

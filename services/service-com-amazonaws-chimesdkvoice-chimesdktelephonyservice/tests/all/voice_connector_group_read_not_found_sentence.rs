@@ -22,19 +22,22 @@
 //! `smithy_query(query="operation", operation="GetVoiceConnectorGroup")`), and the HISTORY of
 //! the id (never minted; minted and deleted straight away; minted with one member, refused a
 //! delete, emptied and then deleted; minted with the per-group maximum of members and then
-//! emptied and deleted; and an id whose former member connector was itself deleted
-//! afterwards). One row of each class carries the SAME 21-character form, so the two sentences
-//! cannot be told apart by the shape of the id.
+//! emptied and deleted; an id whose former member connector was itself deleted afterwards; and
+//! an id whose group had its ROUTING rewritten by updates — priorities replaced at either bound
+//! the service enforces, members cut back, connectors swapped for ones it never held — before it
+//! was emptied and deleted). One row of each class carries the SAME 21-character form, so the
+//! two sentences cannot be told apart by the shape of the id.
 //!
 //! The harness is the sibling suite's (`crate::voice_connector_lifecycle`): one shared engine,
 //! the service, and the router dispatching signed restJson1 requests to it, so routing,
 //! deserialization, the modelled constraints, the handler and the response envelope are all
 //! exercised.
 
-use serde_json::{json, Value};
+use serde_json::json;
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 use crate::voice_connector_group_deletion::{create_group, seed_connectors};
+use crate::voice_connector_group_item_priority::items;
 use crate::voice_connector_lifecycle::{call, emulator};
 
 /// The class the read is refused under (`smithy_query(query="operation",
@@ -153,44 +156,57 @@ const NEVER_MINTED_IDS: [(&str, &str); 6] = [
     ("the shortest id the pattern admits", "q"),
 ];
 
+/// One way a group id stops resolving: the routing the group is created with, an optional
+/// routing an update REPLACES that by, whether the replacement routes to connectors the group
+/// never held, and whether the connectors it routed to are deleted after the group is.
+#[derive(Debug, Clone, Copy)]
+struct History {
+    /// What the row is called in an assertion.
+    case: &'static str,
+    /// The priority each member the group is CREATED with carries, one per member; empty for a
+    /// group that routes nowhere. A group's routing admits priorities from 1 to the documented
+    /// per-group item ceiling of 3 (`smithy_query(query="shape", shape="VoiceConnectorItem")`,
+    /// pinned by `crate::voice_connector_group_item_priority`), and at most that many members.
+    created: &'static [i64],
+    /// The routing an update REPLACES the created one by before the group is emptied, if any.
+    replaced: Option<&'static [i64]>,
+    /// Whether that replacement routes to connectors the group never held.
+    other_connectors: bool,
+    /// Whether the connectors the group routed to are deleted after the group is.
+    drop_connectors: bool,
+}
+
 /// Mint a group, bring it to the state `history` describes and delete it; hands back the id the
 /// emulator minted for it, which by then names no stored group.
 ///
 /// The histories mirror the ways a group id stops resolving: a group that never routed
 /// anywhere and is deleted at once, a group whose delete is first REFUSED because it still
-/// routes to a connector and is accepted once an update has emptied it, the same with the
-/// per-group maximum of members, and one whose former member connector is deleted after the
+/// routes to a connector and is accepted once an update has emptied it, a group whose routing an
+/// update REWROTE before that, and one whose former member connectors are deleted after the
 /// group is.
-async fn absent_after(
-    router: &MultiServiceRouter,
-    case: &str,
-    members: usize,
-    drop_connectors: bool,
-) -> String {
-    let connectors = seed_connectors(router, members).await;
-    let items: Vec<Value> = connectors
-        .iter()
-        .enumerate()
-        .map(|(index, id)| json!({ "VoiceConnectorId": id, "Priority": (index as i64) + 1 }))
-        .collect();
+async fn absent_after(router: &MultiServiceRouter, history: History) -> String {
+    let case = history.case;
+    let held = history.created.len();
+    let replacement = history.replaced.unwrap_or(&[]);
+    let connectors = seed_connectors(router, held + replacement.len()).await;
     let (id, _) = create_group(
         router,
         case,
         json!({
-            "Name": format!("read-miss-{members}-{drop_connectors}"),
-            "VoiceConnectorItems": items,
+            "Name": "read-miss",
+            "VoiceConnectorItems": items(&connectors[..held], history.created),
         }),
     )
     .await;
     let path = format!("/voice-connector-groups/{id}");
 
-    if members > 0 {
+    if held > 0 {
         // A group that still routes to a connector is refused the delete, and survives it.
         let refused = call(router, "DELETE", &path, None).await;
         assert_eq!(
             refused.status,
             400,
-            "case {case:?}: expected the delete of a group with {members} member(s) to be \
+            "case {case:?}: expected the delete of a group with {held} member(s) to be \
              refused with HTTP 400, got {} with body {:?}",
             refused.status,
             String::from_utf8_lossy(&refused.body)
@@ -202,7 +218,49 @@ async fn absent_after(
             "case {case:?}: expected the refused delete to leave the group readable, got {}",
             still_there.status
         );
+    }
 
+    if let Some(replaced) = history.replaced {
+        // An update REPLACES the routing wholesale — to other priorities, to fewer members, or
+        // to connectors the group never held — and the id still resolves to the group.
+        let source = if history.other_connectors {
+            &connectors[held..]
+        } else {
+            &connectors[..held]
+        };
+        let requested = items(source, replaced);
+        let rewritten = call(
+            router,
+            "PUT",
+            &path,
+            Some(json!({ "Name": "read-miss-rewritten", "VoiceConnectorItems": requested })),
+        )
+        .await;
+        assert_eq!(
+            rewritten.status,
+            202,
+            "case {case:?}: expected the replacing update to answer HTTP 202, got {} with body \
+             {:?}",
+            rewritten.status,
+            String::from_utf8_lossy(&rewritten.body)
+        );
+        let reported = rewritten.json(case)["VoiceConnectorGroup"]["VoiceConnectorItems"].clone();
+        let requested = items(source, replaced);
+        assert_eq!(
+            reported, requested,
+            "case {case:?}: expected the update to report the routing it stated {requested}, got \
+             {reported}"
+        );
+        let still_there = call(router, "GET", &path, None).await;
+        assert_eq!(
+            still_there.status,
+            200,
+            "case {case:?}: expected the rewritten group to stay readable, got {}",
+            still_there.status
+        );
+    }
+
+    if held > 0 || !replacement.is_empty() {
         let emptied = call(
             router,
             "PUT",
@@ -230,7 +288,7 @@ async fn absent_after(
         String::from_utf8_lossy(&deleted.body)
     );
 
-    if drop_connectors {
+    if history.drop_connectors {
         for connector in &connectors {
             let path = format!("/voice-connectors/{connector}");
             let gone = call(router, "DELETE", &path, None).await;
@@ -247,23 +305,81 @@ async fn absent_after(
     id
 }
 
-/// The histories after which a group id names nothing again, as
-/// `(case, members the group held, whether its connectors were deleted afterwards)`. The
-/// per-group maximum is 3 (`DeleteVoiceConnectorGroup`'s documented limit, pinned by
+/// The histories after which a group id names nothing again. The per-group maximum is 3
+/// (`DeleteVoiceConnectorGroup`'s documented limit, pinned by
 /// `crate::voice_connector_group_deletion`).
-const DELETED_HISTORIES: [(&str, usize, bool); 4] = [
-    ("minted and deleted with no members", 0, false),
-    ("minted with one member, emptied, deleted", 1, false),
-    (
-        "minted with the per-group maximum, emptied, deleted",
-        3,
-        false,
-    ),
-    (
-        "minted with one member, deleted, then the member deleted",
-        1,
-        true,
-    ),
+const DELETED_HISTORIES: [History; 4] = [
+    History {
+        case: "minted and deleted with no members",
+        created: &[],
+        replaced: None,
+        other_connectors: false,
+        drop_connectors: false,
+    },
+    History {
+        case: "minted with one member, emptied, deleted",
+        created: &[1],
+        replaced: None,
+        other_connectors: false,
+        drop_connectors: false,
+    },
+    History {
+        case: "minted with the per-group maximum, emptied, deleted",
+        created: &[1, 2, 3],
+        replaced: None,
+        other_connectors: false,
+        drop_connectors: false,
+    },
+    History {
+        case: "minted with one member, deleted, then the member deleted",
+        created: &[1],
+        replaced: None,
+        other_connectors: false,
+        drop_connectors: true,
+    },
+];
+
+/// The histories whose group had its ROUTING rewritten by an update before it was emptied and
+/// deleted. They differ in how many members the group held and holds after the rewrite (one,
+/// two, the per-group maximum, cut back), in the priorities those members carry (both bounds the
+/// service enforces and one between them) and in whether the rewrite routes to the same
+/// connectors or to ones the group never held.
+const REWRITTEN_ROUTINGS: [History; 5] = [
+    History {
+        case: "one member, its priority raised from the floor to the ceiling",
+        created: &[1],
+        replaced: Some(&[3]),
+        other_connectors: false,
+        drop_connectors: false,
+    },
+    History {
+        case: "two members, their priorities swapped",
+        created: &[1, 2],
+        replaced: Some(&[2, 1]),
+        other_connectors: false,
+        drop_connectors: false,
+    },
+    History {
+        case: "the per-group maximum of members, cut back to one at the highest priority",
+        created: &[3, 2, 1],
+        replaced: Some(&[1]),
+        other_connectors: false,
+        drop_connectors: false,
+    },
+    History {
+        case: "one member, replaced by a connector the group never held",
+        created: &[2],
+        replaced: Some(&[1]),
+        other_connectors: true,
+        drop_connectors: false,
+    },
+    History {
+        case: "two members, replaced by other connectors at the ceiling and the floor",
+        created: &[1, 2],
+        replaced: Some(&[3, 1]),
+        other_connectors: true,
+        drop_connectors: true,
+    },
 ];
 
 /// Every id this account never held a group under is refused with the SAME sentence, whatever
@@ -291,9 +407,9 @@ async fn an_id_no_group_was_ever_held_under_is_named_by_the_members_prose_words(
 async fn an_id_a_delete_removed_is_labelled_id_however_the_group_was_deleted() {
     let router = emulator();
 
-    for (history, members, drop_connectors) in DELETED_HISTORIES {
-        let case = format!("an id the emulator minted: {history}");
-        let id = absent_after(&router, &case, members, drop_connectors).await;
+    for history in DELETED_HISTORIES {
+        let case = format!("an id the emulator minted: {}", history.case);
+        let id = absent_after(&router, history).await;
         let message = assert_read_is_refused(&router, &case, &id, Absence::Deleted).await;
         let repeated = assert_read_is_refused(&router, &case, &id, Absence::Deleted).await;
         assert_eq!(
@@ -311,7 +427,17 @@ async fn an_id_a_delete_removed_is_labelled_id_however_the_group_was_deleted() {
 async fn the_sentence_follows_the_stores_record_of_the_id_and_not_its_form() {
     let router = emulator();
 
-    let deleted = absent_after(&router, "a minted group a delete removed", 1, false).await;
+    let deleted = absent_after(
+        &router,
+        History {
+            case: "a minted group a delete removed",
+            created: &[1],
+            replaced: None,
+            other_connectors: false,
+            drop_connectors: false,
+        },
+    )
+    .await;
     let (never_held_case, never_held) = NEVER_MINTED_IDS
         .iter()
         .find(|(_, id)| id.len() == deleted.len())
@@ -354,8 +480,28 @@ async fn the_sentence_follows_the_stores_record_of_the_id_and_not_its_form() {
 async fn each_sentence_is_the_same_fixed_text_with_the_id_substituted() {
     let router = emulator();
 
-    let plain = absent_after(&router, "a group that routed nowhere", 0, false).await;
-    let populated = absent_after(&router, "a group that routed to two connectors", 2, false).await;
+    let plain = absent_after(
+        &router,
+        History {
+            case: "a group that routed nowhere",
+            created: &[],
+            replaced: None,
+            other_connectors: false,
+            drop_connectors: false,
+        },
+    )
+    .await;
+    let populated = absent_after(
+        &router,
+        History {
+            case: "a group that routed to two connectors",
+            created: &[1, 2],
+            replaced: None,
+            other_connectors: false,
+            drop_connectors: false,
+        },
+    )
+    .await;
 
     let mut rows: Vec<(String, String, Absence)> = vec![
         (
@@ -393,7 +539,17 @@ async fn each_sentence_is_the_same_fixed_text_with_the_id_substituted() {
 async fn the_reads_sentences_are_none_of_the_sibling_operations() {
     let router = emulator();
 
-    let deleted = absent_after(&router, "an id minted with one member and deleted", 1, false).await;
+    let deleted = absent_after(
+        &router,
+        History {
+            case: "an id minted with one member and deleted",
+            created: &[1],
+            replaced: None,
+            other_connectors: false,
+            drop_connectors: false,
+        },
+    )
+    .await;
     let mut rows: Vec<(String, String, Absence)> = NEVER_MINTED_IDS
         .iter()
         .map(|(case, id)| {
@@ -446,5 +602,26 @@ async fn the_reads_sentences_are_none_of_the_sibling_operations() {
                  read's sentence {other:?}"
             );
         }
+    }
+}
+
+/// RULE: which sentence the read states for a group id that resolves to no stored group is
+/// settled by the one fact that this account HELD a group under the id until an accepted delete
+/// removed it, so the labelled sentence follows every such delete however the group's routing
+/// was rewritten on the way there — priorities replaced at either bound the service enforces,
+/// members cut back, or the connectors routed to swapped for ones the group never held — while
+/// before that delete the very same id is still read 200.
+#[tokio::test]
+async fn the_labelled_sentence_follows_a_delete_however_the_routing_was_replaced() {
+    for history in REWRITTEN_ROUTINGS {
+        let router = emulator();
+        let case = history.case;
+        let id = absent_after(&router, history).await;
+        let message = assert_read_is_refused(&router, case, &id, Absence::Deleted).await;
+        let repeated = assert_read_is_refused(&router, case, &id, Absence::Deleted).await;
+        assert_eq!(
+            repeated, message,
+            "case {case:?}: expected a second read to state {message:?}, got {repeated:?}"
+        );
     }
 }

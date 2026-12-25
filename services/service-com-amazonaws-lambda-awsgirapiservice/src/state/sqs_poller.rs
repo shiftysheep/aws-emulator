@@ -1882,7 +1882,7 @@ fn record_attempt(
     {
         return;
     }
-    mapping.last_processing_result = Some(result.to_string());
+    mapping.record_processing_pass(result);
 }
 
 /// Whether the mapping `uuid` names may publish a 0-valued poll count at `at_secs` — true

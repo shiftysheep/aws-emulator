@@ -19,10 +19,10 @@
 //!   resource, are refused with the modelled 404.
 //!
 //! The tables span what those rules generalise over: which end of the catalogue the
-//! extension comes from, which of the three resource kinds is bound and in which
-//! identifier form (ARN, and an application's id), how many parameters the extension
-//! declares and how many values are supplied, whether a version is pinned, and whether
-//! tags are assigned. Every assertion names its case and prints the actual value.
+//! extension comes from, which of the three resource kinds is bound and in which ARN form
+//! (this Region's, and another Region's), how many parameters the extension declares and how
+//! many values are supplied, whether a version is pinned, and whether tags are assigned.
+//! Every assertion names its case and prints the actual value.
 
 use std::collections::BTreeMap;
 
@@ -242,12 +242,19 @@ async fn create_extension_association_persists_the_binding_and_get_reports_it() 
             expected_version: 1,
         },
         Row {
-            // `ResourceIdentifier` is an `Identifier`, the shape every "ID or name" member
-            // of this service targets, so an application's own id addresses it and the
-            // association reports that application's ARN.
-            case: "an application named by its id rather than its ARN",
+            // The resource an ARN addresses is read off its resource portion, so an ARN
+            // minted in another Region addresses the same application — and the association
+            // reports this service's own ARN for the resource it found rather than the
+            // partition and Region the caller typed.
+            case: "an application addressed by an ARN minted in another Region",
             extension: |_| authored_without_parameter().to_string(),
-            resource: |tree| tree.application.clone(),
+            resource: |tree| {
+                engine::emulator_arn(
+                    "appconfig",
+                    "eu-west-1",
+                    &format!("application/{}", tree.application),
+                )
+            },
             resource_arn: |tree| tree.application_arn.clone(),
             version: None,
             parameters: None,

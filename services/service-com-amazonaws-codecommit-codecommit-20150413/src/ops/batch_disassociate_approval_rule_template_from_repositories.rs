@@ -240,14 +240,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
-        // The TEMPLATE is the one side of the association the whole call stands on: a
-        // template the store does not hold fails the request outright, so nothing is
-        // released for any of the names. A repository name, by contrast, fails only
-        // its own entry — which is what makes this a batch operation and why the
-        // output carries a per-entry `errors` list beside the names it released.
-        if !store
-            .approval_rule_templates
-            .contains_key(&input.approval_rule_template_name)
+        // The TEMPLATE is the other side of the association, and it is looked up only
+        // once a name of the request RESOLVES to a repository: a call that can release
+        // no association at all reports its per-item failures in the 200 the batch
+        // contract promises, rather than failing outright on a side of an association
+        // none of its names reached. Where a name DOES resolve, a template the store
+        // does not hold fails the request and nothing is released for any of the
+        // names. A repository name, by contrast, fails only its own entry — which is
+        // what makes this a batch operation and why the output carries a per-entry
+        // `errors` list beside the names it released.
+        let resolves_a_repository = input
+            .repository_names
+            .iter()
+            .any(|name| store.repositories.contains_key(name));
+        if resolves_a_repository
+            && !store
+                .approval_rule_templates
+                .contains_key(&input.approval_rule_template_name)
         {
             return Err(
                 BatchDisassociateApprovalRuleTemplateFromRepositoriesErrorModeled::ApprovalRuleTemplateDoesNotExistException(

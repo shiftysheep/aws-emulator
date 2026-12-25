@@ -23,11 +23,13 @@
 //! real actions through the emulated S3 service and every assertion goes through the
 //! router.
 
+use std::time::SystemTime;
+
 use serde_json::json;
 
 use crate::execution_engine::{
     action_detail, artifact_bucket, creation_run, declaration, deploy_stage, latest_execution,
-    source_stage, wait_for_terminal, Emulator,
+    source_stage, wait_for_terminal, Emulator, WAIT,
 };
 
 /// The bucket the source object lives in.
@@ -217,14 +219,14 @@ struct MissingRevision {
     expected_code: &'static str,
     /// The value the failure's text names.
     named: &'static str,
-    /// Whether the run `CreatePipeline` starts of its OWN can read the source.
+    /// Whether a run that pins NO revision can read the source of this row.
     ///
-    /// That run pins no revision, so it sources the object's latest version: it fails
-    /// wherever the object or the bucket is missing, and runs through — delivering
-    /// downstream — where the only thing missing is the revision this row's start pins.
-    /// Either way it says nothing about the run whose revision was never read, which is
-    /// what delivers nothing.
-    creation_run_delivers: bool,
+    /// A start carrying no `sourceRevisions` sources the object's LATEST version, so it
+    /// fails for the same reason wherever the object or the bucket is missing, and runs
+    /// through — delivering downstream — where the only thing missing is the version this
+    /// row's first start pinned. Either way it says nothing about the run whose revision
+    /// was never read, which is what delivers nothing.
+    plain_start_delivers: bool,
 }
 
 /// RULE: the OBJECT an S3 source action names is the revision it sources, so an object
@@ -243,7 +245,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned: None,
             expected_code: "RevisionUnavailable",
             named: SOURCE_KEY,
-            creation_run_delivers: false,
+            plain_start_delivers: false,
         },
         MissingRevision {
             case: "an object version the bucket does not hold",
@@ -252,7 +254,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned: Some("00000000000000000000000000000001"),
             expected_code: "RevisionUnavailable",
             named: SOURCE_KEY,
-            creation_run_delivers: true,
+            plain_start_delivers: true,
         },
         MissingRevision {
             case: "no such bucket",
@@ -261,7 +263,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned: None,
             expected_code: "ConfigurationError",
             named: SOURCE_BUCKET,
-            creation_run_delivers: false,
+            plain_start_delivers: false,
         },
     ];
 
@@ -273,7 +275,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned,
             expected_code,
             named,
-            creation_run_delivers,
+            plain_start_delivers,
         } = row;
         let emulator = Emulator::new();
         let pipeline = format!("revision-gone-{index}");
@@ -300,6 +302,12 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
                 ),
             )
             .await;
+        // The run the creation started is held at the pipeline's first boundary, so the
+        // start below catches it there and supersedes it: this row is about the run whose
+        // revision could not be read, and holding its predecessor keeps a second run of
+        // the same declaration out of the deploy bucket however fast the host runs.
+        let creation = creation_run(&emulator, &pipeline).await;
+        emulator.hold_steps_of(case, &creation, SystemTime::now() + WAIT);
         let mut start = json!({"name": pipeline});
         if let Some(version) = pinned {
             start["sourceRevisions"] = json!([{
@@ -334,23 +342,39 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             message.contains(named),
             "case {case:?}: the reason names {named:?}, got {message:?}"
         );
-        // Nothing downstream comes from the revision that was never read. The pipeline's
-        // OWN run reaches the deploy stage wherever it could read the object's latest
-        // version, so what the key holds is settled once that run is terminal too.
-        let creation = creation_run(&emulator, &pipeline).await;
+        // Nothing downstream comes from the revision that was never read: the run that
+        // pinned it delivers nothing, and the run the creation started was superseded at
+        // the boundary before it entered a stage, so it reads no source either.
         wait_for_terminal(&emulator, &pipeline, &creation).await;
         let (status, _) = emulator.get_object(DEPLOY_BUCKET, "gone.zip").await;
-        let expected_status = match creation_run_delivers {
-            true => 200,
-            false => 404,
-        };
         assert_eq!(
-            status, expected_status,
-            "case {case:?}: only a run that could read the source delivers, and this row's \
-             run of the pipeline {}: got {status}",
-            match creation_run_delivers {
-                true => "could",
-                false => "could not",
+            status, 404,
+            "case {case:?}: a run whose source revision was never read delivers nothing, \
+             got {status}"
+        );
+
+        // A run of the same declaration that pins NO revision sources the object's latest
+        // version, so it delivers exactly where that version can be read: the failure
+        // above is the revision this row asked for, not the declaration.
+        let plain = emulator
+            .ok("StartPipelineExecution", &json!({"name": pipeline}))
+            .await["pipelineExecutionId"]
+            .as_str()
+            .expect("a start reports the execution it began")
+            .to_string();
+        wait_for_terminal(&emulator, &pipeline, &plain).await;
+        let (status, _) = emulator.get_object(DEPLOY_BUCKET, "gone.zip").await;
+        assert_eq!(
+            status,
+            match plain_start_delivers {
+                true => 200,
+                false => 404,
+            },
+            "case {case:?}: a run pinning no revision reads the object's latest version \
+             and so {}: got {status}",
+            match plain_start_delivers {
+                true => "delivers",
+                false => "fails like the one before it",
             }
         );
     }

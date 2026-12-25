@@ -2,8 +2,10 @@
 
 //! @op DeleteAgentSpace
 //!
-//! Removes one stored agent space from the store, so every later read of that id — a
-//! batch get, a listing — no longer resolves it. An `agentSpaceId` the store does not
+//! Removes one stored agent space from the store, together with every record reachable
+//! only through it — its artifacts, code reviews, pentests and threat models, the jobs
+//! started from those and the threats those jobs raised — so every later read of any of
+//! those ids no longer resolves it. An `agentSpaceId` the store does not
 //! hold is a 404 `ResourceNotFoundException`, so a caller cannot read the deletion of a
 //! typo as the deletion of the agent space it meant. The answer names the record this
 //! call removed.
@@ -180,14 +182,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // hold is refused rather than answered as a delete that happened, so a client
         // cannot read the deletion of a typo as the deletion of the agent space it meant.
         //
-        // "and all of its associated resources": the artifacts uploaded into the agent
-        // space are the records this service's store hangs off one (`crate::state`), so
-        // they go with it below. The target domains it was associated with are records
-        // of their own, registered independently of any agent space, so they are not
-        // removed with it.
+        // "and all of its associated resources": every record this service's store hangs
+        // off ONE agent space — its artifacts, its code reviews, its pentests, its threat
+        // models, the jobs started from those and the threats those jobs raised — is
+        // reachable only through that space, so all of them are dropped with it
+        // (`crate::state::ComAmazonawsSecurityagentSecurityagentState::remove_agent_space`)
+        // and the records of every OTHER space are left alone. The target domains it was
+        // associated with are records of their own, registered independently of any agent
+        // space, so they are not removed with it.
         let removed = state
-            .agent_spaces
-            .remove(&input.agent_space_id)
+            .remove_agent_space(&input.agent_space_id)
             .ok_or_else(|| {
                 DeleteAgentSpaceErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -198,13 +202,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-
-        // The artifacts of the removed agent space, which are reachable only through it,
-        // are dropped with it: every artifact of every OTHER space is left alone.
-        let removed_id = removed.agent_space_id.clone();
-        state
-            .artifacts
-            .retain(|_, artifact| artifact.agent_space_id != removed_id);
 
         // "The unique identifier of the deleted agent space": the id of the record that
         // was removed, read off that record rather than off the request — under the

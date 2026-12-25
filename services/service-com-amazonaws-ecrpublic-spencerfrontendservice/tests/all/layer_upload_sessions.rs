@@ -274,10 +274,15 @@ async fn initiating_an_upload_mints_one_persisted_upload_per_call() {
     }
 }
 
-/// An upload is opened in the registry the request names, which can only be this one:
-/// omitting `registryId`, naming this registry's account id and naming its alias all
-/// work, and naming another registry is refused with the modelled
-/// `RegistryNotFoundException` and opens nothing.
+/// One row of the registry-scoping table: the case, the request, and the error code with
+/// the registry its message must name — `None` for an open that must be accepted.
+type ScopingRow<'a> = (&'a str, Value, Option<(&'a str, &'a str)>);
+
+/// An upload is opened in the registry the request names: omitting `registryId`, naming
+/// this registry's account id and naming its alias all work, and naming any other registry
+/// opens nothing — that registry holds no repository of this name, which is the
+/// repository-level miss every operation of this service answers, naming the registry the
+/// request asked about verbatim.
 #[tokio::test]
 async fn an_upload_is_opened_only_in_this_registry() {
     let (router, engine) = service_with_engine();
@@ -285,8 +290,9 @@ async fn an_upload_is_opened_only_in_this_registry() {
 
     // `registryId` targets `RegistryIdOrAlias` (len 2..50), so a request may name this
     // registry by account id or by alias; every other value names a registry this
-    // emulator does not serve.
-    let cases: Vec<(&str, Value, Option<&str>)> = vec![
+    // emulator does not serve. (case, request, the error code and the registry its message
+    // must name)
+    let cases: Vec<ScopingRow<'_>> = vec![
         (
             "no registryId: the default public registry is assumed",
             json!({"repositoryName": "scoped"}),
@@ -305,17 +311,17 @@ async fn an_upload_is_opened_only_in_this_registry() {
         (
             "another account's registry",
             json!({"repositoryName": "scoped", "registryId": "123456789012"}),
-            Some("RegistryNotFoundException"),
+            Some(("RepositoryNotFoundException", "123456789012")),
         ),
         (
             "another registry's alias",
             json!({"repositoryName": "scoped", "registryId": "someoneelse"}),
-            Some("RegistryNotFoundException"),
+            Some(("RepositoryNotFoundException", "someoneelse")),
         ),
         (
             "another account's registry, repository unknown there too",
             json!({"repositoryName": "elsewhere", "registryId": "123456789012"}),
-            Some("RegistryNotFoundException"),
+            Some(("RepositoryNotFoundException", "123456789012")),
         ),
     ];
 
@@ -330,7 +336,7 @@ async fn an_upload_is_opened_only_in_this_registry() {
                     "case {case:?}: expected HTTP 200, got {status} with {parsed}"
                 );
             }
-            Some(code) => {
+            Some((code, registry)) => {
                 assert_eq!(
                     status, 400,
                     "case {case:?}: expected HTTP 400 {code}, got {status} with {parsed}"
@@ -339,6 +345,12 @@ async fn an_upload_is_opened_only_in_this_registry() {
                 assert!(
                     wire_type.contains(code),
                     "case {case:?}: expected {code}, got {wire_type:?} in {parsed}"
+                );
+                let message = parsed["message"].as_str().unwrap_or_default();
+                assert!(
+                    message.contains(registry),
+                    "case {case:?}: the clause names the registry the request asked about \
+                     ({registry:?}), got {message:?}"
                 );
             }
         }

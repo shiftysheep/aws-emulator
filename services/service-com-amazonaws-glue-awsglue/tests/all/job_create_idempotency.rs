@@ -250,11 +250,15 @@ async fn a_repeat_create_job_submitting_another_definition_is_the_idempotency_mi
             }),
         ),
         (
+            // A PYTHON SHELL job runs under one concrete interpreter release, so the generic
+            // Python 3 major version resolves to the release the stored definition already
+            // names and is NOT another definition. The version that is one is the other value
+            // the member admits.
             "another Python version nested in the command",
             json!({
                 "Command": {
                     "Name": "pythonshell",
-                    "PythonVersion": "3",
+                    "PythonVersion": "2",
                     "ScriptLocation": "s3://curated-etl/scripts/transform.py",
                 },
             }),

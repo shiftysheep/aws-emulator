@@ -9,10 +9,12 @@
 //!    endpoint that cannot be introspected is answered with the modelled refusal that names
 //!    WHAT is missing: an ARN of this service naming no endpoint the account holds — one that
 //!    never existed, and one it has deleted — is the absent resource (HTTP 400
-//!    `ResourceNotFoundFault`, "No endpoint found for endpointArn <arn>"), while an endpoint
-//!    the account does hold and nobody has refreshed yet is the resource state that prevents
-//!    the read (HTTP 400 `InvalidResourceStateFault`, "Schemas were never refreshed for
-//!    endpointArn <arn>"). Neither refusal changes anything: the endpoint still reads
+//!    `ResourceNotFoundFault`, "No endpoint found for endpointArn"), while an endpoint the
+//!    account does hold and nobody has refreshed yet is the resource state that prevents the
+//!    read (HTTP 400 `InvalidResourceStateFault`, "Schemas were never refreshed for
+//!    endpointArn"). Each read words both faults with ITS OWN separator between that literal
+//!    member name and the ARN the request carried — " : " for `DescribeRefreshSchemasStatus`,
+//!    " = " for `DescribeSchemas` — and the refusals change nothing: the endpoint still reads
 //!    `active` and the account still holds no connection.
 //! 2. A refresh POPULATES the schemas from the endpoint's own data plane and nothing else:
 //!    an Amazon S3 endpoint holds a table's full-load objects at
@@ -324,6 +326,50 @@ impl Harness {
     }
 }
 
+/// The separator `DescribeRefreshSchemasStatus` puts between the literal member name and the
+/// ARN in every fault it answers an endpoint it cannot report on: a space, a colon and a
+/// space.
+const STATUS_SEPARATOR: &str = " : ";
+
+/// The separator `DescribeSchemas` puts there instead: a space, an equals sign and a space.
+const SCHEMAS_SEPARATOR: &str = " = ";
+
+/// The phrase a never-refreshed fault opens with, up to and including the literal member
+/// name the separator follows.
+const NEVER_REFRESHED_PHRASE: &str = "Schemas were never refreshed for endpointArn";
+
+/// The phrase an absent-endpoint fault opens with, up to and including that same literal
+/// member name.
+const ENDPOINT_NOT_FOUND_PHRASE: &str = "No endpoint found for endpointArn";
+
+/// The separator the read `operation` words its endpoint faults with, written out here
+/// rather than taken from the source's own helpers.
+fn arn_separator(operation: &str) -> &'static str {
+    match operation {
+        "DescribeRefreshSchemasStatus" => STATUS_SEPARATOR,
+        "DescribeSchemas" => SCHEMAS_SEPARATOR,
+        other => panic!("no endpoint-fault wording is recorded for {other:?}"),
+    }
+}
+
+/// The whole never-refreshed fault message `operation` answers for `endpoint_arn`: the fixed
+/// phrase, that operation's own separator, then the ARN the request carried, verbatim.
+fn never_refreshed_message(operation: &str, endpoint_arn: &str) -> String {
+    format!(
+        "{NEVER_REFRESHED_PHRASE}{}{endpoint_arn}",
+        arn_separator(operation)
+    )
+}
+
+/// The whole absent-endpoint fault message `operation` answers for `endpoint_arn`, worded
+/// with that same per-operation separator.
+fn endpoint_not_found_message(operation: &str, endpoint_arn: &str) -> String {
+    format!(
+        "{ENDPOINT_NOT_FOUND_PHRASE}{}{endpoint_arn}",
+        arn_separator(operation)
+    )
+}
+
 /// An ARN of this service that names no resource of the account, built the way this emulator
 /// builds one so a value is refused for what it names rather than for its form.
 fn absent_arn(resource_id: &str) -> String {
@@ -449,7 +495,7 @@ async fn a_schema_read_refuses_what_is_missing_rather_than_answering_not_impleme
             read,
             &absent,
             RESOURCE_NOT_FOUND,
-            &format!("No endpoint found for endpointArn {absent}"),
+            &endpoint_not_found_message(read.operation, &absent),
         )
         .await;
     }
@@ -479,7 +525,7 @@ async fn a_schema_read_refuses_what_is_missing_rather_than_answering_not_impleme
                 read,
                 &endpoint_arn,
                 INVALID_RESOURCE_STATE,
-                &format!("Schemas were never refreshed for endpointArn {endpoint_arn}"),
+                &never_refreshed_message(read.operation, &endpoint_arn),
             )
             .await;
         }
@@ -516,7 +562,7 @@ async fn a_schema_read_refuses_what_is_missing_rather_than_answering_not_impleme
                 read,
                 &endpoint_arn,
                 RESOURCE_NOT_FOUND,
-                &format!("No endpoint found for endpointArn {endpoint_arn}"),
+                &endpoint_not_found_message(read.operation, &endpoint_arn),
             )
             .await;
         }
@@ -564,6 +610,129 @@ async fn a_max_records_outside_the_published_range_is_refused() {
             assert_eq!(
                 refusal, MAX_RECORDS_OUT_OF_RANGE,
                 "case {case:?}: expected the published bounds, got {refusal:?}"
+            );
+        }
+    }
+}
+
+/// RULE 1, the WORDING of the faults a schema read answers: each read reports the fault as
+/// the fixed phrase, then THAT operation's own separator between the literal member name and
+/// the ARN, then the `EndpointArn` the request carried verbatim — so a client that splits the
+/// message on its operation's separator recovers the ARN, and the two reads do not word the
+/// same fact alike.
+///
+/// The rows span both faults a read answers (an endpoint the account does not hold, and one it
+/// holds that nobody has refreshed), the endpoints they are answered for (a relational source,
+/// a relational target and an object store source, so the variable part differs per row) and,
+/// for the paginated read, the pages a caller may ask for.
+#[tokio::test]
+async fn each_schema_read_words_its_endpoint_faults_with_its_own_separator() {
+    let harness = Harness::new();
+
+    for (at, subject) in SUBJECTS.iter().enumerate() {
+        let settings = if subject.engine_name == "s3" {
+            json!({ "S3Settings": { "BucketName": "schema-separator-bucket" } })
+        } else {
+            json!({ "ServerName": "source-db.example.invalid", "Port": 5432 })
+        };
+        let endpoint_arn = harness
+            .endpoint(
+                subject.case,
+                subject.identifier,
+                subject.endpoint_type,
+                subject.engine_name,
+                settings,
+            )
+            .await;
+        // A second ARN of the same form naming no endpoint at all, so the absent-endpoint rows
+        // carry a variable part of their own.
+        let absent_arn = absent_arn(&format!("NOSEPARATORENDPOINT00000{at:02}"));
+
+        // `(what the row is, the ARN it reads, the phrase the fault opens with, its code)`.
+        let faults: &[(&str, &str, &str, &str)] = &[
+            (
+                "an ARN naming no endpoint",
+                absent_arn.as_str(),
+                ENDPOINT_NOT_FOUND_PHRASE,
+                RESOURCE_NOT_FOUND,
+            ),
+            (
+                "an endpoint nobody has refreshed",
+                endpoint_arn.as_str(),
+                NEVER_REFRESHED_PHRASE,
+                INVALID_RESOURCE_STATE,
+            ),
+        ];
+
+        for (fault, arn, phrase, code) in faults {
+            // What each read actually answered, so the two wordings are compared as the
+            // emulator produced them rather than as this file builds them.
+            let mut answered_messages: Vec<(&str, String)> = Vec::new();
+            for read in READS {
+                let case = format!(
+                    "{}, {fault}, read by {} with {}",
+                    subject.case,
+                    read.operation,
+                    (read.extra)()
+                );
+                let mut body = json!({ "EndpointArn": arn });
+                if let (Some(body), Some(extra)) =
+                    (body.as_object_mut(), (read.extra)().as_object())
+                {
+                    for (member, value) in extra {
+                        body.insert(member.clone(), value.clone());
+                    }
+                }
+                let (status, response) = harness.dms(read.operation, &body).await;
+                let message = text(&response, "/message");
+                let answered = (status, error_code(&response));
+                assert_eq!(
+                    answered,
+                    (400, (*code).to_string()),
+                    "case {case:?}: expected {code}, got {answered:?} {response}"
+                );
+
+                // The fixed phrase, the operation's own separator, the ARN: splitting the
+                // message on that separator is what hands a client back the ARN it asked about.
+                let separator = arn_separator(read.operation);
+                let wanted = format!("{phrase}{separator}{arn}");
+                assert_eq!(
+                    message, wanted,
+                    "case {case:?}: expected {wanted:?}, got {message:?}"
+                );
+                let tail = message.split_once(separator).map(|(_, tail)| tail);
+                assert_eq!(
+                    tail,
+                    Some(*arn),
+                    "case {case:?}: expected the text after {separator:?} to be the ARN the \
+                     request carried, got {tail:?}"
+                );
+                let head = message.split_once(separator).map(|(head, _)| head);
+                assert_eq!(
+                    head,
+                    Some(*phrase),
+                    "case {case:?}: expected the text before {separator:?} to be the fixed \
+                     phrase, got {head:?}"
+                );
+                answered_messages.push((read.operation, message));
+            }
+
+            // The two reads answer the SAME fact with DIFFERENT wording, so neither message the
+            // emulator produced can be taken for the other's.
+            let answered_for = |operation: &str| {
+                answered_messages
+                    .iter()
+                    .find(|(answered, _)| *answered == operation)
+                    .map(|(_, message)| message.clone())
+                    .unwrap_or_else(|| panic!("the rows drive {operation}"))
+            };
+            let answered_status = answered_for("DescribeRefreshSchemasStatus");
+            let answered_schemas = answered_for("DescribeSchemas");
+            assert_ne!(
+                answered_status, answered_schemas,
+                "case {:?}, {fault}: expected the two reads to word the fault differently, got \
+                 {answered_status:?} from both",
+                subject.case
             );
         }
     }
@@ -906,7 +1075,7 @@ async fn a_refresh_resolves_both_resources_it_is_between() {
     let wanted = (
         400,
         INVALID_RESOURCE_STATE.to_string(),
-        format!("Schemas were never refreshed for endpointArn {endpoint_arn}"),
+        never_refreshed_message("DescribeRefreshSchemasStatus", &endpoint_arn),
     );
     assert_eq!(
         answered, wanted,
@@ -941,7 +1110,7 @@ async fn a_refresh_resolves_both_resources_it_is_between() {
     let wanted = (
         400,
         RESOURCE_NOT_FOUND.to_string(),
-        format!("No endpoint found for endpointArn {endpoint_arn}"),
+        endpoint_not_found_message("DescribeRefreshSchemasStatus", &endpoint_arn),
     );
     assert_eq!(
         answered, wanted,

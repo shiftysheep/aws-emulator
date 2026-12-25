@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SHAPE of the hostname a cache cluster this emulator serves no engine for publishes, and what
-//! the account's VPC answers for it.
+//! The SHAPE of the hostname the account's VPC resolves for a Memcached cache cluster's endpoints,
+//! and what the control plane publishes beside it.
 //!
 //! RULE: `CacheCluster$ConfigurationEndpoint` documents the name ElastiCache gives a cluster's
 //! endpoints — "the configuration endpoint will always have .cfg in it. Example:
@@ -17,6 +17,11 @@
 //! The generated label is the SERVICE's: it is minted when the cluster is created, is the same on
 //! every read of that cluster, and no two clusters of the account share one — so a reader that keys
 //! anything by it keys it to one cluster.
+//!
+//! Those names are what the VPC the cluster sits in RESOLVES. What the control plane PUBLISHES is an
+//! ADDRESS this emulator answers at for that endpoint ([`crate::memcached_data_plane`] dials them),
+//! because a client dials exactly what it was handed and no resolver such a client has answers a
+//! name this service composed.
 //!
 //! The rows span what the rule generalises over: how many nodes the cluster holds (so the node id
 //! moves through `0001`, `0002`, `0003`), and the cluster's own id — including one carrying the
@@ -34,14 +39,14 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 use service_common::vpc_resource_names::{InVpcNameAnswer, VpcResourceNameRegister};
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::harness::{params, poll_until, Emulator, Reply, REGION, TEST_NODE_TYPE};
+use crate::harness::{is_own_host, params, poll_until, Emulator, Reply, REGION, TEST_NODE_TYPE};
 
 /// The cache subnet group the clusters of this suite sit in, which puts them in the account's VPC.
 const SUBNET_GROUP: &str = "cfg-name-subnets";
 
-/// The engine whose clients this emulator serves no wire for, and whose cluster therefore keeps the
-/// name its VPC resolves as the endpoint it publishes.
-const UNSERVED_ENGINE: &str = "memcached";
+/// The engine whose cluster is reached at a CONFIGURATION endpoint at all: the Memcached
+/// configuration endpoint is the one the model documents the `.cfg` name for.
+const MEMCACHED: &str = "memcached";
 
 /// One row: the cluster to stand up and how many nodes it holds.
 struct Row {
@@ -104,7 +109,7 @@ async fn available_cluster(emulator: &Emulator, row: &Row) -> Reply {
             &params(&[
                 ("CacheClusterId", row.id),
                 ("CacheNodeType", TEST_NODE_TYPE),
-                ("Engine", UNSERVED_ENGINE),
+                ("Engine", MEMCACHED),
                 ("NumCacheNodes", &row.nodes.to_string()),
                 ("AZMode", "cross-az"),
                 ("CacheSubnetGroupName", SUBNET_GROUP),
@@ -141,6 +146,30 @@ fn expected_first_label(row: &Row) -> &'static str {
     row.id
 }
 
+/// The name the account's VPC resolves for the CONFIGURATION endpoint of the cluster `id`, read off
+/// this service's own store through the projection it composes that name by — so the suite asserts
+/// against the name the resolver answers for rather than against a second spelling of it.
+fn configuration_name(emulator: &Emulator, id: &str) -> String {
+    emulator.with_state(|store| {
+        let record = store
+            .cache_clusters
+            .get(id)
+            .unwrap_or_else(|| panic!("the cluster {id} this suite created must be stored"));
+        state::vpc_cache_node_names::configuration_host(record)
+    })
+}
+
+/// [`configuration_name`] for ONE node of that cluster.
+fn node_name(emulator: &Emulator, id: &str, cache_node_id: &str) -> String {
+    emulator.with_state(|store| {
+        let record = store
+            .cache_clusters
+            .get(id)
+            .unwrap_or_else(|| panic!("the cluster {id} this suite created must be stored"));
+        state::vpc_cache_node_names::cluster_node_host(record, cache_node_id)
+    })
+}
+
 #[tokio::test]
 async fn a_cluster_endpoint_name_carries_the_generated_label_between_its_id_and_cfg() {
     let emulator = Emulator::new();
@@ -150,7 +179,7 @@ async fn a_cluster_endpoint_name_carries_the_generated_label_between_its_id_and_
 
     for row in ROWS {
         let described = available_cluster(&emulator, row).await;
-        let configuration = described
+        let published = described
             .text("CacheCluster/ConfigurationEndpoint/Address")
             .unwrap_or_else(|| {
                 panic!(
@@ -159,6 +188,15 @@ async fn a_cluster_endpoint_name_carries_the_generated_label_between_its_id_and_
                 )
             })
             .to_string();
+        // What is PUBLISHED is an address this emulator answers at for that endpoint; the NAME
+        // below is what the account's VPC resolves for it.
+        assert!(
+            is_own_host(&published),
+            "case {:?}: the configuration endpoint must be published at an address this \
+             emulator answers at, got {published:?}",
+            row.case
+        );
+        let configuration = configuration_name(&emulator, row.id);
         let parts = labels(&configuration);
         assert!(
             parts.len() >= 4,
@@ -204,49 +242,44 @@ async fn a_cluster_endpoint_name_carries_the_generated_label_between_its_id_and_
             .into_iter()
             .map(str::to_string)
             .collect();
-        let node_addresses: Vec<String> = described
-            .all("CacheNode/Endpoint/Address")
-            .into_iter()
-            .map(str::to_string)
-            .collect();
         assert_eq!(
-            (node_ids.len(), node_addresses.len()),
-            (row.nodes, row.nodes),
-            "case {:?}: every one of the {} nodes must publish an endpoint, got {node_ids:?} / \
-             {node_addresses:?}",
+            node_ids.len(),
+            row.nodes,
+            "case {:?}: every one of the {} nodes must be reported, got {node_ids:?}",
             row.case,
             row.nodes
         );
-        for (node_id, address) in node_ids.iter().zip(&node_addresses) {
-            let parts = labels(address);
+        for cache_node_id in &node_ids {
+            let name = node_name(&emulator, row.id, cache_node_id);
+            let parts = labels(&name);
             let expected: Vec<&str> = labels(&configuration)
                 .into_iter()
                 .enumerate()
                 .map(|(index, part)| match index {
-                    2 => node_id.as_str(),
+                    2 => cache_node_id.as_str(),
                     _ => part,
                 })
                 .collect();
             assert_eq!(
                 parts, expected,
-                "case {:?}: the node {node_id}'s name must be the cluster's name with the node \
-                 id in the third label, got {address:?}",
+                "case {:?}: the node {cache_node_id}'s name must be the cluster's name with the \
+                 node id in the third label, got {name:?}",
                 row.case
             );
         }
 
-        // A published name is stable: a second read answers the same labels, so a client that
-        // keyed anything by the generated label still reads that key.
+        // A published endpoint is stable: a second read answers the same address, so a client
+        // that keyed a connection pool by it still reaches this cluster.
         let again = available_cluster_read(&emulator, row).await;
         assert_eq!(
             again.text("CacheCluster/ConfigurationEndpoint/Address"),
-            Some(configuration.as_str()),
+            Some(published.as_str()),
             "case {:?}: a second read must publish the same configuration endpoint",
             row.case
         );
 
-        // And the name EXISTS where it is published: the resolver of the VPC the cluster sits in
-        // answers it for the cluster's nodes rather than leaving it a name nothing holds.
+        // And the name EXISTS where the VPC resolves it: the resolver of the VPC the cluster sits
+        // in answers it for the cluster's nodes rather than leaving it a name nothing holds.
         let answered = VpcResourceNameRegister::of(&**emulator.engine())
             .expect("the engine vends the register of in-VPC resource names")
             .answer(&vpc, &configuration);

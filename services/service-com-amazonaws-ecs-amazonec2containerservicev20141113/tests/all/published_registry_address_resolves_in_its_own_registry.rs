@@ -15,6 +15,10 @@
 //! > registry holding the image runs; one naming a registry that holds none stops with
 //! > `Task$stopCode` `TaskFailedToStart` and a `CannotPullContainerError` `stoppedReason`.
 //!
+//! (The value Amazon ECR publishes is the `host:port` of the socket serving that repository's
+//! registry, since nothing on the machine this emulator runs on resolves the registry DNS name
+//! AWS publishes.)
+//!
 //! The rows differ along the registry the published value addresses — the one the image was
 //! pushed into, and another Region's, which holds the same repository name and no image — and
 //! each reference is composed the way a client composes one: on the value Amazon ECR itself
@@ -67,13 +71,19 @@ async fn a_reference_on_a_published_address_resolves_in_the_registry_that_addres
         )
         .await;
         let uri = string(&created["repository"], "repositoryUri", case);
-        // The value the registry published addresses the registry holding the image: its labels
-        // name that registry and the zone and port they stand over are an address of this
-        // emulator, so the reference under test is the one Amazon ECR itself handed out.
+        // The value the registry published addresses the registry holding the image: its
+        // authority is an address this emulator answers that registry at, so the reference under
+        // test is the one Amazon ECR itself handed out.
+        let authority = uri
+            .split_once('/')
+            .map(|(authority, _path)| authority.to_string())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected <authority>/<repository>, got {uri:?}")
+            });
         assert!(
-            uri.contains(".dkr.ecr."),
-            "case {case:?}: expected Amazon ECR to publish the registry's own name over an \
-             address of this emulator, got {uri:?}"
+            service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
+            "case {case:?}: expected Amazon ECR to publish an address of this emulator, got \
+             {uri:?}"
         );
         if pushed {
             ecr_in(

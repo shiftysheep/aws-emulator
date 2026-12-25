@@ -4,15 +4,18 @@
 //! emulator that VERIFIES request signatures.
 //!
 //! The rule under test: **deleting a role withdraws the PRINCIPAL its temporary credentials
-//! speak for immediately, so a call that has to be judged on that principal's policies is
-//! refused at credential resolution — and re-creating a role of the same name does not
-//! restore the withdrawn sessions.** "Deleting a role or instance profile that is associated
-//! with a running instance will break any applications running on the instance"
+//! speak for, so a call this service has to judge on that principal's policies is refused at
+//! credential resolution — and re-creating a role of the same name does not restore the
+//! withdrawn sessions.** "Deleting a role or instance profile that is associated with a running
+//! instance will break any applications running on the instance"
 //! (`DeleteRole`, IAM's model) is the operation's own warning about exactly that: the role is
 //! the principal those credentials speak for, so once it is gone they speak for nobody. A
 //! role is identified by its id — "the stable and unique string identifying the role"
 //! (`Role$RoleId`) — so a role created again under the same name is another principal behind
-//! the same ARN, and the first one's sessions stay withdrawn.
+//! the same ARN, and the first one's sessions stay withdrawn. IAM's own answer about a
+//! credential IT withdrew is immediate, because this is the service that holds the record of
+//! the withdrawal; what a credential resolved against those records ELSEWHERE answers while the
+//! going propagates is the subject of `withdrawn_session_credentials`.
 //!
 //! What the delete does NOT take away is the credential MATERIAL: the key, the secret and the
 //! session token the mint vended are still the ones this emulator issued, so a request one of
@@ -149,6 +152,28 @@ pub(crate) async fn sts_call(
     params: &[(&str, String)],
 ) -> (u16, String) {
     signed_query(router, signer, "sts", "2011-06-15", action, params).await
+}
+
+/// Move this emulator's own clock PAST the span a delete takes to reach a temporary credential
+/// already issued for the identity it took away
+/// (`iam::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS`).
+///
+/// The span is one the emulator owes rather than one a caller waits for, so a suite that has to
+/// observe BOTH sides of it crosses it on the clock the record of the going was stamped from —
+/// no test here sleeps, and none depends on how fast the host runs.
+///
+/// Shared with the suites whose rule is what such a credential answers on each side of that span
+/// (`withdrawn_session_credentials`, `withdrawn_user_session_identity`), so all of them cross one
+/// span one way.
+pub(crate) fn past_the_withdrawal_propagation(engine: &engine::InMemoryEngine) {
+    let span = ::std::time::Duration::from_secs(
+        u64::try_from(
+            ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS,
+        )
+        .expect("the propagation span is a count of seconds"),
+    );
+    ::service_common::clock::advance(engine, span)
+        .expect("the shared in-memory engine holds a clock store");
 }
 
 /// Create the role, trusted by the account's root and allowed to list the account's users,

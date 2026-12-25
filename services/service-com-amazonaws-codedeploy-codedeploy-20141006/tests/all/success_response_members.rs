@@ -19,12 +19,14 @@
 //!   shape declares.
 //!
 //! One member is the other way round, and says so on its own shape: the
-//! `hooksNotCleanedUp` of `UpdateDeploymentGroup`, whose documentation makes the
-//! ABSENCE of data the statement that there was nothing to report ("if the output
-//! contains no data, … CodeDeploy successfully removed all corresponding Auto
-//! Scaling lifecycle event hooks",
+//! `hooksNotCleanedUp` of `UpdateDeploymentGroup` reports on the hook removal
+//! the update PERFORMED ("if the output contains no data, … CodeDeploy
+//! successfully removed all corresponding Auto Scaling lifecycle event hooks",
 //! `smithy_query(query="doc",shape="UpdateDeploymentGroupOutput",member="hooksNotCleanedUp")`),
-//! so an update that cleaned everything up carries no such member at all.
+//! so an update that had no managed hook to remove — every update below, each of
+//! which leaves the group's Auto Scaling groups exactly as they were — carries no
+//! such member at all. The update that DOES detach one answers the empty list, in
+//! `tests/all/deployment_group_update.rs`.
 //!
 //! The rows of each table differ along what the rule generalises over — the
 //! SHAPE and SIZE of the batch, which members the group was created with, and
@@ -289,9 +291,9 @@ async fn seed_group(emulator: &Emulator, application: &str, platform: &str, extr
 }
 
 /// RULE: `DeleteDeploymentGroup` reports `hooksNotCleanedUp` as the empty list
-/// when no Auto Scaling lifecycle hook was left behind, while
-/// `UpdateDeploymentGroup` reports no data for the member at all — whatever the
-/// group they acted on carried.
+/// when no Auto Scaling lifecycle hook was left behind, while an
+/// `UpdateDeploymentGroup` that detached no managed hook reports no data for the
+/// member at all — whatever the group they acted on carried.
 #[tokio::test]
 async fn a_group_write_reports_the_hooks_it_left_behind() {
     let emulator = Emulator::new();
@@ -309,10 +311,13 @@ async fn a_group_write_reports_the_hooks_it_left_behind() {
                 }),
             )
             .await;
+        // The update replaces only the service role, so the group keeps the Auto
+        // Scaling groups it had and the update takes no managed hook off any of
+        // them: it reports no `hooksNotCleanedUp` data at all.
         assert!(
             updated["hooksNotCleanedUp"].is_null(),
-            "case {case:?}: expected the update to report no hooks left behind at all, got {:?} \
-             in {updated:?}",
+            "case {case:?}: expected an update that detached no hook to report none at all, got \
+             {:?} in {updated:?}",
             updated["hooksNotCleanedUp"]
         );
 

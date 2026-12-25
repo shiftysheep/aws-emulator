@@ -69,7 +69,9 @@ pub use internet_facing_placement::{
 /// it hands back.
 pub mod pagination;
 
-pub use pagination::{invalid_marker_message, paginate, PageError, PageTokenKey, PagedCollection};
+pub use pagination::{
+    invalid_marker_message, paginate, reported_page, PageError, PageTokenKey, PagedCollection,
+};
 
 /// What a redirect action's target URI is read as, and what makes one an action this
 /// service refuses.

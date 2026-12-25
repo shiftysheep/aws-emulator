@@ -141,7 +141,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator — see the note in `create_api`.
             return Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"));
@@ -150,15 +149,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // WHAT THE REQUEST ITSELF CARRIES IS WEIGHED BEFORE ANY RESOURCE IS RESOLVED, the
         // way the boundary validator weighs the constraints the model does state: a tag key
         // and a tag value are bounded whether or not the ARN names a resource this account
-        // holds, so a collection carrying an entry outside those windows is refused here and
-        // nothing is looked up for it. The tag plane is fronted by the resource-tagging layer,
-        // so the report names the tags the call ADDS rather than the member they arrived on
-        // (`crate::state::tag_entry_bounds`, which owns the value window and states the one
-        // report every writer of a tag collection of this service answers, over the key window
-        // `crate::state::tag_key_bound` owns).
+        // holds, and a key a customer may not set at all is one no resource could hold, so a
+        // collection carrying an entry outside those windows — or a key in the reserved `aws:`
+        // namespace — is refused here and nothing is looked up for it. The tag plane is fronted
+        // by the resource-tagging layer, so the report names the tags the call ADDS rather than
+        // the member they arrived on (`crate::state::tag_entry_bounds`, which owns the value
+        // window and states the one report every writer of a tag collection of this service
+        // answers, over the key window and the reserved namespace
+        // `crate::state::tag_key_bound` owns). The reserved namespace is closed to a CALLER and
+        // open to the service path AWS's own tags are written on, so the path this request
+        // arrived on is what that half is weighed against
+        // (`crate::state::tag_key_bound::tag_key_origin`).
         if let Err(message) = crate::state::tag_entry_bounds::validate_tag_entries(
             crate::state::tag_key_bound::ADDED_TAGS_MEMBER,
             input.tags.as_ref(),
+            crate::state::tag_key_bound::tag_key_origin(ctx),
         ) {
             return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),

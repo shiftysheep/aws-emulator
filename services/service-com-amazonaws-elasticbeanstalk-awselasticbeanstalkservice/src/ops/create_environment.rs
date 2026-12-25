@@ -413,25 +413,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // them — so the process is started by the launch, while the launch the
         // clock owes is still running, rather than by whichever request first
         // reaches the address.
-        match (launched.streaming, deployed) {
-            (Some(streaming), deployed) => {
-                let started = match deployed {
-                    Some(deployed) => deployed.startup_output().await,
-                    None => Vec::new(),
-                };
-                crate::state::stream_instance_logs(ctx, &streaming, &started).await;
-            }
-            // Nothing of this launch is delivered anywhere, so the caller is not
-            // kept waiting for the instance to come up: the process starts beside
-            // this call, exactly as a real instance comes up beside the launch
-            // that asked for it.
-            (None, Some(deployed)) => {
-                ::tokio::spawn(async move {
-                    deployed.start().await;
-                });
-            }
-            (None, None) => {}
-        }
+        // The caller is not kept waiting for the instance to come up: the process
+        // starts beside this call, exactly as a real instance comes up beside the
+        // launch that asked for it, and this call answers the `Launching` status
+        // that launch is in ([`crate::state::start_the_application_beside_the_call`]).
+        crate::state::start_the_application_beside_the_call(
+            ctx.callback(),
+            launched.streaming,
+            deployed,
+        )
+        .await;
         Ok(launched.output)
     }
 }

@@ -130,6 +130,32 @@ pub fn quoting_submitted_values<Op: Operation + ErasedOperation + 'static>(
     >(::std::boxed::Box::new(operation))
 }
 
+/// The violations that refuse one request against `Op`'s input schema, with every clause's
+/// value half restored exactly as [`quoting_submitted_values`] restores it.
+///
+/// The same collecting walk and the same two restoring rules the wrapper above runs, under the
+/// same two ceilings, read on its own so that the layer in FRONT of it
+/// ([`super::applied_patterns`]) can state those clauses TOGETHER with the ones it finds: a
+/// request breaking a modelled constraint and the class that layer applies is one counted
+/// refusal, and both of its clauses have to be worded the one way. Nothing of the rule is
+/// restated here — the walk is `::service_common::validation`'s and the restoring step is
+/// `::service_common::quoted_refusals`' own — so a clause cannot read one way through this
+/// entry and another through the wrapper.
+#[must_use]
+pub fn quoted_violations<Op: Operation>(
+    protocol: &dyn ::smithy_server_runtime::ServerHttpProtocol,
+    req: &::aws_smithy_runtime_api::http::Request,
+) -> Vec<::smithy_server_runtime::Violation> {
+    ::service_common::quoted_refusals::restored_values_and_collections(
+        ::service_common::validation::refusing_violations_with_declared_echoes_rendering_up_to::<Op>(
+            protocol,
+            req,
+            MAX_RENDERED_POSITIONS,
+            MAX_RENDERED_COLLECTION,
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

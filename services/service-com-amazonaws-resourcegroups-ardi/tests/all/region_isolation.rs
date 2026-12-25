@@ -24,7 +24,9 @@
 use serde_json::{json, Value};
 
 use super::group_tags::pct;
-use super::resource_group_lifecycle::{error_code, identifier_names, static_group, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{
+    error_code, identifier_names, queried_group, static_group, Emulator, ACCOUNT,
+};
 
 /// The regions a caller's SigV4 credential scope can name, spanning the forms the
 /// modelled `GroupArn` region production `[a-z]{2}(-[a-z]+)+-\d{1}` admits: a
@@ -91,11 +93,11 @@ async fn the_same_group_name_is_an_independent_group_in_every_region() {
         for region in REGIONS {
             let description = format!("group in {region}");
             let (status, created) = emulator
-                .call_in(
-                    region,
-                    "/groups",
-                    &json!({ "Name": name, "Description": description }),
-                )
+                .call_in(region, "/groups", &{
+                    let mut request = queried_group(name);
+                    request["Description"] = json!(description);
+                    request
+                })
                 .await;
             assert_eq!(
                 status, 200,
@@ -416,7 +418,7 @@ async fn a_configured_group_is_region_scoped_too() {
             "/groups",
             &json!({
                 "Name": name,
-                "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }]
+                "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
             }),
         )
         .await;
@@ -426,7 +428,7 @@ async fn a_configured_group_is_region_scoped_too() {
         .await;
     assert_eq!(
         in_home["GroupConfiguration"]["Configuration"][0]["Type"].as_str(),
-        Some("AWS::ResourceGroups::Generic"),
+        Some("AWS::EC2::HostManagement"),
         "expected the stored configuration in {home}, got {in_home}",
     );
 
@@ -456,7 +458,7 @@ async fn a_configured_group_is_region_scoped_too() {
 async fn a_scope_region_that_is_not_a_region_falls_back_to_one_partition() {
     let emulator = Emulator::new();
     emulator
-        .ok_in("nonsense", "/groups", &json!({ "Name": "fallback" }))
+        .ok_in("nonsense", "/groups", &queried_group("fallback"))
         .await;
 
     // (label, the scope region of the reader)

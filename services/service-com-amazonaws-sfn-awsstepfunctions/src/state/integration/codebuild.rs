@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! AWS CodeBuild's own wire facts, for the call this emulator makes to it: the build start a
-//! caller names through the AWS SDK integration FAMILY.
+//! AWS CodeBuild's own wire facts, for the calls this emulator makes to it: the build a
+//! `Task` state starts, the batch build it starts, the builds it deletes, and every other
+//! operation of that API either integration family names.
 //!
-//! `arn:aws:states:::aws-sdk:codebuild:startBuild` names that call, and so does Amazon
-//! EventBridge Scheduler's target for the same build start — its UNIVERSAL target, written
-//! the same way, and its TEMPLATED CodeBuild target, which names the project and resolves the
-//! call here ([`super::aws_sdk_call`]). The entry is carried in [`super::AWS_SDK_APIS`]
-//! rather than in [`super::APIS`], the table the OPTIMIZED family is looked up in: AWS
-//! publishes an optimized `codebuild` integration, with the run-a-job pattern that reports
-//! and stops the build it started, and this emulator makes no call for it — so
-//! `arn:aws:states:::codebuild:<action>` still names work nothing was run for
-//! ([`super::read`]), as a `Resource` of a service with no entry in that table does.
+//! `arn:aws:states:::codebuild:<action>` names one of those calls through the OPTIMIZED
+//! integration family and `arn:aws:states:::aws-sdk:codebuild:<action>` names the same call
+//! through the AWS SDK one, as does Amazon EventBridge Scheduler's target for a build start —
+//! its UNIVERSAL target, written the same way, and its TEMPLATED CodeBuild target, which names
+//! the project and resolves the call here ([`super::aws_sdk_call`]). So this service's entry is
+//! carried in [`super::APIS`], the table the optimized family is looked up in, and the AWS SDK
+//! family reaches that same entry under its own token for the service
+//! ([`super::sdk_or_optimized_api`]) — one statement of one service's wire facts, whichever
+//! `Resource` names them.
 //!
 //! Its protocol is `awsJson1_1`, so every operation it models takes the same request shape
 //! and the action of a `Resource` names the operation: there are no per-operation bindings to
 //! state.
+//!
+//! The run-a-job (`.sync`) form of the build start has no [`super::RUN_A_JOB`] entry, so
+//! `arn:aws:states:::codebuild:startBuild.sync` is still reported as a job nothing was started
+//! for ([`super::read`]): that pattern reports the build under a member of its own, which the
+//! report of a job in that catalogue is a path INTO the reporting call's answer rather than a
+//! document built around it, so the job is left unreported rather than reported in a shape
+//! this service does not answer.
 
 use super::*;
 
@@ -24,15 +32,20 @@ use super::*;
 pub(super) const CODEBUILD_NAMESPACE: &str = "codebuild";
 
 /// The `<namespace>:<action>` an integration call on the build start is keyed by, which is the
-/// key its [`super::TARGET_RESOURCES`] entry is carried under — the key the AWS SDK family's
-/// `aws-sdk:codebuild:startBuild`, and a schedule's target naming the same call, resolve to
-/// ([`super::read`]).
+/// key its [`super::TARGET_RESOURCES`] entry is carried under — the key the optimized family's
+/// `codebuild:startBuild`, the AWS SDK family's `aws-sdk:codebuild:startBuild` and a schedule's
+/// target naming the same call all resolve to ([`super::read`]).
 pub(super) const CODEBUILD_START_BUILD_INTEGRATION: &str = "codebuild:startBuild";
+
+/// The same key for the start of a BATCH build, which both families name the same way.
+pub(super) const CODEBUILD_START_BUILD_BATCH_INTEGRATION: &str = "codebuild:startBuildBatch";
 
 /// The member of the build start's request that names the project the call acts on, as that
 /// model spells it — "the name of the CodeBuild build project to start running a build",
-/// `StartBuildInput`'s one `@required` member
-/// (`smithy_query(query="operation",operation="StartBuild",model_path="services/
+/// `StartBuildInput`'s one `@required` member, and the one `@required` member of
+/// `StartBuildBatchInput` under the same name
+/// (`smithy_query(query="operation",operation="StartBuild,StartBuildBatch",
+/// model_path="services/
 /// service-com-amazonaws-codebuild-codebuild-20161006/smithy-model/
 /// com-amazonaws-codebuild-codebuild-20161006.json")`).
 pub(super) const CODEBUILD_PROJECT_NAME_MEMBER: &str = "projectName";
@@ -49,7 +62,7 @@ pub(super) const CODEBUILD_PROJECT: TargetNaming = TargetNaming::Named {
 };
 
 /// AWS CodeBuild, for the calls this crate makes to it: a `Task` state whose `Resource` names
-/// one of its operations through the AWS SDK integration family, and an EventBridge Scheduler
+/// one of its operations through either integration family, and an EventBridge Scheduler
 /// target that names the build start.
 ///
 /// `services/service-com-amazonaws-codebuild-codebuild-20161006/smithy-model/
@@ -57,7 +70,7 @@ pub(super) const CODEBUILD_PROJECT: TargetNaming = TargetNaming::Named {
 /// (`smithy_query(query="service_info")`): awsJson1_1, sigv4Name `codebuild`, endpointPrefix
 /// `codebuild`, arnNamespace `codebuild`, sdkId `CodeBuild`, service shape
 /// `CodeBuild_20161006`.
-pub(super) static CODEBUILD_API: Api = Api {
+pub(super) const CODEBUILD_API: Api = Api {
     namespace: CODEBUILD_NAMESPACE,
     action_prefix: None,
     signing_name: CODEBUILD_NAMESPACE,
@@ -99,40 +112,53 @@ mod tests {
     /// The Region a row's call is made in, which an access request's resource ARN carries.
     const REGION: &str = "eu-west-2";
 
-    /// RULE: the AWS SDK family's `Resource` names this service by its SDK id lower-cased, and
-    /// the build start it names is the call this emulator makes — while the OPTIMIZED family's
-    /// own `Resource` for the same service names work nothing is run for, since this emulator
-    /// makes no call for that integration.
+    /// RULE: the optimized family's `Resource` names this service by its ARN namespace and the
+    /// AWS SDK family's by its SDK id lower-cased, and BOTH reach every operation of it —
+    /// its protocol being an AWS JSON one, whose every operation takes the same request shape,
+    /// so the action of a `Resource` names the operation and nothing is stated per action.
     #[test]
-    fn the_family_names_this_service_by_its_sdk_id() {
+    fn either_family_names_every_operation_of_this_service() {
         assert_eq!(
             CODEBUILD_API.sdk_token(),
             CODEBUILD_NAMESPACE,
             "the family's token for this service is its SDK id lower-cased, got {:?}",
             CODEBUILD_API.sdk_token()
         );
-        let call = read("arn:aws:states:::aws-sdk:codebuild:startBuild")
-            .expect("the AWS SDK family names the build start");
-        assert_eq!(
-            (
-                call.api.namespace,
-                call.operation.as_str(),
-                call.action().as_str()
-            ),
-            (CODEBUILD_NAMESPACE, "StartBuild", "codebuild:StartBuild"),
-            "expected the build start of AWS CodeBuild, got {:?}",
-            call.described()
-        );
-        assert!(
-            read("arn:aws:states:::codebuild:startBuild").is_err(),
-            "the optimized integration is not one this emulator makes a call for"
-        );
+        // (case, the action a `Resource` names, the operation it is a call on)
+        let rows: [(&str, &str, &str); 5] = [
+            ("the build start", "startBuild", "StartBuild"),
+            ("the batch build start", "startBuildBatch", "StartBuildBatch"),
+            ("the batched delete", "batchDeleteBuilds", "BatchDeleteBuilds"),
+            ("the stop of one build", "stopBuild", "StopBuild"),
+            // An action no code here names, which the same reading reaches.
+            ("the batched read of builds", "batchGetBuilds", "BatchGetBuilds"),
+        ];
+        for (case, action, operation) in rows {
+            for (family, resource) in [
+                (Family::Optimized, format!("arn:aws:states:::codebuild:{action}")),
+                (
+                    Family::AwsSdk,
+                    format!("arn:aws:states:::aws-sdk:codebuild:{action}"),
+                ),
+            ] {
+                let call = read(&resource).unwrap_or_else(|unread| {
+                    panic!("case {case:?} through {resource}: expected a call, got {unread:?}")
+                });
+                assert_eq!(
+                    (call.api.namespace, call.operation.as_str(), call.family),
+                    (CODEBUILD_NAMESPACE, operation, family),
+                    "case {case:?} through {resource}: expected the {operation} of AWS \
+                     CodeBuild named by {family:?}, got {:?}",
+                    call.described()
+                );
+            }
+        }
     }
 
-    /// RULE: the access request a build start is subject to is `codebuild:StartBuild` over the
-    /// project its `projectName` names — minted under the `project` resource type in the
-    /// Region the call is made in for a request naming the project by NAME, and the ARN itself
-    /// for one naming it that way.
+    /// RULE: the access request a build start is subject to is the action that operation
+    /// publishes over the project its `projectName` names — minted under the `project`
+    /// resource type in the Region the call is made in for a request naming the project by
+    /// NAME, and the ARN itself for one naming it that way.
     #[test]
     fn the_access_request_is_the_project_the_request_names() {
         let account = ::engine::emulator_account_id();
@@ -165,15 +191,31 @@ mod tests {
                 None,
             ),
         ];
-        let call = read("arn:aws:states:::aws-sdk:codebuild:startBuild")
-            .expect("the build start names a call");
-        for (case, request, expected) in rows {
-            let asked = access_request(&call, &request, REGION);
-            let expected = expected.map(|resource| ("codebuild:StartBuild".to_string(), resource));
-            assert_eq!(
-                asked, expected,
-                "case {case:?}: expected the access request {expected:?}, got {asked:?}"
-            );
+        // Both starts act on the project their request names, and each publishes its
+        // permission under its own operation name.
+        for (action, operation) in [
+            ("startBuild", "StartBuild"),
+            ("startBuildBatch", "StartBuildBatch"),
+        ] {
+            for (case, request, expected) in &rows {
+                // Both families name the same call on the same resource, so each row is
+                // decided through both.
+                for resource in [
+                    format!("arn:aws:states:::codebuild:{action}"),
+                    format!("arn:aws:states:::aws-sdk:codebuild:{action}"),
+                ] {
+                    let call = read(&resource).expect("the start names a call");
+                    let asked = access_request(&call, request, REGION);
+                    let expected = expected
+                        .clone()
+                        .map(|project| (format!("codebuild:{operation}"), project));
+                    assert_eq!(
+                        asked, expected,
+                        "case {case:?} through {resource}: expected the access request \
+                         {expected:?}, got {asked:?}"
+                    );
+                }
+            }
         }
     }
 

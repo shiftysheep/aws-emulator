@@ -473,4 +473,144 @@ mod tests {
             );
         }
     }
+
+    /// RULE: the raw data of a report run goes to the destination its group is configured
+    /// with, under the key that destination composes — its own `path`, the group, the kind of
+    /// report, the run and the raw data of it — in the packaging it states and sealed with the
+    /// key it names; a configuration that names no destination to write to exports nothing.
+    ///
+    /// The rows differ along what the rule generalises over: each `ReportPackagingType` value
+    /// and the absent member that defaults to one of them, whether the destination states a
+    /// path, whether it opts out of encryption, whether it names a key at all, each reason
+    /// there is nowhere to write (the type that exports nothing, no destination, no bucket)
+    /// and the run whose declared files held nothing.
+    #[test]
+    fn a_runs_raw_data_is_exported_under_the_key_its_destination_composes() {
+        let destination = |path: Option<&str>, packaging: Option<&str>, key: Option<&str>,
+                           disabled: Option<bool>| S3ReportExportConfig {
+            bucket: Some("results".to_string()),
+            bucket_owner: None,
+            path: path.map(str::to_string),
+            packaging: packaging.map(str::to_string),
+            encryption_key: key.map(str::to_string),
+            encryption_disabled: disabled,
+        };
+        let s3 = |destination: Option<S3ReportExportConfig>| ReportExportConfig {
+            export_config_type: Some(super::super::REPORT_EXPORT_TYPE_S3.to_string()),
+            s3_destination: destination,
+        };
+        let key_arn = "arn:aws:kms:us-west-2:000000000000:key/9b0cb8a6-0d11-4a4a-9f4f-1d34d2a1f3c7";
+        let files = [("unit.xml".to_string(), "<testsuite/>".to_string())];
+        // What one row expects: the key the raw data lands under, whether the whole of it goes
+        // into one archive, and the key every object of it is sealed under — `None` for a
+        // configuration that exports nowhere at all.
+        type Expected<'a> = Option<(&'a str, bool, Option<&'a str>)>;
+        // One row: the case, the configuration, the files the run was read from, and what the
+        // export that configuration states comes to.
+        type ExportRow<'a> = (
+            &'a str,
+            ReportExportConfig,
+            &'a [(String, String)],
+            Expected<'a>,
+        );
+        let rows: Vec<ExportRow<'_>> = vec![
+            (
+                "the raw data itself, under a path, sealed with the destination's key",
+                s3(Some(destination(Some("raw"), Some("NONE"), Some(key_arn), None))),
+                &files,
+                Some(("raw/group/TEST/group-run/group-raw", false, Some(key_arn))),
+            ),
+            (
+                "no packaging stated, which is the documented default",
+                s3(Some(destination(Some("raw"), None, Some(key_arn), None))),
+                &files,
+                Some(("raw/group/TEST/group-run/group-raw", false, Some(key_arn))),
+            ),
+            (
+                "no path stated, so the raw data lands under the bucket's own root",
+                s3(Some(destination(None, Some("NONE"), Some(key_arn), None))),
+                &files,
+                Some(("group/TEST/group-run/group-raw", false, Some(key_arn))),
+            ),
+            (
+                "a ZIP archive of the raw data",
+                s3(Some(destination(Some("raw"), Some("ZIP"), Some(key_arn), None))),
+                &files,
+                Some(("raw/group/TEST/group-run/group-raw", true, Some(key_arn))),
+            ),
+            (
+                "a destination that opts out of encryption",
+                s3(Some(destination(
+                    Some("raw"),
+                    Some("NONE"),
+                    Some(key_arn),
+                    Some(true),
+                ))),
+                &files,
+                Some(("raw/group/TEST/group-run/group-raw", false, None)),
+            ),
+            (
+                "a destination that names no key at all",
+                s3(Some(destination(Some("raw"), Some("NONE"), None, None))),
+                &files,
+                Some(("raw/group/TEST/group-run/group-raw", false, None)),
+            ),
+            (
+                "a configuration that exports nothing",
+                ReportExportConfig {
+                    // The other value of `ReportExportConfigType`
+                    // (`smithy_query(query="shape",shape="ReportExportConfigType")`: S3 |
+                    // NO_EXPORT), which names no destination to write to.
+                    export_config_type: Some("NO_EXPORT".to_string()),
+                    s3_destination: Some(destination(Some("raw"), Some("NONE"), None, None)),
+                },
+                &files,
+                None,
+            ),
+            ("a configuration naming no destination", s3(None), &files, None),
+            (
+                "a destination naming no bucket",
+                s3(Some(S3ReportExportConfig {
+                    bucket: Some(String::new()),
+                    ..destination(Some("raw"), Some("NONE"), None, None)
+                })),
+                &files,
+                None,
+            ),
+            (
+                "a run whose declared files held nothing",
+                s3(Some(destination(Some("raw"), Some("NONE"), Some(key_arn), None))),
+                &[],
+                None,
+            ),
+        ];
+        for (case, config, files, expected) in rows {
+            let export = report_raw_export(Some(&config), "group", "TEST", "run", files);
+            match (export, expected) {
+                (Some(export), Some((key, zipped, sealed))) => {
+                    assert_eq!(
+                        (
+                            export.bucket.as_str(),
+                            export.key.as_str(),
+                            export.zipped,
+                            export.sealed_under.as_deref(),
+                        ),
+                        ("results", key, zipped, sealed),
+                        "case {case:?}: expected the raw data at {key:?} (zipped {zipped}) \
+                         sealed under {sealed:?}"
+                    );
+                    assert_eq!(
+                        export.files.as_slice(),
+                        files,
+                        "case {case:?}: the export carries the files the run was read from"
+                    );
+                }
+                (None, None) => {}
+                (export, expected) => panic!(
+                    "case {case:?}: expected {expected:?}, got {:?}",
+                    export.map(|export| (export.key, export.zipped, export.sealed_under))
+                ),
+            }
+        }
+    }
 }

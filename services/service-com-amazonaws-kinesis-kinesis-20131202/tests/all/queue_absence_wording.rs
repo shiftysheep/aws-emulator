@@ -22,10 +22,11 @@
 //!   breaks, and quoting the ARN only where the defect is the queue NAME it carries;
 //! * a batch entry whose receipt handle is not one the queue holds a record under is reported
 //!   inside a 200 under `Failed`, with the `ErrorCode` of the four its own member documents that
-//!   is about the value the entry carried (`InvalidArgumentException`) and ONE fixed sentence —
-//!   the same words on every batch operation of the surface, whichever record path it addresses
-//!   and however the value is written, quoting nothing of the request, with the handle the entry
-//!   carried reported beside the message in its own member.
+//!   is about the value the entry carried (`InvalidArgumentException`) and the sentence that
+//!   surface words the fault with — the same words on every batch operation of the surface and
+//!   whichever record path it addresses, quoting the rejected value where that value is written
+//!   as one of the opaque tokens a handle is handed out as and stating the class alone where it
+//!   is not, with the handle the entry carried reported beside the message in its own member.
 //!
 //! The rows differ along what the rules generalise over: which operation the request reached
 //! (every queue operation taking a `QueueARN`), HOW the queue fails to exist — never created,
@@ -60,10 +61,16 @@ const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 const ABSENT_QUEUE_MESSAGE: &str = "The specified queue does not exist.";
 
 /// The sentence a batch entry of the record surface carries for a receipt handle the queue holds
-/// no record under: the fault's CLASS and nothing of the request, the same words on every batch
-/// operation of the surface and for every shape of value. Spelled out here rather than borrowed
-/// from the crate, so the case pins the WORDING a client matches on.
-const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
+/// no record under that is not WRITTEN as one of the surface's tokens: the fault's CLASS and
+/// nothing of the request. Spelled out here rather than borrowed from the crate, so the case pins
+/// the WORDING a client matches on.
+const NOT_A_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
+
+/// The sentence it carries for a value that IS written as one of those tokens: the rejected
+/// handle, quoted.
+fn unissued_handle_message(receipt_handle: &str) -> String {
+    format!("The input receipt handle {receipt_handle:?} is not a valid receipt handle.")
+}
 
 /// The `@length` maximum of `QueueName` (`smithy_query(query="shape",shape="QueueName")` -> len
 /// 1..128, pattern `^[a-zA-Z0-9_.-]+$`), which is the longest resource identifier a queue ARN of
@@ -511,8 +518,8 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
                 );
                 assert_eq!(
                     slot["ErrorMessage"].as_str(),
-                    Some(UNISSUED_HANDLE_MESSAGE),
-                    "case {case}: expected {UNISSUED_HANDLE_MESSAGE:?} in slot {position}, got \
+                    Some(NOT_A_HANDLE_MESSAGE),
+                    "case {case}: expected {NOT_A_HANDLE_MESSAGE:?} in slot {position}, got \
                      {response}"
                 );
             }
@@ -522,14 +529,15 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
 
 /// A batch entry whose receipt handle is not one the queue holds a record under is reported
 /// inside the 200, under the `ErrorCode` of the four its own member documents that is about the
-/// value the entry carried, and in the ONE sentence the record surface words that fault with —
-/// over every batch operation of the surface, every way a handle names no record, and every way a
+/// value the entry carried, and in the sentence the record surface words that fault with — over
+/// every batch operation of the surface, every way a handle names no record, and every way a
 /// handle can be written.
 ///
-/// How the value is written selects nothing: a word, an encoded token and a handle of the very
-/// form a receive mints earn the same words, and the sentence echoes no part of the request —
-/// which of several handles was rejected is read off the `ReceiptHandle` the entry reports beside
-/// it.
+/// How the value is written selects ONE thing: whether the sentence QUOTES it. A value written as
+/// one of the opaque tokens this surface hands a handle out as is a token the caller was plausibly
+/// handed, so the sentence names it; a value carrying a character no such token does was never
+/// one, so the sentence states the class alone. Which of several handles was rejected is read off
+/// the `ReceiptHandle` the entry reports beside it either way.
 #[tokio::test]
 async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the_request() {
     let emulator = Emulator::new();
@@ -539,39 +547,45 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
     // queue that issued it.
     let sibling = active_queue(&emulator, "setup", "sibling", &stream).await;
 
-    // Each row: the case, and a handle the held queue holds no record under. The rows span how the
-    // value is WRITTEN — a word, a word carrying a character no encoded token does, a hex digest,
-    // a complete encoded token, an unterminated group of the same alphabet, and a token of the very
-    // form a receive mints — because the sentence follows none of it. The sibling queue's
-    // identifier is a handle of neither queue, so it is one of the rows too.
-    let handles: Vec<(&str, String)> = vec![
+    // Each row: the case, a handle the held queue holds no record under, and whether that value is
+    // written as one of the surface's tokens. The rows span how the value is WRITTEN — a word, a
+    // word carrying a character no encoded token does, a hex digest, a complete encoded token, an
+    // unterminated group of the same alphabet, and a token of the very form a receive mints. The
+    // sibling queue's identifier is a handle of neither queue, so it is one of the rows too.
+    let handles: Vec<(&str, String, bool)> = vec![
         (
             "a handle the service never issued",
             "not-a-handle".to_string(),
+            false,
         ),
         (
             "a handle carrying a character no encoded token does",
             "unissued_receipt_handle".to_string(),
+            false,
         ),
         (
             "a hex digest of the length a handle folds one into",
             "0".repeat(64),
+            true,
         ),
         (
             "another queue's identifier used as a handle",
             resource_in(&sibling).to_string(),
+            true,
         ),
         (
             // Written the way this service hands a handle out: a complete encoded token, whose
             // payload here is the text `not-a-receipt-handle`.
             "an encoded token no receive handed out",
             "bm90LWEtcmVjZWlwdC1oYW5kbGU=".to_string(),
+            true,
         ),
         (
             // The same alphabet and a payload that is text too, but the encoding is not
             // terminated.
             "an unterminated group of the same alphabet",
             "bm90LWlzc3VlZC1oZXJl".to_string(),
+            true,
         ),
         (
             // A handle of the FORM this service mints: the encoding of a hex identifier, which a
@@ -579,9 +593,20 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
             // queue made.
             "a handle of the form a receive hands out",
             aws_smithy_types::base64::encode("f".repeat(64)),
+            true,
+        ),
+        (
+            // A token's alphabet broken by a space, which no encoded token carries.
+            "a token interrupted by a space",
+            "AQEB not a token".to_string(),
+            false,
         ),
     ];
-    for (row, handle) in handles {
+    for (row, handle, token) in handles {
+        let expected = match token {
+            true => unissued_handle_message(&handle),
+            false => NOT_A_HANDLE_MESSAGE.to_string(),
+        };
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/{row}");
             let mut body = request(&template, &held);
@@ -605,8 +630,8 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
             );
             assert_eq!(
                 failed["ErrorMessage"].as_str(),
-                Some(UNISSUED_HANDLE_MESSAGE),
-                "case {case}: expected {UNISSUED_HANDLE_MESSAGE:?}, got {response}"
+                Some(expected.as_str()),
+                "case {case}: expected {expected:?}, got {response}"
             );
         }
     }

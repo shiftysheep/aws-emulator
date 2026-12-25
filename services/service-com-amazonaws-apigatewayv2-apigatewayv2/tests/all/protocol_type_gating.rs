@@ -35,7 +35,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
     HTTP_PROTOCOL_TYPE, WEBSOCKET_ONLY_INTEGRATION_TYPES, WEBSOCKET_PROTOCOL_TYPE,
 };
 
-use crate::api_lifecycle::{as_str, call, emulator, error_code};
+use crate::api_lifecycle::{as_str, call, emulator, error_code, routes_for_staged_route_settings};
 
 /// How the api that was REFUSED is proved to hold nothing, and the one that accepted the
 /// request is proved to hold the resource: through the collection reader, or — where
@@ -511,6 +511,12 @@ async fn a_protocol_restricted_request_is_accepted_only_on_an_api_of_its_own_pro
             other_protocol(row.supported_by),
         )
         .await;
+
+        // Where the row stages route settings, every key of that map names a route of the api
+        // being staged, so the supporting api is given those routes before the create that
+        // carries them ([`routes_for_staged_route_settings`]); the api of the other protocol is
+        // sent the request as written, where the protocol gate answers first.
+        routes_for_staged_route_settings(&emulator, row.case, &supported, &request).await;
 
         // An api of the supporting protocol takes the request.
         let (status, created) = call(

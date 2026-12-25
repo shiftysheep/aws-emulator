@@ -76,6 +76,7 @@ pub mod connector_trusted_host_keys;
 pub mod identity_center;
 pub mod remote_storage;
 pub mod sftp_target;
+pub mod vpc_lattice_egress;
 pub mod ssh_public_key_body;
 pub mod tagged_resource;
 pub mod web_app_customization;

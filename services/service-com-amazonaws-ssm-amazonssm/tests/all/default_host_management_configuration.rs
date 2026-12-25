@@ -67,15 +67,13 @@ fn role_arn(path_and_name: &str) -> String {
     format!("arn:aws:iam::{ACCOUNT}:role/{path_and_name}")
 }
 
-/// The sentence a `SELF_MANAGED` request that names no role is refused with.
-const ROLE_ARN_REQUIRED: &str =
-    "RoleArn is required when PermissionModel is SELF_MANAGED: it names the self-managed IAM \
-     role to register for Default Host Management Configuration.";
+/// The sentence a `SELF_MANAGED` request that names no role is refused with: the condition
+/// alone, as the service words a `RoleArn` that contradicts the `PermissionModel`.
+const ROLE_ARN_REQUIRED: &str = "RoleArn is required when PermissionModel is SELF_MANAGED";
 
-/// The sentence a `SERVICE_MANAGED` request that names one is refused with.
-const ROLE_ARN_NOT_ALLOWED: &str =
-    "RoleArn must not be set when PermissionModel is SERVICE_MANAGED: Amazon Web Services \
-     Systems Manager provides the role for Default Host Management Configuration.";
+/// The sentence a `SERVICE_MANAGED` request that names one is refused with: the other
+/// direction of that one rule.
+const ROLE_ARN_NOT_ALLOWED: &str = "RoleArn must not be set when PermissionModel is SERVICE_MANAGED";
 
 /// The sentence a register that would replace a registration without asking to is refused
 /// with.

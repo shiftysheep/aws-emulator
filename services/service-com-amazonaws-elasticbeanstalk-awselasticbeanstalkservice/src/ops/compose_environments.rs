@@ -246,22 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The composition DEPLOYS the version it composed each environment
             // from, which starts the application's web process on that
             // environment's instances — beside this call, exactly as a real
-            // instance comes up beside the launch that asked for it.
-            match (environment.streaming, environment.deployed) {
-                (Some(streaming), deployed) => {
-                    let started = match deployed {
-                        Some(deployed) => deployed.startup_output().await,
-                        None => Vec::new(),
-                    };
-                    crate::state::stream_instance_logs(ctx, &streaming, &started).await;
-                }
-                (None, Some(deployed)) => {
-                    ::tokio::spawn(async move {
-                        deployed.start().await;
-                    });
-                }
-                (None, None) => {}
-            }
+            // instance comes up beside the launch that asked for it, so this call
+            // answers the `Launching` status each composed environment is in
+            // ([`crate::state::start_the_application_beside_the_call`]).
+            crate::state::start_the_application_beside_the_call(
+                ctx.callback(),
+                environment.streaming,
+                environment.deployed,
+            )
+            .await;
         }
         Ok(ComposeEnvironmentsOutput {
             // "Returns an EnvironmentDescription list": one per version label the

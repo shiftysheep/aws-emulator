@@ -29,19 +29,13 @@
 //! longer than the member admits) and whether `supportMode` is given.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_artifact_artifact::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The span after which an inquiry's processing is due to be over, plus slack. The
-/// handlers store the due instant rather than sleeping, so only the test waits.
-///
-/// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio
-/// without its `time` feature.
-const PAST_THE_PROCESSING_SPAN: Duration = Duration::from_millis(900);
+use crate::harness::settled_inquiry_status;
 
 /// `InquiryStatusMessage`'s values, spelled out rather than imported from the crate so a
 /// changed constant fails the suite instead of redefining it
@@ -327,7 +321,9 @@ async fn an_inquiry_reports_what_became_of_the_content_it_was_submitted_with() {
         let router = emulator();
         let id = create(&router, label, &case.body).await;
 
-        // Inside the processing span nothing is decided yet, whatever the submission was.
+        // Inside the processing span nothing about the INQUIRY is decided yet, whatever the
+        // submission was — while the queries it carried were answered where they were
+        // submitted, so their own pair is already the terminal one.
         let pending = metadata(&router, label, &id).await;
         assert_eq!(
             (pending["status"].as_str(), pending["statusMessage"].as_str()),
@@ -338,13 +334,15 @@ async fn an_inquiry_reports_what_became_of_the_content_it_was_submitted_with() {
         for query in &queries(&router, label, &id).await {
             assert_eq!(
                 (query["status"].as_str(), query["statusMessage"].as_str()),
-                (Some("PROCESSING"), Some(QUERY_IN_PROGRESS)),
-                "case {label:?}: a query read inside the processing span is still \
-                 processing, got {query:?}"
+                (Some(case.query_terminal.0), Some(case.query_terminal.1)),
+                "case {label:?}: a query is answered where it was submitted, so its first \
+                 read reports the terminal pair, got {query:?}"
             );
         }
 
-        std::thread::sleep(PAST_THE_PROCESSING_SPAN);
+        // The inquiry's own transition is waited out by POLLING for the status the clock
+        // owes it, never by resting for the span.
+        settled_inquiry_status(&router, label, &id).await;
 
         let detail = metadata(&router, label, &id).await;
         assert_eq!(
@@ -389,11 +387,17 @@ async fn an_inquiry_reports_what_became_of_the_content_it_was_submitted_with() {
                 case.query_terminal
             );
             assert!(
-                !["FAILED"].contains(&query["status"].as_str().unwrap_or_default())
-                    && ![QUERY_INTERNAL_ERROR, QUERY_RESTRICTED_CONTENT]
-                        .contains(&query["statusMessage"].as_str().unwrap_or_default()),
+                !["FAILED", "PROCESSING"]
+                    .contains(&query["status"].as_str().unwrap_or_default())
+                    && ![
+                        QUERY_INTERNAL_ERROR,
+                        QUERY_RESTRICTED_CONTENT,
+                        QUERY_IN_PROGRESS,
+                    ]
+                    .contains(&query["statusMessage"].as_str().unwrap_or_default()),
                 "case {label:?}: nothing here processes a query's content, so no query \
-                 may report a failure, got {query:?}"
+                 may report a failure, and a query answered where it was submitted is \
+                 never still in progress, got {query:?}"
             );
             assert_eq!(
                 query["response"].is_null(),
@@ -425,7 +429,7 @@ async fn only_a_submission_with_nothing_to_process_reports_a_processing_failure(
         let label = case.label;
         let router = emulator();
         let id = create(&router, label, &case.body).await;
-        std::thread::sleep(PAST_THE_PROCESSING_SPAN);
+        settled_inquiry_status(&router, label, &id).await;
 
         let detail = metadata(&router, label, &id).await;
         let carried_nothing = case.terminal.0 == "FAILED";

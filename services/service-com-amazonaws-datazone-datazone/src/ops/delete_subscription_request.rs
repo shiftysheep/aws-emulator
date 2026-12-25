@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSubscriptionRequest
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSubscriptionRequest`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSubscriptionRequest::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes ONE stored subscription request from the domain it was made in, so the next
+//! `GetSubscriptionRequestDetails` on that identifier answers `ResourceNotFoundException`,
+//! the domain's listing of requests no longer reports it, and a second
+//! `DeleteSubscriptionRequest` on it is a miss too (the operation is not `@idempotent` —
+//! smithy_query operation="DeleteSubscriptionRequest").
+//!
+//! A request is removable only while NO access is held under it: an ask that granted
+//! nothing — one still awaiting a decision, and one a decision rejected — is removed, while
+//! an ask a decision RESOLVED to `ACCEPTED` is the record the granted access is held under
+//! (`crate::state::subscription_view` reads the scope and the default location of a
+//! subscription off its request), so removing it would strand that access: such a call
+//! conflicts with the status the stored request carries and is refused with the 409 this
+//! operation models, leaving the access to be given up through the subscription operations
+//! (`RevokeSubscription`, `CancelSubscription`) instead.
+//!
+//! The output carries no member and no status, so there is no in-progress state to report
+//! and nothing for the clock to settle: the removal is complete when the call returns 204.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +179,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSubscriptionRequest` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSubscriptionRequestErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSubscriptionRequest"))
+        use crate::state::{
+            cannot_delete_subscription_request_message, now_ms, ResourceKind,
+            SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteSubscriptionRequestErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                DeleteSubscriptionRequestErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The prerequisites, read under the same lock the removal takes: a domain already
+        // on its way out holds no request to remove, and a request this domain does not
+        // hold — one nothing made, one an earlier delete already took, or one made in
+        // another domain — is as absent as one nothing created. Which of the two is
+        // missing is reported by KIND only, never by echoing the caller's identifier back.
+        let status = {
+            let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+                DeleteSubscriptionRequestErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+            let request = domain
+                .subscription_requests
+                .get(&input.identifier)
+                .ok_or_else(|| {
+                    DeleteSubscriptionRequestErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: ResourceKind::SubscriptionRequest.not_found_message(),
+                        },
+                    )
+                })?;
+            request.status.clone()
+        };
+
+        // An ask the access is GRANTED under is not the caller's to remove: the
+        // subscription it materialised is reported from it, so taking the request away
+        // would strand that access. The refusal names the status the stored request
+        // carries NOW, read from the store, and nothing is removed.
+        if status == SUBSCRIPTION_REQUEST_STATUS_ACCEPTED {
+            return Err(DeleteSubscriptionRequestErrorModeled::ConflictException(
+                ConflictException {
+                    message: cannot_delete_subscription_request_message(&status),
+                },
+            )
+            .into());
+        }
+
+        // The removal itself, on the request found under this same lock a few lines up; an
+        // impossible disappearance is reported as a server fault rather than answered as a
+        // 204 for a removal this call did not make.
+        let removed = store
+            .live_domain_mut(&input.domain_identifier)
+            .and_then(|domain| domain.subscription_requests.remove(&input.identifier));
+        if removed.is_none() {
+            return Err(
+                DeleteSubscriptionRequestErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the subscription request disappeared while it was being deleted"
+                            .to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+        Ok(DeleteSubscriptionRequestOutput)
     }
 }

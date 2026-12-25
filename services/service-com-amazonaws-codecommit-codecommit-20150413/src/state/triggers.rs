@@ -117,11 +117,34 @@ pub const TRIGGER_DESTINATION_ARN_MALFORMED_MESSAGE: &str =
 pub const TRIGGER_DESTINATION_REGION_MESSAGE: &str =
     "Repository trigger destination arn must be for the same region as your repository";
 
+/// `InvalidRepositoryTriggerEventsException`'s message for an event value OUTSIDE
+/// `RepositoryTriggerEventEnum` (`smithy_query(query="shape",shape="RepositoryTriggerEventEnum")`):
+/// fixed text preceded by the rejected value exactly as the request supplied it.
+///
+/// A configuration may carry several triggers and each trigger several events, so the
+/// value is the only thing that says WHICH entry was rejected — which is why this is the
+/// one trigger refusal whose sentence is not fixed text alone. It is not the error
+/// shape's documented sentence: that sentence is prose about the error class for a reader
+/// of the API reference ([`TriggerProblem::EventsInvalid`] carries it for the other reason
+/// a list is refused), and a client branching on the message an unrecognised event earns
+/// matches this one.
+///
+/// Stated once, so the two places that judge an event value — the request BOUNDARY, where
+/// a value outside the modelled enum is rejected before a handler runs, and
+/// [`trigger_configuration_problem`] — word the same refusal identically.
+#[must_use]
+pub fn trigger_event_not_allowed_message(event: &str) -> String {
+    format!("{event} is not an allowed repository trigger event type")
+}
+
 /// Why a trigger in a `RepositoryTriggersList` cannot be stored for a
 /// repository. Each variant is the modelled error the trigger operations answer
 /// for it, and [`TriggerProblem::message`] is the text that comes with it.
+///
+/// Borrows from the configuration it was judged from, because the refusal for an event
+/// value the service does not recognise NAMES that value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TriggerProblem {
+pub enum TriggerProblem<'a> {
     /// The configuration holds more triggers than one repository may:
     /// `MaximumRepositoryTriggersExceededException`.
     TooManyTriggers,
@@ -146,9 +169,15 @@ pub enum TriggerProblem {
     /// A trigger names no event, so nothing would ever run it:
     /// `RepositoryTriggerEventsListRequiredException`.
     EventsMissing,
-    /// An event outside `RepositoryTriggerEventEnum`, or one named twice:
-    /// `InvalidRepositoryTriggerEventsException`.
+    /// An event named twice, which names the same repository event twice over:
+    /// `InvalidRepositoryTriggerEventsException`, worded for the LIST rather than
+    /// for a value the service does not recognise.
     EventsInvalid,
+    /// An event outside `RepositoryTriggerEventEnum`: the same
+    /// `InvalidRepositoryTriggerEventsException`, worded for the value the request
+    /// supplied ([`trigger_event_not_allowed_message`]), which is the only thing that
+    /// says which entry of which trigger was rejected.
+    EventNotAllowed(&'a str),
     /// [`REPOSITORY_TRIGGER_EVENT_ALL`] named beside another event type, which the
     /// one value standing for every event cannot be: the same
     /// `InvalidRepositoryTriggerEventsException`, worded for the combination
@@ -165,7 +194,7 @@ pub enum TriggerProblem {
     CustomDataInvalid,
 }
 
-impl TriggerProblem {
+impl TriggerProblem<'_> {
     /// The message the error for this problem carries.
     ///
     /// The text is the one the service answers for that error CLASS, stated here
@@ -207,6 +236,7 @@ impl TriggerProblem {
                                     Check to make sure that all events specified match the \
                                     requirements for allowed events."
                 .to_string(),
+            Self::EventNotAllowed(event) => trigger_event_not_allowed_message(event),
             // The two reasons an events list is refused are distinguishable only by
             // this text, so the combination has the service's own sentence for it
             // rather than the one that reports an unrecognised event name. It ends
@@ -280,10 +310,10 @@ pub fn trigger_destination(raw: &str) -> Option<(&str, &str)> {
 /// it, so neither can accept a configuration the other refuses. Each trigger is
 /// judged in the order its members are modelled, and the first problem found is
 /// the one answered — a configuration is stored whole or not at all.
-pub fn trigger_configuration_problem(
-    triggers: &[RepositoryTrigger],
+pub fn trigger_configuration_problem<'a>(
+    triggers: &'a [RepositoryTrigger],
     repository_region: &str,
-) -> Option<TriggerProblem> {
+) -> Option<TriggerProblem<'a>> {
     if triggers.len() > MAX_TRIGGERS_PER_REPOSITORY {
         return Some(TriggerProblem::TooManyTriggers);
     }
@@ -322,13 +352,17 @@ pub fn trigger_configuration_problem(
             .any(|event| event == REPOSITORY_TRIGGER_EVENT_ALL);
         // Each event a trigger names is one of the modelled repository events, and
         // names it ONCE: a list that repeats a value names the same event twice,
-        // which also keeps what one trigger stores bounded by the enum's size.
+        // which also keeps what one trigger stores bounded by the enum's size. A value
+        // the enum does not declare is refused NAMING that value, which is the only
+        // thing that tells a caller which entry of which trigger was rejected.
         let mut distinct: BTreeSet<&str> = BTreeSet::new();
-        if trigger.events.iter().any(|event| {
-            !crate::ops::types::REPOSITORY_TRIGGER_EVENT_ENUM_VALUES.contains(&event.as_str())
-                || !distinct.insert(event.as_str())
-        }) {
-            return Some(TriggerProblem::EventsInvalid);
+        for event in &trigger.events {
+            if !crate::ops::types::REPOSITORY_TRIGGER_EVENT_ENUM_VALUES.contains(&event.as_str()) {
+                return Some(TriggerProblem::EventNotAllowed(event));
+            }
+            if !distinct.insert(event.as_str()) {
+                return Some(TriggerProblem::EventsInvalid);
+            }
         }
         // "The valid value \"all\" cannot be used with any other values": a list
         // naming it beside another event type is refused for the COMBINATION, which

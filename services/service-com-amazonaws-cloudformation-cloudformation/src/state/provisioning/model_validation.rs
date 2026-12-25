@@ -718,6 +718,68 @@ pub(super) const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         minimum: Some(90.0),
         maximum: Some(2560.0),
     },
+    // The six numeric properties of `AWS::Lambda::EventSourceMapping`, whose schema states each
+    // one's `minimum`/`maximum` as the `@range` AWS Lambda publishes on the member the property is
+    // carried onto (`smithy_query(query="operation",operation="CreateEventSourceMapping",
+    // model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/\
+    // com-amazonaws-lambda-awsgirapiservice.json")`: `BatchSize` `@range(min: 1, max: 10000)`,
+    // `MaximumBatchingWindowInSeconds` `@range(min: 0, max: 300)`, `MaximumRecordAgeInSeconds`
+    // `@range(min: -1, max: 604800)`, `MaximumRetryAttempts` `@range(min: -1, max: 10000)`,
+    // `ParallelizationFactor` `@range(min: 1, max: 10)` and `TumblingWindowInSeconds`
+    // `@range(min: 0, max: 900)`).
+    //
+    // The range is a fact of the TYPE, so a declaration outside it names no mapping that service
+    // could ever hold, and it is THIS stage that judges it: the trigger's own resource fails with
+    // the schema validator's sentence naming the keyword the number broke, before
+    // `CreateEventSourceMapping` is called at all, so what a client reads back points at the
+    // offending template property rather than attributing the refusal to the owning API.
+    //
+    // The OWNING service holds the same ranges for the value its call may carry at all — they are
+    // the `@range` its model states on each member, enforced before its handler is reached — so
+    // the bounds are restated here rather than read from there: the two stages word the refusal
+    // differently (the schema validator's sentence here, that API's own parameter refusal there),
+    // and a value this stage admits is still judged there.
+    //
+    // The members the type nests inside a structure (a scaling configuration's concurrency, a
+    // provisioned poller's counts) state bounds of their own, which the validator reports at the
+    // pointer of the NESTED member; this stage reads the document's root, so they are left to the
+    // owning service as the rest of its partiality is.
+    BoundedProperty {
+        resource_type: super::lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING,
+        property: "BatchSize",
+        minimum: Some(1.0),
+        maximum: Some(10_000.0),
+    },
+    BoundedProperty {
+        resource_type: super::lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING,
+        property: "MaximumBatchingWindowInSeconds",
+        minimum: Some(0.0),
+        maximum: Some(300.0),
+    },
+    BoundedProperty {
+        resource_type: super::lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING,
+        property: "MaximumRecordAgeInSeconds",
+        minimum: Some(-1.0),
+        maximum: Some(604_800.0),
+    },
+    BoundedProperty {
+        resource_type: super::lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING,
+        property: "MaximumRetryAttempts",
+        minimum: Some(-1.0),
+        maximum: Some(10_000.0),
+    },
+    BoundedProperty {
+        resource_type: super::lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING,
+        property: "ParallelizationFactor",
+        minimum: Some(1.0),
+        maximum: Some(10.0),
+    },
+    BoundedProperty {
+        resource_type: super::lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING,
+        property: "TumblingWindowInSeconds",
+        minimum: Some(0.0),
+        maximum: Some(900.0),
+    },
 ];
 
 /// One property whose admitted TEXT its type's schema states: the LENGTH a value is held

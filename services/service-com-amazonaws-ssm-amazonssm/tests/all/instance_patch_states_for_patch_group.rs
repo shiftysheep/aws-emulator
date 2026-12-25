@@ -685,15 +685,15 @@ async fn a_page_is_bounded_by_the_modelled_result_list_and_resumes_from_its_toke
 }
 
 #[tokio::test]
-async fn a_next_token_this_read_never_handed_out_reports_the_empty_remainder() {
+async fn a_next_token_this_read_never_handed_out_is_refused() {
     let (router, engine) = service();
     seed_mixed_reports(&engine);
 
     // Rows differ in how the token fails to be one this read hands out — the id of a
     // managed node (`^(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)$`): an offset, a truncated id, an
     // id of the wrong length and an opaque cursor of another service's shape. None of them
-    // names a position among this group's reports, which is a position past them all, so each
-    // is served the empty remainder rather than refusing the call.
+    // is a token this read handed out, so each is refused rather than served a page the
+    // caller was never offered.
     let cases: &[&str] = &[
         "5",
         "i-",
@@ -706,14 +706,21 @@ async fn a_next_token_this_read_never_handed_out_reports_the_empty_remainder() {
     for token in cases {
         let case = format!("NextToken={token}");
         let body = json!({ "PatchGroup": GROUP, "NextToken": token });
-        let (parsed, reported) = read(&router, &case, &body).await;
+        let (status, parsed) = call(&router, &body).await;
+        assert_eq!(
+            (status, error_code(&parsed).as_str()),
+            (400, "InvalidNextToken"),
+            "case {case:?}: expected 400 InvalidNextToken, got {status} with {parsed:?}"
+        );
+        // The refusal states the code alone: the message member is not set at all, so the
+        // token a caller sent is never echoed back to it.
         assert!(
-            reported.is_empty(),
-            "case {case:?}: expected no reports, got {reported:?}"
+            parsed.get("Message").is_none_or(Value::is_null),
+            "case {case:?}: expected no message member, got {parsed:?}"
         );
         assert!(
-            parsed["NextToken"].is_null(),
-            "case {case:?}: expected no further page, got {parsed:?}"
+            !parsed.to_string().contains(token),
+            "case {case:?}: expected the token to be withheld, got {parsed:?}"
         );
     }
 

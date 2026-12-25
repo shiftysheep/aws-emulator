@@ -183,12 +183,14 @@ pub(crate) async fn exportable_bot(
 }
 
 /// The table the round-trip assertions run over: rows differ in the kind of resource
-/// exported, in the bot version it is taken from, in the locale, in the file format (every
-/// member of the modelled `ImportExportFileFormat` enum,
-/// `smithy_query(query="shape",shape="ImportExportFileFormat")`: LexJson | TSV | CSV) and
-/// in whether the archive is asked to be encrypted.
+/// exported, in the bot version it is taken from, in the locale, and in whether the archive
+/// is asked to be encrypted.
 ///
-/// Every row names a resource the store holds. The two resources no operation of this
+/// Every row names a resource the store holds, and asks for the one `fileFormat` that
+/// resource is exported in — "the TSV format is required to export a custom vocabulary
+/// only; otherwise use LexJson format"
+/// (`smithy_query(query="doc",shape="UpdateExportResponse",member="fileFormat")`), which the
+/// file-format suite asserts over every kind. The two resources no operation of this
 /// service creates — a custom vocabulary and a test set — are rows of the refusal table
 /// instead, because an export of one resolves against nothing.
 fn export_cases(bot_id: &str, bot_version: &str) -> Vec<(&'static str, Value)> {
@@ -207,7 +209,7 @@ fn export_cases(bot_id: &str, bot_version: &str) -> Vec<(&'static str, Value)> {
                 json!({
                     "botExportSpecification": { "botId": bot_id, "botVersion": bot_version },
                 }),
-                "TSV",
+                "LexJson",
                 json!({}),
             ),
         ),
@@ -235,7 +237,7 @@ fn export_cases(bot_id: &str, bot_version: &str) -> Vec<(&'static str, Value)> {
                         "localeId": "de_DE",
                     },
                 }),
-                "CSV",
+                "LexJson",
                 json!({}),
             ),
         ),

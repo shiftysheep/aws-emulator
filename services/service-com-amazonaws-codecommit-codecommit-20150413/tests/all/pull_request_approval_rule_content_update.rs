@@ -518,14 +518,15 @@ async fn a_request_naming_no_rule_the_pull_request_can_change_is_refused() {
 }
 
 #[tokio::test]
-async fn the_precondition_refusal_echoes_the_signature_the_caller_supplied() {
+async fn the_precondition_refusal_states_the_class_s_sentence_and_no_value() {
     let original = document(1, &[]);
     let fixture = fixture(&original).await;
     let stored = content_sha256(&original);
 
     // Rows differ along the FORM of the failing signature: a well-formed digest of
     // nothing stored, one hex character short, and a stale digest in the other case
-    // of a document that is not the stored one.
+    // of a document that is not the stored one. Every one of them fails the same
+    // comparison, so every one carries the same sentence.
     for supplied in [
         "0".repeat(64),
         stored[..63].to_string(),
@@ -546,20 +547,86 @@ async fn the_precondition_refusal_echoes_the_signature_the_caller_supplied() {
         );
         assert_eq!(
             message,
-            format!(
-                "The SHA-256 hash for the current rule content does not match the hash you \
-                 provided: {supplied}. Use GetPullRequest to get the SHA-256 of the current \
-                 approval rule."
-            ),
+            "The SHA-256 hash signature for the rule content is not valid. You can retrieve the \
+             signature for this rule by using GetPullRequest.",
             "case {supplied:?}: unexpected refusal text {message:?}"
         );
-        // The signature the store holds is not disclosed by the refusal: the sentence
-        // names the read that reports it instead.
-        assert!(
-            !message.contains(&stored),
-            "case {supplied:?}: the refusal must not disclose the stored signature"
+        // Neither signature is in the sentence: not the stored one, which the named
+        // read reports instead, and not the one the caller sent, which it already
+        // holds.
+        for signature in [&stored, &supplied] {
+            assert!(
+                !message.contains(signature.as_str()),
+                "case {supplied:?}: the refusal must name no signature, got {message:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_name_the_pull_request_holds_no_rule_under_is_refused_naming_that_name() {
+    let fixture = fixture(&document(1, &[])).await;
+    let before = fixture.reported_rule(OWN_RULE).await;
+
+    // A rule this pull request holds, deleted, so one row names a rule that existed
+    // and no longer does.
+    let deleted = "deleted-rule";
+    ok(
+        &fixture.router,
+        "CreatePullRequestApprovalRule",
+        &json!({
+            "pullRequestId": fixture.pull_request_id,
+            "approvalRuleName": deleted,
+            "approvalRuleContent": document(1, &[]),
+        }),
+    )
+    .await;
+    ok(
+        &fixture.router,
+        "DeletePullRequestApprovalRule",
+        &json!({
+            "pullRequestId": fixture.pull_request_id,
+            "approvalRuleName": deleted,
+        }),
+    )
+    .await;
+
+    // Rows differ along WHY the pull request holds no rule under the name and along
+    // the name itself: never created, created and deleted, and a name at the
+    // 100-character maximum `ApprovalRuleName` allows.
+    for name in [
+        "never-created".to_string(),
+        deleted.to_string(),
+        "n".repeat(100),
+    ] {
+        let (code, message) = error_with_message(
+            &fixture.router,
+            "UpdatePullRequestApprovalRuleContent",
+            &fixture.update_body(&name, &document(2, &[])),
+            CLIENT_ERROR_STATUS,
+        )
+        .await;
+        assert_eq!(
+            code, "ApprovalRuleDoesNotExistException",
+            "case {name:?}: expected ApprovalRuleDoesNotExistException, got {code} saying \
+             {message:?}"
+        );
+        assert_eq!(
+            message,
+            format!(
+                "No approval rule exists with the following name: {name}. Verify that you have \
+                 provided the correct name, and that you have provided the ID of the pull request \
+                 where this rule has been applied."
+            ),
+            "case {name:?}: expected the sentence that cause is worded with, got {message:?}"
         );
     }
+
+    assert_eq!(
+        fixture.reported_rule(OWN_RULE).await,
+        before,
+        "a refused update must leave the rule the pull request does hold as it was"
+    );
 }
 
 #[tokio::test]

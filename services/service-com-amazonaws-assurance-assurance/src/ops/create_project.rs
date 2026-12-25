@@ -3,10 +3,13 @@
 //! @op CreateProject
 //! IMPLEMENTED: inserts a project under the environment the request names, storing the
 //! resource filters it carries in [`crate::state`] so a later read reports them. An
-//! environment no create minted is the modelled `ResourceNotFoundException`; a project
-//! name the environment already holds is the modelled `ConflictException`. An
-//! environment's project list is bounded ([`crate::state::MAX_PROJECTS_PER_ENVIRONMENT`]),
-//! past which a create that would grow it is refused.
+//! environment no create minted is the modelled `ResourceNotFoundException`; the project
+//! name every environment manages itself, and a resource filter naming a property outside
+//! the search syntax, are the modelled `ValidationException`. A create addressed at a name
+//! the environment already holds creates nothing and leaves that project as it is. An
+//! environment's project list is bounded
+//! ([`crate::state::MAX_PROJECTS_PER_ENVIRONMENT`]), past which a create that would grow it
+//! is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -159,6 +162,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The reserved project is the environment's own, so a create addressed at that name
+        // is refused on the name alone — before any environment is resolved, because no
+        // environment has one for a caller to own.
+        if crate::state::names_the_system_managed_project(&input.project) {
+            return Err(CreateProjectErrorModeled::ValidationException(ValidationException {
+                message: crate::state::system_managed_project_message(),
+            })
+            .into());
+        }
+
+        // The scope a project is created with is a query, so it is judged as one: a term
+        // naming a property no resource can be searched by is refused rather than stored for
+        // a later evaluation that could never match it.
+        if let Some(token) =
+            crate::state::forbidden_filter_token(input.resource_filters.as_deref().unwrap_or(&[]))
+        {
+            return Err(CreateProjectErrorModeled::ValidationException(ValidationException {
+                message: crate::state::forbidden_filter_prefix_message(token),
+            })
+            .into());
+        }
+
         let created = crate::state::now();
         let mut store = state.lock();
 
@@ -169,21 +194,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: crate::state::environment_not_found_message(&input.environment_arn),
             })
         })?;
-        // Read before the map is borrowed for the insert below; it is what a conflict
+        // Read before the map is borrowed for the insert below: it is what the quota refusal
         // names the environment by, and how full the environment already is.
         let environment_id = environment.id().to_string();
         let held = environment.projects.len();
 
-        // One lookup decides both questions. A project's name is its identity within its
-        // environment, so a second create of the same name is a conflict rather than a
-        // silent overwrite of the filters the first one stored.
-        let stored = match environment.projects.entry(input.project) {
-            ::std::collections::btree_map::Entry::Occupied(taken) => {
-                return Err(CreateProjectErrorModeled::ConflictException(ConflictException {
-                    message: crate::state::project_conflict_message(taken.key()),
-                })
-                .into())
-            }
+        // One lookup decides both what this create stores and whether the bound is in its way.
+        // A project's name is its identity within its environment, so a create addressed at a
+        // name the environment already holds creates nothing: it neither mints a second
+        // project nor rewrites the scope the project was created with, so the environment does
+        // not grow and a later read still reports the filters that project's own create
+        // stored. `UpdateProject` is what rewrites them.
+        let (project, created_scope) = match environment.projects.entry(input.project) {
+            ::std::collections::btree_map::Entry::Occupied(taken) => (taken.key().clone(), None),
             ::std::collections::btree_map::Entry::Vacant(free) => {
                 // The environment's project list is bounded, so a caller looping on
                 // create meets a refusal rather than this process's memory limit. Only a
@@ -198,19 +221,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
                 let name = free.key().clone();
-                free.insert(crate::state::Project {
-                    name,
+                let stored = free.insert(crate::state::Project {
+                    name: name.clone(),
                     resource_filters: input.resource_filters,
                     created_at: created,
-                })
+                });
+                let scope = stored.resource_filters.clone();
+                (name, scope)
             }
         };
 
-        // Reported from the record that was just stored, which is the same record
-        // `GetProject` and `ListProjects` read.
+        // The project this call was addressed at, with the scope it STORED for it: a create
+        // that found the project already there stored none, so it reports none, and the scope
+        // that project does hold is what `GetProject` reports.
         Ok(CreateProjectOutput {
-            project: Some(stored.name.clone()),
-            resource_filters: stored.resource_filters.clone(),
+            project: Some(project),
+            resource_filters: created_scope,
         })
     }
 }

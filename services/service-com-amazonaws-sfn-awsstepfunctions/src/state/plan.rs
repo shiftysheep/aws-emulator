@@ -591,6 +591,7 @@ pub fn plan_wait_reply(
     now: SystemTime,
     context: &asl::Context,
     from: &asl::RedriveStep,
+    frames: &[asl::ParkedFrame],
     entered_at: Option<i64>,
     previous_event_id: i64,
     tasks: &dyn integration::Tasks,
@@ -604,6 +605,7 @@ pub fn plan_wait_reply(
         start,
         context,
         from,
+        frames,
         entered_at,
         elapsed,
         first_walked_event_id(previous_event_id, false),
@@ -1163,6 +1165,9 @@ fn plan_from_run(
             // instant the continuation happens at — measured from this walk's own start,
             // exactly as the instant a terminal outcome comes due is.
             resumes_at: after(start, parked.at),
+            // The `Parallel` states it sits inside, which the continuation re-enters to
+            // reach it ([`asl::ParkedWait::frames`]).
+            frames: parked.frames,
         };
         return Planned {
             opening: history,
@@ -1325,6 +1330,9 @@ pub struct PlannedWait {
     pub state_input: String,
     /// The instant the wait runs out at, which is when the continuation happens.
     pub resumes_at: SystemTime,
+    /// The `Parallel` states that `Wait` state is nested inside, outermost first, as the
+    /// walk recomputed them ([`asl::ParkedWait::frames`]).
+    pub frames: Vec<asl::ParkedFrame>,
 }
 
 impl PlannedWait {
@@ -1332,7 +1340,10 @@ impl PlannedWait {
     /// everything it writes ([`PlannedJob::measure`] is the same count for a parked
     /// job).
     pub fn measure(&self) -> usize {
-        std::mem::size_of::<Self>() + self.state_name.len() + self.state_input.len()
+        std::mem::size_of::<Self>()
+            + self.state_name.len()
+            + self.state_input.len()
+            + super::frames_bytes(&self.frames)
     }
 }
 

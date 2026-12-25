@@ -398,6 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input_details: included.clone(),
             output: crate::state::sensitive_member(included_data, execution.output.clone()),
             output_details: execution.output.as_ref().and(included),
+            // "The X-Ray trace header that was passed to the execution": the trace the
+            // run is correlated by, which only a run that HAS one carries
+            // ([`crate::state::recorded_trace_header`]) — so the member is absent for an
+            // execution of a state machine that is not tracing whose start supplied no
+            // tracing context, rather than naming a trace no segment belongs to.
             trace_header: execution.trace_header.clone(),
             // "The Amazon Resource Name (ARN) that identifies a Map Run, which
             // dispatched this execution": the Map Run the record belongs to, and null

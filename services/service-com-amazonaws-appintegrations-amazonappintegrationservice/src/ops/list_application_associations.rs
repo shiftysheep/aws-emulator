@@ -175,16 +175,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // association id at or after the one the token names, so a resource added or
         // removed between pages shifts nothing already reported. A token this service did
         // not mint names no position, so it is refused rather than silently read as "from
-        // the beginning" — the rule every `List` of this service follows.
+        // the beginning" — the rule every `List` of this service follows. The scope is this
+        // listing and the application whose associations it walks, so a cursor of another
+        // application's associations, or of a sibling listing, names no position here.
+        // `PageTokenKey` is `Copy`, so taking the store's secret keeps nothing of the guard.
+        let token_key = state.page_token_key;
+        let scope = crate::state::cursor_scope(Self::NAME, &application_id);
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                ListApplicationAssociationsErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some("The specified NextToken is not valid.".to_string()),
-                    },
-                )
-            })?),
+            Some(token) => Some(
+                crate::state::decode_cursor(&token_key, token, &scope).ok_or_else(|| {
+                    ListApplicationAssociationsErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some("The specified NextToken is not valid.".to_string()),
+                        },
+                    )
+                })?,
+            ),
         };
 
         let page_size = crate::state::page_size(input.max_results);
@@ -203,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // follows the tokens stops exactly once every association was reported.
         let next_token = remaining
             .next()
-            .map(|(id, _)| crate::state::encode_cursor(id));
+            .map(|(id, _)| crate::state::encode_cursor(&token_key, &scope, id));
 
         Ok(ListApplicationAssociationsOutput {
             application_associations: Some(page),

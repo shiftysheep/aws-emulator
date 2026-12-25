@@ -98,7 +98,11 @@ fn seed_source_servers(mgn: &Mgn, count: usize) -> Vec<String> {
 /// One initialized emulator holding `servers` seeded source servers, one connector and
 /// one source action: the preconditions every start below needs. Answers the connector's
 /// ARN, the source action's ARN and the seeded server ARNs.
-async fn prepared(servers: usize) -> (Mgn, String, String, Vec<String>) {
+///
+/// `pub(crate)` so the suite about ARN-addressed refusals
+/// (`arn_addressed_refusals_name_the_resource_id.rs`) drives the same preconditions
+/// through this one seam rather than seeding its own.
+pub(crate) async fn prepared(servers: usize) -> (Mgn, String, String, Vec<String>) {
     let mgn = Mgn::new();
     mgn.initialize().await;
     let server_arns = seed_source_servers(&mgn, servers);

@@ -346,6 +346,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: crate::state::tags_in(input.tags),
             last_modified_time: now,
             last_modified_region: region,
+            // A new account's panel shows nothing yet, so it has dismissed nothing.
+            dismissed_contacts: ::std::collections::BTreeMap::new(),
         };
         instance.users.insert(id.clone(), record);
 

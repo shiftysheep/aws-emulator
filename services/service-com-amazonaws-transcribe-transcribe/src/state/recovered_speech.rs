@@ -80,6 +80,8 @@ pub fn speech_in_media(bytes: &[u8]) -> Vec<SpokenUtterance> {
 /// One utterance of the speech a job's media carries ([`::service_common::spoken_audio`]).
 pub use ::service_common::spoken_audio::{SpokenUtterance, SpokenWord};
 
+use super::{PiiRedaction, SpeakerPartition};
+
 /// The text of `speech`: every word it carries, in audio order, separated by single
 /// spaces — what `results.transcripts[0].transcript` holds.
 pub fn transcript_text(speech: &[SpokenUtterance]) -> String {
@@ -101,7 +103,43 @@ const ITEM_CONFIDENCE: &str = "1.0";
 /// beside `punctuation` (recorded behaviour: the document's schema is not modelled).
 const PRONUNCIATION_ITEM: &str = "pronunciation";
 
-/// The `results` of the transcript document a finished job serves over `speech`.
+/// How one job's transcript document is written: what the request asked the service to
+/// report about the speech it recovered, and which of the two copies of it this is.
+///
+/// A job's own request decides each of these, and nothing about the speech does, which is
+/// why they travel together rather than being read off the word stream: the language the
+/// transcript is in, whether the speech is partitioned by speaker and into how many, and
+/// whether this copy is the redacted one.
+#[derive(Debug, Clone, Default)]
+pub struct TranscriptRendering {
+    /// The `LanguageCode` the finished job reports, which the document names as its own
+    /// `language_code`; `None` for a job holding none.
+    pub language_code: Option<String>,
+    /// `ShowSpeakerLabels`: whether the request asked for the speech to be partitioned by
+    /// speaker.
+    pub show_speaker_labels: bool,
+    /// `MaxSpeakerLabels`: how many speakers that partition may hold
+    /// ([`SpeakerPartition::of`]).
+    pub max_speaker_labels: Option<i32>,
+    /// The redaction this copy of the transcript is written with
+    /// ([`PiiRedaction`]); `None` for the unredacted copy.
+    pub redaction: Option<PiiRedaction>,
+}
+
+impl TranscriptRendering {
+    /// `token` as this copy of the transcript writes it: redacted where this is the
+    /// redacted copy and the token evidences an entity it takes out, and the token itself
+    /// otherwise.
+    fn written(&self, token: &str) -> String {
+        match self.redaction.as_ref() {
+            Some(redaction) => redaction.written(token),
+            None => token.to_string(),
+        }
+    }
+}
+
+/// The `results` of the transcript document a finished job serves over `speech`, written
+/// as `rendering` asks.
 ///
 /// Three members, every one of them PRESENT whether or not a word was recovered, so a
 /// client that walks one finds a list it can read to its end:
@@ -115,38 +153,103 @@ const PRONUNCIATION_ITEM: &str = "pronunciation";
 ///   media, carrying its own text, its stretch and the ids of the items inside it, so a
 ///   recording spliced together from several utterances reports them as the segments they
 ///   are.
-pub fn transcript_results(speech: &[SpokenUtterance]) -> ::serde_json::Value {
+///
+/// A result of a job that reports a `LanguageCode` also names that language as its own
+/// `language_code`, so a client reading the document knows which language it is reading
+/// without holding the job record — whether the request named the language or the service
+/// identified it.
+///
+/// A job that asked for speaker partitioning gains a fourth, `speaker_labels` — how many
+/// speakers the media holds and which stretch each of them speaks
+/// ([`SpeakerPartition`]) — and every item and segment of the speech carries the
+/// `speaker_label` of the speaker it belongs to. A job that asked for none has nothing
+/// partitioned and reports no such member.
+pub fn transcript_results(
+    speech: &[SpokenUtterance],
+    rendering: &TranscriptRendering,
+) -> ::serde_json::Value {
+    let partition = rendering
+        .show_speaker_labels
+        .then(|| SpeakerPartition::of(speech, rendering.max_speaker_labels));
     let mut items = Vec::new();
     let mut segments = Vec::new();
+    let mut speaker_segments = Vec::new();
+    let mut transcript: Vec<String> = Vec::new();
     for (index, utterance) in speech.iter().enumerate() {
         let first = items.len();
+        let speaker = partition
+            .as_ref()
+            .and_then(|partition| partition.label_of(index));
+        let mut spoken: Vec<String> = Vec::new();
+        let mut speaker_items = Vec::new();
         for word in &utterance.words {
-            items.push(::serde_json::json!({
+            let content = rendering.written(&word.text);
+            let mut item = ::serde_json::json!({
                 "id": items.len(),
                 "type": PRONUNCIATION_ITEM,
-                "alternatives": [{"confidence": ITEM_CONFIDENCE, "content": word.text}],
+                "alternatives": [{"confidence": ITEM_CONFIDENCE, "content": content}],
                 "start_time": seconds(word.start_ms),
                 "end_time": seconds(word.end_ms),
-            }));
+            });
+            if let (Some(speaker), Some(object)) = (speaker, item.as_object_mut()) {
+                object.insert(
+                    "speaker_label".to_string(),
+                    ::serde_json::Value::String(speaker.to_string()),
+                );
+                speaker_items.push(::serde_json::json!({
+                    "start_time": seconds(word.start_ms),
+                    "end_time": seconds(word.end_ms),
+                    "speaker_label": speaker,
+                }));
+            }
+            spoken.push(content);
+            items.push(item);
         }
-        segments.push(::serde_json::json!({
+        let mut segment = ::serde_json::json!({
             "id": index,
-            "transcript": utterance
-                .words
-                .iter()
-                .map(|word| word.text.as_str())
-                .collect::<Vec<&str>>()
-                .join(" "),
+            "transcript": spoken.join(" "),
             "start_time": seconds(utterance.start_ms),
             "end_time": seconds(utterance.end_ms()),
             "items": (first..items.len()).collect::<Vec<usize>>(),
-        }));
+        });
+        if let (Some(speaker), Some(object)) = (speaker, segment.as_object_mut()) {
+            object.insert(
+                "speaker_label".to_string(),
+                ::serde_json::Value::String(speaker.to_string()),
+            );
+            speaker_segments.push(::serde_json::json!({
+                "start_time": seconds(utterance.start_ms),
+                "end_time": seconds(utterance.end_ms()),
+                "speaker_label": speaker,
+                "items": speaker_items,
+            }));
+        }
+        transcript.extend(spoken);
+        segments.push(segment);
     }
-    ::serde_json::json!({
-        "transcripts": [{"transcript": transcript_text(speech)}],
+    let mut results = ::serde_json::json!({
+        "transcripts": [{"transcript": transcript.join(" ")}],
         "items": items,
         "audio_segments": segments,
-    })
+    });
+    if let (Some(language_code), Some(object)) =
+        (rendering.language_code.as_ref(), results.as_object_mut())
+    {
+        object.insert(
+            "language_code".to_string(),
+            ::serde_json::Value::String(language_code.clone()),
+        );
+    }
+    if let (Some(partition), Some(object)) = (partition.as_ref(), results.as_object_mut()) {
+        object.insert(
+            "speaker_labels".to_string(),
+            ::serde_json::json!({
+                "speakers": partition.speakers(),
+                "segments": speaker_segments,
+            }),
+        );
+    }
+    results
 }
 
 /// A millisecond instant of the media as a transcript document reports one: seconds, as a
@@ -240,7 +343,7 @@ mod tests {
                 words.join(" "),
                 "case {case:?}: expected the spoken words, got {text:?}"
             );
-            let results = transcript_results(&recovered);
+            let results = transcript_results(&recovered, &TranscriptRendering::default());
             assert_eq!(
                 results["transcripts"][0]["transcript"].as_str(),
                 Some(text.as_str()),
@@ -273,7 +376,7 @@ mod tests {
     fn the_items_are_timed_by_the_audio_they_were_read_from() {
         let samples = spoken(&["Patient", "takes", "metformin"], 60_000);
         let recovered = speech_in_media(&wave(&samples, 16_000));
-        let results = transcript_results(&recovered);
+        let results = transcript_results(&recovered, &TranscriptRendering::default());
         let items = results["items"].as_array().expect("items is a list");
         for (index, item) in items.iter().enumerate() {
             let start = item["start_time"]

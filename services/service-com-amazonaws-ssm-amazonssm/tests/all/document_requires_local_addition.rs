@@ -81,6 +81,8 @@ const RESTATED_HERE: &[&str] = &[
 const RESTATED_ELSEWHERE: &[&str] = &[
     "com.amazonaws.ssm#DescribeDocumentRequest",
     "com.amazonaws.ssm#ListDocumentVersionsRequest",
+    "com.amazonaws.ssm#GetDocumentRequest",
+    "com.amazonaws.ssm#DocumentFormat",
     "com.amazonaws.ssm#ComplianceStringFilter",
     "com.amazonaws.ssm#ComplianceStringFilterKey",
     "com.amazonaws.ssm#ComplianceStringFilterValueList",

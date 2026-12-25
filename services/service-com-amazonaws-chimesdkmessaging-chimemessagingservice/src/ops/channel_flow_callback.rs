@@ -34,6 +34,16 @@
 //! per-message retention budget as the content a send stores, because it is stored in the
 //! same place.
 //!
+//! WHICH message the callback answers for is resolved the way every other operation over a
+//! channel's messages resolves it ([`crate::state::ChannelRecord::message_sub_channel`]): an
+//! elastic channel keeps its messages in its SUB-CHANNELS, so the callback answers for the
+//! message of the sub-channel `ChannelMessage.SubChannelId` names and for a message of no
+//! other. The processor calls back as itself and holds no membership of the channel, so
+//! there is no placement of its own to fall back on: a callback that names no sub-channel of
+//! an elastic channel addresses none of its messages, which is the modelled
+//! `BadRequestException` ([`crate::state::ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE`]) rather than
+//! an answer applied across the channel.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -277,18 +287,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
-        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has.
-        if let Err(refusal) = channel.sub_channel_admission(callback.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
-        let message = channel.message(&callback.message_id).ok_or_else(|| {
-            // The channel is resolved, but WHETHER it holds a message under that id is not
-            // disclosed: a `MessageId` it holds no message for is refused with the service's
-            // one access refusal, the same answer every sibling message operation gives for
-            // the same id.
-            forbidden(crate::state::ABSENT_MESSAGE_REFUSAL)
-        })?;
+        // The SUB-CHANNEL this answer is over: an elastic channel keeps its messages in its
+        // sub-channels, so the message is looked for in the one the callback NAMES, while a
+        // channel with no sub-channels holds its messages itself
+        // ([`crate::state::ChannelRecord::message_sub_channel`]). This operation carries no
+        // `x-amz-chime-bearer` — the processor calls back as itself and holds no membership
+        // of the channel — so it has no placement of its own to fall back on and a callback
+        // that names no sub-channel of an elastic channel addresses none of its messages.
+        let sub_channel_id = channel
+            .message_sub_channel(callback.sub_channel_id.as_deref(), None)
+            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
+        let message = channel
+            .message_in(sub_channel_id.as_deref(), &callback.message_id)
+            .ok_or_else(|| {
+                // The channel is resolved, but WHETHER it holds a message under that id is not
+                // disclosed: a `MessageId` it holds no message for is refused with the service's
+                // one access refusal, the same answer every sibling message operation gives for
+                // the same id.
+                forbidden(crate::state::ABSENT_MESSAGE_REFUSAL)
+            })?;
         // A callback answers a channel flow's PROCESSING of the message. A message no flow is
         // processing — already settled, already denied, or sent to a channel that carries no
         // channel flow — has nothing for this answer to settle, which is a conflict in the
@@ -344,11 +361,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if input.delete_resource {
             // The processor DENIED the message, and the service stores a denied message no
-            // longer, so the record and the idempotency entry that named it both go.
-            channel.remove_message(&callback.message_id);
+            // longer, so the record and the idempotency entry that named it both go — out of
+            // the sub-channel this callback addresses and out of no other.
+            channel.remove_message_in(sub_channel_id.as_deref(), &callback.message_id);
         } else {
             let message = channel
-                .message_mut(&callback.message_id)
+                .message_mut_in(sub_channel_id.as_deref(), &callback.message_id)
                 .ok_or_else(|| forbidden(crate::state::ABSENT_MESSAGE_REFUSAL))?;
             // Every member the answer carries REPLACES what the message was sent with, and
             // one the answer leaves out leaves the message as it was: a callback carrying the
@@ -363,8 +381,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // time the processing settled at.
             message.deliver_from_flow(now);
             // The answer's content is stored, so the channel's retention budget applies to
-            // it the way it applies to the content a send stores.
-            channel.enforce_message_retention_bounds();
+            // it the way it applies to the content a send stores — and the message this
+            // answer was just applied to is reported as settled, so the eviction makes room
+            // by dropping the oldest OTHER message rather than the record the callback just
+            // wrote ([`crate::state::ChannelRecord::enforce_message_retention_bounds`]).
+            channel.enforce_message_retention_bounds(&callback.message_id);
         }
         store.remember_channel_flow_callback(ledger_key, callback.message_id.clone(), request);
 
@@ -382,20 +403,16 @@ fn answer(input: &ChannelFlowCallbackInput) -> ChannelFlowCallbackOutput {
     }
 }
 
-/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
-fn sub_channel_refused(
-    refusal: crate::state::SubChannelRefusal,
+/// Refuse a callback that addresses no sub-channel of the resolved channel: the modelled 400
+/// with the sentence that refusal owes, or the 501 an elastic channel's unserved sub-channels
+/// owe ([`crate::state::ChannelRecord::message_sub_channel`]).
+fn message_scope_refused(
+    refusal: crate::state::MessageScopeRefusal,
     operation: &str,
 ) -> ChannelFlowCallbackError {
-    match refusal {
-        crate::state::SubChannelRefusal::NonElasticChannel => {
-            bad_request(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string())
-        }
-        crate::state::SubChannelRefusal::SubChannelsUnserved => {
-            crate::state::sub_channels_unserved(operation)
-        }
+    match refusal.bad_request_message() {
+        Some(message) => bad_request(message.to_string()),
+        None => crate::state::sub_channels_unserved(operation),
     }
 }
 

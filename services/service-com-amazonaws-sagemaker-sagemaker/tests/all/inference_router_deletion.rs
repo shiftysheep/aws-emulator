@@ -49,7 +49,12 @@ fn not_found(name: &str) -> String {
 
 /// Describe `name` in `region` and keep looking until it reports `InService`, which the clock
 /// owes it; answers the describe that saw it.
-async fn poll_until_in_service(emulator: &Emulator, case: &str, region: &str, name: &str) -> Value {
+pub(crate) async fn poll_until_in_service(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    name: &str,
+) -> Value {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, body) = emulator
@@ -81,7 +86,12 @@ async fn poll_until_in_service(emulator: &Emulator, case: &str, region: &str, na
 /// While the removal is outstanding the router must still be describable and must report
 /// `Deleting` — the status the delete parked it in — so this also pins what a caller polling
 /// through the window observes.
-async fn poll_until_gone(emulator: &Emulator, case: &str, region: &str, name: &str) -> Value {
+pub(crate) async fn poll_until_gone(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    name: &str,
+) -> Value {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, body) = emulator
@@ -111,7 +121,7 @@ async fn poll_until_gone(emulator: &Emulator, case: &str, region: &str, name: &s
 
 /// Require that `name` is refused in `region` with the modelled `ResourceNotFound` and the
 /// sentence that names the requested router.
-fn assert_not_found(case: &str, name: &str, status: u16, body: &Value) {
+pub(crate) fn assert_not_found(case: &str, name: &str, status: u16, body: &Value) {
     assert_eq!(
         (status, error_code(body).as_str()),
         (400, "ResourceNotFound"),

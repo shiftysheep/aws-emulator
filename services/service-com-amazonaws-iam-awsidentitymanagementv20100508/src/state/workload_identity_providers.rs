@@ -33,6 +33,12 @@ use crate::ops::types::{
 /// (`CreateWorkloadIdentityProviderResponse$Arn`).
 pub const WORKLOAD_IDENTITY_PROVIDER_RESOURCE_TYPE: &str = "workload-identity-provider";
 
+/// How IAM names this entity inside the sentence of a refusal: its own resource name, spaced
+/// and in title case, as the model spells it in prose ("IAM creates one JSON Web Token (JWT)
+/// outbound signer for each supported signing algorithm along with the provider",
+/// `CreateWorkloadIdentityProvider`) and as every refusal of this family opens.
+pub const WORKLOAD_IDENTITY_PROVIDER_ENTITY_NAME: &str = "Workload Identity Provider";
+
 /// The `workloadIdentityProviderScopeType` value that creates the provider in the CALLING
 /// ACCOUNT: "ACCOUNT creates the provider in your account … If you do not include this
 /// parameter, it defaults to ACCOUNT" (`CreateWorkloadIdentityProviderRequest$ResourceScope`).
@@ -238,25 +244,26 @@ const WORKLOAD_IDENTITY_BUNDLE_PATH_SEGMENT: &str = "trust-bundle";
 /// collection it is created in. A name conflict returns EntityAlreadyExistsException"
 /// (`CreateWorkloadIdentityProvider`).
 ///
-/// The sentence names the identity the request supplied, in the fixed text of IAM's
-/// entity-already-exists family for a provider (`Provider with name ` … ` already exists.`,
-/// which `CreateSAMLProvider` words its name conflict with).
+/// The sentence names the entity by its own resource name, `Workload Identity Provider` —
+/// spaced and in title case, as IAM spells this entity throughout its refusals — then the
+/// attribute that collided and the value the request supplied:
+/// [`WORKLOAD_IDENTITY_PROVIDER_ENTITY_NAME`] `with name ` … ` already exists.`
 #[must_use]
 pub fn workload_identity_provider_name_taken(provider_name: &str) -> String {
-    format!("Provider with name {provider_name} already exists.")
+    format!("{WORKLOAD_IDENTITY_PROVIDER_ENTITY_NAME} with name {provider_name} already exists.")
 }
 
 /// The message a create claiming a domain another provider of the collection already roots
 /// its identifiers at is refused with — the `EntityAlreadyExistsException` message.
 ///
-/// Worded like the name conflict above over the attribute that collided, which is the shape
-/// this service's provider family states such a conflict in: `CreateSAMLProvider` answers
-/// `Provider with name ` … ` already exists.` and `CreateOpenIDConnectProvider` answers
-/// `Provider with url ` … ` already exists.`, each naming the attribute that identifies one of
-/// those providers and the value the request supplied.
+/// Worded like the name conflict above: the same entity name, then the attribute that
+/// collided — here the workload identity domain — and the value the request supplied.
 #[must_use]
 pub fn workload_identity_domain_taken(domain: &str) -> String {
-    format!("Provider with workload identity domain {domain} already exists.")
+    format!(
+        "{WORKLOAD_IDENTITY_PROVIDER_ENTITY_NAME} with workload identity domain {domain} already \
+         exists."
+    )
 }
 
 /// The message a create asking for the ORGANIZATION scope is refused with while the

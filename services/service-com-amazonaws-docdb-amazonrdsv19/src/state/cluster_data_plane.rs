@@ -102,6 +102,54 @@ pub struct ServedEndpoint {
     pub port: i32,
 }
 
+/// WHICH endpoint of one resource a socket serves, which is what decides the HOST the control
+/// plane publishes for it.
+///
+/// A cluster has TWO endpoint members and the model gives them ONE `Port` between them
+/// (`DBCluster$Port`), while the core binds every listener of a resource on ONE interface at a
+/// port it assigns itself (`vendor/server/src/listeners.rs`): with a single port to complete
+/// both hosts with, what tells the two paths apart is the SPELLING of that interface. The
+/// write path keeps the address the core reports its socket at; the read path is published
+/// under the other spelling of the same interface, and each spelling is recorded as an address
+/// of its OWN path's server ([`answered_authorities`]), so the pair a client composes from the
+/// members it was handed reaches the path it asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishedPath {
+    /// The endpoint published at the address the core reports its socket at: an instance's
+    /// own endpoint, and a cluster's write path.
+    AsBound,
+    /// The second endpoint of the same resource — a cluster's read-only path — published
+    /// under the other spelling of the interface its socket is bound on.
+    OtherSpelling,
+}
+
+impl PublishedPath {
+    /// The HOST the control plane publishes for an endpoint of this path, read off the host the
+    /// core reports its socket at.
+    ///
+    /// The other spelling is the NAME RFC 6761 reserves for the loopback interface
+    /// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]), which every resolver
+    /// answers with that interface, so both published hosts lead a client to the machine this
+    /// emulator runs on and neither carries a port the member is not modelled to hold. A socket
+    /// the core bound on an interface this emulator has no second spelling for keeps the one
+    /// spelling it has, rather than announcing a name that resolves somewhere else.
+    #[must_use]
+    pub fn published_host(self, socket_host: &str) -> String {
+        let reserved = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
+        let names_the_interface =
+            ::service_common::data_plane_addressing::names_the_loopback_interface(socket_host);
+        match self {
+            Self::AsBound => socket_host.to_string(),
+            Self::OtherSpelling
+                if names_the_interface && !socket_host.eq_ignore_ascii_case(reserved) =>
+            {
+                reserved.to_string()
+            }
+            Self::OtherSpelling => socket_host.to_string(),
+        }
+    }
+}
+
 /// One cluster's documents, shared by its members' sockets and held by the cluster.
 pub type SharedVolume = Arc<Mutex<Volume>>;
 
@@ -248,6 +296,10 @@ pub struct ServedDataPlane {
     /// addresses it answers at can be re-recorded without re-opening the socket. `None` for an
     /// endpoint that is served on its socket alone.
     served: Option<::std::sync::Arc<dyn ::service_common::dialable_data_planes::DialablePlane>>,
+    /// Which endpoint of its resource this socket serves, which is the host the control plane
+    /// publishes for it ([`PublishedPath`]) and so the address re-recorded when the control
+    /// plane moves the port it publishes beside that host.
+    path: PublishedPath,
 }
 
 impl std::fmt::Debug for ServedDataPlane {
@@ -266,6 +318,12 @@ impl ServedDataPlane {
     #[must_use]
     pub fn endpoint(&self) -> &ServedEndpoint {
         &self.endpoint
+    }
+
+    /// Which endpoint of its resource this socket serves; see [`PublishedPath`].
+    #[must_use]
+    pub fn path(&self) -> PublishedPath {
+        self.path
     }
 
     /// Re-record the address a client COMPOSES from this endpoint's published host and the
@@ -290,6 +348,7 @@ impl ServedDataPlane {
             &self.endpoint.host,
             self.endpoint.port,
             Some(port),
+            self.path,
         );
         // The new recording replaces the addresses it names; the handle held before is dropped
         // with the assignment, which withdraws only the addresses still holding ITS recording
@@ -299,9 +358,9 @@ impl ServedDataPlane {
 }
 
 /// The addresses ONE server answers at: the socket's own `host:port`, and — for an endpoint
-/// whose published member carries no port of its own — that host completed with the port the
-/// control plane publishes beside it, which is the address a client composes out of the two
-/// members it was handed.
+/// whose published member carries no port of its own — the HOST the control plane publishes for
+/// that endpoint ([`PublishedPath::published_host`]) completed with the port it publishes
+/// beside it, which is the address a client composes out of the two members it was handed.
 ///
 /// The socket's own address is the server's unconditionally: the core assigned it and nothing
 /// else can hold it. The COMPOSED address is only taken when nothing else answers there, or when
@@ -317,23 +376,34 @@ fn answered_authorities<Eng: Send + Sync + 'static>(
     host: &str,
     port: i32,
     published_port: Option<i32>,
+    path: PublishedPath,
 ) -> Vec<String> {
-    let authority = |port: i32| {
+    let authority = |host: &str, port: i32| {
         u16::try_from(port)
             .ok()
             .map(|port| ::service_common::data_plane_addressing::host_port_authority(host, port))
     };
+    let own = authority(host, port);
+    let published_host = path.published_host(host);
     let composed = published_port
-        .filter(|beside| *beside != port)
-        .and_then(authority)
+        .and_then(|beside| authority(&published_host, beside))
+        .filter(|composed| Some(composed) != own.as_ref())
         .filter(|composed| is_free_for(engine, served, composed));
-    [authority(port), composed].into_iter().flatten().collect()
+    [own, composed].into_iter().flatten().collect()
 }
 
 /// Whether the composed address `authority` is this server's to answer at: one no plane of this
-/// emulator holds, or one `served` itself already holds (the case a control plane that MOVED the
-/// port it publishes re-records, and the case a re-opened endpoint of the same resource takes
-/// back).
+/// emulator holds UNDER THAT ADDRESS, or one `served` itself already holds (the case a control
+/// plane that MOVED the port it publishes re-records, and the case a re-opened endpoint of the
+/// same resource takes back).
+///
+/// What is asked is whether THIS address is held, which is the address as written: the register
+/// resolves an address as written before it falls back to the other spellings of one interface
+/// (`service_common::dialable_data_planes::DialablePlanes::dialable`), so an answer that came
+/// back under another spelling is a sibling address of this one and not this one being taken —
+/// recording this spelling is what makes it reach this server instead. Two endpoints of ONE
+/// resource rely on exactly that: they share the single port the model gives their members and
+/// are told apart by the spelling of the host ([`PublishedPath`]).
 fn is_free_for<Eng: Send + Sync + 'static>(
     engine: &Eng,
     served: Option<&Arc<dyn ::service_common::dialable_data_planes::DialablePlane>>,
@@ -350,7 +420,10 @@ fn is_free_for<Eng: Send + Sync + 'static>(
     };
     match planes.dialable(host, port) {
         None => true,
-        Some(dialed) => served.is_some_and(|served| Arc::ptr_eq(&dialed.plane, served)),
+        Some(dialed) => {
+            !dialed.authority.eq_ignore_ascii_case(authority)
+                || served.is_some_and(|served| Arc::ptr_eq(&dialed.plane, served))
+        }
     }
 }
 
@@ -445,7 +518,7 @@ pub async fn open_instance_data_plane<Eng: Send + Sync + 'static>(
     volume: SharedVolume,
     encrypted: bool,
 ) -> Option<ServedDataPlane> {
-    open_endpoint_data_plane(engine, facts, volume, encrypted, None).await
+    open_endpoint_data_plane(engine, facts, volume, encrypted, None, PublishedPath::AsBound).await
 }
 
 /// Open the socket ONE endpoint is served on, and report the address it answers at — `None`
@@ -474,6 +547,11 @@ pub async fn open_instance_data_plane<Eng: Send + Sync + 'static>(
 /// because it is the pair the caller was handed. `None` for an endpoint published as a whole
 /// `host`/`port` pair of the socket's own, which needs no second address.
 ///
+/// `path` says WHICH endpoint of its resource this socket serves, and so which spelling of the
+/// interface the control plane publishes it at ([`PublishedPath`]): two endpoints of one
+/// resource share the single port the model gives their members, so the composed address of
+/// each is that port under its own path's spelling of the host.
+///
 /// That configured port is ONE port of the ONE interface the core binds on, so it names no
 /// cluster in particular: the cluster that published its endpoints last answers there, while
 /// each endpoint's own socket address keeps reaching its own endpoint throughout. Giving every
@@ -485,6 +563,7 @@ pub async fn open_endpoint_data_plane<Eng: Send + Sync + 'static>(
     volume: SharedVolume,
     encrypted: bool,
     published_port: Option<i32>,
+    path: PublishedPath,
 ) -> Option<ServedDataPlane> {
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let listeners = shared.listeners();
@@ -543,11 +622,11 @@ pub async fn open_endpoint_data_plane<Eng: Send + Sync + 'static>(
     let served = in_process
         .then(|| ::service_common::dialable_data_planes::served_in_process(served, upgrader));
     // The addresses this one server answers at ([`answered_authorities`]): the socket's own,
-    // and — for an endpoint whose published member carries no port of its own — that host
-    // completed with the port the control plane publishes beside it, where no other plane of
-    // this emulator is answering there already.
+    // and — for an endpoint whose published member carries no port of its own — the host this
+    // path is published under completed with the port the control plane publishes beside it,
+    // where no other plane of this emulator is answering there already.
     let authorities =
-        answered_authorities(engine, served.as_ref(), &host, port, published_port);
+        answered_authorities(engine, served.as_ref(), &host, port, published_port, path);
     let dialable = served.clone().and_then(|served| {
         ::service_common::dialable_data_planes::DialablePlanes::of(engine)
             .map(|planes| planes.opening(authorities, SIGNING_NAME, &served))
@@ -557,6 +636,7 @@ pub async fn open_endpoint_data_plane<Eng: Send + Sync + 'static>(
         _listener: listener,
         dialable,
         served,
+        path,
     })
 }
 
@@ -733,14 +813,31 @@ pub async fn serve_cluster<Eng: Send + Sync + 'static>(
             ..docdb_cluster_facts(&state, documents.as_ref(), &resource_id)
         })
     };
-    let plane =
-        open_endpoint_data_plane(engine, facts, volume.clone(), encrypted, Some(published_port))
-            .await?;
-    // The second socket over the SAME cluster volume, which `ReaderEndpoint` publishes: it
-    // carries its own port, so no pair composed from the cluster's one `Port` names it and
-    // nothing is published beside it.
-    let reader_plane =
-        open_endpoint_data_plane(engine, reader_facts, volume, encrypted, None).await;
+    let plane = open_endpoint_data_plane(
+        engine,
+        facts,
+        volume.clone(),
+        encrypted,
+        Some(published_port),
+        PublishedPath::AsBound,
+    )
+    .await?;
+    // The second socket over the SAME cluster volume, which `ReaderEndpoint` publishes: the
+    // model gives the cluster's two endpoint members one `Port` between them, so this one is
+    // published at the OTHER spelling of the interface its socket is bound on
+    // ([`PublishedPath::OtherSpelling`]) and that spelling, completed with the cluster's
+    // published port, is recorded as an address of THIS server — the read path and the write
+    // path are then two addresses a client can tell apart and reach, at the one port the
+    // record carries.
+    let reader_plane = open_endpoint_data_plane(
+        engine,
+        reader_facts,
+        volume,
+        encrypted,
+        Some(published_port),
+        PublishedPath::OtherSpelling,
+    )
+    .await;
     let endpoint = plane.endpoint().clone();
     let reader = reader_plane.as_ref().map(|plane| plane.endpoint().clone());
     let mut store = state.lock();

@@ -39,6 +39,15 @@ pub(crate) use codepipeline_pipelines::*;
 // The `AWS::SQS::Queue` provider's own pre-create question about a queue that is already
 // there, beside that type's create below.
 mod sqs_queue_collision;
+// The reconciliation of an `AWS::SNS::Topic`'s INLINE `Subscription` list, whose entries are
+// resources of Amazon SNS's own; carried in a file of its own beside that type's create and
+// in-place update, and re-exported the same way, so this module is the one path to it.
+mod topic_subscriptions;
+pub(crate) use topic_subscriptions::*;
+// What a property an update of a queue NO LONGER declares goes back to, read off the attribute
+// catalogue Amazon SQS itself keeps; a concern of its own beside that type's update below.
+mod sqs_queue_defaults;
+use sqs_queue_defaults::restored_default;
 
 /// The path IAM gives a user created without one ("if it is not included, it defaults to a
 /// slash", `CreateUser$Path`), which is what a user goes back to when a deployment stops
@@ -1668,21 +1677,27 @@ pub(super) async fn create_queue(
 /// never reports a queue configured differently from its declaration:
 ///
 /// * an attribute `SetQueueAttributes` does not take — `FifoQueue` is "an attribute [you
-///   can] provide only during queue creation", so SQS answers `InvalidAttributeName`;
-/// * a property this deployment no longer declares, which AWS resets to that attribute's
-///   documented default. `SetQueueAttributes` has no way to ask for a default and the
-///   defaults are Amazon SQS's own (restating them here would be a second copy of its
-///   documentation), so the removal is answered with `NotImplemented` naming the property.
+///   can] provide only during queue creation", so SQS answers `InvalidAttributeName`. (A
+///   declaration that states that one differently never reaches here: it asks for a queue the
+///   one that exists cannot become, which CloudFormation REPLACES
+///   [`crate::state::template::replacement_properties`].)
+/// * a property this deployment no longer declares for which Amazon SQS documents no default
+///   and publishes no value that removes it ([`restored_default`]) — there is nothing to ask
+///   that service for, so the removal is answered with `NotImplemented` naming the property.
 ///
-/// A dropped property is NOT refused where the change this deployment is already making
-/// leaves the queue without it, because then the reset needs nothing asked of Amazon SQS
-/// beyond that change ([`dropped_attribute_is_applied`]). That covers the queue's
-/// server-side encryption, which is one setting rather than three independent attributes:
-/// an empty [`SQS_KMS_MASTER_KEY_ID`] is how a caller takes a queue off its KMS key, and
+/// Every OTHER property the new declaration drops is RESET, which is what CloudFormation does
+/// with a property an update no longer declares: the attribute goes back to the value a queue
+/// created without it carries — its own documented default, or the empty value that removes an
+/// attribute whose form admits text of any length — sent in this update's own
+/// `SetQueueAttributes` ([`restored_default`]).
+///
+/// A dropped property needs no reset at all where the change this deployment is already making
+/// leaves the queue without it ([`dropped_attribute_is_applied`]). That covers the queue's
+/// server-side encryption, which is one setting rather than three independent attributes: an
+/// empty [`SQS_KMS_MASTER_KEY_ID`] is how a caller takes a queue off its KMS key, and
 /// [`SQS_KMS_DATA_KEY_REUSE_PERIOD_SECONDS`] is the period that key is used under, so a
 /// declaration that leaves the queue on no customer managed key — whether by no longer
-/// naming one or by enabling the Amazon SQS owned key — drops the period with the key and
-/// is applied rather than refused.
+/// naming one or by enabling the Amazon SQS owned key — drops the period with the key.
 pub(super) async fn update_queue(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1693,23 +1708,32 @@ pub(super) async fn update_queue(
     let before = queue_attributes(&resource.properties);
     let after = queue_attributes(declared);
 
-    // A property the new declaration drops that nothing this update does would reset:
-    // nothing is called at all, so the queue is left exactly as it is and the deployment
-    // reports why.
+    // What the properties this revision DROPS are put back to: the attribute's own value for a
+    // queue created without it, sent in this update's `SetQueueAttributes` beside the changes
+    // the declaration states. A property nothing this update does would reset and that Amazon
+    // SQS publishes no reset value for is the one the deployment reports it cannot make: the
+    // queue is left exactly as it is and nothing is called at all.
     let off_the_kms_key = leaves_the_queue_off_its_kms_key(&before, &after);
-    if let Some(dropped) = before
-        .keys()
-        .filter(|name| !after.contains_key(*name))
-        .find(|name| !dropped_attribute_is_applied(name, off_the_kms_key))
-    {
-        return Err(Refusal {
-            code: NOT_IMPLEMENTED.to_string(),
-            message: format!(
-                "this emulator does not reset the {dropped} property of an existing \
-                 {SQS_QUEUE} that an update no longer declares to Amazon SQS's documented \
-                 default; the resource was left as it is."
-            ),
-        });
+    let mut reset: Map<String, Value> = Map::new();
+    for dropped in before.keys().filter(|name| !after.contains_key(*name)) {
+        if dropped_attribute_is_applied(dropped, off_the_kms_key) {
+            continue;
+        }
+        match restored_default(dropped) {
+            Some(value) => {
+                reset.insert(dropped.clone(), Value::String(value.to_string()));
+            }
+            None => {
+                return Err(Refusal {
+                    code: NOT_IMPLEMENTED.to_string(),
+                    message: format!(
+                        "this emulator does not reset the {dropped} property of an existing \
+                         {SQS_QUEUE} that an update no longer declares to Amazon SQS's \
+                         documented default; the resource was left as it is."
+                    ),
+                })
+            }
+        }
     }
 
     let mut changed: Map<String, Value> = after
@@ -1717,6 +1741,7 @@ pub(super) async fn update_queue(
         .filter(|(name, value)| before.get(*name) != Some(value))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
+    changed.append(&mut reset);
     // The declaration no longer names a KMS key, so the queue comes off the one it is on:
     // "an empty value" of this attribute is how that is asked for.
     if before.contains_key(SQS_KMS_MASTER_KEY_ID) && !after.contains_key(SQS_KMS_MASTER_KEY_ID)
@@ -1910,16 +1935,26 @@ pub(super) async fn delete_queue(
 /// its attribute map, named identically to this type's properties ([`queue_attributes`]),
 /// so the attributes are the actual configuration compared against the declared one and a
 /// queue whose visibility timeout was changed outside the stack is MODIFIED.
+///
+/// Its TAGS are part of that configuration too, and Amazon SQS holds them through a call of
+/// their own (`ListQueueTags`), so they are read beside the attributes and reported under the
+/// `Tags` property the declaration states them in — which is what makes a declared tag changed
+/// outside the stack a difference at `/Tags/<index>/Value` rather than an unchecked property.
+/// Only the keys the DECLARATION names are reported: "only resource properties explicitly
+/// defined in the stack template are checked for drift", and the tags CloudFormation itself
+/// propagates to the queue ([`tags_of`]) are no part of the declaration — reporting them would
+/// read the stack's own tagging as drift on every queue.
 pub(super) async fn describe_queue(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    physical_resource_id: &str,
+    resource: &StoredResource,
 ) -> Result<Option<Value>, Refusal> {
+    let url = resource.physical_resource_id.clone();
     let request = serde_json::json!({
-        "QueueUrl": physical_resource_id,
+        "QueueUrl": url,
         "AttributeNames": ["All"],
     });
-    match call_json_rpc(
+    let answer = match call_json_rpc(
         ctx,
         SQS_SIGNING_NAME,
         region,
@@ -1929,10 +1964,49 @@ pub(super) async fn describe_queue(
     )
     .await
     {
-        Ok(answer) => Ok(Some(reported_member(&answer, "Attributes"))),
-        Err(refusal) if refusal.code == QUEUE_DOES_NOT_EXIST => Ok(None),
-        Err(refusal) => Err(refusal),
+        Ok(answer) => answer,
+        Err(refusal) if refusal.code == QUEUE_DOES_NOT_EXIST => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    let mut reported = match reported_member(&answer, "Attributes") {
+        Value::Object(attributes) => attributes,
+        _ => Map::new(),
+    };
+    // A declared attribute Amazon SQS reports NO value for is one the queue carries the EMPTY
+    // value for, where that attribute's form admits one: removing such an attribute IS setting
+    // it to the empty string, so its absence from the report is the value it was set to and the
+    // comparison has something to read ([`sqs_queue_defaults::absent_attribute_value`]). Every
+    // other attribute's absence stands for nothing, so none is reported.
+    if let Some(declared) = resource.properties.as_object() {
+        for property in declared.keys() {
+            if reported.contains_key(property) {
+                continue;
+            }
+            if let Some(absent) = sqs_queue_defaults::absent_attribute_value(property) {
+                reported.insert(property.clone(), Value::String(absent.to_string()));
+            }
+        }
     }
+    if resource.properties.get("Tags").is_some() {
+        let held = match crate::state::resource_inventory::sqs_queue_tags(ctx, region, &url).await
+        {
+            Ok(held) => held,
+            Err(refusal) if refusal.code == QUEUE_DOES_NOT_EXIST => return Ok(None),
+            Err(refusal) => return Err(refusal),
+        };
+        let declared: Vec<(String, String)> = declared_tags(&resource.properties)
+            .into_iter()
+            .filter_map(|(key, _)| {
+                let value = held.get(&key)?.clone();
+                Some((key, value))
+            })
+            .collect();
+        reported.insert(
+            "Tags".to_string(),
+            tags_as_list(&declared, UPPER_CASED_TAG),
+        );
+    }
+    Ok(Some(Value::Object(reported)))
 }
 
 /// The NAME of the queue a resource record describes: the `QueueName` its type's
@@ -2081,6 +2155,26 @@ pub(super) async fn put_queue_policy(
     Ok(Created::default())
 }
 
+/// Take the policy OFF the queue at `url`: the value that removes the attribute, written for a
+/// queue the declaration no longer names and for one whose policy resource is being deleted.
+///
+/// A queue Amazon SQS no longer holds (`QueueDoesNotExist`) carries no document to remove, so
+/// it is already in the state the deployment asks for — which is the one case a missing queue
+/// is tolerated: removing nothing from a queue that is gone leaves nothing undone, while
+/// INSTALLING a document on one would leave the grant the template declared nowhere
+/// ([`set_queue_policy`]).
+pub(super) async fn clear_queue_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    url: &str,
+) -> Result<(), Refusal> {
+    match set_queue_policy(ctx, region, url, NO_POLICY).await {
+        Ok(()) => Ok(()),
+        Err(refusal) if refusal.code == QUEUE_DOES_NOT_EXIST => Ok(()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
 /// Apply a CHANGED policy declaration: every queue the new declaration names carries the
 /// new document, and a queue it no longer names stops carrying one — which is how a stack
 /// update REVOKES a grant it used to make.
@@ -2094,7 +2188,7 @@ pub(super) async fn update_queue_policy(
     let named = policy_queue_urls(declared);
     for url in policy_queue_urls(&resource.properties) {
         if !named.contains(&url) {
-            set_queue_policy(ctx, region, &url, NO_POLICY).await?;
+            clear_queue_policy(ctx, region, &url).await?;
         }
     }
     for url in &named {
@@ -2111,23 +2205,26 @@ pub(super) async fn delete_queue_policy(
     resource: &StoredResource,
 ) -> Result<(), Refusal> {
     for url in policy_queue_urls(&resource.properties) {
-        set_queue_policy(ctx, region, &url, NO_POLICY).await?;
+        clear_queue_policy(ctx, region, &url).await?;
     }
     Ok(())
 }
 
 /// One `SetQueueAttributes` writing the `Policy` attribute of the queue at `url`.
 ///
-/// A queue Amazon SQS no longer holds (`QueueDoesNotExist`) carries no attribute to write:
-/// a stack whose queue was deleted before the policy that named it is already in the state
-/// the deployment asks for.
+/// Every refusal Amazon SQS answers is the deployment's: a policy resource IS that attribute
+/// write, so a queue that service does not hold (`QueueDoesNotExist`) is a queue the declared
+/// document could not be installed on anywhere — the resource FAILED, and the stack rolls back
+/// rather than reporting a grant that protects nothing. The one place a missing queue is
+/// tolerated is the REMOVAL of a document ([`clear_queue_policy`]), which a queue that is gone
+/// already satisfies.
 pub(super) async fn set_queue_policy(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     url: &str,
     document: &str,
 ) -> Result<(), Refusal> {
-    match call_json_rpc(
+    call_json_rpc(
         ctx,
         SQS_SIGNING_NAME,
         region,
@@ -2135,12 +2232,8 @@ pub(super) async fn set_queue_policy(
         &format!("{SQS_TARGET_PREFIX}.{SQS_SET_QUEUE_ATTRIBUTES}"),
         &serde_json::json!({ "QueueUrl": url, "Attributes": { "Policy": document } }),
     )
-    .await
-    {
-        Ok(_) => Ok(()),
-        Err(refusal) if refusal.code == QUEUE_DOES_NOT_EXIST => Ok(()),
-        Err(refusal) => Err(refusal),
-    }
+    .await?;
+    Ok(())
 }
 
 /// The policy the queues a policy resource names carry NOW, for drift detection.
@@ -2601,13 +2694,13 @@ pub(super) const SNS_SET_TOPIC_ATTRIBUTES: &str = "SetTopicAttributes";
 /// and of the one call that writes it on a topic that exists, so a changed document travels
 /// through that call — and SNS's own answer to it is what the deployment reports.
 ///
-/// The inline `Subscription` list is not a property of the topic either: each entry is a
+/// The inline `Subscription` list is not an attribute of the topic either: each entry is a
 /// subscription of Amazon SNS's own, which `Subscribe` creates and `Unsubscribe` removes
-/// against the subscription ARN that answered — an identifier this type's record does not
-/// carry. A declaration that changes that list is therefore REFUSED rather than quietly
-/// dropped, so the stack never reports a topic whose subscribers differ from its
-/// declaration; `AWS::SNS::Subscription` is the type whose own resources this emulator
-/// reconciles.
+/// against the subscription ARN that service mints. It is still a MUTABLE property of the
+/// type, so a declaration that changes it is applied in place — the endpoints it adds are
+/// subscribed and the ones it dropped unsubscribed
+/// ([`reconcile_inline_subscriptions`]) — and the topic afterwards delivers to exactly the
+/// endpoints its declaration names.
 pub(super) async fn update_topic(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2615,14 +2708,17 @@ pub(super) async fn update_topic(
     declared: &Value,
 ) -> Result<Created, Refusal> {
     let arn = resource.physical_resource_id.clone();
-    if declared_subscriptions(declared) != declared_subscriptions(&resource.properties) {
-        return Err(Refusal {
-            code: NOT_IMPLEMENTED.to_string(),
-            message: format!(
-                "this emulator does not change the inline Subscription list of an existing \
-                 {SNS_TOPIC}; the resource was left as it is."
-            ),
-        });
+    let held_subscriptions = declared_subscriptions(&resource.properties);
+    let wanted_subscriptions = declared_subscriptions(declared);
+    if wanted_subscriptions != held_subscriptions {
+        reconcile_inline_subscriptions(
+            ctx,
+            region,
+            &arn,
+            &held_subscriptions,
+            &wanted_subscriptions,
+        )
+        .await?;
     }
     let held = topic_attributes(&resource.properties);
     let wanted = topic_attributes(declared);
@@ -2909,7 +3005,7 @@ pub(super) async fn update_topic_policy(
     let named = policy_topic_arns(declared);
     for arn in policy_topic_arns(&resource.properties) {
         if !named.contains(&arn) {
-            write_topic_policy(ctx, region, &arn, NO_POLICY).await?;
+            clear_topic_policy(ctx, region, &arn).await?;
         }
     }
     for arn in &named {
@@ -2926,27 +3022,42 @@ pub(super) async fn delete_topic_policy(
     resource: &StoredResource,
 ) -> Result<(), Refusal> {
     for arn in policy_topic_arns(&resource.properties) {
-        write_topic_policy(ctx, region, &arn, NO_POLICY).await?;
+        clear_topic_policy(ctx, region, &arn).await?;
     }
     Ok(())
 }
 
+/// Take the policy OFF the topic `arn` names, for a topic the declaration no longer names and
+/// for one whose policy resource is being deleted.
+///
+/// A topic Amazon SNS no longer holds (`NotFound`) carries no document to remove, so it is
+/// already in the state the deployment asks for — the same reading the queue side makes of a
+/// queue that is gone ([`clear_queue_policy`]).
+pub(super) async fn clear_topic_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    arn: &str,
+) -> Result<(), Refusal> {
+    match write_topic_policy(ctx, region, arn, NO_POLICY).await {
+        Ok(()) => Ok(()),
+        Err(refusal) if refusal.code == NOT_FOUND => Ok(()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
 /// One `SetTopicAttributes` writing the `Policy` attribute of the topic `arn` names.
 ///
-/// A topic Amazon SNS no longer holds (`NotFound`) carries no attribute to write: a stack
-/// whose topic was deleted before the policy that named it is already in the state the
-/// deployment asks for.
+/// Every refusal Amazon SNS answers is the deployment's, for the reason the queue side states
+/// ([`set_queue_policy`]): a topic that service does not hold (`NotFound`) is a topic the
+/// declared document could not be installed on, so the resource failed. Only the REMOVAL of a
+/// document tolerates a topic that is gone ([`clear_topic_policy`]).
 pub(super) async fn write_topic_policy(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     arn: &str,
     document: &str,
 ) -> Result<(), Refusal> {
-    match set_topic_attribute(ctx, region, arn, TOPIC_POLICY_ATTRIBUTE, document).await {
-        Ok(()) => Ok(()),
-        Err(refusal) if refusal.code == NOT_FOUND => Ok(()),
-        Err(refusal) => Err(refusal),
-    }
+    set_topic_attribute(ctx, region, arn, TOPIC_POLICY_ATTRIBUTE, document).await
 }
 
 /// The policy the topics a policy resource names carry NOW, for drift detection.

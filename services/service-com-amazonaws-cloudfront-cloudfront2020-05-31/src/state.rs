@@ -1885,6 +1885,17 @@ pub fn resolve_streaming_distribution_config(
         bucket: String::new(),
         prefix: String::new(),
     }));
+    // A configuration that switches logging OFF carries no destination: "If you specify
+    // `false` for `Enabled` but you specify values for `Bucket` and `Prefix`, the values are
+    // automatically deleted" (`StreamingLoggingConfig$Enabled`, word for word the rule
+    // `LoggingConfig$Enabled` states for a web distribution), so the two members a
+    // destination is written in are stored empty whatever the request submitted.
+    if let Some(logging) = config.logging.as_mut() {
+        if !logging.enabled {
+            logging.bucket = String::new();
+            logging.prefix = String::new();
+        }
+    }
     config.price_class = Some(
         config
             .price_class
@@ -4581,13 +4592,19 @@ pub use distributions::*;
 mod tenant_parameters;
 pub use tenant_parameters::*;
 
-/// The EXECUTION ROLE behind a Lambda@Edge association: which role Lambda reports for the
-/// function version a cache behaviour names, and whether the trust policy this account's IAM
-/// holds for that role lets the edge invoke the function under it. A SUBMODULE for the same
-/// reason [`functions`] is one; `pub use` keeps every name reachable as
-/// `crate::state::<name>`.
+/// The EXECUTION ROLE behind a Lambda@Edge association: whether the trust policy this
+/// account's IAM holds for the role a function version runs as lets the edge invoke the
+/// function under it. A SUBMODULE for the same reason [`functions`] is one; `pub use` keeps
+/// every name reachable as `crate::state::<name>`.
 mod lambda_edge_execution_role;
 pub use lambda_edge_execution_role::*;
+
+/// The FUNCTION VERSION a Lambda@Edge association names, and whether the edge can run it at
+/// all: the Region its ARN names, and then the architecture, the environment and the execution
+/// role Lambda reports for that version. A SUBMODULE for the same reason [`functions`] is one;
+/// `pub use` keeps every name reachable as `crate::state::<name>`.
+mod lambda_edge_function_version;
+pub use lambda_edge_function_version::*;
 
 /// How a CONTINUOUS DEPLOYMENT POLICY splits production traffic by weight: the share of the
 /// requests it covers that reach the staging distribution, and the viewer sessions its

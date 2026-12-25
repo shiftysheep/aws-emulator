@@ -33,20 +33,37 @@ pub const RESOURCES: &str = "Resources";
 /// The `Mappings` section, whose entries are the maps `Fn::FindInMap` reads.
 pub const MAPPINGS: &str = "Mappings";
 
+/// The `Parameters` section, whose entries are a template's parameter declarations.
+pub const PARAMETERS: &str = "Parameters";
+
 /// The `Outputs` section, whose entries are the values a stack publishes.
 pub const OUTPUTS: &str = "Outputs";
 
 /// The keys of `section` in the order `body` declares them, and the EMPTY list where that
 /// order cannot be read (see the module docs).
 pub fn section_keys(body: &str, section: &str) -> Vec<String> {
+    nested_section_keys(body, &[section])
+}
+
+/// The keys of the mapping `body` states at `path` — the section named by its first element,
+/// then the member of it named by each further element — in the order the body declares them,
+/// and the EMPTY list where that order cannot be read (see the module docs).
+///
+/// A section's entries are read with a one-element path; the entries INSIDE one of them — a
+/// `Mappings` member's own top-level keys, say — with a longer one, since a rule about those
+/// reads them in the order their author wrote them exactly as a rule about the section does.
+pub fn nested_section_keys(body: &str, path: &[&str]) -> Vec<String> {
+    if path.is_empty() {
+        return Vec::new();
+    }
     // The JSON spelling first, for the reason the document reader tries it first: YAML 1.2 is
     // a superset of JSON, and `serde_json` reads the JSON spelling exactly. A body it reads is
     // answered from that reading alone — a JSON body stating no such section declares nothing
     // in it, which is the empty order rather than a reason to read the body again.
-    if let Some(keys) = json_section_keys(body, section) {
+    if let Some(keys) = json_section_keys(body, path) {
         return keys;
     }
-    yaml_section_keys(body, section)
+    yaml_section_keys(body, path)
 }
 
 /// `declared` re-ordered as `body` declares its `section` entries, each item placed by the
@@ -61,7 +78,18 @@ pub fn as_declared<'a, T>(
     declared: &'a [T],
     name: impl Fn(&T) -> &str,
 ) -> Vec<&'a T> {
-    let keys = section_keys(body, section);
+    as_declared_in(body, &[section], declared, name)
+}
+
+/// [`as_declared`] for the entries of a mapping nested inside a section, named by the `path`
+/// [`nested_section_keys`] takes.
+pub fn as_declared_in<'a, T>(
+    body: &str,
+    path: &[&str],
+    declared: &'a [T],
+    name: impl Fn(&T) -> &str,
+) -> Vec<&'a T> {
+    let keys = nested_section_keys(body, path);
     let position: BTreeMap<&str, usize> = keys
         .iter()
         .enumerate()
@@ -73,18 +101,19 @@ pub fn as_declared<'a, T>(
     ordered
 }
 
-/// The keys of `section` as the JSON spelling of `body` states them, or `None` for a body
-/// `serde_json` does not read as one JSON object (the YAML reader is what answers for those).
-fn json_section_keys(body: &str, section: &str) -> Option<Vec<String>> {
+/// The keys of the mapping at `path` as the JSON spelling of `body` states them, or `None` for
+/// a body `serde_json` does not read as one JSON object (the YAML reader is what answers for
+/// those).
+fn json_section_keys(body: &str, path: &[&str]) -> Option<Vec<String>> {
     let mut deserializer = ::serde_json::Deserializer::from_str(body);
-    let keys = SectionKeys(section).deserialize(&mut deserializer).ok()?;
+    let keys = SectionKeys(path).deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
     Some(keys)
 }
 
-/// Reads ONE section's keys out of a JSON document, skipping every other member rather than
-/// building a value for it.
-struct SectionKeys<'a>(&'a str);
+/// Reads ONE mapping's keys out of a JSON document, skipping every other member rather than
+/// building a value for it: the mapping the document states at [`SectionKeys`]'s own path.
+struct SectionKeys<'a>(&'a [&'a str]);
 
 impl<'de> DeserializeSeed<'de> for SectionKeys<'_> {
     type Value = Vec<String>;
@@ -103,9 +132,19 @@ impl<'de> Visitor<'de> for SectionKeys<'_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut document: A) -> Result<Self::Value, A::Error> {
         let mut keys = Vec::new();
+        let (named, inside) = match self.0.split_first() {
+            Some(split) => split,
+            // No path left to follow, which the entry point already answers for: the map is
+            // drained rather than abandoned, so the document stays readable.
+            None => (&"", &[] as &[&str]),
+        };
         while let Some(member) = document.next_key::<String>()? {
-            if member == self.0 {
-                keys = document.next_value::<KeyOrder>()?.0;
+            if member == *named {
+                keys = if inside.is_empty() {
+                    document.next_value::<KeyOrder>()?.0
+                } else {
+                    document.next_value_seed(SectionKeys(inside))?
+                };
             } else {
                 document.next_value::<IgnoredAny>()?;
             }
@@ -142,14 +181,14 @@ impl<'de> ::serde::de::Deserialize<'de> for KeyOrder {
     }
 }
 
-/// The keys of `section` as the YAML spelling of `body` states them, and the empty list for a
-/// body this reader will not walk.
+/// The keys of the mapping at `path` as the YAML spelling of `body` states them, and the empty
+/// list for a body this reader will not walk.
 ///
 /// Built on the parser's EVENT stream, which is what carries the order; the loaded tree is
 /// sorted. The body is held to the same pre-flight bounds the document reader holds a YAML
 /// body to ([`super::template::guard_yaml_body`]): an `EventReceiver` cannot abort a load, so
 /// what bounds the work is refusing the body before the parser runs.
-fn yaml_section_keys(body: &str, section: &str) -> Vec<String> {
+fn yaml_section_keys(body: &str, path: &[&str]) -> Vec<String> {
     /// One open collection: a sequence, or a mapping and the key it has read but not yet
     /// paired with a value.
     enum Frame {
@@ -158,9 +197,12 @@ fn yaml_section_keys(body: &str, section: &str) -> Vec<String> {
     }
 
     struct Order<'a> {
-        section: &'a str,
+        path: &'a [&'a str],
         open: Vec<Frame>,
-        /// Which open frame IS the section's own mapping, once one has been entered.
+        /// The key each open frame was opened as the value of, which is what says where in the
+        /// document that frame sits.
+        opened_under: Vec<Option<String>>,
+        /// Which open frame IS the mapping the path names, once one has been entered.
         section_frame: Option<usize>,
         keys: Vec<String>,
     }
@@ -175,13 +217,22 @@ fn yaml_section_keys(body: &str, section: &str) -> Vec<String> {
             }
         }
 
-        /// A collection opens as the value of `key`: the section's own mapping is the one the
-        /// ROOT mapping states under the section's name.
+        /// A collection opens as the value of `key`: the mapping the path names is the one
+        /// reached by following the path's names down from the ROOT mapping.
         fn open_frame(&mut self, frame: Frame, key: Option<String>) {
-            if self.open.len() == 1 && key.as_deref() == Some(self.section) {
-                self.section_frame = Some(self.open.len());
-            }
             self.open.push(frame);
+            self.opened_under.push(key);
+            if self.open.len() == self.path.len() + 1 && self.names_the_path() {
+                self.section_frame = Some(self.open.len() - 1);
+            }
+        }
+
+        /// Whether the frame just opened is the one the path names: every frame below the root
+        /// was opened under the path's own name for its level.
+        fn names_the_path(&self) -> bool {
+            self.path.iter().enumerate().all(|(level, named)| {
+                self.opened_under.get(level + 1).and_then(Option::as_deref) == Some(*named)
+            })
         }
     }
 
@@ -221,6 +272,7 @@ fn yaml_section_keys(body: &str, section: &str) -> Vec<String> {
                         self.section_frame = None;
                     }
                     self.open.pop();
+                    self.opened_under.pop();
                 }
                 _ => {}
             }
@@ -231,8 +283,9 @@ fn yaml_section_keys(body: &str, section: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut order = Order {
-        section,
+        path,
         open: Vec::new(),
+        opened_under: Vec::new(),
         section_frame: None,
         keys: Vec::new(),
     };
@@ -306,6 +359,55 @@ mod tests {
         ];
         for (case, body, expected) in rows {
             let keys = section_keys(body, RESOURCES);
+            assert_eq!(
+                keys, *expected,
+                "case {case:?}: expected {expected:?}, got {keys:?}"
+            );
+        }
+    }
+
+    /// RULE: the keys of a mapping nested INSIDE a section are read in the order the body
+    /// states them too, at whatever depth the path names — over both spellings, with the
+    /// declarations around it stated out of alphabetical order.
+    #[test]
+    fn the_declared_order_of_a_nested_mapping_is_the_order_the_body_states_it_in() {
+        let rows: &[(&str, &str, &[&str], &[&str])] = &[
+            (
+                "JSON, a Mappings member's own top-level keys",
+                r#"{"Mappings":{"Zone":{"prod":{"Tier":"large"}},
+                     "StageConfig":{"prod":{"Size":"large"},"alpha":{"Size":"small"},
+                       "beta":{"Size":"medium"}}}}"#,
+                &["Mappings", "StageConfig"],
+                &["prod", "alpha", "beta"],
+            ),
+            (
+                "JSON, the second-level keys of one entry",
+                r#"{"Mappings":{"StageConfig":{"alpha":{"Url":"u","Size":"small"}}}}"#,
+                &["Mappings", "StageConfig", "alpha"],
+                &["Url", "Size"],
+            ),
+            (
+                "YAML, a Mappings member's own top-level keys",
+                "Mappings:\n  StageConfig:\n    prod:\n      Size: large\n    \
+                 alpha:\n      Size: small\nResources:\n  Topic:\n    Type: AWS::SNS::Topic\n",
+                &["Mappings", "StageConfig"],
+                &["prod", "alpha"],
+            ),
+            (
+                "YAML, a member stated as a scalar, which states no keys at all",
+                "Mappings:\n  StageConfig: oops\n",
+                &["Mappings", "StageConfig"],
+                &[],
+            ),
+            (
+                "a path the body states no mapping at",
+                r#"{"Mappings":{"StageConfig":{"alpha":{"Size":"small"}}}}"#,
+                &["Mappings", "Absent"],
+                &[],
+            ),
+        ];
+        for (case, body, path, expected) in rows {
+            let keys = nested_section_keys(body, path);
             assert_eq!(
                 keys, *expected,
                 "case {case:?}: expected {expected:?}, got {keys:?}"

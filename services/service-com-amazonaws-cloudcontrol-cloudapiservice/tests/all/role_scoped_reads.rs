@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use service_common::iam_authorization as authz;
 use service_common::iam_role::assumed_role_session_arn;
 
+use super::assumed_role_session::session_name_in;
 use super::emulator::{code, message, Emulator, SIGNING_REGION};
 use super::role_arn_permissions::{allow_but_deny, bare_role, one_statement, role_with};
 
@@ -46,9 +47,9 @@ const LOG_STREAM: &str = "AWS::Logs::LogStream";
 const DESCRIBE_GROUPS: &str = "logs:DescribeLogGroups";
 const DESCRIBE_STREAMS: &str = "logs:DescribeLogStreams";
 
-/// The name of the SESSION this service's handler calls are made under, which an authorization
-/// refusal of such a call is about.
-const SESSION_NAME: &str = "AWSCloudControlAPI";
+// The name of the SESSION this service's handler calls are made under is one minted for the
+// REQUEST, so an expectation about a refusal names the session that refusal stated
+// (`super::assumed_role_session`, the suite that holds the per-request rule).
 
 /// The name the CloudWatch Logs client those handlers reach that service through carries,
 /// which its rendering of an exception names the service by.
@@ -93,10 +94,15 @@ fn handler_verdict(case: &str, body: &Value, type_name: &str, code: &str, detail
 /// The sentence the owning service refuses `action` on `resource` with, for a call made as a
 /// session of `role_arn` that no document of the role allows — the tree's one wording of such a
 /// refusal, read from there rather than written out here.
-fn unallowed_sentence(role_arn: &str, action: &str, resource: &str) -> String {
+///
+/// `session` is the session the refusal being read NAMED: the role is assumed per request, so
+/// the name is one of that request's own and an expectation carries whatever the message it is
+/// compared against stated ([`session_name_in`], which holds it to the domain a session may be
+/// named in).
+fn unallowed_sentence(role_arn: &str, session: &str, action: &str, resource: &str) -> String {
     let reported = authz::reported_action(action);
     authz::not_authorized_by_identity_policy(
-        &assumed_role_session_arn(role_arn, SESSION_NAME),
+        &assumed_role_session_arn(role_arn, session),
         &reported,
         resource,
         &authz::no_identity_policy_allows(&reported),
@@ -283,7 +289,16 @@ async fn a_listing_made_under_such_a_role_relays_the_denied_call() {
             json!({ "TypeName": LOG_GROUP, "RoleArn": &bare }),
         )
         .await;
-    let expected = unallowed_sentence(&bare, DESCRIBE_GROUPS, &enumerated_resource());
+    let expected = unallowed_sentence(
+        &bare,
+        &session_name_in(
+            "a role carrying no policy at all",
+            &message(&body),
+            &bare,
+        ),
+        DESCRIBE_GROUPS,
+        &enumerated_resource(),
+    );
     assert!(
         message(&body).contains(&expected),
         "case \"a role carrying no policy at all\": expected the owning service's own sentence \

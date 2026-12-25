@@ -213,11 +213,12 @@ pub const MISSING_RDS_HTTP_CONFIG_MESSAGE: &str = "Missing RDS Http config";
 /// carry a usable one:
 ///
 /// * an `HTTP` data source is reached at `httpConfig.endpoint` — "the HTTP URL endpoint"
-///   — so a configuration with no endpoint, or one that is not an absolute URL, names
-///   nowhere to send a request;
+///   — so a configuration with no endpoint, or one that is not a URL AppSync could send an
+///   HTTP request to ([`super::is_http_url`]: an absolute URL with a host, addressed by the
+///   scheme of the protocol it is called over), names nowhere to send a request;
 /// * an `AMAZON_ELASTICSEARCH` or `AMAZON_OPENSEARCH_SERVICE` data source is reached at
-///   its own `endpoint` ("the endpoint"), which is a domain's URL, so the same reading
-///   applies to it;
+///   its own `endpoint` ("the endpoint"), which is a domain's URL that AppSync calls the
+///   same way, so the same reading applies to it;
 /// * a `RELATIONAL_DATABASE` data source whose source type is `RDS_HTTP_ENDPOINT` is
 ///   reached through `relationalDatabaseConfig.rdsHttpEndpointConfig` ("Amazon RDS HTTP
 ///   endpoint settings") — the cluster's own ARN ("Amazon RDS cluster Amazon Resource
@@ -234,16 +235,16 @@ pub fn endpoint_configuration_refusal(record: &DataSourceRecord) -> Option<&'sta
             config
                 .endpoint
                 .as_deref()
-                .is_none_or(|endpoint| !super::is_absolute_url(endpoint))
+                .is_none_or(|endpoint| !super::is_http_url(endpoint))
         });
     let search_endpoint_unusable = record
         .elasticsearch_config
         .as_ref()
-        .is_some_and(|config| !super::is_absolute_url(&config.endpoint))
+        .is_some_and(|config| !super::is_http_url(&config.endpoint))
         || record
             .open_search_service_config
             .as_ref()
-            .is_some_and(|config| !super::is_absolute_url(&config.endpoint));
+            .is_some_and(|config| !super::is_http_url(&config.endpoint));
     if http_endpoint_unusable || search_endpoint_unusable {
         return Some(INVALID_ENDPOINT_CONFIGURATION_MESSAGE);
     }

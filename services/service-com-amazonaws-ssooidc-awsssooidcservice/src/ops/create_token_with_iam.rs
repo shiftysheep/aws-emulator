@@ -162,6 +162,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state as st;
+/// The one lifetime computation every record of this service is read through, so the
+/// grant this operation spends is judged expired by the same rule as every other.
+use crate::state::TimeLimited;
 use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -537,10 +540,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scope only ever narrows what the client and the grant being spent
         // already carry, and a request naming none keeps that grant's own scopes.
         let requested_scopes = input.scope.clone().unwrap_or_default();
-        if requested_scopes
-            .iter()
-            .any(|scope| !client.allows_scope(scope))
-        {
+        if !client.allows_scopes(&requested_scopes) {
             return Err(invalid_scope());
         }
 
@@ -627,13 +627,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(invalid_grant(st::DESCRIPTION_INVALID_SUBJECT_TOKEN));
                 }
                 // Downscoping only: the exchanged token carries no scope the
-                // subject token was not granted. A subject token carrying no scope
-                // restricts nothing, as a registration naming no scope does.
-                let widened = !subject.scopes.is_empty()
-                    && requested_scopes
-                        .iter()
-                        .any(|scope| !subject.scopes.contains(scope));
-                if widened {
+                // subject token was not granted, which is
+                // [`st::scopes_within_grant`]'s rule read against the subject token.
+                if !st::scopes_within_grant(&subject.scopes, &requested_scopes) {
                     return Err(invalid_scope());
                 }
                 let scopes = if requested_scopes.is_empty() {
@@ -734,10 +730,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTokenWithIA
         let granted = if requested.is_empty() {
             authorized
         } else {
-            if requested
-                .iter()
-                .any(|scope| !authorized.contains(scope))
-            {
+            // The same downscoping rule, read against the scopes the application
+            // authorizes (a set that always carries the documented defaults).
+            if !st::scopes_within_grant(&authorized, &requested) {
                 return Err(invalid_scope());
             }
             requested

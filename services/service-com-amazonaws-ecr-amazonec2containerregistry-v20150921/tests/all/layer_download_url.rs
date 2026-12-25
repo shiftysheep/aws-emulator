@@ -385,7 +385,7 @@ async fn given_repository_layer(
 #[tokio::test]
 async fn a_download_url_serves_the_exact_layer_bytes() {
     let cases: Vec<(&str, &str, Vec<u8>)> = vec![
-        ("a single-byte layer", "onebyte", vec![0x5a]),
+        ("a two-byte layer, the smallest one push sends", "twobyte", vec![0x5a, 0xa5]),
         ("a short text layer", "shorttext", b"a layer of text".to_vec()),
         (
             "a layer carrying every byte value",

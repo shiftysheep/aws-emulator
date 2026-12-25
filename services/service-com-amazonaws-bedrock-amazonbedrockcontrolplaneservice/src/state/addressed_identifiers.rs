@@ -151,21 +151,127 @@ pub fn unreadable_prompt_router_identifier(prompt_router_arn: &str) -> Option<&'
     (!(of_the_account || published)).then_some(PROMPT_ROUTER_IDENTIFIER_INVALID)
 }
 
-/// Whether `policy_arn` is a well-formed ARN of this service's own namespace naming an
-/// Automated Reasoning policy of a REGION other than the one the request addresses, as
-/// [`request_region`] reads that off the request's SigV4 credential scope.
+/// The partition family every ARN `@pattern` of this service spells, ahead of the optional
+/// suffix a partition other than the commercial one carries (`arn:aws(-[^:]+)?:bedrock:…`,
+/// `smithy_query(query="shape",shape="AutomatedReasoningPolicyArn")`).
+pub const ARN_PARTITION_FAMILY: &str = "aws";
+
+/// Whether `arn`'s ADDRESSING fields are the ones every ARN `@pattern` of this service spells
+/// for a resource of `resource_type`: a partition of the AWS family
+/// ([`ARN_PARTITION_FAMILY`], with or without the suffix the expression admits behind it), a
+/// region-shaped region ([`region_shaped`]), a twelve-digit account and that resource type.
+/// The vendor field is this service's own already, since the ARN was parsed as one of its
+/// namespace.
 ///
-/// An ARN carrying no region names none to disagree with, which is how a partition-global
-/// resource is written, so only a region field that is there and differs is another region's.
-/// The parse is `service_common::arn`'s one parse, so no two services disagree about what an
-/// ARN is or which one is theirs.
+/// These are the fields that PLACE a resource — the endpoint that serves it and the account
+/// that holds it — and they are read apart from what the resource ID behind them spells: an
+/// id's characters, its length and the version suffix a version is addressed by are the
+/// member's own expression, which a value can break while still naming where the resource it
+/// addresses would live. So an ARN whose addressing fields read places a resource somewhere,
+/// and a value whose addressing fields do not is one this service could not read as an ARN of
+/// that resource at all.
+#[must_use]
+pub fn arn_addressing_fields_read(
+    arn: &::service_common::arn::Arn<'_>,
+    resource_type: &str,
+) -> bool {
+    let partition_of_the_family = arn
+        .partition
+        .strip_prefix(ARN_PARTITION_FAMILY)
+        .is_some_and(|suffix| {
+            suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|rest| !rest.is_empty())
+        });
+    arn.resource_type() == resource_type
+        && partition_of_the_family
+        && region_shaped(arn.region)
+        && ::service_common::arn::is_account_id(arn.account)
+}
+
+/// Whether `value` is an ARN of this service's own namespace naming a resource of
+/// `resource_type` in a REGION other than the one the request addresses, as [`request_region`]
+/// reads that off the request's SigV4 credential scope.
+///
+/// Only an ARN whose ADDRESSING fields read ([`arn_addressing_fields_read`]): a value this
+/// service could not read as an ARN placing a resource of that type names no region to
+/// disagree with — an empty region field is how a partition-global resource is written, and a
+/// field of another shape, an account field that is no account and a partition outside the
+/// family the expression spells name no endpoint either. What the resource ID behind those
+/// fields spells is NOT read here, so an ARN this endpoint will not serve is recognised as one
+/// whatever the member's expression then makes of the id or the version suffix. The parse is
+/// `service_common::arn`'s one parse, so no two services disagree about what an ARN is or
+/// which one is theirs.
+#[must_use]
+pub fn arn_of_type_names_another_region(value: &str, resource_type: &str, region: &str) -> bool {
+    ::service_common::arn::parse_of(value, ARN_NAMESPACE).is_some_and(|arn| {
+        arn_addressing_fields_read(&arn, resource_type) && arn.region != region
+    })
+}
+
+/// The longest an `AutomatedReasoningPolicyArn` may be, as the model bounds that member
+/// (`@length(min: 1, max: 2048)`,
+/// `smithy_query(query="shape",shape="AutomatedReasoningPolicyArn")`).
+pub const AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH: usize = 2048;
+
+/// The longest the RESOURCE field of an `AutomatedReasoningPolicyArn` may be behind the
+/// policy's resource type, as the model spells what that field holds
+/// (`automated-reasoning-policy/[a-z0-9]{12}(:([1-9][0-9]{0,11}))?`,
+/// `smithy_query(query="shape",shape="AutomatedReasoningPolicyArn")`): a twelve-character
+/// policy id, and behind it the `:` and up to twelve digits a cut version is addressed by.
+pub const AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH: usize = 12 + 1 + 12;
+
+/// Whether `policy_arn` reads as the ARN of one Automated Reasoning policy revision: a value
+/// the member's own bound admits ([`AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH`]) carrying,
+/// behind the policy's resource type, a resource field that is not empty and no wider than the
+/// id and version that field holds ([`AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH`]).
+///
+/// The resource field is what the ARN places: a value naming the type with NO id behind it
+/// names no policy at all, and one carrying more there than any policy id and version could
+/// spell is no policy ARN either — there is no policy anywhere, in this region or another,
+/// that such a value could name, so it is reported as the ARN this service could not read
+/// rather than as one placed at another endpoint. What an id and a version of that width SPELL
+/// is the member's own expression rather than part of the ARN's structure, so a value their
+/// clause refuses still names a policy for this reading.
+#[must_use]
+pub fn policy_arn_reads_as_a_revision(policy_arn: &str) -> bool {
+    if policy_arn.len() > AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH {
+        return false;
+    }
+    ::service_common::arn::resource_id_of_type(policy_arn, AUTOMATED_REASONING_POLICY_RESOURCE_TYPE)
+        .is_some_and(|resource| {
+            (1..=AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH).contains(&resource.len())
+        })
+}
+
+/// Whether `policy_arn` is an ARN of this service's own namespace NAMING a revision of an
+/// Automated Reasoning policy of a REGION other than the one the request addresses: its
+/// addressing fields read ([`arn_of_type_names_another_region`] for the policy's own resource
+/// type) and its resource field names one revision ([`policy_arn_reads_as_a_revision`]).
 #[must_use]
 pub fn policy_arn_names_another_region(policy_arn: &str, region: &str) -> bool {
-    ::service_common::arn::parse_of(policy_arn, ARN_NAMESPACE).is_some_and(|arn| {
-        arn.resource_type() == AUTOMATED_REASONING_POLICY_RESOURCE_TYPE
-            && !arn.region.is_empty()
-            && arn.region != region
-    })
+    arn_of_type_names_another_region(
+        policy_arn,
+        AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
+        region,
+    ) && policy_arn_reads_as_a_revision(policy_arn)
+}
+
+/// Whether `policy_arn` is read as a revision of an Automated Reasoning policy placed at an
+/// ENDPOINT this service does not serve: one of another REGION
+/// ([`policy_arn_names_another_region`]), or one of a PARTITION this endpoint does not mint its
+/// own ARNs in ([`arn_of_type_names_another_partition`]).
+///
+/// One answer, because a caller reads one thing from either: the ARN names a resource this
+/// endpoint does not serve. Both halves are read of a value this service DID read as a policy
+/// revision — a value it could not read names no endpoint to be placed at, and is reported as
+/// the ARN it could not read instead.
+#[must_use]
+pub fn policy_arn_names_another_endpoint(policy_arn: &str, region: &str) -> bool {
+    policy_arn_reads_as_a_revision(policy_arn)
+        && (policy_arn_names_another_region(policy_arn, region)
+            || arn_of_type_names_another_partition(
+                policy_arn,
+                AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
+            ))
 }
 
 /// The ARN resource types whose PARTITION this service reads itself, refusing an ARN of a

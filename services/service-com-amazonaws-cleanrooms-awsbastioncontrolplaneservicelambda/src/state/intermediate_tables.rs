@@ -315,6 +315,9 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         // Tags are keyed by the resource's ARN, so they go with the resource rather than staying
         // reachable through an ARN nothing is stored at.
         self.tags.remove(&table.arn);
+        // A version is a version OF this table, so the populated data goes with it rather than
+        // staying behind ([`Self::remove_intermediate_table_versions_of`]).
+        self.remove_intermediate_table_versions_of(id);
         // An analysis rule is addressed under the table it belongs to, so it goes with the table
         // rather than staying reachable through an identifier nothing is stored at.
         self.remove_intermediate_table_analysis_rules_of(id);
@@ -1321,8 +1324,9 @@ mod tests {
     }
 
     /// A delete removes the table: every read of the identifier afterwards misses, the name it
-    /// held is free again, and the delete the model declares idempotent reports the same success
-    /// when the table is already gone. A table of another membership is not reachable to delete.
+    /// held is free again, and a repeat of the delete reports the same miss a read reports,
+    /// because the identifier then names no table of this membership. A table of another
+    /// membership is not reachable to delete either.
     #[tokio::test]
     async fn a_delete_removes_the_table_and_every_later_read_misses() {
         let emulator = Emulator::new();
@@ -1351,11 +1355,11 @@ mod tests {
         }
         let (deleted_id, kept_id) = (ids[0].clone(), ids[1].clone());
 
-        // A membership that holds no such table deletes nothing: the table stands, readable
-        // where it really lives.
+        // A membership that holds no such table deletes nothing: the delete misses as a read
+        // under that membership would, and the table stands, readable where it really lives.
         let (status, body) = delete(&emulator, &other_membership_id, &deleted_id).await;
         assert_eq!(
-            status, 204,
+            status, 404,
             "a delete through a membership that holds no such table answered {status}: {body}"
         );
         let (status, read) = get(&emulator, &membership_id, &deleted_id).await;
@@ -1385,9 +1389,16 @@ mod tests {
             "the refusal must name both identifiers, got {missed}"
         );
 
-        // "The delete is idempotent": deleting what is already deleted reports the same success.
+        // The delete being `@idempotent` makes repeating it safe, not a miss successful: once
+        // the identifier names no table of this membership, the delete reports what a read of
+        // it reports.
         let (status, body) = delete(&emulator, &membership_id, &deleted_id).await;
-        assert_eq!(status, 204, "a repeat delete answered {status}: {body}");
+        assert_eq!(status, 404, "a repeat delete answered {status}: {body}");
+        assert_eq!(
+            error_message(&body),
+            error_message(&missed),
+            "a repeat delete must refuse what the read refuses, got {body}"
+        );
 
         // Only the table the delete named went: the membership's other table stands.
         let (status, kept) = get(&emulator, &membership_id, &kept_id).await;

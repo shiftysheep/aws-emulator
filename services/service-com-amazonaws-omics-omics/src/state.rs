@@ -52,6 +52,11 @@ pub use reference_stores::*;
 mod references;
 pub use references::*;
 
+/// The access policy the S3 access point a store is fronted by carries, and how an access
+/// point ARN resolves to the store that announced it.
+mod s3_access_policies;
+pub use s3_access_policies::*;
+
 /// The read sets an import job brings into a sequence store from Amazon S3, and the jobs
 /// themselves.
 mod read_set_imports;
@@ -1233,6 +1238,11 @@ pub struct SequenceStore {
     /// response that names this store's access point names the one access point its
     /// objects are reached through.
     pub s3_access_point_arn: String,
+    /// The access policy that access point carries: the owner-access document this
+    /// service attaches when the store is created, whatever `PutS3AccessPolicy` later
+    /// replaced it with, and `None` once `DeleteS3AccessPolicy` has removed it
+    /// ([`S3AccessPolicy`]).
+    pub s3_access_policy: Option<S3AccessPolicy>,
     pub status: String,
     pub status_message: Option<String>,
     pub creation_time_ms: i64,
@@ -3411,6 +3421,12 @@ pub enum AuditOutcome {
     SequenceStoreCreated,
     /// A stored sequence store's settings were changed in place.
     SequenceStoreUpdated,
+    /// The access policy on a stored store's S3 access point was replaced with the one the
+    /// request carried.
+    S3AccessPolicyUpdated,
+    /// The access policy on a stored store's S3 access point was removed: the access point
+    /// carries none until a later put attaches one.
+    S3AccessPolicyDeleted,
     /// A reference store was minted and stored.
     ReferenceStoreCreated,
     /// A reference import job was minted and stored against a reference store: the clock
@@ -3508,6 +3524,8 @@ impl AuditOutcome {
             Self::RunCancelled => "run-cancelled",
             Self::SequenceStoreCreated => "sequence-store-created",
             Self::SequenceStoreUpdated => "sequence-store-updated",
+            Self::S3AccessPolicyUpdated => "s3-access-policy-updated",
+            Self::S3AccessPolicyDeleted => "s3-access-policy-deleted",
             Self::ReferenceStoreCreated => "reference-store-created",
             Self::ReferenceImportJobStarted => "reference-import-job-started",
             Self::ReadSetImportJobStarted => "read-set-import-job-started",

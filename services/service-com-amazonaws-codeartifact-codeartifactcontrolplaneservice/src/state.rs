@@ -3253,6 +3253,20 @@ pub fn request_shape_violation_message(requirement: &str) -> String {
     enveloped(requirement.to_string())
 }
 
+/// The longest a `PackageGroupPattern` may be. Source: `smithy_query(query="shape",
+/// shape="PackageGroupPattern")` — @length(min 2, max 520).
+const PACKAGE_GROUP_PATTERN_MAX: usize = 520;
+
+/// The requirement a `PackageGroupPattern` longer than [`PACKAGE_GROUP_PATTERN_MAX`] failed,
+/// stated in this service's own words BESIDE the modelled length clause the same value earns:
+/// AWS reports both, so an over-long pattern is two validation errors.
+///
+/// The bound in the sentence is the model's own maximum, so the sentence and the check cannot
+/// drift apart.
+fn package_group_length_requirement() -> String {
+    format!("Pattern length must be less than {PACKAGE_GROUP_PATTERN_MAX} characters.")
+}
+
 /// The requirement a `PackageGroupPattern` that is not a path from the domain root failed.
 ///
 /// `PackageGroupPattern` is modelled with length bounds and a no-control-character pattern
@@ -3294,16 +3308,20 @@ fn package_group_terminator_requirement(last: char) -> String {
 /// What a caller-supplied `packageGroup` failed, or `None` when it satisfies every requirement
 /// this service enforces on one.
 ///
-/// The requirements are about the SHAPE of the identifier — that it is a path from the domain
-/// root, that the path names something, and that it says how it matches
+/// The requirements are about the SIZE of the identifier and then about its SHAPE — that it is
+/// a path from the domain root, that the path names something, and that it says how it matches
 /// ([`PACKAGE_GROUP_MATCH_CHARACTERS`]) — so they are checked in that order and the first one
-/// broken is the one stated: a value that is not a path cannot be read as naming a format, and
-/// a path that names no format has no matching behaviour to judge.
+/// broken is the one stated: a value longer than any group's identifier is judged by its length
+/// before its shape is read at all, a value that is not a path cannot be read as naming a
+/// format, and a path that names no format has no matching behaviour to judge.
 ///
 /// Decided here rather than per handler: every operation that takes a `packageGroup` accepts
 /// the same identifier, so a value no package group can ever have is the same bad REQUEST at
 /// each of them — never a lookup that happens to miss.
 pub fn package_group_pattern_requirement(pattern: &str) -> Option<std::borrow::Cow<'static, str>> {
+    if pattern.chars().count() > PACKAGE_GROUP_PATTERN_MAX {
+        return Some(std::borrow::Cow::Owned(package_group_length_requirement()));
+    }
     let Some(under_root) = pattern.strip_prefix('/') else {
         return Some(std::borrow::Cow::Borrowed(PACKAGE_GROUP_PATTERN_REQUIREMENT));
     };

@@ -89,9 +89,11 @@ pub struct StepRecord {
     /// A step is RUNNING for as long as the work it submitted takes, so this is what its
     /// execution LASTS ([`Self::run_span`]): a command line that waits states the time it
     /// waited — no thread waits for it, the session that performs the line has no clock of
-    /// its own to spend — and the step that submitted it is what honours that time. Bounded
-    /// by the session's own ceiling on what one program may state
-    /// (`posix_shell_session::Bounds::sleep_seconds`), so a step's run is never unbounded.
+    /// its own to spend — and the step that submitted it is what honours that time, up to the
+    /// ceiling this service holds one step's execution to ([`MAX_STEP_RUN_SPAN`]). Bounded
+    /// twice over, then: by the session's own ceiling on what one program may state
+    /// (`posix_shell_session::Bounds::sleep_seconds`) and by that span, so a step's run is
+    /// never unbounded.
     pub stated_run: Option<Duration>,
     /// The state this step was last PUBLISHED in, so a transition reaches the account's
     /// event bus exactly once however it was materialised ([`step_events`]). `None` while
@@ -277,20 +279,30 @@ impl StepRecord {
     }
 
     /// How long this step's EXECUTION lasts: the time the work it submitted stated it took,
-    /// and never less than the span its cluster's runner gives every step
-    /// ([`STEP_RUN_SPAN`]).
+    /// never less than the span its cluster's runner gives every step ([`STEP_RUN_SPAN`]) and
+    /// never more than the ceiling this service holds one step's execution to
+    /// ([`MAX_STEP_RUN_SPAN`]).
     ///
     /// A step is RUNNING for as long as the work it submitted takes — "Amazon EMR executes
     /// each step in the order listed" (`AddJobFlowSteps` doc), and `DescribeStep` is how a
     /// client watches that execution — so a command line that waits holds its step, and its
-    /// cluster, exactly as long as it stated ([`Self::stated_run`]): the cluster reports
-    /// `RUNNING` while such a step runs and is still able to cancel it, "you can cancel steps
-    /// that are in a `PENDING` or `RUNNING` state" (`CancelSteps` doc). Work that states no
-    /// time of its own keeps the runner's own span, which is what makes the `RUNNING` phase
-    /// observable at all.
+    /// cluster, for the time it stated ([`Self::stated_run`]): the cluster reports `RUNNING`
+    /// while such a step runs and is still able to cancel it, "you can cancel steps that are
+    /// in a `PENDING` or `RUNNING` state" (`CancelSteps` doc). Work that states no time of its
+    /// own keeps the runner's own span, which is what makes the `RUNNING` phase observable at
+    /// all.
+    ///
+    /// The time a wait STATES is not time anything spent: the session that performs the line
+    /// has no clock of its own to spend, so a wait of minutes is performed in no time at all
+    /// and only the step's own span would make a client wait for it. That span is therefore
+    /// held to the ceiling this service gives one step's execution
+    /// ([`MAX_STEP_RUN_SPAN`]) — the same choice the cluster's bring-up span is — so the
+    /// queue, and whatever waits behind it, settles inside the window a client polls in.
     #[must_use]
     pub fn run_span(&self) -> Duration {
-        self.stated_run.unwrap_or(Duration::ZERO).max(STEP_RUN_SPAN)
+        self.stated_run
+            .unwrap_or(Duration::ZERO)
+            .clamp(STEP_RUN_SPAN, MAX_STEP_RUN_SPAN)
     }
 
     /// Whether this step is still owed the PERFORMANCE of the metastore change its statement

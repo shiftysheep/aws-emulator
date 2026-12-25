@@ -12,13 +12,13 @@
 //! connection caps, idle timeout and teardown as every other data plane this emulator
 //! publishes), served by an HTTP/1.1 server this plane configures.
 //!
-//! What is PUBLISHED is this gallery's own universal prefix written over the ZONE and the PORT
-//! of that socket ([`super::registry_address::gallery_authority_served_at`]): the value is READ
-//! for the labels that say it is a public registry as much as it is dialled, and the zone a
-//! loopback-served socket is announced in is the one RFC 6761 reserves for that interface, so a
-//! client that resolves the name reaches this very socket. The socket's own bare `host:port`
-//! ([`GallerySocket::address`]) is served beside it, for a client that dialled the address
-//! rather than resolving the name.
+//! What is PUBLISHED is the `host:port` the core reports that socket is dialable at
+//! ([`super::registry_address::gallery_authority_served_at`], [`GallerySocket::address`]): the
+//! value is dialled, so it has to be an address a client can resolve and connect to, and a name
+//! composed of the documented labels over a zone no resolver answers under would fail a client
+//! before any connection was attempted. The labels keep their meaning on the READING side
+//! (`super::registry_address::names_the_public_gallery`), where a reference a client wrote on a
+//! public-registry authority still resolves in this gallery.
 //!
 //! The encryption is negotiated IN BAND ([`::service_common::in_band_tls`]), so the one address
 //! serves both a client dialling `https://` and a request made in the clear, and this service
@@ -66,14 +66,12 @@ const SIGNING_NAME: &str = "ecr-public";
 /// The address this gallery's registry API is served at, and the handle that keeps it open.
 pub struct GallerySocket {
     /// The `host:port` the core reports this socket as dialable at — the transport the registry
-    /// API is served over, and the address the NAME it is published under is written over. Served
-    /// beside that name, for a client that dialled the socket rather than resolving it.
+    /// API is served over, and the authority every published URI leads with.
     address: String,
-    /// This gallery's own universal prefix over that address
+    /// The authority this gallery is PUBLISHED at
     /// ([`super::registry_address::gallery_authority_served_at`]) — the authority every
-    /// `registryUri` and `repositoryUri` this service publishes leads with: a client that
-    /// resolves it reaches this socket at it, and a reference written on it resolves in this
-    /// gallery.
+    /// `registryUri` and `repositoryUri` this service publishes leads with: a client that dials
+    /// it reaches this socket, and a reference written on it resolves in this gallery.
     authority: String,
     /// The socket itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
@@ -92,34 +90,32 @@ impl std::fmt::Debug for GallerySocket {
 }
 
 impl GallerySocket {
-    /// The AUTHORITY this gallery is PUBLISHED at: its own universal prefix over the address
-    /// below, which is what a client reads the registry's identity out of and dials.
+    /// The AUTHORITY this gallery is PUBLISHED at: the address below, which is what a client
+    /// dials to reach the registry API.
     pub fn authority(&self) -> &str {
         &self.authority
     }
 
-    /// The `host:port` the core bound this socket on, served beside the published name for a
-    /// client that dialled the address rather than resolving the name.
+    /// The `host:port` the core bound this socket on, which is the authority published for it.
     pub fn address(&self) -> &str {
         &self.address
     }
 }
 
-/// The AUTHORITY every URI this registry publishes is built on: this gallery's own universal
-/// prefix over the `host:port` of the socket this emulator serves the gallery's registry API on,
-/// opened on first use.
+/// The AUTHORITY every URI this registry publishes is built on: the `host:port` of the socket
+/// this emulator serves the gallery's registry API on, opened on first use.
 ///
-/// A published authority is read for TWO purposes — a client reads the labels that say which
-/// kind of registry it is talking to, and it dials what they stand over — so it is those labels
-/// over the address that API is answered at. The socket is opened by the first call that
-/// publishes an address and kept for as long as the store lives, so every later read of the
-/// registry or of a repository reports the same value and a client may keep a URI it was handed.
+/// A published authority is DIALLED — a client splits it out of a `repositoryUri` and opens a
+/// connection to it — so it is the address that API is answered at. The socket is opened by the
+/// first call that publishes an address and kept for as long as the store lives, so every later
+/// read of the registry or of a repository reports the same value and a client may keep a URI it
+/// was handed.
 ///
 /// An emulator whose engine vends no listener at all has no socket of its own to publish, and
-/// then the labels are written over the endpoint the CALLER reached this emulator on
+/// then the endpoint the CALLER reached this emulator on is published
 /// ([`super::registry_address::published_gallery_authority`]): that is the one address such a
-/// caller is known to reach, and the gallery's own routes are served there too for the paths
-/// that name this registry unambiguously (`crate::service::registry_v2`).
+/// caller is known to reach, and the gallery's own routes are served there too for the paths that
+/// name this registry unambiguously (`crate::service::registry_v2`).
 ///
 /// The store guard is taken and released around the bind rather than held across it, because a
 /// lock held across an await would make this future non-`Send`.
@@ -175,12 +171,12 @@ pub async fn ensure_gallery_socket<Eng: Send + Sync + 'static>(
     .await;
     let listener = opened.ok().flatten()?;
     let address = ::service_common::data_plane_addressing::listener_authority(&listener);
-    // This gallery's own documented prefix, written over that very address
-    // ([`super::registry_address::gallery_authority_served_at`]) so the published value carries
-    // the labels a client reads a public registry back from. It is served as it stands: this
-    // socket answers a request addressed to it ([`addresses_the_published_gallery`]) and a
-    // reference written on it resolves here, because the zone the labels stand over is the one a
-    // resolver answers with the interface the core bound.
+    // The address that API is answered at, which is what is published
+    // ([`super::registry_address::gallery_authority_served_at`]): a client splits it out of a
+    // `repositoryUri` and dials it, so the published value is the one spelling of this gallery a
+    // client can act on. This socket answers a request addressed to it
+    // ([`addresses_the_published_gallery`] beside the core's own reading of its bind), and a
+    // reference written on it resolves here.
     let authority = crate::state::registry_address::gallery_authority_served_at(&address);
 
     let mut store = state.lock();
@@ -190,9 +186,8 @@ pub async fn ensure_gallery_socket<Eng: Send + Sync + 'static>(
         return Some(open.authority().to_string());
     }
     if let Some(planes) = ::service_common::published_data_planes::PublishedPlanes::of(shared) {
-        // Every spelling of this socket, so an in-process request addressing either of them
+        // The address this socket is published at, so an in-process request addressing it
         // resolves to this service.
-        planes.publish(&address, SIGNING_NAME);
         planes.publish(&authority, SIGNING_NAME);
     }
     store.gallery_socket = Some(GallerySocket {
@@ -343,11 +338,10 @@ fn refused_before_dispatch(
         return Some(plain(421, HOST_REQUIRED));
     };
     // The hosts this address answers for: an ADDRESS of the interface this emulator's listeners
-    // are bound on, which is the interface this socket itself is bound on, and the NAME this
-    // gallery is published at — its own universal prefix over a zone that resolves to that same
-    // interface ([`addresses_the_published_gallery`]), which is what a client holding a
-    // `repositoryUri` dials. Any other host is one somebody else's resolver decides, which is
-    // what the rebinding guard refuses.
+    // are bound on, which is the interface this socket itself is bound on and the authority this
+    // gallery is published at, and a public-registry NAME a client wrote over a zone that
+    // resolves to that same interface ([`addresses_the_published_gallery`]). Any other host is
+    // one somebody else's resolver decides, which is what the rebinding guard refuses.
     if !::service_common::data_plane_addressing::host_names_the_bound_interface(host)
         && !addresses_the_published_gallery(host)
     {
@@ -385,17 +379,18 @@ fn refused_before_dispatch(
     None
 }
 
-/// Whether `host` is the NAME this gallery is published at: a public-registry authority
-/// (`super::registry_address::names_the_public_gallery`) written over a zone that resolves to an
-/// address this emulator answers on (`super::registry_address::names_this_emulator`, which
-/// admits every name RFC 6761 reserves under the loopback zone and the interface a non-wildcard
-/// bind names).
+/// Whether `host` is a public-registry NAME a client wrote over a zone that resolves to an
+/// address this emulator answers on (`super::registry_address::names_the_public_gallery` over
+/// `super::registry_address::names_this_emulator`, which admits every name RFC 6761 reserves
+/// under the loopback zone and the interface a non-wildcard bind names).
 ///
-/// That is the form this gallery PUBLISHES ([`super::registry_address::gallery_authority_served_at`]),
-/// beside the socket's own bare address ([`GallerySocket::address`]), for a client that resolves
-/// it. A public-registry name over a zone somebody else's resolver decides — the one AWS serves
-/// its own gallery in among them — is refused by the guard above, since nothing of this process
-/// answers there.
+/// What this gallery PUBLISHES is the socket's own address
+/// ([`super::registry_address::gallery_authority_served_at`], admitted by the core's own reading
+/// of this bind), so this is the OTHER spelling a request may arrive under: a client that wrote
+/// the documented labels over an address of this process is talking to this gallery and is
+/// answered. A public-registry name over a zone somebody else's resolver decides — the one AWS
+/// serves its own gallery in among them — is refused by the guard above, since nothing of this
+/// process answers there.
 fn addresses_the_published_gallery(host: &str) -> bool {
     crate::state::registry_address::names_the_public_gallery(host)
         && crate::state::registry_address::names_this_emulator(host)

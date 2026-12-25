@@ -654,28 +654,32 @@ async fn describe_tags_refuses_what_it_cannot_serve() {
             params: &[("MaxResults", "4")],
             status: 400,
             code: "InvalidParameterValue",
-            message: "Maximum results allowed are between 5 and 1000",
+            message: "Value ( 4 ) for parameter maxResults is invalid. Expecting a value \
+                      greater than 5.",
         },
         RefusalRow {
             case: "a page size of nothing",
             params: &[("MaxResults", "0")],
             status: 400,
             code: "InvalidParameterValue",
-            message: "Maximum results allowed are between 5 and 1000",
+            message: "Value ( 0 ) for parameter maxResults is invalid. Expecting a value \
+                      greater than 5.",
         },
         RefusalRow {
             case: "a negative page size",
             params: &[("MaxResults", "-1")],
             status: 400,
             code: "InvalidParameterValue",
-            message: "Maximum results allowed are between 5 and 1000",
+            message: "Value ( -1 ) for parameter maxResults is invalid. Expecting a value \
+                      greater than 5.",
         },
         RefusalRow {
             case: "a page size above the published maximum",
             params: &[("MaxResults", "1001")],
             status: 400,
             code: "InvalidParameterValue",
-            message: "Maximum results allowed are between 5 and 1000",
+            message: "Value ( 1001 ) for parameter maxResults is invalid. Expecting a value \
+                      smaller than 1000.",
         },
         RefusalRow {
             case: "a token this service did not mint",

@@ -8,6 +8,12 @@
 //! (`ComAmazonawsDatazoneDatazoneState::resource_tags_mut`), which is the same set
 //! `ListTagsForResource`, `UntagResource` and `GetDomain` report.
 //!
+//! A refusal of this call is the shared resource-tagging layer's rather than this model's:
+//! the key it may not set and the ARN it cannot read are that layer's bad-request class, and
+//! an ARN resolving to no resource is its not-found class — see
+//! [`crate::service::error_type_locator`] for the rule and
+//! [`crate::scaffolded::Scaffolded::tagging`] for the channel they travel on.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -142,10 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{
-            is_reserved_tag_key, is_service_arn, now_ms, MAX_TAGS_PER_RESOURCE,
-            RESERVED_TAG_KEY_MESSAGE, UNKNOWN_TAGGED_RESOURCE_MESSAGE,
+        use crate::service::error_type_locator::{
+            reserved_tag_key, unreadable_resource_arn, unresolved_resource,
         };
+        use crate::state::{is_reserved_tag_key, is_service_arn, now_ms, MAX_TAGS_PER_RESOURCE};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::InternalServerException(InternalServerException {
@@ -156,16 +162,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_clock(now_ms());
 
         // `resourceArn` carries no modelled pattern, so text that is not an ARN of
-        // this service reaches the handler: it names no resource whatever the store
-        // holds, which is a bad request rather than a missing resource.
+        // this service reaches the handler: the tagging layer in front of this service
+        // cannot read it, which it refuses under its own bad-request class before any
+        // resource is looked up (see [`crate::service::error_type_locator`]).
         if !is_service_arn(&input.resource_arn) {
-            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "resourceArn {} is not an Amazon DataZone resource ARN",
-                    input.resource_arn
-                ),
-            })
-            .into());
+            return Err(TagResourceError::tagging(unreadable_resource_arn()));
         }
 
         // AWS reserves tag keys beginning `aws:` for system tags across every
@@ -173,19 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // pattern (`^[\w \.:/=+@-]+$`) admits the prefix, so the refusal lives here,
         // and it is made BEFORE the resource is resolved so the whole request is
         // refused without touching the store. The sentence is the tagging plane's
-        // (`crate::state::tagging`) and names the rule alone.
+        // (`crate::state::tagging`) and names the rule alone; the class is the layer's
+        // own bad-request one, which is what the refusal is answered under.
         if input.tags.keys().any(|key| is_reserved_tag_key(key)) {
-            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
-                message: RESERVED_TAG_KEY_MESSAGE.to_string(),
-            })
-            .into());
+            return Err(TagResourceError::tagging(reserved_tag_key()));
         }
 
-        let stored = store.resource_tags_mut(&input.resource_arn).ok_or_else(|| {
-            TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: UNKNOWN_TAGGED_RESOURCE_MESSAGE.to_string(),
-            })
-        })?;
+        let stored = store
+            .resource_tags_mut(&input.resource_arn)
+            .ok_or_else(|| TagResourceError::tagging(unresolved_resource()))?;
 
         // Merged into a copy first, so a request that would cross the per-resource
         // bound is refused WHOLE and leaves the stored set exactly as it was.

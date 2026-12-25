@@ -120,7 +120,18 @@ const AN_UPLOAD_ID: &str = "0123abcd-4567-89ef-0123-456789abcdef";
 /// status and the wire code first.
 async fn refusal_message(operation: &str, body: Value, case: &str) -> String {
     let router = service();
-    let (status, parsed) = call(&router, operation, body).await;
+    refusal_message_on(&router, operation, body, case).await
+}
+
+/// [`refusal_message`] against a registry a case has already put something in — a repository
+/// a layer-upload request addresses an upload inside, say.
+async fn refusal_message_on(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    operation: &str,
+    body: Value,
+    case: &str,
+) -> String {
+    let (status, parsed) = call(router, operation, body).await;
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} with {parsed}"
@@ -994,10 +1005,11 @@ fn stated_expression(modelled: &str) -> &'static str {
 }
 
 /// The requirement a clause states for each class, in the voice that refuses it: the quoted
-/// form for the parameters this service checks itself, and the framework's
+/// form for the parameters this service checks itself — the names a caller chooses and the
+/// registry it addresses — and the framework's
 /// `Member must satisfy regular expression pattern: …` for an expression that is a modelled
-/// constraint alone (the registry ALIAS, which the recordings of this surface state that
-/// way).
+/// constraint alone: the registry ALIAS, and the opaque identifiers this service MINTS (an
+/// upload session, a publisher report), which the recordings of this surface state that way.
 fn pattern_requirement(modelled: &str) -> String {
     format!(
         "must satisfy regular expression '{}'",
@@ -1046,6 +1058,9 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             true,
         ),
         (
+            // An upload id is MINTED by this service and constrained by the model alone, so
+            // the clause is the one the framework states for a modelled constraint — never
+            // the service's own quoted expression.
             "an upload id",
             "CompleteLayerUpload",
             json!({
@@ -1055,7 +1070,24 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             }),
             "uploadId",
             UPLOAD_ID_PATTERN,
-            true,
+            false,
+        ),
+        (
+            // The same id on the part upload: which clause a refusal states is a property of
+            // the MEMBER and of the rule that refused it, not of the operation carrying it.
+            "an upload id on the part upload",
+            "UploadLayerPart",
+            json!({
+                "repositoryName": "team/app",
+                "uploadId": "not-an-upload-id",
+                "partFirstByte": 0,
+                "partLastByte": 0,
+                // awsJson1_1 carries a blob as base64 of its bytes.
+                "layerPartBlob": aws_smithy_types::base64::encode([7u8]),
+            }),
+            "uploadId",
+            UPLOAD_ID_PATTERN,
+            false,
         ),
         (
             // The registry ALIAS is model-constrained and nothing else, so its expression is
@@ -1068,12 +1100,13 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             false,
         ),
         (
+            // A publisher report id is minted the same way, and stated the same way.
             "a publisher report id",
             "GetDownloadUrlForPublisherReport",
             json!({"reportId": "NOT-A-REPORT"}),
             "reportId",
             PUBLISHER_REPORT_ID_PATTERN,
-            true,
+            false,
         ),
         (
             "a registry id",
@@ -1086,7 +1119,21 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
     ];
 
     for (case, operation, body, member, modelled, checked_by_the_service) in rows {
-        let actual = refusal_message(operation, body, case).await;
+        let router = service();
+        // A layer-upload request addresses an upload INSIDE the repository it names, and
+        // that repository is resolved before the upload id's own form is stated
+        // (`src/service/upload_addressing.rs`), so the repository those rows name is
+        // created first — the clause under test is about the id, not about the repository.
+        if matches!(operation, "UploadLayerPart" | "CompleteLayerUpload") {
+            ok(
+                &router,
+                "CreateRepository",
+                json!({"repositoryName": "team/app"}),
+                case,
+            )
+            .await;
+        }
+        let actual = refusal_message_on(&router, operation, body, case).await;
         let requirement = if checked_by_the_service {
             pattern_requirement(modelled)
         } else {

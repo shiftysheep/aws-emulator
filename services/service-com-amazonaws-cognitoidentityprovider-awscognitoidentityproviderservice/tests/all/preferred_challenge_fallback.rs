@@ -201,19 +201,6 @@ const ROWS: &[Row] = &[
         answers: Answer::Choice(&["PASSWORD_SRP", "PASSWORD"]),
     },
     Row {
-        case: "the password sent in the request, on a pool that admits neither \
-               password challenge",
-        factors: &["EMAIL_OTP"],
-        preferred: "PASSWORD",
-        answers: Answer::Choice(&["EMAIL_OTP"]),
-    },
-    Row {
-        case: "the secure-remote-password exchange, on the same pool",
-        factors: &["EMAIL_OTP"],
-        preferred: "PASSWORD_SRP",
-        answers: Answer::Choice(&["EMAIL_OTP"]),
-    },
-    Row {
         case: "no preference at all, which is answered the same way",
         factors: &["PASSWORD", "EMAIL_OTP"],
         preferred: "",

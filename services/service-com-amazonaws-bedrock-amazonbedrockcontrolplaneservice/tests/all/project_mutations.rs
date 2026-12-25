@@ -46,6 +46,15 @@
 //! that was never minted, a bare word, and a project this account really holds in ANOTHER
 //! region — each with the status, the error type and the sentence it is refused with, and the
 //! live project read back unchanged after every one.
+//!
+//! [`the_field_choice_is_answered_before_the_project_is_resolved`] crosses the two: the
+//! cross-member rule "exactly one of name or dataRetention must be set"
+//! (`smithy_query(query="operation",operation="UpdateProject")`) is asked of the REQUEST, so
+//! a body naming neither field or both is refused with that sentence whatever project it
+//! addresses — a live one, an archived one, the account's default project, an id that was
+//! never minted, a project of another region — while a body naming exactly one field is
+//! answered by the project it addresses instead: accepted on a live project, refused with the
+//! terminal, the default-project or the not-found sentence on the others.
 
 use serde_json::{json, Value};
 
@@ -623,5 +632,245 @@ async fn a_refused_mutation_changes_nothing() {
              back as {:?}, got {:?}",
             live.body, read.body
         );
+    }
+}
+
+/// How one refusal is answered: the HTTP status, the wire error type and the sentence.
+type Refusal = (u16, &'static str, &'static str);
+
+/// One row of the field-choice table: what the body is about, the body itself, and the
+/// refusal the REQUEST alone owes — `None` when the addressed project is what answers it.
+type FieldChoiceRow = (&'static str, Value, Option<Refusal>);
+
+/// What the `projectIdentifier` of one field-choice row names.
+#[derive(Clone, Copy)]
+enum AddressedProject {
+    /// A project this account holds, active, addressed by its id.
+    LiveById,
+    /// The same, addressed by its ARN.
+    LiveByArn,
+    /// A project this account holds that an archive has moved to the terminal status.
+    Archived,
+    /// The project every account holds without having created it, by its id.
+    DefaultById,
+    /// The same, by its ARN.
+    DefaultByArn,
+    /// An id of this service's own form that no create ever minted.
+    NeverMinted,
+    /// A project this account really holds, in a region this endpoint does not serve.
+    AnotherRegion,
+}
+
+impl AddressedProject {
+    /// How the row names itself in every assertion it makes.
+    fn description(self) -> &'static str {
+        match self {
+            Self::LiveById => "a live project by its id",
+            Self::LiveByArn => "a live project by its ARN",
+            Self::Archived => "an archived project",
+            Self::DefaultById => "the default project by its id",
+            Self::DefaultByArn => "the default project by its ARN",
+            Self::NeverMinted => "an id that was never minted",
+            Self::AnotherRegion => "a project of another region",
+        }
+    }
+}
+
+/// How a well-formed update — one naming exactly one mutable field — of the addressed project
+/// is answered.
+enum Served {
+    /// The update is taken, and what it carried is what the project then reports.
+    Accepted,
+    /// The update is refused this way.
+    Refused(Refusal),
+}
+
+/// Stages the project one row addresses, and hands back the identifier it is addressed by
+/// beside how a well-formed update of it is answered.
+async fn addressed(emulator: &Emulator, which: AddressedProject) -> (String, Served) {
+    match which {
+        AddressedProject::LiveById => {
+            let live = created_project(emulator, "a live project", "default").await;
+            (live.text("id"), Served::Accepted)
+        }
+        AddressedProject::LiveByArn => {
+            let live = created_project(emulator, "a live project", "default").await;
+            (live.text("arn"), Served::Accepted)
+        }
+        AddressedProject::Archived => {
+            let project = created_project(emulator, "a project about to be archived", "none").await;
+            let id = project.text("id");
+            let archived = archive(emulator, &id).await;
+            assert_eq!(
+                archived.status, 200,
+                "staging {}: the archive must answer 200, got {} {:?}",
+                which.description(),
+                archived.status,
+                archived.body
+            );
+            (
+                id,
+                Served::Refused((400, "ValidationException", ARCHIVED_NOT_UPDATABLE)),
+            )
+        }
+        AddressedProject::DefaultById => (
+            DEFAULT_PROJECT.to_string(),
+            Served::Refused((400, "ValidationException", DEFAULT_NOT_UPDATABLE)),
+        ),
+        AddressedProject::DefaultByArn => (
+            format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:project/{DEFAULT_PROJECT}"),
+            Served::Refused((400, "ValidationException", DEFAULT_NOT_UPDATABLE)),
+        ),
+        AddressedProject::NeverMinted => (
+            "proj_bbbbbbbbbbbbbbbbbbbb".to_string(),
+            Served::Refused((404, "ResourceNotFoundException", NOT_FOUND_SENTENCE)),
+        ),
+        AddressedProject::AnotherRegion => {
+            let elsewhere = emulator
+                .call_in_region(
+                    OTHER_REGION,
+                    "POST",
+                    PROJECTS_URI,
+                    Some(json!({ "name": "a project of another region" })),
+                )
+                .await;
+            assert_eq!(
+                elsewhere.status, 200,
+                "staging {}: the create in {OTHER_REGION} must answer 200, got {} {:?}",
+                which.description(),
+                elsewhere.status,
+                elsewhere.body
+            );
+            (
+                elsewhere.text("arn"),
+                Served::Refused((404, "ResourceNotFoundException", NOT_FOUND_SENTENCE)),
+            )
+        }
+    }
+}
+
+/// The bodies every identifier is driven with: the two the cross-member rule answers on the
+/// request alone, each with the status, error type and sentence it owes, and the two it admits
+/// — one per mutable field — which the addressed project answers instead (`None`).
+fn field_choice_bodies() -> Vec<FieldChoiceRow> {
+    vec![
+        (
+            "a body naming no mutable field",
+            json!({}),
+            Some((400, "ValidationException", NO_FIELD_SENTENCE)),
+        ),
+        (
+            "a body naming both mutable fields",
+            json!({ "name": "named beside a retention mode", "dataRetention": { "mode": "aws_review" } }),
+            Some((400, "ValidationException", RETENTION_NOT_ALONE_SENTENCE)),
+        ),
+        (
+            "a body naming the name on its own",
+            json!({ "name": "renamed by the field-choice table" }),
+            None,
+        ),
+        (
+            "a body naming dataRetention on its own",
+            json!({ "dataRetention": { "mode": "provider_data_share" } }),
+            None,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_field_choice_is_answered_before_the_project_is_resolved() {
+    let emulator = emulator();
+
+    for which in [
+        AddressedProject::LiveById,
+        AddressedProject::LiveByArn,
+        AddressedProject::Archived,
+        AddressedProject::DefaultById,
+        AddressedProject::DefaultByArn,
+        AddressedProject::NeverMinted,
+        AddressedProject::AnotherRegion,
+    ] {
+        for (body_case, body, decided_by_the_request) in field_choice_bodies() {
+            // A fresh project per row, so a row the service TAKES cannot change what the next
+            // row addresses.
+            let (identifier, served) = addressed(&emulator, which).await;
+            let case = format!("{body_case} against {}", which.description());
+
+            // The refusal the row expects: the one the body owes whatever it addresses, else
+            // the one the addressed project owes a well-formed update.
+            let expected = decided_by_the_request.or(match served {
+                Served::Accepted => None,
+                Served::Refused(refusal) => Some(refusal),
+            });
+            // A row that expects a refusal reads the project FIRST, so what it reads after the
+            // refusal is compared against the state the refusal was supposed to leave alone.
+            let before = if expected.is_some() {
+                Some(get(&emulator, &identifier).await)
+            } else {
+                None
+            };
+
+            let reply = update(&emulator, &identifier, body.clone()).await;
+
+            match expected {
+                Some((status, error, sentence)) => {
+                    assert_eq!(
+                        reply.status, status,
+                        "case {case:?}: expected HTTP {status}, got {} {:?}",
+                        reply.status, reply.body
+                    );
+                    assert_eq!(
+                        reply.error.as_deref(),
+                        Some(error),
+                        "case {case:?}: expected {error}, got {:?}",
+                        reply.error
+                    );
+                    assert_eq!(
+                        reply.text("message"),
+                        sentence,
+                        "case {case:?}: expected the sentence {sentence:?}, got {:?}",
+                        reply.get("message")
+                    );
+                    // A refused update writes nothing: the addressed project reads back
+                    // exactly as it did before the refusal — including as the same absence.
+                    let before = before.expect("a refused row read the project first");
+                    let after = get(&emulator, &identifier).await;
+                    assert_eq!(
+                        (after.status, &after.body),
+                        (before.status, &before.body),
+                        "case {case:?}: a refused update writes nothing, expected the read to \
+                         answer {} {:?}, got {} {:?}",
+                        before.status,
+                        before.body,
+                        after.status,
+                        after.body
+                    );
+                }
+                None => {
+                    assert_eq!(
+                        reply.status, 200,
+                        "case {case:?}: UpdateProject must answer 200, got {} {:?}",
+                        reply.status, reply.body
+                    );
+                    // What the one admitted field carried is what the response reports.
+                    for (member, value) in body.as_object().expect("the row carries an object") {
+                        assert_eq!(
+                            reply.get(member),
+                            *value,
+                            "case {case:?}: expected {member} to be reported as {value:?}, got \
+                             {:?}",
+                            reply.get(member)
+                        );
+                    }
+                    let read = get(&emulator, &identifier).await;
+                    assert_eq!(
+                        read.body, reply.body,
+                        "case {case:?}: expected the read to report the updated project {:?}, \
+                         got {:?}",
+                        reply.body, read.body
+                    );
+                }
+            }
+        }
     }
 }

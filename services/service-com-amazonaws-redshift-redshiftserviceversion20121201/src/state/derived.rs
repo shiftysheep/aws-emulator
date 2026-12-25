@@ -94,6 +94,50 @@ pub fn cluster_arn(cluster_identifier: &str, region: &str) -> String {
     )
 }
 
+/// The ARN resource-type segment of a database user of a cluster's database, the
+/// resource IAM publishes the credential-vending action over.
+pub const ARN_SEGMENT_DB_USER: &str = "dbuser";
+
+/// The ARN resource-type segment of one database of a cluster, the resource IAM
+/// publishes a credential request naming a database over.
+pub const ARN_SEGMENT_DB_NAME: &str = "dbname";
+
+/// The ARN of a database user of a cluster's database:
+/// `arn:aws:redshift:<region>:<account>:dbuser:<cluster>/<user>`.
+///
+/// The resource a policy scopes temporary-credential vending to:
+/// `smithy_query(query="doc", operation="GetClusterCredentials")` states that the
+/// identity running it "must have an IAM policy attached that allows access to all
+/// necessary actions and resources", and the resource of a request for a database
+/// user's credentials is that user — written, as the Cluster Management Guide's ARN
+/// construction reference (the page [`cluster_arn`] cites) spells every per-cluster
+/// resource, with the cluster the user belongs to and then the name itself.
+pub fn db_user_arn(cluster_identifier: &str, db_user: &str, region: &str) -> String {
+    engine::emulator_arn(
+        "redshift",
+        region,
+        &format!("{ARN_SEGMENT_DB_USER}:{cluster_identifier}/{db_user}"),
+    )
+}
+
+/// The ARN of one database of a cluster:
+/// `arn:aws:redshift:<region>:<account>:dbname:<cluster>/<database>`.
+///
+/// The resource a policy scopes credential vending to a single database with:
+/// `smithy_query(query="doc", operation="GetClusterCredentials")` — "If the
+/// `DbName` parameter is specified, the IAM policy must allow access to the
+/// resource `dbname` for the specified database name" — and
+/// `smithy_query(query="doc", shape="GetClusterCredentialsWithIAMMessage",
+/// member="DbName")`, which states the same rule for that operation. Spelled as
+/// [`db_user_arn`] is, from the same reference.
+pub fn db_name_arn(cluster_identifier: &str, db_name: &str, region: &str) -> String {
+    engine::emulator_arn(
+        "redshift",
+        region,
+        &format!("{ARN_SEGMENT_DB_NAME}:{cluster_identifier}/{db_name}"),
+    )
+}
+
 /// The ARN of a cluster parameter group:
 /// `arn:aws:redshift:<region>:<account>:parametergroup:<name>`.
 ///

@@ -51,7 +51,11 @@ const UNHELD_NAME: &str = "nothing-here-carries-this-name";
 
 /// One workflow-plane listing of this suite: every row is a `GET` binding carrying its
 /// filters in the query string, reported in the item member the row names.
-fn page(case: &'static str, uri: String, item_member: &'static str, output_shape: &'static str) -> Listing {
+///
+/// `pub(crate)` with [`assert_empty_array`], because `list_workflows_empty_pages` drives the two
+/// remaining ways a `ListWorkflows` page comes out empty through this same harness rather than a
+/// second copy of it.
+pub(crate) fn page(case: &'static str, uri: String, item_member: &'static str, output_shape: &'static str) -> Listing {
     Listing {
         case,
         method: "GET",
@@ -62,8 +66,10 @@ fn page(case: &'static str, uri: String, item_member: &'static str, output_shape
     }
 }
 
-/// Assert the page `row` answered states its item member as the empty array.
-async fn assert_empty_array(router: &MultiServiceRouter, row: &Listing) {
+/// Assert the page `row` answered states its item member as the empty array, and that it is the
+/// last page of the walk — an empty page has nothing left to resume at, so it carries no
+/// `nextToken`.
+pub(crate) async fn assert_empty_array(router: &MultiServiceRouter, row: &Listing) {
     let body = listed(router, row).await;
     assert_eq!(
         body.get(row.item_member),
@@ -72,15 +78,28 @@ async fn assert_empty_array(router: &MultiServiceRouter, row: &Listing) {
         row.case,
         row.item_member
     );
+    assert!(
+        body.get("nextToken").is_none_or(Value::is_null),
+        "case {:?}: a page that produced no item is the last page, so it carries no nextToken, \
+         got {body:?}",
+        row.case
+    );
 }
 
 /// The item members carried as an empty array that the WORKFLOW PLANE does not account for:
 /// a listing of ANOTHER plane whose recorded body carries `[]` for a page that produced
 /// nothing is named here, beside the recording that says so, so the derivation below states
 /// what the model says about the plane without claiming the plane is the only criterion
-/// there can be. Empty today: every member the codec carries as an empty array is a
-/// workflow-plane binding.
-const EMPTY_ARRAY_PAGES_OF_ANOTHER_PLANE: &[&str] = &[];
+/// there can be.
+///
+/// The two listings of a multipart read-set upload are such listings: both are served under
+/// the STORAGE plane's host prefix, and the recorded bodies carry their item member as `[]`
+/// for a store whose only upload was aborted or completed, and for a part source nothing was
+/// uploaded to. `tests/all/upload_page_empty_arrays.rs` drives both over the wire.
+const EMPTY_ARRAY_PAGES_OF_ANOTHER_PLANE: &[&str] = &[
+    "com.amazonaws.omics#ListMultipartReadSetUploadsResponse$uploads",
+    "com.amazonaws.omics#ListReadSetUploadPartsResponse$parts",
+];
 
 /// RULE, on the model: every `@paginated` item binding of the workflow plane is carried as an
 /// empty array — so a listing this model later adds to that plane is caught here rather than

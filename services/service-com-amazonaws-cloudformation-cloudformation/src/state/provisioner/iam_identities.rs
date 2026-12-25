@@ -23,7 +23,11 @@ use super::*;
 /// `ManagedPolicyArns` is applied too, with `AttachRolePolicy` per entry: IAM is what
 /// judges whether a policy ARN is attachable, so a policy it refuses fails the resource
 /// like any other refusal rather than leaving the stack complete over a role without the
-/// permissions its template declared.
+/// permissions its template declared. A step refused once the role EXISTS leaves this create
+/// having made it, so what it made is WITHDRAWN before the refusal is reported: a stack that
+/// rolls back leaves no role behind, which is the state a client reads `ROLLBACK_COMPLETE`
+/// as. (A name IAM would not create the role under is the other case, above: there the role
+/// that is in the way is not this stack's, and nothing of it is taken away.)
 ///
 /// The role carries the tags the declaration asks for plus the ones CloudFormation gives
 /// the resource ([`tags_of`]), as `CreateRole`'s own `Tags` member.
@@ -111,6 +115,26 @@ pub(super) async fn create_role(
             return Err(iam_refusal_of(&error));
         }
     }
+    // The role EXISTS from here on, so a step IAM refuses leaves this create having made it:
+    // what the create made is withdrawn before the failure is reported, so the stack that
+    // rolls back leaves no role behind.
+    if let Err(refusal) = grant_the_declared_role_policies(&client, resource).await {
+        let _withdrawn = Box::pin(delete_role(ctx, region, resource)).await;
+        return Err(refusal);
+    }
+    Ok(Created::attributes(attributes))
+}
+
+/// The policies an `AWS::IAM::Role` declaration grants the role once it EXISTS: the documents
+/// embedded in it and the managed policies attached to it.
+///
+/// Split out of [`create_role`] because these are the steps that run with the role already
+/// created, so their refusal is the one [`create_role`] has something to withdraw for.
+async fn grant_the_declared_role_policies(
+    client: &::aws_sdk_iam::Client,
+    resource: &StoredResource,
+) -> Result<(), Refusal> {
+    let role_name = &resource.physical_resource_id;
     // "Policies — adds or updates an inline policy document that is embedded in the
     // specified IAM role", each entry a `{PolicyName, PolicyDocument}` pair.
     for policy in inline_policies(&resource.properties) {
@@ -141,7 +165,7 @@ pub(super) async fn create_role(
             .await
             .map_err(|error| iam_refusal_of(&error))?;
     }
-    Ok(Created::attributes(attributes))
+    Ok(())
 }
 
 /// The properties of `AWS::IAM::Role` a deployment can change on the role the stack
@@ -157,13 +181,18 @@ pub(super) async fn create_role(
 /// specified as the IAM role's permissions boundary") and `DeleteRolePermissionsBoundary` —
 /// and neither touches the role's identity.
 ///
-/// Two properties are deliberately NOT here, so a deployment that changes one is reported
-/// as not applied rather than as a success that dropped it:
+/// Two properties are deliberately NOT here, each being create-only, so a deployment that
+/// states one differently asks for a role the one that exists cannot become and
+/// CloudFormation REPLACES it rather than changing it:
 ///
-/// * `RoleName`, which this emulator replaces the role over rather than updating: the name
-///   IS the resource's physical id, so a changed one is a different resource to
-///   [`super::provisioning::is_same_resource`] and never reaches [`update_role`] at all;
-/// * `Path`, which decides the role's ARN and which no IAM call moves on an existing role.
+/// * `RoleName`, which IS the resource's physical id, so a changed one is a different
+///   resource to [`super::provisioning::is_same_resource`] and never reaches [`update_role`]
+///   at all ([`super::super::template::name_is_create_only`]);
+/// * `Path`, which decides the role's ARN and which no IAM call moves on an existing role
+///   ([`super::super::template::replacement_properties`] has it).
+///
+/// Between them the two cover every property of the type the arm does not apply, so no
+/// declaration of one can leave a change unapplied.
 pub(super) const ROLE_IN_PLACE_PROPERTIES: &[&str] = &[
     "AssumeRolePolicyDocument",
     "Description",
@@ -691,6 +720,10 @@ pub(super) fn instance_profile_roles(properties: &Value) -> Vec<String> {
 /// property, rather than a profile being created that holds no role. `Path` is spelled the
 /// same on the type and on `CreateInstanceProfile`; a property the template leaves out is
 /// not sent. The type publishes no `Tags` property, so no tags are propagated to a profile.
+///
+/// A role IAM will not put in the profile is refused once the profile EXISTS, so what this
+/// create made is WITHDRAWN before the refusal is reported: a stack that rolls back leaves no
+/// instance profile behind.
 pub(super) async fn create_instance_profile(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -724,15 +757,20 @@ pub(super) async fn create_instance_profile(
     // "AddRoleToInstanceProfile — adds the specified IAM role to the specified instance
     // profile": the role is not a member of the create, so each declared one is its own
     // call, and a role IAM refuses to add fails the resource rather than leaving the stack
-    // complete over a profile that grants nothing.
+    // complete over a profile that grants nothing. The profile EXISTS from here on, so what
+    // this create made is withdrawn before such a refusal is reported.
     for role in roles {
-        client
+        if let Err(error) = client
             .add_role_to_instance_profile()
             .instance_profile_name(profile_name)
             .role_name(role)
             .send()
             .await
-            .map_err(|error| iam_refusal_of(&error))?;
+        {
+            let refusal = iam_refusal_of(&error);
+            let _withdrawn = Box::pin(delete_instance_profile(ctx, region, resource)).await;
+            return Err(refusal);
+        }
     }
     Ok(Created::attributes(attributes))
 }
@@ -1100,6 +1138,10 @@ pub(super) fn managed_policy_name(resource: &StoredResource) -> Result<String, R
 /// `AttachRolePolicy$PolicyArn`) — so what the stack reports for the resource is the ARN
 /// `CreatePolicy` answered with, and a template that passes that `Ref` to another resource's
 /// `ManagedPolicyArns` or `PermissionsBoundary` passes an ARN IAM will resolve.
+///
+/// An attachment refused once the policy EXISTS leaves this create having made it, so what it
+/// made is WITHDRAWN before the refusal is reported: a stack that rolls back leaves no policy
+/// behind.
 pub(super) async fn create_managed_policy(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1144,13 +1186,21 @@ pub(super) async fn create_managed_policy(
     }
     // Every entity the declaration lists gets the attachment a client would make. IAM is
     // what judges whether it can be made, so an entity it refuses fails the resource
-    // rather than leaving the stack complete over a grant that does not exist.
+    // rather than leaving the stack complete over a grant that does not exist — and because
+    // the policy EXISTS from here on, what this create made is withdrawn before that
+    // failure is reported, under the ARN IAM minted for it.
+    let mut created_record = resource.clone();
+    created_record.physical_resource_id = arn.to_string();
     for holder in MANAGED_POLICY_HOLDERS {
         for entity in declared_list(&resource.properties, holder)
             .iter()
             .filter_map(scalar_text)
         {
-            attach_managed_policy_to(&client, holder, &entity, arn).await?;
+            if let Err(refusal) = attach_managed_policy_to(&client, holder, &entity, arn).await {
+                let _withdrawn =
+                    Box::pin(delete_managed_policy(ctx, region, &created_record)).await;
+                return Err(refusal);
+            }
         }
     }
     Ok(Created {
@@ -1165,11 +1215,13 @@ pub(super) async fn create_managed_policy(
 /// what the policy grants from then on) and the attachment lists with the attach and detach
 /// calls.
 ///
-/// `ManagedPolicyName`, `Path` and `Description` are deliberately NOT here: the name IS what
-/// the resource is created under, the path decides the ARN, and no IAM call moves either on
-/// an existing policy — nor the description, which only `CreatePolicy` takes — so a
-/// deployment that changes one is reported as not applied rather than as a success that
-/// dropped it.
+/// `ManagedPolicyName`, `Path` and `Description` are deliberately NOT here, each being
+/// create-only: the name IS what the resource is created under
+/// ([`super::super::template::name_is_create_only`]), the path decides the ARN, and no IAM
+/// call moves either on an existing policy — nor the description, which only `CreatePolicy`
+/// takes. A deployment that states one differently therefore asks for a policy the one that
+/// exists cannot become, and CloudFormation REPLACES it
+/// ([`super::super::template::replacement_properties`] has the latter two).
 pub(super) const MANAGED_POLICY_IN_PLACE_PROPERTIES: &[&str] =
     &["PolicyDocument", "Groups", "Roles", "Users"];
 
@@ -1417,6 +1469,10 @@ pub(super) fn declared_groups(properties: &Value) -> Vec<String> {
 ///
 /// The user carries the tags the declaration asks for plus the ones CloudFormation gives
 /// the resource ([`tags_of`]), as `CreateUser`'s own `Tags` member.
+///
+/// A step refused once the user EXISTS leaves this create having made it, so what it made is
+/// WITHDRAWN before the refusal is reported ([`configure_the_declared_user`]): a stack that
+/// rolls back leaves no user behind.
 pub(super) async fn create_iam_user(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1466,6 +1522,27 @@ pub(super) async fn create_iam_user(
         }
         Err(error) => return Err(iam_refusal_of(&error)),
     }
+    // The user EXISTS from here on, so a step IAM refuses leaves this create having made it:
+    // what the create made is withdrawn before the failure is reported, so the stack that
+    // rolls back leaves no user behind.
+    if let Err(refusal) = configure_the_declared_user(&client, resource).await {
+        let _withdrawn = Box::pin(delete_iam_user(ctx, region, resource)).await;
+        return Err(refusal);
+    }
+    Ok(Created::attributes(attributes))
+}
+
+/// What an `AWS::IAM::User` declaration asks for once the user EXISTS: the documents embedded
+/// in it, the managed policies attached to it, the groups it joins and the console password it
+/// carries.
+///
+/// Split out of [`create_iam_user`] because these are the steps that run with the user already
+/// created, so their refusal is the one [`create_iam_user`] has something to withdraw for.
+async fn configure_the_declared_user(
+    client: &::aws_sdk_iam::Client,
+    resource: &StoredResource,
+) -> Result<(), Refusal> {
+    let user_name = &resource.physical_resource_id;
     // "Policies — adds or updates an inline policy document that is embedded in the
     // specified IAM user", each entry a `{PolicyName, PolicyDocument}` pair.
     for policy in inline_policies(&resource.properties) {
@@ -1519,7 +1596,7 @@ pub(super) async fn create_iam_user(
             .await
             .map_err(|error| iam_refusal_of(&error))?;
     }
-    Ok(Created::attributes(attributes))
+    Ok(())
 }
 
 /// The properties of `AWS::IAM::User` a deployment can change on the user the stack already
@@ -1561,7 +1638,8 @@ pub(super) const USER_IN_PLACE_PROPERTIES: &[&str] = &[
 ///
 /// The user therefore keeps its identity: the same name and the same `UserId`, so an output
 /// that published either still resolves and every credential the user holds goes on
-/// working.
+/// working. Its ARN is the one value a change DOES move — the path is part of it — so a
+/// deployment that moves the user republishes the ARN IAM then reports for it.
 ///
 /// `Ok(None)` is a change no IAM call makes to an existing user — a property outside
 /// [`USER_IN_PLACE_PROPERTIES`] — which the deployment then reports as not applied.
@@ -1769,7 +1847,24 @@ pub(super) async fn update_iam_user(
         }
     }
 
-    // The user is the one the stack created, under the same name: its ARN and its `UserId`
-    // are the ones the create already recorded, so this reports no attribute of its own.
-    Ok(Some(Created::default()))
+    // The user is the one the stack created, under the same name, so its `UserId` is the one
+    // the create recorded. Its ARN is NOT: "the ARN of the IAM user" carries the PATH the user
+    // is filed under, and `UpdateUser` has just moved it — so what the resource publishes for
+    // `Arn` is read back from IAM, the one record that says where the user now is. Every
+    // declaration and every stack output that reads the attribute then carries an ARN IAM
+    // resolves, instead of one naming the path the user has left.
+    let mut attributes = BTreeMap::new();
+    if is_changed("Path") {
+        if let Some(arn) = client
+            .get_user()
+            .user_name(user_name)
+            .send()
+            .await
+            .ok()
+            .and_then(|answer| answer.user().map(|user| user.arn().to_string()))
+        {
+            attributes.insert("Arn".to_string(), arn);
+        }
+    }
+    Ok(Some(Created::attributes(attributes)))
 }

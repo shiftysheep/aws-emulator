@@ -110,7 +110,7 @@ pub(crate) struct KeyPair {
 
 /// A real Ed25519 key pair, produced by the OpenSSH key-format crate — so what the
 /// server admits is a key the test generated, not a string either side pasted.
-fn key_pair() -> KeyPair {
+pub(crate) fn key_pair() -> KeyPair {
     let key = service_common::ssh_ed25519::generate_private_key()
         .expect("an Ed25519 key generates");
     KeyPair {
@@ -126,7 +126,7 @@ fn key_pair() -> KeyPair {
 }
 
 /// A Secrets Manager client over the emulator's own in-process callback.
-fn secrets_manager(emulator: &Emulator) -> aws_sdk_secretsmanager::Client {
+pub(crate) fn secrets_manager(emulator: &Emulator) -> aws_sdk_secretsmanager::Client {
     let callback = emulator.callback();
     let config = aws_sdk_secretsmanager::Config::builder()
         .behavior_version(aws_sdk_secretsmanager::config::BehaviorVersion::latest())

@@ -929,9 +929,10 @@ pub fn create_view(
     // define a view whose query projects a column of it, in the words of its own
     // not-supported class. Judged on the type the view's query gives each column it projects
     // (see `crate::state::query_engine::projected_columns`), before anything is stored.
-    if let Some(named) = unsupported_view_column(&view.query) {
+    if let Some(column) = unsupported_view_column(&view.query) {
         return Err(Failure::user(format!(
-            "{UNSUPPORTED_HIVE_TYPE}: {named}"
+            "{INVALID_VIEW_COLUMN_TYPE} {}: {UNSUPPORTED_HIVE_TYPE}: {}",
+            column.name, column.named_type
         )));
     }
     let columns = view_columns(store, catalog_id, view, sql)?;
@@ -1071,25 +1072,41 @@ fn view_columns(
 /// The type recorded for a view column whose type no source names.
 const UNKNOWN_COLUMN_TYPE: &str = "string";
 
-/// What Athena's message for a view column of a type its catalog cannot hold opens with: the
-/// class of a statement the engine will not perform at all, and the clause naming the type.
+/// What Athena's message for a view column of a type its catalog cannot hold STATES: which
+/// column of the view the definition was refused for, and the clause naming the type that
+/// column would have been stored under.
 ///
-/// Source: the engine's own wording for that condition, which names the type it could not write
-/// down as a Hive column.
-const UNSUPPORTED_HIVE_TYPE: &str = "NOT_SUPPORTED: Unsupported Hive type";
+/// Source: the engine's own wording for that condition, `Invalid column type for column
+/// <column>: Unsupported Hive type: <type>` — the column is the one the view's query projects
+/// and the type is the one the engine could not write down as a Hive column.
+const INVALID_VIEW_COLUMN_TYPE: &str = "Invalid column type for column";
+
+/// The second half of that message, the clause that names the type itself.
+const UNSUPPORTED_HIVE_TYPE: &str = "Unsupported Hive type";
 
 /// The type the ZONED date/time column of a view would be stored under, as the message above
 /// names it: Athena's zoned instant carries milliseconds, which is the precision its own type
 /// name states.
 const ZONED_TIMESTAMP_COLUMN: &str = "timestamp(3) with time zone";
 
-/// The type a column the view's query `query` projects has that the catalog cannot hold, and
+/// One column of a view's own projection whose type the Data Catalog cannot hold.
+struct UnsupportedColumn {
+    /// The name the view's query projects it under, which is the column the refusal names.
+    name: String,
+    /// The type it would be stored under, as the engine spells it.
+    named_type: &'static str,
+}
+
+/// The FIRST column the view's query `query` projects whose type the catalog cannot hold, and
 /// `None` when every column it projects is a column the catalog can.
-fn unsupported_view_column(query: &str) -> Option<&'static str> {
+fn unsupported_view_column(query: &str) -> Option<UnsupportedColumn> {
     crate::state::query_engine::projected_columns(query)
         .into_iter()
         .find(|column| column.reported == Some(ZONED_TIMESTAMP_TYPE))
-        .map(|_| ZONED_TIMESTAMP_COLUMN)
+        .map(|column| UnsupportedColumn {
+            name: column.name,
+            named_type: ZONED_TIMESTAMP_COLUMN,
+        })
 }
 
 /// The ZONED date/time type, under the name a result column of it reports

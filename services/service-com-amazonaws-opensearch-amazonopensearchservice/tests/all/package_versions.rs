@@ -30,12 +30,12 @@
 //! * successive imports of one package are each served and each record the next version,
 //!   while an import of a package that is not in its available state is refused and
 //!   records none;
-//! * a client that revises a package's content again WITHOUT waiting for anything is
-//!   served: imports issued one straight after another, each naming the same Amazon S3
-//!   location and its own commit message, are each accepted and each recorded, so the
-//!   history ordered by `CreatedAt` holds one entry per accepted import carrying the
-//!   message that import supplied, over a table spanning how many imports follow one
-//!   another and the commit-message forms they carry;
+//! * a client that revises a package's content REPEATEDLY is served: imports issued one
+//!   after another, each naming the same Amazon S3 location and its own commit message and
+//!   each issued once a read has found the revision before it in place, are each accepted
+//!   and each recorded, so the history ordered by `CreatedAt` holds one entry per accepted
+//!   import carrying the message that import supplied, over a table spanning how many
+//!   imports one client makes and the commit-message forms they carry;
 //! * an id that names no package of the account is refused on both paths, over the
 //!   id forms the model's pattern admits;
 //! * the history is reported newest version first and pages through the whole log
@@ -187,15 +187,25 @@ fn create_body(name: &str) -> Value {
     })
 }
 
-/// A created package whose content is in place, so it is available for an update: the
-/// copy a create performs is accounted for by the time it answers, so nothing is waited
-/// for here.
+/// A created package whose content is in place, so it is available for an update: the copy
+/// the create started is waited out the way a client waits for it — for the CONDITION a read
+/// reports, never for a stretch of time.
 async fn available_package(emulator: &Emulator, name: &str) -> String {
     let created = details(&create(emulator, create_body(name)).await, name);
-    created["PackageID"]
+    let package_id = created["PackageID"]
         .as_str()
         .unwrap_or_else(|| panic!("case {name}: expected a PackageID, got {created:?}"))
-        .to_string()
+        .to_string();
+    available(emulator, &package_id, name).await;
+    package_id
+}
+
+/// `UpdatePackage` issued the way a client issues the next revision of a package's content:
+/// once a read has found the previous import's copy landed, because a package whose copy is
+/// still outstanding takes no further import.
+async fn import(emulator: &Emulator, package_id: &str, body: Value, case: &str) -> Answer {
+    available(emulator, package_id, case).await;
+    update(emulator, body).await
 }
 
 /// An update that only replaces the package's content, from the Amazon S3 location
@@ -340,7 +350,10 @@ async fn an_update_records_the_next_version_and_the_history_reports_it() {
     for (index, row) in update_rows().iter().enumerate() {
         let case = format!("UpdatePackage({})", row.case);
         let version = index + 2;
-        let answered = details(&update(&emulator, row.body(&package_id)).await, &case);
+        let answered = details(
+            &import(&emulator, &package_id, row.body(&package_id), &case).await,
+            &case,
+        );
 
         // The new content is being copied, so the version the package has available is
         // still the one the import before this left in place: the version being copied is
@@ -470,18 +483,20 @@ async fn an_import_is_refused_only_while_the_package_is_not_in_its_available_sta
     let emulator = Emulator::new();
     let package_id = available_package(&emulator, "pkg-versions-serial").await;
 
-    // One import after another, with nothing waited for in between: the copy each one
-    // performs is accounted for by the time it answers, so the next is served on a
-    // package whose content is in place and takes the next version number.
+    // One import after another, each issued once a read has found the previous import's
+    // copy landed: the package is then in its available state, so the import is served and
+    // takes the next version number.
     for (case, key) in [
         ("UpdatePackage(second revision)", "synonyms/v2.txt"),
         ("UpdatePackage(third revision)", "synonyms/v3.txt"),
         ("UpdatePackage(fourth revision)", "synonyms/v4.txt"),
     ] {
         details(
-            &update(
+            &import(
                 &emulator,
+                &package_id,
                 source_only_update(&package_id, "package-bucket", key),
+                case,
             )
             .await,
             case,
@@ -503,8 +518,9 @@ async fn an_import_is_refused_only_while_the_package_is_not_in_its_available_sta
 
     // A package that is NOT in its available state takes no import at all. The state is
     // set on the stored record the handler reads
-    // ([`super::package_associations::content_not_in_place`]), because the copy an import
-    // performs is accounted for inside the call that performs it.
+    // ([`super::package_associations::content_not_in_place`]), so the case is about the
+    // status the gate is keyed on rather than about the instant the copy of an import this
+    // suite issued happens to land.
     let case = "UpdatePackage(content not in place)";
     content_not_in_place(&emulator, &package_id);
     let refused = update(
@@ -575,8 +591,8 @@ struct Cadence {
     messages: Vec<Option<String>>,
 }
 
-/// One row per client cadence, along what the rule generalises over: how many imports
-/// follow one another with nothing waited for in between (one, two, three, six), and
+/// One row per client cadence, along what the rule generalises over: how many imports one
+/// client makes in a row (one, two, three, six), and
 /// the forms a commit message takes — absent, and present at both ends of the modelled
 /// length constraint (`CommitMessage` is `@length(min: 0, max: 160)`).
 fn cadences() -> Vec<Cadence> {
@@ -627,10 +643,9 @@ fn instants_and_messages(reported: &[Value], case: &str) -> Vec<(f64, Option<Str
         .collect()
 }
 
-/// A client that revises a package's content again before waiting for anything is served:
-/// an import of a package whose previous import is still being accounted for is accepted
-/// and records the next numbered version, so a run of imports issued one straight after
-/// another leaves one history entry per accepted import — carrying the commit message that
+/// A client that revises a package's content again once the previous revision is in place is
+/// served: that import is accepted and records the next numbered version, so a run of
+/// revisions leaves one history entry per accepted import — carrying the commit message that
 /// import supplied, and at an instant that never moves backwards along the run.
 #[tokio::test]
 async fn imports_issued_one_after_another_each_record_their_version_in_order() {
@@ -642,17 +657,16 @@ async fn imports_issued_one_after_another_each_record_their_version_in_order() {
         let name = format!("pkg-versions-cadence-{index}");
         let package_id = available_package(&emulator, &name).await;
 
-        // One import straight after another, with NOTHING waited for in between and every
-        // import naming the same Amazon S3 location the create imported from: a revision
-        // issued while the previous one is still being accounted for is a revision the
-        // service takes.
+        // One import after another, every one naming the same Amazon S3 location the create
+        // imported from and every one issued once a read has found the revision before it in
+        // place: a client that revises a package again is a client the service takes.
         for (issued, message) in cadence.messages.iter().enumerate() {
             let case = format!("UpdatePackage({}, import {})", cadence.case, issued + 1);
             let mut body = source_only_update(&package_id, "package-bucket", "synonyms/v1.txt");
             if let Some(message) = message {
                 body["CommitMessage"] = json!(message);
             }
-            let answered = details(&update(&emulator, body).await, &case);
+            let answered = details(&import(&emulator, &package_id, body, &case).await, &case);
             assert_eq!(
                 answered["PackageID"].as_str(),
                 Some(package_id.as_str()),
@@ -936,9 +950,11 @@ async fn a_packages_version_history_is_bounded() {
 
     // The one past it is refused, and records nothing.
     let case = "UpdatePackage(past the quota)";
-    let refused = update(
+    let refused = import(
         &emulator,
+        &package_id,
         source_only_update(&package_id, "package-bucket", "synonyms/past-quota.txt"),
+        case,
     )
     .await;
     assert_eq!(

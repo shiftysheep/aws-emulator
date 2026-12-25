@@ -506,9 +506,11 @@ fn layer_bytes(seed: usize, len: usize) -> Vec<u8> {
 ///
 /// The rows differ along what the rule generalises over: whether the range claims more bytes
 /// than the blob carries or fewer, by how much they differ (one byte, many), where the range
-/// starts, and the degenerate ends of the class — an empty blob under a one-byte range, and
-/// a one-byte blob under an empty range. The matching part closes the table: the same range
-/// over the blob it does describe is accepted, so the refusals are about the disagreement.
+/// starts, and the degenerate end of the class — an empty blob under a range of two bytes.
+/// The matching part closes the table: the same range over the blob it does describe is
+/// accepted, so the refusals are about the disagreement. A request whose first byte is not
+/// BEFORE its last declares no part at all and is refused as an invalid parameter instead —
+/// see `layer_upload_parameter_refusals.rs`.
 #[tokio::test]
 async fn a_part_whose_range_misstates_its_size_names_both_sizes() {
     let router = emulator();
@@ -519,8 +521,8 @@ async fn a_part_whose_range_misstates_its_size_names_both_sizes() {
         ("a range of one byte more than the blob", 0, 10, 10),
         ("a range of one byte fewer than the blob", 0, 8, 10),
         ("a range of many bytes more than the blob", 0, 999, 10),
-        ("an empty blob under a one-byte range", 0, 0, 0),
-        ("a one-byte blob under an empty range", 5, 4, 1),
+        ("an empty blob under a two-byte range", 0, 1, 0),
+        ("a two-byte blob under a three-byte range past byte 0", 5, 7, 2),
     ];
 
     for (index, (case, first, last, size)) in rows.into_iter().enumerate() {

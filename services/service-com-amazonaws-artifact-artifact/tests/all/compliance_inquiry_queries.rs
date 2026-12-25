@@ -10,12 +10,13 @@
 //!   content carries, each one the `QuerySummary` projection of the stored query, in
 //!   ascending `queryIdentifier` ("[s]equential identifier of the query within the
 //!   inquiry"), and nothing is reported for a query nothing created;
-//! * a query's `status`/`statusMessage` move with the CLOCK, not with any call: a listing
-//!   inside the inquiry's processing span reports the non-terminal pair, a listing after it
-//!   reports the terminal pair, and every later listing reports that same record — so a
-//!   read never changes what a later caller sees. The answer a query holds is released by
-//!   that same transition: while its processing is in progress it reports neither a
-//!   `response` nor a `citation`, and the two are always reported together;
+//! * a query's `status`/`statusMessage` report what became of the work that answers it:
+//!   the retrieval runs where the query is SUBMITTED, so the first listing of a submitted
+//!   query already reports the terminal pair and the answer it produced, and every later
+//!   listing reports that same record — so a read never changes what a later caller sees.
+//!   The inquiry that owns the queries keeps its own clock-owed transition. The answer
+//!   travels as one: a `response` and the `citations` supporting it are always reported
+//!   together;
 //! * the page is bounded by `maxResults` (`@range(min: 1, max: 300)`) and resumed by a
 //!   `nextToken` this service issued for THIS inquiry — an OPAQUE cursor, not the
 //!   `<inquiryId>:<identifier>` pair it resumes at; a token it did not issue is refused
@@ -30,7 +31,6 @@
 //! each published bound and past it, and the shape of the refused token.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -39,6 +39,8 @@ use service_com_amazonaws_artifact_artifact::state::{
 };
 use service_com_amazonaws_artifact_artifact::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::harness::settled_inquiry_status;
 
 /// The values `QueryStatus` declares, spelled out here rather than imported from the crate
 /// so a status outside the enum fails this suite
@@ -66,16 +68,6 @@ const QUERY_IN_PROGRESS: &str = "Query processing is in-progress.";
 /// text came from the request itself, so its processing is over at the inquiry's due
 /// instant — which is also when the query starts reporting the answer it holds.
 const QUERY_TERMINAL: (&str, &str) = ("COMPLETED", "Query processing is complete.");
-
-/// The span after which an inquiry's processing is due to be over, plus slack. The handler
-/// stores the due instant rather than sleeping, so only the test waits.
-///
-/// Must stay above `crate::state::INQUIRY_PROCESSING_SPAN` (500 ms at the time of
-/// writing): if that span is ever raised, raise this with it.
-///
-/// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio without
-/// its `time` feature.
-const PAST_THE_PROCESSING_SPAN: Duration = Duration::from_millis(900);
 
 /// The fixed text this service answers for a token it did not issue. Spelled out here
 /// rather than imported from the crate so a changed constant fails this suite instead of
@@ -478,7 +470,7 @@ async fn a_listing_reports_the_queries_the_submitted_content_created() {
 }
 
 #[tokio::test]
-async fn a_querys_status_moves_with_the_clock_and_a_listing_changes_nothing() {
+async fn a_query_is_answered_where_it_is_submitted_and_a_listing_changes_nothing() {
     let router = emulator();
     let id = create(
         &router,
@@ -486,20 +478,9 @@ async fn a_querys_status_moves_with_the_clock_and_a_listing_changes_nothing() {
     )
     .await;
 
-    // Inside the processing span: the non-terminal pair the create reported.
-    let pending = list_queries(&router, &id, "").await;
-    assert_eq!(
-        pending
-            .queries()
-            .first()
-            .map(|q| (q["status"].as_str(), q["statusMessage"].as_str())),
-        Some((Some("PROCESSING"), Some(QUERY_IN_PROGRESS))),
-        "case \"inside the processing span\": the query is still processing, got {:?}",
-        pending.body
-    );
-
-    std::thread::sleep(PAST_THE_PROCESSING_SPAN);
-
+    // Inside the INQUIRY's processing span: the query the submission carried was answered
+    // where it was submitted, so the first read of it already reports the terminal pair —
+    // nothing is reported as still being worked on after the work is done.
     let settled = list_queries(&router, &id, "").await;
     assert_eq!(
         settled
@@ -507,9 +488,49 @@ async fn a_querys_status_moves_with_the_clock_and_a_listing_changes_nothing() {
             .first()
             .map(|q| (q["status"].as_str(), q["statusMessage"].as_str())),
         Some((Some(QUERY_TERMINAL.0), Some(QUERY_TERMINAL.1))),
-        "case \"past the processing span\": the clock owed the query a terminal status, \
-         got {:?}",
+        "case \"the first read of a submitted query\": the query is answered where it was \
+         submitted, got {:?}",
         settled.body
+    );
+    // The inquiry that owns it keeps its own transition: the create returned it
+    // non-terminal, so a read inside the span still reports that status.
+    let pending = send(
+        &router,
+        "GET",
+        &format!("/v1/compliance-inquiry/getMetadata?complianceInquiryId={id}"),
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(
+        (
+            pending.body["complianceInquiryDetail"]["status"].as_str(),
+            pending.body["complianceInquiryDetail"]["statusMessage"].as_str(),
+        ),
+        (
+            Some("PROCESSING"),
+            Some("Compliance inquiry processing is in-progress."),
+        ),
+        "case \"the inquiry inside its processing span\": the create returned the inquiry \
+         non-terminal, got {:?}",
+        pending.body
+    );
+
+    // Waited out by POLLING for the condition — the inquiry's own transition — rather than
+    // resting for the span: the handler stores the due instant, so what a suite waits on is
+    // the status, never the wall clock.
+    let became = settled_inquiry_status(&router, "past the inquiry's processing span", &id).await;
+    assert_eq!(
+        became, "COMPLETED",
+        "case \"past the inquiry's processing span\": the clock owed the inquiry its terminal \
+         status, got {became:?}"
+    );
+
+    let after = list_queries(&router, &id, "").await;
+    assert_eq!(
+        after.body, settled.body,
+        "case \"past the inquiry's processing span\": the query record is the one the first \
+         read reported, expected {:?}, got {:?}",
+        settled.body, after.body
     );
 
     // A read must not change what a later caller sees: the next two listings — one of

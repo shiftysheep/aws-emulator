@@ -310,6 +310,15 @@ pub enum WebsiteConfigurationRejection {
     /// Carries nothing of the request: the sentence S3 states for it names the member and what
     /// to do instead, and echoes nothing that was sent.
     BlankRedirectHostName,
+    /// A `HostName` — on either member that carries one — whose text holds a SPACE, which no
+    /// host name holds: "the host name to use in the redirect request" and "name of the host
+    /// where requests are redirected" (both members' own documentation), and the redirect is
+    /// made to that host, so a value no host can be named by describes a redirect that could
+    /// never be followed.
+    ///
+    /// Carries nothing of the request: the sentence S3 states for it names the element and the
+    /// character it may not hold, and echoes neither the host nor the rule it arrived on.
+    HostNameWithSpace,
     /// A `Redirect` naming both `ReplaceKeyPrefixWith` and `ReplaceKeyWith`: each "can be
     /// present only if" the other "is not provided" (both members' documentation).
     ConflictingKeyReplacement,
@@ -351,6 +360,7 @@ impl WebsiteConfigurationRejection {
             Self::TooManyRoutingRules { .. }
             | Self::EmptyCondition
             | Self::BlankRedirectHostName
+            | Self::HostNameWithSpace
             | Self::ConflictingKeyReplacement
             | Self::UnsupportedProtocol
             | Self::MissingRedirectAllHostName
@@ -442,6 +452,9 @@ impl std::fmt::Display for WebsiteConfigurationRejection {
                 "The HostName cannot be blank. To redirect within the same domain, the element \
                  should not be present."
             ),
+            // The sentence S3 publishes for a host name holding a space: fixed text naming the
+            // element and the character, with nothing of the request in it.
+            Self::HostNameWithSpace => write!(f, "The HostName cannot contain spaces."),
             Self::UnsupportedProtocol => write!(
                 f,
                 "Invalid protocol, protocol can be http or https. If not defined the \
@@ -508,6 +521,11 @@ pub fn validate_website_configuration(
         if redirect_all.host_name.is_empty() {
             return Err(WebsiteConfigurationRejection::MissingRedirectAllHostName);
         }
+        // And the host named has to be one a host can be NAMED by: the same rule the host of a
+        // routing rule's redirect is judged by ([`host_name_holds_a_space`]).
+        if host_name_holds_a_space(&redirect_all.host_name) {
+            return Err(WebsiteConfigurationRejection::HostNameWithSpace);
+        }
         check_protocol(&redirect_all.protocol)?;
         return Ok(());
     }
@@ -563,6 +581,16 @@ pub fn validate_website_configuration(
         {
             return Err(WebsiteConfigurationRejection::BlankRedirectHostName);
         }
+        // And a host name has to be one a host can be NAMED by, judged by the one rule both
+        // members that carry a host name are judged by ([`host_name_holds_a_space`]).
+        if rule
+            .redirect
+            .host_name
+            .as_deref()
+            .is_some_and(host_name_holds_a_space)
+        {
+            return Err(WebsiteConfigurationRejection::HostNameWithSpace);
+        }
         if rule.redirect.replace_key_prefix_with.is_some()
             && rule.redirect.replace_key_with.is_some()
         {
@@ -600,6 +628,22 @@ fn refused_status_code(code: &str) -> String {
 /// The status a status-code element stating NO text states: zero, which is no HTTP status, and
 /// what S3's refusal of such an element names.
 const ABSENT_STATUS_CODE: &str = "0";
+
+/// Whether `host_name` holds a SPACE, which no host name holds.
+///
+/// A host name is "the host name to use in the redirect request" (`Redirect$HostName`) and "name
+/// of the host where requests are redirected" (`RedirectAllRequestsTo$HostName`), and the two
+/// members name the same thing, so ONE reading for both: a name is made of the labels a host is
+/// reached by and a space separates no two of them, so text holding one names no host the
+/// redirect could be made to. Every kind of space counts, the tab and the line break a document
+/// may spell inside an element included, because none of them is part of a host name either.
+///
+/// The text is read AS IT WAS BOUND, with no trimming: an element's surrounding whitespace is
+/// markup rather than value and the codec has already dropped it, so what is left is the value
+/// the caller stated.
+pub(super) fn host_name_holds_a_space(host_name: &str) -> bool {
+    host_name.chars().any(char::is_whitespace)
+}
 
 /// Refuse a `Protocol` value outside [`PROTOCOL_VALUES`].
 pub(super) fn check_protocol(protocol: &Option<String>) -> Result<(), WebsiteConfigurationRejection> {

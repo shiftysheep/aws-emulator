@@ -29,6 +29,7 @@ use super::*;
 
 use crate::ops::types::{
     AnalysisLogExport, AnalysisLogExportError, AnalysisLogExportResultConfiguration,
+    AnalysisLogExportSummary,
 };
 
 /// The `AnalysisLogExportStatus` values this slice produces (model shape
@@ -248,7 +249,40 @@ pub fn analysis_log_export_not_found_message(membership_id: &str, export_id: &st
     format!("membership {membership_id} holds no analysis log export {export_id}")
 }
 
+/// The modelled `AnalysisLogExportSummary` projection of a stored export — the same record,
+/// narrowed to the members the summary shape declares (it carries neither the membership, the
+/// result configuration, the update instant nor the error).
+pub fn analysis_log_export_summary(export: &AnalysisLogExport) -> AnalysisLogExportSummary {
+    AnalysisLogExportSummary {
+        analysis_log_export_id: export.analysis_log_export_id.clone(),
+        analysis_id: export.analysis_id.clone(),
+        analysis_type: export.analysis_type.clone(),
+        status: export.status.clone(),
+        create_time: export.create_time,
+    }
+}
+
 impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
+    /// The exports `membership_id` started, MOST RECENT FIRST.
+    ///
+    /// "Lists analysis log exports, sorted by the most recent export"
+    /// (`ListAnalysisLogExports`), so the order they were started in is walked backwards; one
+    /// export is started per call, so that order is their order by create instant. An export
+    /// is a sub-resource of the ONE membership that started it
+    /// (`AnalysisLogExport$membershipId`), so no other membership's export is reachable here.
+    pub fn analysis_log_exports_of_membership(
+        &self,
+        membership_id: &str,
+    ) -> Vec<&AnalysisLogExport> {
+        self.analysis_log_export_order
+            .iter()
+            .rev()
+            .filter_map(|id| self.analysis_log_exports.get(id))
+            .map(|record| &record.export)
+            .filter(|export| export.membership_id == membership_id)
+            .collect()
+    }
+
     /// Record an export of `analysis_id` under `membership_id`, IN_PROGRESS with its write
     /// owed a span later, and answer its id.
     pub fn start_analysis_log_export(

@@ -21,12 +21,14 @@
 //!   refuse;
 //! * an operation on a record this service holds OF such an instance follows the
 //!   registry too — its own record is no warrant to report on or to change an instance
-//!   the account gave up — so the two operations on the instance's onboarding job are
-//!   refused alike and the WRITE among them removes nothing.
+//!   the account gave up — so the operations on the instance's onboarding job and the
+//!   ones on its Campaigns configuration are refused alike, and the WRITES among them,
+//!   the delete of that job and the delete of that configuration, remove nothing.
 //!
 //! The rows differ along what the rule generalises over: which operation of the class
-//! is called (all nine, spanning a write that mints a resource, the writes that
-//! configure the instance, a delete and the pure reads — the reads of the instance's own
+//! is called (all ten, spanning a write that mints a resource, the writes that
+//! configure the instance, the deletes — of one integration and of the instance's whole
+//! Campaigns configuration — and the pure reads, the reads of the instance's own
 //! configuration and of its own onboarding job among them, with the delete of that job
 //! driven by the tables below it), how the instance came to be
 //! missing from the registry (removed after onboarding, or never held at all), the form
@@ -136,16 +138,31 @@ fn campaign_body(instance: &str, name: &str) -> Value {
 ///
 /// The class is every operation that needs a USABLE instance: starting an onboarding
 /// job, creating a campaign, the instance-integration operations, the two on the
-/// instance's communication limits, and the two reads of the instance's own records —
-/// its Campaigns configuration and the onboarding job that wrote it. The
+/// instance's communication limits, the two reads of the instance's own records — its
+/// Campaigns configuration and the onboarding job that wrote it — and the removal of
+/// that configuration. The
 /// status and the
 /// code are the class's; which sentence each one states is a fact of its own wire, and
 /// `instance_refusal_messages.rs` tables all of them.
+///
+/// Two further operations of this service resolve their instance through the same gate
+/// and are driven by tables of their own rather than as rows here, because neither
+/// answers this table's refusal: the campaign LISTING filtered by an instance, which
+/// answers a 400 `ValidationException`
+/// ([`a_filtered_listing_follows_the_registry_too`]), and the delete of the instance's
+/// onboarding job, whose own status rule decides what the SERVED call does
+/// ([`the_onboarding_job_delete_follows_the_registry_whatever_the_record_says`]).
 fn class_operations(instance: &str) -> Vec<ClassRow> {
     let onboarding = format!("/v2/connect-instance/{instance}/onboarding");
     let integrations = format!("/v2/connect-instance/{instance}/integrations");
     let limits = format!("/v2/connect-instance/{instance}/communication-limits");
     let config = format!("/v2/connect-instance/{instance}/config");
+    // The configuration delete names a `campaignDeletionPolicy` (the operation's
+    // `@httpQuery` member, from `smithy_query(query="operation",
+    // operation="DeleteConnectInstanceConfig")`), so the row's served request cannot be
+    // refused for a decision the caller did not make and the row stays about the
+    // registry alone.
+    let config_delete = format!("{config}?campaignDeletionPolicy=RETAIN_ALL");
     let onboarding_body = json!({"encryptionConfig": {"enabled": false}});
     vec![
         (
@@ -226,6 +243,12 @@ fn class_operations(instance: &str) -> Vec<ClassRow> {
             ("GET", config, Value::Null),
             instance_config_not_found_message,
         ),
+        (
+            "DeleteConnectInstanceConfig",
+            ("DELETE", config_delete.clone(), Value::Null),
+            ("DELETE", config_delete, Value::Null),
+            not_onboarded_sentence,
+        ),
     ]
 }
 
@@ -233,6 +256,12 @@ fn class_operations(instance: &str) -> Vec<ClassRow> {
 /// sentence function.
 fn usability_sentence(_instance: &str) -> String {
     INSTANCE_NOT_FOUND_MESSAGE.to_string()
+}
+
+/// The fixed sentence about an instance that is not onboarded to Campaigns, as a row's
+/// sentence function.
+fn not_onboarded_sentence(_instance: &str) -> String {
+    INSTANCE_NOT_ONBOARDED_MESSAGE.to_string()
 }
 
 /// Drive one [`Request`] of `region`'s endpoint.
@@ -808,9 +837,14 @@ async fn a_filtered_listing_follows_the_registry_too() {
 /// be told the instance is configured by the read while every writer of that
 /// configuration refuses to touch it.
 ///
-/// The read reports and writes nothing, so the refusal leaves the record where it was:
-/// the same configuration is projected again, byte for byte, as soon as the account holds
-/// the instance once more.
+/// The operation that REMOVES that configuration follows it too, at the same status and
+/// the same modelled error: it states the sentence of its own wire rather than the
+/// configuration one (`instance_refusal_messages.rs` tables which operation states
+/// which), so it is driven beside the three rather than among them.
+///
+/// Neither the read nor any refused writer writes anything, so the refusals leave the
+/// record where it was: the same configuration is projected again, byte for byte, as soon
+/// as the account holds the instance once more.
 ///
 /// The rows differ along what the rule generalises over: the form of the instance id
 /// (`InstanceId`, len 1..256, pattern `^[-_.a-zA-Z0-9]+$`, from
@@ -855,7 +889,9 @@ async fn the_config_read_follows_the_registry_and_agrees_with_the_writers_off_it
         );
 
         // The read and the two writes that hang off the very configuration it reports,
-        // each driven against the instance the account no longer holds.
+        // each driven against the instance the account no longer holds. The delete of
+        // that configuration is driven right after them, apart only because its own wire
+        // states a different sentence.
         let probes: Vec<(&str, &str, String, Value)> = vec![
             (
                 "GetConnectInstanceConfig",
@@ -900,9 +936,32 @@ async fn the_config_read_follows_the_registry_and_agrees_with_the_writers_off_it
             );
         }
 
-        // The refused read reported nothing and wrote nothing: the account holds the
-        // instance again, and the configuration it projects is the one it projected
-        // before.
+        // The delete of the very configuration the read reports follows the registry
+        // too: the account gave the instance up, so there is no configuration of it to
+        // remove, whatever this service's own record still holds. Driven both with a
+        // `campaignDeletionPolicy` and without one, because the gate is resolved before
+        // the policy decides anything.
+        for policy in [Some("DELETE_ALL"), None] {
+            let path = match policy {
+                Some(policy) => format!("{config}?campaignDeletionPolicy={policy}"),
+                None => config.clone(),
+            };
+            let (status, answered) = call(&router, region, "DELETE", &path, &Value::Null).await;
+            let probe = format!("{case}: DeleteConnectInstanceConfig with policy {policy:?}");
+            assert_instance_not_found(&probe, status, &answered, INSTANCE_NOT_ONBOARDED_MESSAGE);
+            let (answered_status, answered_code, _) = refusal(&answered, status);
+            assert_eq!(
+                (answered_status, &answered_code),
+                (first.0, &first.1),
+                "case {probe:?}: expected the status and code {first_operation} answers \
+                 ({:?}), got {answered_status} {answered_code}",
+                (first.0, &first.1)
+            );
+        }
+
+        // The refused read reported nothing, and neither it nor the refused delete wrote
+        // anything: the account holds the instance again, and the configuration it
+        // projects is the one it projected before.
         router.register_connect_instance(region, &instance);
         let (status, body) = call(&router, region, "GET", &config, &Value::Null).await;
         assert_eq!(

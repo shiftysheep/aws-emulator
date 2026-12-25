@@ -565,6 +565,19 @@ impl Provisioner {
             Self::Ec2ClientVpnAuthorizationRule => {
                 client_vpn_authorization_rule_readiness(ctx, region, declared).await
             }
+            // `CreateInstanceConnectEndpoint` answers the endpoint `create-in-progress` — in
+            // which no client can connect through it — and Amazon EC2 reports it
+            // `create-complete` once one can, so the resource's creation is finished once that
+            // service reports it there
+            // ([`ec2_instance_connect_endpoints::instance_connect_endpoint_readiness`]).
+            Self::Ec2InstanceConnectEndpoint => {
+                Box::pin(instance_connect_endpoint_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each of these Amazon Bedrock AgentCore creates answers `202 Accepted` with the
             // resource in the transient status its own family documents — a runtime, a
             // gateway and a target `CREATING`, a memory `CREATING` on its way to `ACTIVE` —
@@ -1250,6 +1263,18 @@ impl Provisioner {
             Self::MqBroker => {
                 Box::pin(mq_broker_ready_attributes(ctx, region, physical_resource_id)).await
             }
+            // An endpoint's `State` is not the one its create answered once Amazon EC2 has
+            // brought it up, and the DNS names and network placement beside it are that
+            // service's own, so the type's attributes are read off the endpoint again when it
+            // reports it `create-complete`.
+            Self::Ec2InstanceConnectEndpoint => {
+                Box::pin(instance_connect_endpoint_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(BTreeMap::new()),
         }
     }
@@ -1643,6 +1668,20 @@ impl Provisioner {
             // RULE needs no arm: `RevokeClientVpnIngress` takes the grant off as it answers.)
             Self::Ec2ClientVpnEndpoint => {
                 Box::pin(client_vpn_endpoint_removal(ctx, region, physical_resource_id)).await
+            }
+            // `DeleteInstanceConnectEndpoint` leaves the endpoint `delete-in-progress` — a state
+            // of its own in `Ec2InstanceConnectEndpointState` — and Amazon EC2 goes on reporting
+            // the endpoint in it until the take-down is through, so the deletion is finished
+            // once that service reports it `delete-complete` or no longer holds it
+            // ([`ec2_instance_connect_endpoints::instance_connect_endpoint_removal`]). Which is
+            // what keeps a teardown from deleting the subnet the endpoint still sits in.
+            Self::Ec2InstanceConnectEndpoint => {
+                Box::pin(instance_connect_endpoint_removal(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             // `DeleteScheduleGroup` leaves the group `DELETING` — "when you delete a group, it
             // remains in a DELETING state until all of its associated schedules are deleted …

@@ -15,7 +15,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{await_condition, Answer, Emulator};
+use crate::harness::{await_condition, Answer, Emulator, REGION};
 
 /// A monitor resource list as the wire carries it: one `{type, identifier}` entry
 /// per pair. The types are the ones the model declares for
@@ -121,11 +121,11 @@ fn rows() -> Vec<Row> {
         Row {
             case: "every local resource removed, plus entries the monitor does not hold",
             name: "floor-with-absent",
-            local: vec![("AWS::Region", "eu-west-1")],
+            local: vec![("AWS::Region", REGION)],
             remote: vec![],
             update: json!({
                 "localResourcesToRemove": resources(&[
-                    ("AWS::Region", "eu-west-1"),
+                    ("AWS::Region", REGION),
                     ("AWS::EC2::VPC", "vpc-absent"),
                 ])
             }),
@@ -149,7 +149,7 @@ fn rows() -> Vec<Row> {
             remote: vec![],
             update: json!({
                 "localResourcesToRemove": resources(&[("AWS::EC2::VPC", "vpc-1")]),
-                "localResourcesToAdd": resources(&[("AWS::Region", "ap-south-1")]),
+                "localResourcesToAdd": resources(&[("AWS::Region", REGION)]),
             }),
             outcome: Outcome::Accepted {
                 local: 1,
@@ -182,11 +182,11 @@ fn rows() -> Vec<Row> {
             case: "every remote resource removed: the remote list carries no minimum",
             name: "floor-empty-remote",
             local: vec![("AWS::EC2::VPC", "vpc-1")],
-            remote: vec![("AWS::AWSService", "S3"), ("AWS::Region", "us-east-2")],
+            remote: vec![("AWS::AWSService", "S3"), ("AWS::Region", REGION)],
             update: json!({
                 "remoteResourcesToRemove": resources(&[
                     ("AWS::AWSService", "S3"),
-                    ("AWS::Region", "us-east-2"),
+                    ("AWS::Region", REGION),
                 ])
             }),
             outcome: Outcome::Accepted {

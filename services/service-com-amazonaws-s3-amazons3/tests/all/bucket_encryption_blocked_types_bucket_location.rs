@@ -113,13 +113,10 @@ fn configurations() -> Vec<Configuration> {
             reset: false,
         },
         Configuration {
-            case: "two rules, one of them naming a key",
-            rules: vec![
-                Rule::by_default(DEFAULT_SSE_ALGORITHM),
-                Rule::by_default("aws:kms")
-                    .with_key(KEY_ARN)
-                    .with_bucket_key(true),
-            ],
+            case: "a KMS rule naming a key ARN with the Bucket Key on",
+            rules: vec![Rule::by_default("aws:kms")
+                .with_key(KEY_ARN)
+                .with_bucket_key(true)],
             reset: false,
         },
         Configuration {

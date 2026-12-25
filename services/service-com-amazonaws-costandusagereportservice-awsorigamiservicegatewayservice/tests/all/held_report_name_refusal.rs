@@ -29,20 +29,13 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_costandusagereportservice_awsorigamiservicegatewayservice::state::MAX_REPORTS;
 
-use super::report_definition_lifecycle::{error_code, expected_read_back, minimal_definition, Cur};
+use super::report_definition_lifecycle::{
+    error_code, error_message, expected_read_back, minimal_definition, Cur,
+};
 
 /// The longest name the model allows: `ReportName` is length 0..256
 /// (`smithy_query(shape="ReportName")`).
 const REPORT_NAME_MAX: usize = 256;
-
-/// The `Message` member of an error body, under either spelling: the model names the
-/// member `Message`, and the JSON protocols render an error message member lowercase.
-/// Either one present means the service sent a message, so both are looked up.
-fn error_message(body: &Value) -> Option<&Value> {
-    ["Message", "message"]
-        .into_iter()
-        .find_map(|key| body.get(key))
-}
 
 /// A name using every punctuation character the `ReportName` pattern allows
 /// (`^[0-9A-Za-z!\-_.*'()]+$`, per `smithy_query(shape="ReportName")`).

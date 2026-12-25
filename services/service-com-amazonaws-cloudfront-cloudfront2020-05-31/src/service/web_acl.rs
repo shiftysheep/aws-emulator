@@ -74,6 +74,7 @@ pub struct Refusal {
 /// this service's store before asking, and the decision reads its own records under a
 /// shared lock, evaluates with the lock released, writes its data plane's own bookkeeping
 /// under an exclusive one, and publishes the `AWS/WAFV2` counters once that lock is gone.
+#[allow(clippy::too_many_arguments)]
 pub fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     web_acl_id: &str,
@@ -82,6 +83,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     viewer_path: &str,
     query: &str,
     viewer_host: &str,
+    request_id: &str,
 ) -> (Option<Refusal>, Option<waf_logs::LoggedRecord>) {
     if !names_a_web_acl_arn(web_acl_id) {
         return (None, None);
@@ -108,7 +110,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         engine,
         web_acl_id,
         &inspected,
-        &viewer_context(req, distribution_id),
+        &viewer_context(req, distribution_id, request_id),
     ) else {
         return (None, None);
     };
@@ -205,8 +207,14 @@ pub const VIEWER_JA3_FINGERPRINT: &str = "x-emulator-cloudfront-viewer-ja3";
 pub const VIEWER_JA4_FINGERPRINT: &str = "x-emulator-cloudfront-viewer-ja4";
 
 /// What THIS service knows about the viewer request beside the request itself, which WAF
-/// reports or inspects: the distribution that took it, the scheme the viewer dialled and the
-/// TLS fingerprints of its handshake.
+/// reports or inspects: the id the edge gave it, the distribution that took it, the scheme
+/// the viewer dialled and the TLS fingerprints of its handshake.
+///
+/// The id is the one the edge stamped on this exchange (`X-Amz-Cf-Id`, "identifies the
+/// request that you're interested in"), which is what a record of the request reports as
+/// its `requestId`: the service that TOOK the request is what gives it an id, and the id
+/// this one gives it is the one its own logs and the viewer's own answer carry, so a WAF
+/// record and an edge log of one request name the same request.
 ///
 /// The distribution is what a record of the request reports as its `httpSourceId` ("the
 /// identifier of the Amazon Web Services resource associated with the web ACL (for example,
@@ -220,7 +228,11 @@ pub const VIEWER_JA4_FINGERPRINT: &str = "x-emulator-cloudfront-viewer-ja4";
 /// the hello it terminated; a viewer that reached this plane any other way — the emulator's
 /// own endpoint, where the core terminates the handshake — carries none, and a web ACL's
 /// `FallbackBehavior` is then what decides a statement over them.
-fn viewer_context(req: &RtRequest, distribution_id: &str) -> waf_edge::ViewerContext {
+fn viewer_context(
+    req: &RtRequest,
+    distribution_id: &str,
+    request_id: &str,
+) -> waf_edge::ViewerContext {
     let header = |name: &str| {
         req.headers()
             .get(name)
@@ -228,6 +240,7 @@ fn viewer_context(req: &RtRequest, distribution_id: &str) -> waf_edge::ViewerCon
             .map(str::to_string)
     };
     waf_edge::ViewerContext {
+        request_id: Some(request_id.to_string()).filter(|id| !id.is_empty()),
         source_id: Some(distribution_id.to_string()).filter(|id| !id.is_empty()),
         // The ONE reading of the scheme a viewer dialled this plane over
         // (`super::edge::generated_headers::viewer_scheme`), which is also what the header

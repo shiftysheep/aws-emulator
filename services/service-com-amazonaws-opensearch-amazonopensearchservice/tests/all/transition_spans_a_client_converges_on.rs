@@ -22,14 +22,12 @@
 //! Every terminal state is reached by polling the CONDITION through the operation a client
 //! polls ([`super::domain_lifecycle::poll_until`]) rather than by sleeping for a span.
 //!
-//! The rows span the lifecycles a client of this service chains: the ASSOCIATION of a
+//! The rows span the lifecycles a client of this service chains: a PACKAGE's content copy,
+//! the ASSOCIATION of a
 //! package with a domain and the DISSOCIATION that takes it off again, a service-managed VPC
 //! ENDPOINT's create and the change to one, and an engine version UPGRADE — each the
 //! lifecycle of a different resource, so the rule is asserted across the set rather than on
-//! one of them. A PACKAGE's content copy stands beside them as the one piece of work in the
-//! set a call PERFORMS rather than owes — the import reads the content inside the call
-//! (`crate::state::PACKAGE_COPY`) — so what is asserted for it is that nothing is left for a
-//! client to wait out.
+//! one of them.
 //!
 //! [`super::waiter_poll_gap_cost`] owns the same two-sided bound for the two transitions a
 //! maintenance client waits on (a domain's provisioning and a maintenance run), and
@@ -51,7 +49,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::compatible_versions::{compatible, entries as version_rows, target_versions};
 use super::domain_lifecycle::{create_baseline, poll_until, settled_domain, Emulator};
-use super::package_associations::{create_package, member as association_member};
+use super::package_associations::{create_importing_package, member as association_member};
 use super::package_dissociation::{associate, dissociate_one, listed_status};
 use super::published_package_catalog::{describe as describe_packages, reported as package_rows};
 use super::upgrade_history::upgrade;
@@ -219,23 +217,16 @@ async fn each_package_transition_is_owed_a_span_a_polling_client_converges_on() 
     settled_domain(&emulator, domain).await;
 
     // === a package's content copy ===
-    // The one piece of work in this set the call PERFORMS rather than owes: nothing of the
-    // copy is outstanding once the import has answered, so the read after it already reports
-    // the content in place and there is no span for a client to converge on.
     let case = "a package's content copy";
-    let package_id = create_package(&emulator, "converging-dictionary", PACKAGE_TYPE_TXT_DICTIONARY)
-        .await;
-    assert_eq!(
-        package_copy_span(&emulator, &package_id, case),
-        Duration::ZERO,
-        "case {case}: expected the import itself to have accounted for the copy, leaving a \
-         client nothing to wait out"
-    );
-    assert_eq!(
-        package_status(&emulator, &package_id, case).await.as_deref(),
-        Some(PACKAGE_STATUS_AVAILABLE),
-        "case {case}: expected the read taken after the import to report the content in place"
-    );
+    let package_id =
+        create_importing_package(&emulator, "converging-dictionary", PACKAGE_TYPE_TXT_DICTIONARY)
+            .await;
+    converging_span(case, package_copy_span(&emulator, &package_id, case));
+    poll_until(case, || async {
+        package_status(&emulator, &package_id, case).await.as_deref()
+            == Some(PACKAGE_STATUS_AVAILABLE)
+    })
+    .await;
 
     // === the association of that package with the domain ===
     let case = "a package association";

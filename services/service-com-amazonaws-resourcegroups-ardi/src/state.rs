@@ -998,6 +998,115 @@ pub fn check_configuration(items: &[GroupConfigurationItem]) -> Result<(), Strin
     Ok(())
 }
 
+/// `Ok(())` when `supplied` — the configuration a request would put in place of
+/// `held`, the one the group holds — still associates the group with every service
+/// `held` associates it with, else the message the refusal reports.
+///
+/// A service configuration associates the group with an Amazon Web Services service
+/// and specifies how that service interacts with the group's resources
+/// (`smithy_query(query="doc",shape="PutGroupConfigurationInput",member="Configuration")`),
+/// so the association is a property of the GROUP: an update replaces the
+/// configuration document, and the group stays associated with the services it is
+/// associated with. A document that drops one of those items is therefore
+/// incomplete, and the refusal names the items it has to carry. The group's own
+/// parameters ([`GENERIC_CONFIGURATION_TYPE`]) associate it with no service, so a
+/// document that drops them drops no association.
+pub fn check_configuration_update(
+    held: Option<&Vec<GroupConfigurationItem>>,
+    supplied: &[GroupConfigurationItem],
+) -> Result<(), String> {
+    let mut missing: Vec<&str> = Vec::new();
+    for associated in held
+        .into_iter()
+        .flatten()
+        .map(|item| item.r#type.as_str())
+        .filter(|held| *held != GENERIC_CONFIGURATION_TYPE)
+    {
+        if !supplied.iter().any(|item| item.r#type == associated)
+            && !missing.contains(&associated)
+        {
+            missing.push(associated);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(missing_configurations_message(missing))
+}
+
+/// The message this service answers a configuration document that does not declare
+/// every configuration type it requires.
+///
+/// The fixed text names the class and the variable part is the required types the
+/// document does not carry, comma-separated in the order they were required; each is
+/// a modelled `GroupConfigurationType`, so the caller reads back the item it would
+/// have had to send.
+pub fn missing_configurations_message<'a>(types: impl IntoIterator<Item = &'a str>) -> String {
+    format!(
+        "One or more configuration are missing: {}",
+        types.into_iter().collect::<Vec<&str>>().join(", "),
+    )
+}
+
+/// The input members of `CreateGroup` that DEFINE a group's membership, in the
+/// order a refusal naming them lists them.
+///
+/// Neither is `@required` in the model, but a group holds the resources a resource
+/// query resolves or the ones a service configuration governs — "You can optionally
+/// include either a resource query or a service configuration"
+/// (`smithy_query(query="doc",shape="CreateGroup")`) — so a create that supplies
+/// neither defines no membership at all and is refused
+/// ([`missing_parameters_message`]) before any group is stored.
+pub const MEMBERSHIP_DEFINING_MEMBERS: [&str; 2] = ["ResourceQuery", "Configuration"];
+
+/// The message this service answers a request that supplies none of the input
+/// members the operation requires of it at runtime.
+///
+/// The fixed text names the class and the variable part is those members, in the
+/// order the caller hands them over and spelled as the wire names them
+/// ([`as_the_wire_names_it`]), so the caller reads back the parameters it would have
+/// had to send.
+pub fn missing_parameters_message<'a>(members: impl IntoIterator<Item = &'a str>) -> String {
+    let named: Vec<String> = members.into_iter().map(as_the_wire_names_it).collect();
+    format!("One or more parameters are missing: {}", named.join(", "))
+}
+
+/// A modelled member name as the wire names it: the modelled name with a lower-case
+/// first letter (`ResourceQuery` -> `resourceQuery`).
+///
+/// Only the first character changes, so the rest of the name keeps the model's own
+/// casing and a name that is already lower-case first is unchanged.
+fn as_the_wire_names_it(member: &str) -> String {
+    let mut characters = member.chars();
+    match characters.next() {
+        None => String::new(),
+        Some(first) => first.to_lowercase().collect::<String>() + characters.as_str(),
+    }
+}
+
+/// The least rank the modelled `Criticality` admits
+/// (`smithy_query(query="shape",shape="Criticality")`, range 1..10), which is the
+/// MOST critical rank: "a rank of 1 being the most critical".
+pub const MIN_CRITICALITY: i32 = 1;
+
+/// The greatest rank the modelled `Criticality` admits, the least critical one.
+pub const MAX_CRITICALITY: i32 = 10;
+
+/// `Ok(())` when `value` — a criticality written as a string, the form a filter
+/// carries one in — is a rank the modelled `Criticality` admits, else the message
+/// the refusal reports.
+///
+/// The ONE place this service judges a criticality that reaches it outside an
+/// integer member, so every operation taking one as text refuses the same values
+/// with the same sentence. The variable part is the value the request carried,
+/// verbatim, since that is the one thing the caller has to correct.
+pub fn check_criticality(value: &str) -> Result<(), String> {
+    match value.parse::<i32>() {
+        Ok(rank) if (MIN_CRITICALITY..=MAX_CRITICALITY).contains(&rank) => Ok(()),
+        _ => Err(format!("Criticality value is not valid: {value}")),
+    }
+}
+
 /// A service-configuration update that the clock already owes at
 /// [`PendingGroupConfiguration::due_at`], whether or not anybody calls.
 #[derive(Debug, Clone)]
@@ -1053,6 +1162,35 @@ pub const STATIC_MEMBERSHIP_CONFIGURATION_TYPES: &[&str] = &[
 /// (`smithy_query(query="doc",shape="Group",member="ApplicationTag")`).
 pub const APPLICATION_GROUP_CONFIGURATION_TYPE: &str = "AWS::ResourceGroups::ApplicationGroup";
 
+/// The service configuration type that carries a group's OWN parameters rather
+/// than associating it with another service.
+///
+/// Every other configuration type names the service the group is associated with
+/// (`AWS::<service>::<configuration>`); this one names Resource Groups itself and
+/// is where a configuration states the parameters the group is held to — the
+/// resource types it admits ([`ALLOWED_RESOURCE_TYPES_PARAMETER`]) and whether it
+/// is protected from deletion ([`DELETION_PROTECTION_PARAMETER`]). It therefore
+/// associates the group with no service, and a configuration carrying it alone
+/// associates the group with none either ([`associates_a_service`]).
+pub const GENERIC_CONFIGURATION_TYPE: &str = "AWS::ResourceGroups::Generic";
+
+/// Whether `items` — a `GroupConfigurationList` — associate the group with an
+/// Amazon Web Services service, which is what a service configuration DOES: "a
+/// configuration associates the resource group with an Amazon Web Services service
+/// and specifies how the service can interact with the resources in the group"
+/// (`smithy_query(query="doc",shape="CreateGroupInput",member="Configuration")`).
+///
+/// An item of any type but [`GENERIC_CONFIGURATION_TYPE`] names that service, so a
+/// document carrying one associates the group with it; a document that is empty, or
+/// that carries the generic item alone, sets the group's own parameters and
+/// associates it with nothing — so it defines no membership for a group that has no
+/// resource query either.
+pub fn associates_a_service(items: &[GroupConfigurationItem]) -> bool {
+    items
+        .iter()
+        .any(|item| item.r#type != GENERIC_CONFIGURATION_TYPE)
+}
+
 /// The one tag key an application group's membership tag is written with.
 ///
 /// The modelled `ApplicationTagKey` pattern is `^awsApplication$`
@@ -1071,6 +1209,87 @@ pub const APPLICATION_TAG_KEY: &str = "awsApplication";
 /// group and the operation, and the catalog of supported forms is this emulator's
 /// own state, not something a refusal reports.
 pub const UNSUPPORTED_TARGET_MESSAGE: &str = "This operation does not support the target";
+
+/// The message this service answers when a request carries an input member the
+/// operation does not support for the group it addresses.
+///
+/// One FIXED sentence, whichever member it is about and whatever value it carried:
+/// the member and the value are already in the request, and which members a group's
+/// form supports is this service's own rule rather than something a refusal
+/// enumerates.
+pub const UNSUPPORTED_PARAMETER_MESSAGE: &str = "Unsupported parameter for this operation";
+
+/// The input members that describe the APPLICATION group alone, in the order an
+/// operation reads them.
+///
+/// Each is documented as an attribute "of the application group" —
+/// `Criticality` as "the critical rank of the application group", `Owner` as the
+/// owner "of this application group" and `DisplayName` as "the name of the
+/// application group"
+/// (`smithy_query(query="operation",operation="UpdateGroup")`) — so a group that is
+/// not an application group carries none of them and an update sending one is
+/// refused ([`UNSUPPORTED_PARAMETER_MESSAGE`]) rather than stored.
+pub const APPLICATION_GROUP_MEMBERS: [&str; 3] = ["Criticality", "Owner", "DisplayName"];
+
+/// `Ok(())` when the application-group attributes a request carries may be applied
+/// to the group it addresses, else the sentence that refusal carries
+/// ([`UNSUPPORTED_PARAMETER_MESSAGE`]).
+///
+/// The ONE place this service judges that, so every operation taking one of
+/// [`APPLICATION_GROUP_MEMBERS`] — the create that would store them and the update
+/// that would replace them — refuses the same requests with the same sentence. The
+/// attributes are handed over as the request carries them, and
+/// `application_group` is whether the group they would be applied to is an
+/// application group, since that is what the caller resolves differently: a create
+/// reads it off the configuration the request carries, an update off the stored
+/// group.
+pub fn check_application_group_attributes(
+    application_group: bool,
+    criticality: Option<i32>,
+    owner: Option<&str>,
+    display_name: Option<&str>,
+) -> Result<(), String> {
+    if application_group
+        || (criticality.is_none() && owner.is_none() && display_name.is_none())
+    {
+        return Ok(());
+    }
+    Err(UNSUPPORTED_PARAMETER_MESSAGE.to_string())
+}
+
+/// The fixed part of the message a listing refuses a `resource-type` filter value
+/// that is not a resource type at all with, before the values that failed the
+/// validation.
+///
+/// The values a `resource-type` filter carries are resource types, so a value
+/// outside the types this service resolves resources of
+/// ([`supports_query_resource_type`]) names no type a group's resources could have.
+/// The refusal names the offending values, as the sibling listing's own
+/// filter-validation refusal does: a caller reading the sentence alone could not
+/// tell which entry of its own list is at fault otherwise.
+pub const FILTER_RESOURCE_TYPES_NOT_VALID_MESSAGE: &str =
+    "The resource types specified as filters in the request are not valid:";
+
+/// `Ok(())` when every value of a `resource-type` filter is a resource type this
+/// service resolves resources of, else the message the refusal reports, naming the
+/// values that are not — in the order the filter lists them, each named once.
+pub fn check_filter_resource_types<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let mut invalid: Vec<&str> = Vec::new();
+    for value in values {
+        if !supports_query_resource_type(value) && !invalid.contains(&value) {
+            invalid.push(value);
+        }
+    }
+    if invalid.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{FILTER_RESOURCE_TYPES_NOT_VALID_MESSAGE} {}",
+        invalid.join(", "),
+    ))
+}
 
 /// The service-configuration parameter that names the resource types a group's
 /// members may have.

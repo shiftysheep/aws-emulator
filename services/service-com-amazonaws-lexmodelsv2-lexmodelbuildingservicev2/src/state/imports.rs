@@ -79,6 +79,27 @@ pub fn merge_strategy_not_valid(merge_strategy: &str) -> String {
     format!("mergeStrategy is not a valid value for {merge_strategy}.")
 }
 
+/// What `StartImport` states when the resource an import would create carries a name a
+/// resource of the same kind already holds, and the merge strategy does not replace it
+/// ([`MERGE_STRATEGY_FAIL_ON_CONFLICT`]: "existing resources are not overwritten and the
+/// import fails").
+///
+/// The refusal is the modelled `ConflictException` (HTTP 409), stated the same way for
+/// every kind of resource an import creates: the fixed text is `Could not perform Import
+/// operation, since the `, ` (id: `, `) with the same name ` and ` already exists`. The
+/// variable parts are how this service names that kind of resource ([`BOT_RESOURCE_LABEL`],
+/// [`TEST_SET_RESOURCE_LABEL`]), the identifier of the resource that HOLDS the name, read
+/// off this service's own state, and the name the archive or the request asked for, copied
+/// verbatim — so a caller reads back both the resource in its way and the name it has to
+/// change.
+#[must_use]
+pub fn import_name_taken(resource_label: &str, resource_id: &str, name: &str) -> String {
+    format!(
+        "Could not perform Import operation, since the {resource_label} (id: {resource_id}) \
+         with the same name {name} already exists"
+    )
+}
+
 /// How long after a start the `InProgress` -> terminal transition of an import falls due.
 ///
 /// AWS documents the transition but not its duration (`StartImport` answers while the

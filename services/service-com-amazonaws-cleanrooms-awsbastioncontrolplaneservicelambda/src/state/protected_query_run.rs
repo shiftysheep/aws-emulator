@@ -48,10 +48,10 @@ use ::service_common::sql_wire_planes::sql_engine::{
 
 use crate::ops::types::{
     AnalysisSource, ConfiguredTable, ConfiguredTableAnalysisRulePolicy,
-    ConfiguredTableAnalysisRulePolicyV1, ProtectedQuery, ProtectedQueryError,
-    ProtectedQueryOutput, ProtectedQueryOutputConfiguration, ProtectedQueryResult,
-    ProtectedQueryS3Output, ProtectedQueryS3OutputConfiguration, ProtectedQuerySingleMemberOutput,
-    RetryInfo, TableReference,
+    ConfiguredTableAnalysisRulePolicyV1, IntermediateTableDependency, ProtectedQuery,
+    ProtectedQueryError, ProtectedQueryOutput, ProtectedQueryOutputConfiguration,
+    ProtectedQueryResult, ProtectedQueryS3Output, ProtectedQueryS3OutputConfiguration,
+    ProtectedQuerySingleMemberOutput, RetryInfo, TableReference,
 };
 
 use super::CleanRoomsState;
@@ -213,7 +213,7 @@ pub(crate) fn run_protected_query<Eng: Send + Sync + 'static>(
             ))
         }
     };
-    match write_result(engine, query, &answered) {
+    match write_result(engine, query, &answered, &plans) {
         Ok(result) => QueryRun::Succeeded(result),
         Err(error) => QueryRun::Failed(error),
     }
@@ -317,22 +317,57 @@ struct Relation {
     rows: Vec<Vec<Option<String>>>,
 }
 
-/// What one relation of a statement stands for, resolved out of this service's own store:
-/// everything the rows behind it are read with, and nothing of this store.
+/// What one relation of a statement stands for, resolved out of this service's own store.
+///
+/// A statement of a collaboration reads two kinds of relation: a CONFIGURED TABLE the
+/// submitting membership associates, whose rows are the objects behind a Data Catalog table,
+/// and an INTERMEDIATE TABLE of that membership, whose rows are the ones a population of it
+/// already computed and this service holds. The second needs nothing read outside this store,
+/// so it is resolved whole here.
 #[derive(Debug, Clone)]
-struct RelationPlan {
+enum RelationPlan {
+    /// A configured table association of the submitting membership.
+    Catalog(CatalogRelationPlan),
+    /// A populated intermediate table of the submitting membership: "populate" "makes the
+    /// results available for querying" (`PopulateIntermediateTable`), and this is what a
+    /// statement that names one reads.
+    Populated(PopulatedRelationPlan),
+}
+
+/// See [`RelationPlan::Catalog`]: everything the rows behind a configured table are read with,
+/// and nothing of this store.
+#[derive(Debug, Clone)]
+struct CatalogRelationPlan {
     /// The configured table association's name — "used to query the underlying configured
     /// table" (`CreateConfiguredTableAssociationInput$name`), which is what the statement
     /// names and what the relation is held under in the engine.
     name: String,
     /// The configured table's own name, which is what a failure about it names.
     configured_table: String,
+    /// The configured table's own id, which is what a version populated from it depends on.
+    configured_table_id: String,
     /// The Data Catalog database and table the configured table references.
     database: String,
     table: String,
     /// The columns the analysis rules of that configured table let a query read, in the
     /// order the configured table declares them.
     exposed: Vec<String>,
+}
+
+/// See [`RelationPlan::Populated`]: the rows a population of an intermediate table computed,
+/// read out of this service's own store, with what a version populated FROM it depends on.
+#[derive(Debug, Clone)]
+struct PopulatedRelationPlan {
+    /// The relation as the engine holds it: the table's name, the columns its schema states
+    /// and the rows its active version holds.
+    relation: Relation,
+    /// The intermediate table's own id and name, which is what a version populated from it
+    /// depends on.
+    intermediate_table: String,
+    intermediate_table_name: String,
+    /// The base tables that table itself depends on, which a version populated through it
+    /// depends on INDIRECTLY (`IntermediateTableDependency$parentType`).
+    inherited: Vec<IntermediateTableDependency>,
 }
 
 /// Resolve every relation `sql` names, as the submitting membership may read it.
@@ -352,44 +387,142 @@ fn resolve_relations(
     })?;
     let mut plans = Vec::new();
     for name in named {
-        // A name the submitting membership has no association under is not a relation of
-        // this collaboration at all: nothing is loaded for it, and the statement is
-        // answered by the engine the way one naming a table that is not there is.
-        let Some(table) = configured_table_for(store, membership_id, &name) else {
+        // The membership's own ASSOCIATIONS are resolved first, so the relation a statement
+        // reads is determinate even where an intermediate table and an association of one
+        // membership carry the same name: an association is "used to query the underlying
+        // configured table", which is the relation that name was given for.
+        if let Some(table) = configured_table_for(store, membership_id, &name) {
+            plans.push(RelationPlan::Catalog(catalog_relation(
+                store, &name, table,
+            )?));
             continue;
-        };
-        let exposed = exposed_columns(store, table);
-        if exposed.is_empty() {
-            return Err(protected_query_error(
-                PROTECTED_QUERY_ERROR_CODE_INVALID_RESOURCE,
-                format!(
-                    "The configured table {} associated as {name} carries no analysis rule that \
-                     allows this query to read any of its columns.",
-                    table.name
-                ),
-            ));
         }
-        let TableReference::Glue(reference) = &table.table_reference else {
-            // Every other member of the `TableReference` union names a table in a store
-            // this emulator holds nothing of, so there is no data behind it to read.
-            return Err(protected_query_error(
-                PROTECTED_QUERY_ERROR_CODE_INVALID_RESOURCE,
-                format!(
-                    "The configured table {} associated as {name} references a table this \
-                     collaboration cannot read data from.",
-                    table.name
-                ),
-            ));
-        };
-        plans.push(RelationPlan {
-            name,
-            configured_table: table.name.clone(),
-            database: reference.database_name.clone(),
-            table: reference.table_name.clone(),
-            exposed,
-        });
+        // An intermediate table of the submitting membership is a relation of this
+        // collaboration too: its rows are the ones a population of it already computed, held
+        // by this service rather than behind a catalog table, so nothing outside this store is
+        // read for it.
+        if let Some(populated) = populated_relation(store, membership_id, &name) {
+            plans.push(RelationPlan::Populated(populated));
+            continue;
+        }
+        // A name the submitting membership holds neither under is not a relation of this
+        // collaboration at all: nothing is loaded for it, and the statement is answered by the
+        // engine the way one naming a table that is not there is.
     }
     Ok(plans)
+}
+
+/// The configured table `table`, associated as `name`, as the rows behind it are read.
+fn catalog_relation(
+    store: &CleanRoomsState,
+    name: &str,
+    table: &ConfiguredTable,
+) -> Result<CatalogRelationPlan, ProtectedQueryError> {
+    let exposed = exposed_columns(store, table);
+    if exposed.is_empty() {
+        return Err(protected_query_error(
+            PROTECTED_QUERY_ERROR_CODE_INVALID_RESOURCE,
+            format!(
+                "The configured table {} associated as {name} carries no analysis rule that \
+                 allows this query to read any of its columns.",
+                table.name
+            ),
+        ));
+    }
+    let TableReference::Glue(reference) = &table.table_reference else {
+        // Every other member of the `TableReference` union names a table in a store
+        // this emulator holds nothing of, so there is no data behind it to read.
+        return Err(protected_query_error(
+            PROTECTED_QUERY_ERROR_CODE_INVALID_RESOURCE,
+            format!(
+                "The configured table {} associated as {name} references a table this \
+                 collaboration cannot read data from.",
+                table.name
+            ),
+        ));
+    };
+    Ok(CatalogRelationPlan {
+        name: name.to_string(),
+        configured_table: table.name.clone(),
+        configured_table_id: table.id.clone(),
+        database: reference.database_name.clone(),
+        table: reference.table_name.clone(),
+        exposed,
+    })
+}
+
+/// The populated intermediate table `name` of `membership_id`, as the engine holds it.
+///
+/// A table nothing has populated, or whose populated data has expired, holds no rows at all:
+/// it is no relation of the statement, which the engine then answers the way it answers one
+/// naming a table that is not there.
+///
+/// What it EXPOSES is what its own analysis rule allows a query to read: a `custom` rule's
+/// `disallowedOutputColumns` is "the list of columns that are not allowed in the query output",
+/// so such a column is not loaded at all — the same rule [`exposed_columns`] applies to a
+/// configured table's columns, which is what keeps a statement from reading one.
+fn populated_relation(
+    store: &CleanRoomsState,
+    membership_id: &str,
+    name: &str,
+) -> Option<PopulatedRelationPlan> {
+    let (table, version) = store.populated_intermediate_table(membership_id, name)?;
+    let disallowed = disallowed_intermediate_table_columns(store, table);
+    // Which of the version's columns a statement may read, and where each one stands in a row
+    // the version holds — read as a configured table's exposed columns are.
+    let read: Vec<(usize, (String, String))> = version
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| {
+            !disallowed
+                .iter()
+                .any(|denied| denied.eq_ignore_ascii_case(&column.name))
+        })
+        .map(|(position, column)| (position, (column.name.clone(), column.r#type.clone())))
+        .collect();
+    Some(PopulatedRelationPlan {
+        relation: Relation {
+            name: name.to_string(),
+            columns: read.iter().map(|(_, column)| column.clone()).collect(),
+            rows: version
+                .rows
+                .iter()
+                .map(|row| {
+                    read.iter()
+                        .map(|(position, _)| row.get(*position).cloned().flatten())
+                        .collect()
+                })
+                .collect(),
+        },
+        intermediate_table: table.id.clone(),
+        intermediate_table_name: table.name.clone(),
+        inherited: table.table_dependencies.clone().unwrap_or_default(),
+    })
+}
+
+/// The columns of the intermediate table `table` that no query may read.
+///
+/// `IntermediateTableAnalysisRuleCustom$disallowedOutputColumns` is "the list of columns that are
+/// not allowed in the query output", and `IntermediateTableAnalysisRuleType` declares the one
+/// rule type a table holds (CUSTOM), so what a rule of this table disallows is what a statement
+/// over it cannot reach. A table carrying no rule disallows nothing.
+fn disallowed_intermediate_table_columns(
+    store: &CleanRoomsState,
+    table: &crate::ops::types::IntermediateTable,
+) -> Vec<String> {
+    table
+        .analysis_rule_types
+        .iter()
+        .flatten()
+        .filter_map(|rule_type| store.intermediate_table_analysis_rule(&table.id, rule_type))
+        .flat_map(|rule| {
+            let crate::ops::types::IntermediateTableAnalysisRulePolicy::V1(policy) =
+                &rule.analysis_rule_policy;
+            let crate::ops::types::IntermediateTableAnalysisRulePolicyV1::Custom(custom) = policy;
+            custom.disallowed_output_columns.clone().unwrap_or_default()
+        })
+        .collect()
 }
 
 /// Read the rows of every resolved relation, charging them all to one byte budget.
@@ -400,8 +533,76 @@ fn load_relations<Eng: Send + Sync + 'static>(
     let mut budget = MAX_RELATION_BYTES;
     plans
         .iter()
-        .map(|plan| load_relation(engine, plan, &mut budget))
+        .map(|plan| match plan {
+            RelationPlan::Catalog(plan) => load_relation(engine, plan, &mut budget),
+            // The rows of a populated intermediate table are already held by this service, so
+            // nothing is read and nothing is charged for them.
+            RelationPlan::Populated(plan) => Ok(plan.relation.clone()),
+        })
         .collect()
+}
+
+/// The base tables a run that resolved `plans` read, as the version it populates depends on
+/// them.
+///
+/// "A direct dependency is a table explicitly referenced in the stored query. An indirect
+/// dependency is a table referenced through another intermediate table"
+/// (`IntermediateTableDependency$parentType`), so every relation the statement names is a
+/// DIRECT dependency, and the base tables of an intermediate table it names come with it as
+/// INDIRECT ones.
+fn resolved_dependencies(plans: &[RelationPlan]) -> Vec<IntermediateTableDependency> {
+    let mut dependencies: Vec<IntermediateTableDependency> = Vec::new();
+    for plan in plans {
+        let direct = match plan {
+            RelationPlan::Catalog(plan) => IntermediateTableDependency {
+                id: plan.configured_table_id.clone(),
+                // "The name of the dependency table": the name the STATEMENT reads it by, which
+                // for a configured table is the association's own name — "used to query the
+                // underlying configured table" (`CreateConfiguredTableAssociationInput$name`) —
+                // rather than the name of the configured table behind it.
+                name: plan.name.clone(),
+                r#type: super::BASE_TABLE_DEPENDENCY_TYPE_TABLE.to_string(),
+                parent_type: super::BASE_TABLE_PARENT_TYPE_DIRECT.to_string(),
+                // "The Amazon Web Services account ID of the member who owns the dependency
+                // table": every resource of this emulator belongs to the one account it runs
+                // as (`super::caller_account_id`).
+                creator_account_id: super::caller_account_id().to_string(),
+            },
+            RelationPlan::Populated(plan) => IntermediateTableDependency {
+                id: plan.intermediate_table.clone(),
+                name: plan.intermediate_table_name.clone(),
+                r#type: super::BASE_TABLE_DEPENDENCY_TYPE_INTERMEDIATE_TABLE.to_string(),
+                parent_type: super::BASE_TABLE_PARENT_TYPE_DIRECT.to_string(),
+                creator_account_id: super::caller_account_id().to_string(),
+            },
+        };
+        push_dependency(&mut dependencies, direct);
+        if let RelationPlan::Populated(plan) = plan {
+            for base in &plan.inherited {
+                push_dependency(
+                    &mut dependencies,
+                    IntermediateTableDependency {
+                        parent_type: super::BASE_TABLE_PARENT_TYPE_INDIRECT.to_string(),
+                        ..base.clone()
+                    },
+                );
+            }
+        }
+    }
+    dependencies
+}
+
+/// Add `dependency` to `dependencies` unless the same table is already there: one table a
+/// statement reads twice is one dependency, and a table reached both directly and through an
+/// intermediate table is reported as the DIRECT dependency it is.
+fn push_dependency(
+    dependencies: &mut Vec<IntermediateTableDependency>,
+    dependency: IntermediateTableDependency,
+) {
+    if dependencies.iter().any(|held| held.id == dependency.id) {
+        return;
+    }
+    dependencies.push(dependency);
 }
 
 /// Why the statement of a protected query could not be read as a query at all, worded as
@@ -504,7 +705,7 @@ fn exposed_columns(store: &CleanRoomsState, table: &ConfiguredTable) -> Vec<Stri
 /// are.
 fn load_relation<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    plan: &RelationPlan,
+    plan: &CatalogRelationPlan,
     budget: &mut usize,
 ) -> Result<Relation, ProtectedQueryError> {
     let unreadable = |code: &str, detail: &str| {
@@ -729,10 +930,14 @@ fn compute(sql: &str, relations: &[Relation]) -> Result<ResultSet, EngineError> 
 
 /// Write what the statement computed where the query's result configuration points, and
 /// report the `ProtectedQueryResult` the query carries for it.
+///
+/// `plans` is what the statement READ, which only an intermediate-table output needs: the
+/// version that output populates depends on those base tables.
 fn write_result<Eng: Send + Sync + 'static>(
     engine: &Eng,
     query: &ProtectedQuery,
     answered: &ResultSet,
+    plans: &[RelationPlan],
 ) -> Result<Option<ProtectedQueryResult>, ProtectedQueryError> {
     let Some(configuration) = query.result_configuration.as_ref() else {
         // Nothing names a location for the results, so none was written and the query
@@ -770,17 +975,74 @@ fn write_result<Eng: Send + Sync + 'static>(
                 member_list: (!member_list.is_empty()).then_some(member_list),
             })
         }
-        // An intermediate-table output writes the rows into a collaboration resource this
-        // slice holds no data plane for.
-        ProtectedQueryOutputConfiguration::intermediateTable(_) => {
-            return Err(protected_query_error(
-                PROTECTED_QUERY_ERROR_CODE_INVALID_RESOURCE,
-                "The results of this protected query cannot be written to an intermediate table."
-                    .to_string(),
-            ))
+        // An intermediate-table output is the one a POPULATE triggered
+        // (`IntermediateTableOutputConfiguration` is "present when the protected query was
+        // triggered by a populate operation"), so the rows go into the version that populate
+        // recorded rather than to a location of the caller's — and the `ProtectedQueryOutput`
+        // union names no intermediate table, so the query reports no result for them.
+        ProtectedQueryOutputConfiguration::intermediateTable(target) => {
+            return populate_intermediate_table(engine, query, answered, plans, target).map(|()| None)
         }
     };
     Ok(Some(ProtectedQueryResult { output }))
+}
+
+/// Write the rows the statement computed into the intermediate-table version this query is
+/// populating, through this service's own store.
+///
+/// The version is the one recorded for THIS analysis
+/// ([`CleanRoomsState::apply_populated_version`]); a query whose output names an intermediate
+/// table nothing recorded a version for populated nothing, which is reported rather than
+/// answered as a success with no data behind it.
+fn populate_intermediate_table<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    query: &ProtectedQuery,
+    answered: &ResultSet,
+    plans: &[RelationPlan],
+    target: &crate::ops::types::IntermediateTableOutputConfiguration,
+) -> Result<(), ProtectedQueryError> {
+    let Some(state) = super::service_state(engine) else {
+        return Err(protected_query_error(
+            PROTECTED_QUERY_ERROR_CODE_INTERNAL_ERROR,
+            "The intermediate table this protected query populates could not be written."
+                .to_string(),
+        ));
+    };
+    let mut store = state.lock();
+    match store.apply_populated_version(
+        &query.id,
+        super::populated_columns(answered),
+        super::populated_rows(answered),
+    ) {
+        super::PopulatedVersionWrite::Written => {}
+        // A query whose output names an intermediate table nothing recorded a version for
+        // populated nothing, which is reported rather than answered as a success with no data
+        // behind it.
+        super::PopulatedVersionWrite::NoVersion => {
+            return Err(protected_query_error(
+                PROTECTED_QUERY_ERROR_CODE_RESOURCE_NOT_FOUND,
+                format!(
+                    "The intermediate table {} that this protected query populates holds no \
+                     version for it.",
+                    target.id
+                ),
+            ))
+        }
+        // The rows are more than there was room to hold, which is the compute the run went past.
+        super::PopulatedVersionWrite::PastTheRoomItHad => {
+            return Err(protected_query_error(
+                PROTECTED_QUERY_ERROR_CODE_INSUFFICIENT_COMPUTE,
+                format!(
+                    "The rows this query computed are more than the {} bytes of populated data \
+                     this emulator holds for the intermediate table {}.",
+                    super::MAX_POPULATED_BYTES,
+                    target.id
+                ),
+            ))
+        }
+    }
+    store.apply_populated_dependencies(&query.id, resolved_dependencies(plans));
+    Ok(())
 }
 
 /// Write the rows as ONE object under `<keyPrefix>/<query id>/`, and report where.

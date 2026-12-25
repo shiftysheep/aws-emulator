@@ -73,6 +73,17 @@ pub const INVALID_LAMBDA_CONFIGURATION_PREFIX: &str =
     "The deployment failed because the AppSpec file that specifies the AWS Lambda deployment \
      configuration is missing or has an invalid configuration.";
 
+/// The cause clause for an AppSpec whose `CurrentVersion` is not the version the
+/// alias invokes: the file parsed and names resources that are all there, and what
+/// no longer describes the deployment is the version the configuration starts from.
+///
+/// FIXED text, like every other clause of this error class: it states WHICH part of
+/// the configuration disagrees with the function's live state and names no alias, no
+/// function and no version, because the values are in the request the client made
+/// and in a read of the alias.
+pub const APP_SPEC_STALE_CURRENT_VERSION_CLAUSE: &str =
+    "The Lambda function alias version does not match the current version in AppSpec file.";
+
 /// The cause clause for content that is no document at all: nothing of the file
 /// was read, so its syntax is what a client has to fix.
 pub const APP_SPEC_UNPARSEABLE_CLAUSE: &str =
@@ -442,14 +453,9 @@ impl Denial {
     /// the disagreement ([`stale_current_version_message`]).
     fn of(claim: &Claim, unresolved: &Unresolved) -> Self {
         match unresolved {
-            Unresolved::CurrentVersionOvertaken(on_version) => Self {
+            Unresolved::CurrentVersionOvertaken => Self {
                 code: ERROR_CODE_INVALID_LAMBDA_CONFIGURATION,
-                message: stale_current_version_message(
-                    &claim.function_name,
-                    &claim.alias_name,
-                    claim.alias_move.from_version.as_deref().unwrap_or_default(),
-                    on_version,
-                ),
+                message: stale_current_version_message(),
             },
             _ => Self {
                 code: ERROR_CODE_INVALID_LAMBDA_FUNCTION,
@@ -464,24 +470,16 @@ impl Denial {
 ///
 /// The shared statement that the AppSpec's Lambda deployment configuration is not one this
 /// deployment can use ([`INVALID_LAMBDA_CONFIGURATION_PREFIX`]), followed by the clause that
-/// says which part of it no longer describes the alias — the same two-part composition every
-/// other failure of that error class is worded in
-/// ([`invalid_lambda_configuration_message`]). Its variable parts are the function and the
-/// alias the request's own AppSpec names, the `CurrentVersion` it states, and the version AWS
-/// Lambda reports the alias on at the instant the move was attempted; nothing of it is a
-/// value written down here.
+/// says which part of it no longer describes the alias
+/// ([`APP_SPEC_STALE_CURRENT_VERSION_CLAUSE`]) — the same two-part composition every other
+/// failure of that error class is worded in ([`invalid_lambda_configuration_message`]).
+///
+/// Both parts are FIXED: the sentence pair carries no alias, function or version, so a
+/// client matching CodeDeploy's wording for this failure matches it whatever the request
+/// named and wherever the alias has got to.
 #[must_use]
-pub fn stale_current_version_message(
-    function_name: &str,
-    alias_name: &str,
-    declared_version: &str,
-    on_version: &str,
-) -> String {
-    format!(
-        "{INVALID_LAMBDA_CONFIGURATION_PREFIX} The alias {alias_name} of the Lambda function \
-         {function_name} is on version {on_version}, not the CurrentVersion \
-         {declared_version} the AppSpec file specifies."
-    )
+pub fn stale_current_version_message() -> String {
+    format!("{INVALID_LAMBDA_CONFIGURATION_PREFIX} {APP_SPEC_STALE_CURRENT_VERSION_CLAUSE}")
 }
 
 /// The message a deployment whose declared traffic shift names a Lambda resource

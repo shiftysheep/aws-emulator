@@ -29,7 +29,7 @@
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, static_group, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, static_group, Emulator};
 
 /// The message every operation answers for a `ResourceQuery` whose `Query`
 /// document defines no membership for the query's own `Type`.
@@ -426,7 +426,7 @@ fn name_cases() -> Vec<(&'static str, &'static str, bool)> {
 async fn a_reserved_name_prefix_is_refused_with_one_fixed_sentence() {
     let emulator = Emulator::new();
     for (label, name, reserved) in name_cases() {
-        let (status, answered) = emulator.call("/groups", &json!({ "Name": name })).await;
+        let (status, answered) = emulator.call("/groups", &queried_group(name)).await;
         if reserved {
             assert_bad_request(label, status, &answered, RESERVED_PREFIX);
             let message = answered["Message"].as_str().unwrap_or_default();
@@ -532,18 +532,10 @@ fn form_cases() -> Vec<FormCase> {
             name: "generic",
             request: json!({
                 "Name": "generic",
-                "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }]
+                "Configuration": [{ "Type": "AWS::NetworkFirewall::RuleGroup" }]
             }),
             queried: false,
             configured: true,
-            static_membership: false,
-        },
-        FormCase {
-            label: "a group holding neither a query nor a configuration",
-            name: "bare",
-            request: json!({ "Name": "bare" }),
-            queried: false,
-            configured: false,
             static_membership: false,
         },
     ]
@@ -593,7 +585,12 @@ async fn an_operation_a_group_form_does_not_support_answers_one_fixed_sentence()
                 "/put-group-configuration",
                 json!({
                     "Group": group,
-                    "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
+                    // A configuration update keeps the item the group is associated
+                    // with its service through, so each row puts its own back.
+                    "Configuration": case.request
+                        .get("Configuration")
+                        .cloned()
+                        .unwrap_or_else(|| json!([{ "Type": "AWS::EC2::HostManagement" }]))
                 }),
                 // A group that is not queried takes a configuration, whether or not
                 // it already holds one.

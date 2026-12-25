@@ -388,15 +388,16 @@ async fn every_published_id_of_one_model_reports_the_same_point_of_life() {
     }
 }
 
-/// One deprecated row whose published FEATURES the last test reads: whether a prompt prefix
-/// may be cached for the model, and whether a model invocation job may run it where it is
-/// offered and from another region. Three rows whose feature sets differ — every feature of
-/// the record, the two batch scopes alone, and none of them — so the rule is read on values
-/// that are not all alike.
+/// One deprecated row whose published capabilities the last test reads: whether a prompt
+/// prefix may be cached for the model, and whether batch inference is published for it in the
+/// region it is offered in and from another region. Three rows whose published answers differ
+/// — both scopes, the cross-region scope alone, and the in-region scope alone — so the rule is
+/// read on values that are not all alike. Deprecation withdraws none of them: a row in legacy
+/// state goes on reporting what the catalogue publishes for it.
 const KEPT_CAPABILITIES: &[(&str, bool, bool, bool)] = &[
-    ("anthropic.claude-opus-4-5-20251101-v1:0", true, true, true),
+    ("anthropic.claude-opus-4-5-20251101-v1:0", true, false, true),
     ("meta.llama3-1-70b-instruct-v1:0", false, true, true),
-    ("writer.palmyra-x4-v1:0", false, false, false),
+    ("writer.palmyra-x4-v1:0", false, true, false),
 ];
 
 #[tokio::test]

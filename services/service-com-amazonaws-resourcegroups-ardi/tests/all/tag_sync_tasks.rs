@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator, ACCOUNT};
 
 /// Every value the modelled `QueryType` enum declares, which is the domain of the
 /// `Type` a tag-sync task's stored query can carry.
@@ -181,7 +181,7 @@ pub(crate) fn application_segment(task_arn: &str, group_arn: &str) -> Option<Str
 /// Create the group `case` starts its task on.
 async fn create_group(emulator: &Emulator, case: &TaskCase) {
     let (status, created) = emulator
-        .call_in(case.region, "/groups", &json!({ "Name": case.group }))
+        .call_in(case.region, "/groups", &queried_group(case.group))
         .await;
     assert_eq!(
         status, 200,
@@ -405,7 +405,7 @@ fn absent_members(sync: &Sync) -> &'static [&'static str] {
 #[tokio::test]
 async fn tasks_on_one_group_get_distinct_arns_under_one_application_segment() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "shared-app" })).await;
+    emulator.ok("/groups", &queried_group("shared-app")).await;
     let arn = group_arn("us-east-1", "shared-app");
     let requests = [
         json!({ "Group": "shared-app", "RoleArn": role_arn("one"), "TagKey": "A", "TagValue": "1" }),
@@ -464,7 +464,7 @@ async fn tasks_on_one_group_get_distinct_arns_under_one_application_segment() {
 #[tokio::test]
 async fn a_group_that_is_not_stored_is_not_found() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "present" })).await;
+    emulator.ok("/groups", &queried_group("present")).await;
     let identifiers = [
         ("a name nothing was created under", "absent".to_string()),
         (
@@ -505,7 +505,7 @@ async fn a_group_that_is_not_stored_is_not_found() {
 #[tokio::test]
 async fn a_request_that_names_no_single_sync_method_is_bad_request() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "refusals" })).await;
+    emulator.ok("/groups", &queried_group("refusals")).await;
     let role = role_arn("ResourceGroupsTagSync");
     let refused = [
         ("neither a tag pair nor a query", json!({})),
@@ -575,7 +575,7 @@ async fn a_request_that_names_no_single_sync_method_is_bad_request() {
 #[tokio::test]
 async fn a_task_arn_that_addresses_nothing_is_not_found() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "has-a-task" })).await;
+    emulator.ok("/groups", &queried_group("has-a-task")).await;
     let started = emulator
         .ok(
             "/start-tag-sync-task",
@@ -676,7 +676,7 @@ async fn a_group_name_a_task_arn_cannot_carry_is_refused() {
         ("a name far past the bound", "d".repeat(300), 400),
     ];
     for (label, name, expected) in cases {
-        emulator.ok("/groups", &json!({ "Name": name })).await;
+        emulator.ok("/groups", &queried_group(&name)).await;
         let (status, answered) = emulator
             .call(
                 "/start-tag-sync-task",
@@ -721,7 +721,7 @@ async fn a_group_name_a_task_arn_cannot_carry_is_refused() {
 #[tokio::test]
 async fn a_role_arn_the_model_does_not_admit_is_refused() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "role-shapes" })).await;
+    emulator.ok("/groups", &queried_group("role-shapes")).await;
     let refused = [
         ("not an ARN at all", "ResourceGroupsTagSync".to_string()),
         ("a role ARN that is too short", "arn:aws:iam::1:role/r".to_string()),

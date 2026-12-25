@@ -7,13 +7,13 @@
 //! model, so a key that is not on the resource is simply not there afterwards — that
 //! is a success, not a failure.
 //!
-//! An ARN this emulator cannot resolve is answered with the modelled
-//! `ResourceNotFoundException` even when the text is not an ARN at all, where
-//! `TagResource` and `ListTagsForResource` answer `ValidationException`: this
-//! operation's model declares no client-input error (smithy_query
-//! operation="UntagResource" lists only `InternalServerException` and
-//! `ResourceNotFoundException`), and a modelled refusal a client can match on is
-//! worth more here than the wrapper's unmodelled 400.
+//! An ARN this emulator cannot resolve is refused by the shared resource-tagging layer in
+//! front of this service, under that layer's own error class rather than a shape this model
+//! declares: its bad-request class for text the layer cannot read as an ARN, its not-found
+//! class for an ARN it read and resolved to no stored resource — the same two refusals
+//! `TagResource` and `ListTagsForResource` answer, because one layer fronts all three. See
+//! [`crate::service::error_type_locator`] for the rule and
+//! [`crate::scaffolded::Scaffolded::tagging`] for the channel they travel on.
 //!
 //! ## Shape of an operation
 //!
@@ -147,7 +147,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{now_ms, UNKNOWN_TAGGED_RESOURCE_MESSAGE};
+        use crate::service::error_type_locator::{unreadable_resource_arn, unresolved_resource};
+        use crate::state::{is_service_arn, now_ms};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UntagResourceErrorModeled::InternalServerException(InternalServerException {
@@ -157,16 +158,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock(now_ms());
 
-        // Unlike `TagResource`/`ListTagsForResource`, this operation models NO
-        // client-input error (smithy_query operation="UntagResource" lists only
-        // InternalServerException and ResourceNotFoundException), so every
-        // `resourceArn` this emulator cannot resolve to a stored resource — malformed
-        // or merely unknown — is answered with the one refusal it does model.
-        let stored = store.resource_tags_mut(&input.resource_arn).ok_or_else(|| {
-            UntagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: UNKNOWN_TAGGED_RESOURCE_MESSAGE.to_string(),
-            })
-        })?;
+        // The same two refusals its two siblings answer, because all three are answered by
+        // the one tagging layer in front of this service and that layer decides both from
+        // the request alone: a `resourceArn` it cannot read as an ARN is its bad-request
+        // class, and one it read and resolved to no stored resource is its not-found class
+        // (see [`crate::service::error_type_locator`]). The model's own error list does not
+        // decide this: neither class is a shape any operation of this model declares.
+        if !is_service_arn(&input.resource_arn) {
+            return Err(UntagResourceError::tagging(unreadable_resource_arn()));
+        }
+        let stored = store
+            .resource_tags_mut(&input.resource_arn)
+            .ok_or_else(|| UntagResourceError::tagging(unresolved_resource()))?;
         for key in &input.tag_keys {
             stored.remove(key);
         }

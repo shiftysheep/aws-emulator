@@ -220,22 +220,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `data` carries the rows the query found and `fields` describes the columns
         // those rows are laid out under ("in the order that the values for each row
-        // appear in `data`"), so the two are reported TOGETHER off one result set.
+        // appear in `data`"): a row is POSITIONAL, so the schema is what gives every
+        // cell of it a name and a type. That schema belongs to the query TYPE the
+        // query was started with rather than to the rows one window happened to hold
+        // ([`crate::state::query_fields`]), so it is reported whether or not this
+        // window held a path to rank — a caller discovers the columns of a query
+        // type, and so the fields it may filter that type on, from the answer.
+        //
         // This emulator observes no network flow, so a window holds no path for a
-        // monitor to rank: the result set is empty, which is no rows and therefore no
-        // columns describing them. The model states no catalog of columns for a query
-        // type either — the format is deliberately generic (`QueryFields`: "Column
-        // names are returned in 'fields', row data in 'data'. This allows different
-        // QueryTypes to return different schemas") — so a caller reads "this query
-        // found nothing" rather than a schema no row of this answer is laid out
-        // under.
-        // No page of this answer issues a resume token, so a `nextToken` the
-        // request carried is one these results never minted: it resolves past the
-        // end of the single page rather than being refused. The rows and the columns
-        // describing them travel together, so a page past the end carries neither.
+        // monitor to rank and `data` carries no row; any row it reports carries one
+        // cell per column declared here.
+        //
+        // No page of this answer issues a resume token, so a `nextToken` the request
+        // carried is one these results never minted: it resolves past the end of the
+        // single page rather than being refused. The columns describe the result set
+        // and not the page, so a page past the end still names them.
+        let fields = crate::state::query_fields(query);
         let (data, next_token) =
             crate::state::single_page(Vec::<Vec<String>>::new(), input.next_token.as_deref());
-        let fields: Vec<QueryField> = Vec::new();
 
         Ok(GetQueryResultsPerformanceMonitorOutput {
             fields,

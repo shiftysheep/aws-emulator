@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
-        let entries: Vec<&crate::state::EventSourceMappingRecord> = store
+        let entries: Vec<String> = store
             .event_source_mappings
             .values()
             .filter(|mapping| {
@@ -269,6 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     FunctionFilter::MatchesNothing => false,
                 })
             })
+            .map(|mapping| mapping.uuid.clone())
             .collect();
 
         // The store keys a mapping by its UUID, so iterating it yields the entries in one
@@ -278,34 +279,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.marker.as_deref() {
             Some(marker) => entries
                 .iter()
-                .position(|mapping| mapping.uuid.as_str() > marker)
+                .position(|uuid| uuid.as_str() > marker)
                 .unwrap_or(entries.len()),
             None => 0,
         };
-        let page = match entries.get(start..) {
-            Some(remaining) => &remaining[..page_size.min(remaining.len())],
-            None => &[][..],
+        let page: Vec<String> = match entries.get(start..) {
+            Some(remaining) => remaining[..page_size.min(remaining.len())].to_vec(),
+            None => Vec::new(),
         };
         let truncated = start + page.len() < entries.len();
+        // The mappings THIS page reports, which are the ones whose pollers it is in a
+        // position to make sure of below.
+        let reported = page.clone();
+
+        // Each entry carries the reading of its mapping's last pass, and the reading of one
+        // whose source cannot be reached is owed by that source as it stands rather than by the
+        // pass that happens to come next, so the page is brought up to it before it is rendered
+        // — exactly as the read of ONE mapping is
+        // ([`crate::state::materialise_unreachable_sources`]), and for the mappings this page
+        // reports and no others. The store's lock is released first: that reading is taken from
+        // the broker's own store, and no two are ever held at once.
+        drop(store);
+        crate::state::materialise_unreachable_sources(&*self.engine, &reported, now);
+        let store = state.lock();
 
         let listed = ListEventSourceMappingsOutput {
             event_source_mappings: Some(
                 page.iter()
-                    .map(|mapping| mapping.listed())
+                    .filter_map(|uuid| store.event_source_mappings.get(uuid))
+                    .map(crate::state::EventSourceMappingRecord::listed)
                     .collect(),
             ),
             // "A pagination token that's returned when the response doesn't contain all
             // event source mappings" — so it is absent on the last page, and it is the
             // UUID of the last entry THIS page reported, which is what the next page
             // continues after.
-            next_marker: page
-                .last()
-                .filter(|_| truncated)
-                .map(|mapping| mapping.uuid.clone()),
+            next_marker: page.last().filter(|_| truncated).cloned(),
         };
-        // The mappings THIS page reported, which are the ones whose pollers it is in a
-        // position to make sure of below.
-        let reported: Vec<String> = page.iter().map(|mapping| mapping.uuid.clone()).collect();
 
         // Each entry carries the `State` its mapping is in, which is a statement about that
         // mapping's DATA PLANE — "when true, the event source mapping is active. When false,

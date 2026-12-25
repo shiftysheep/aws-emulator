@@ -315,6 +315,10 @@ async fn an_over_long_identifier_is_refused_whatever_the_store_holds() {
         framework_id: "AMISecurity@1".to_string(),
         framework: "AMISecurity".to_string(),
         delivery_option_id: Some("do-1".to_string()),
+        // A security framework reports the delivery option it evaluated, not a
+        // listing tier.
+        tier: None,
+        entity_revision: None,
         entity_id: Some("ent-1".to_string()),
         change_set_id: None,
         result: "PASS".to_string(),

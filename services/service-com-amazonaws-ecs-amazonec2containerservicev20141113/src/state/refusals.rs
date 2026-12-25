@@ -2062,11 +2062,6 @@ pub(super) const LIFECYCLE_HOOK_ID_PREFIX: &str = "ecs";
 /// ([`invalid_lifecycle_hook_id_message`]) rather than reported as a hook that is unavailable.
 pub const LIFECYCLE_HOOK_ID_FORMAT: &str = "ecs-{hookType}-{id}";
 
-/// How many characters the IDENTIFIER segment of a hook id carries: the width of the UUID
-/// Amazon ECS spells an identifier of this kind in ([`is_uuid`]), which is what
-/// [`is_lifecycle_hook_id`] holds that segment to.
-const LIFECYCLE_HOOK_IDENTIFIER_CHARS: usize = 36;
-
 /// Whether `hook_id` is SPELLED as an id this API hands out ([`LIFECYCLE_HOOK_ID_FORMAT`]): the
 /// literal [`LIFECYCLE_HOOK_ID_PREFIX`], a non-empty hook-type segment behind it, and behind
 /// that an identifier spelled the way Amazon ECS spells one of this kind
@@ -2089,24 +2084,24 @@ pub fn is_lifecycle_hook_id(hook_id: &str) -> bool {
 }
 
 /// Whether `id` is SPELLED as the identifier segment of a hook id: the CHARACTERS an
-/// identifier of this kind is written with — the hexadecimal digits of a UUID and the hyphens
-/// between its groups — at the WIDTH one has
-/// ([`LIFECYCLE_HOOK_IDENTIFIER_CHARS`]), and no clause on where those hyphens fall.
+/// identifier of this kind is written with — hexadecimal digits, in hyphen-separated groups
+/// each of which carries at least one — and NO clause on how wide the segment is or where
+/// those hyphens fall.
 ///
-/// Those two clauses are what separates the two sentences this operation words, and they are
-/// the ones its recorded refusals draw: an identifier the caller altered inside its own width
-/// — the groups regrouped, a digit moved — is of this spelling and is answered about the HOOK
-/// it names none of ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]), while a segment carrying letters
-/// no hexadecimal digit uses, or of another width, is spelled as no identifier of this kind at
-/// all and is answered about the FORM ([`invalid_lifecycle_hook_id_message`]). The GROUPING a
-/// minted id carries ([`is_uuid`], which [`uuid_from_sequence`] writes) is therefore not asked
-/// here: holding a request's id to it answers the form for values the service is recorded
-/// answering the hook for.
+/// The character class is what separates the two sentences this operation words, and it is the
+/// one its recorded refusals draw: a segment carrying letters no hexadecimal digit uses is
+/// spelled as no identifier of this kind at all and is answered about the FORM
+/// ([`invalid_lifecycle_hook_id_message`]), while a segment written in those characters is an
+/// identity and is answered about the HOOK it names none of
+/// ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]) — an identifier the caller altered, reversed or
+/// regrouped included. No WIDTH is asked, because the hook ids this API is recorded handing out
+/// are not all one width: a recorded id carries a hexadecimal token wider than the grouped form
+/// ([`is_uuid`], which [`uuid_from_sequence`] writes) this service mints one in, so holding a
+/// request's id to any one width answers the form for values the service is recorded answering
+/// the hook for. The GROUPING is not asked either, for the same reason.
 fn is_lifecycle_hook_identifier(id: &str) -> bool {
-    id.len() == LIFECYCLE_HOOK_IDENTIFIER_CHARS
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    id.split('-')
+        .all(|group| !group.is_empty() && group.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// The `InvalidParameterException` message for a `hookId` whose SPELLING is not the form this
@@ -4283,17 +4278,11 @@ pub fn cloud_map_namespace_ids<Eng: Send + Sync + 'static>(
         references
             .into_iter()
             .map(|reference| {
-                let key = namespace_key(&reference);
-                let by_id = store.namespaces.get(key).map(|held| held.id.clone());
-                let resolved = by_id.or_else(|| {
-                    store
-                        .namespaces
-                        .values()
-                        .find(|held| {
-                            held.name == key || held.http_name.as_deref() == Some(key)
-                        })
-                        .map(|held| held.id.clone())
-                });
+                // The ONE reading of which namespace a reference names
+                // ([`resolved_namespace`]), so this batch and the Service Connect provisioning
+                // that holds the same guard cannot resolve one reference two ways.
+                let resolved =
+                    resolved_namespace(&store, &reference).map(|namespace| namespace.id);
                 (reference, resolved)
             })
             .collect(),

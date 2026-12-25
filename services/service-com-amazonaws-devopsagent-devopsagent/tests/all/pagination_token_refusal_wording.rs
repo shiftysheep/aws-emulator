@@ -4,12 +4,15 @@
 //! token it never issued.
 //!
 //! The rule under test: a `nextToken` within its modelled length that this service
-//! never issued is refused, by every listing of this service outside the asset
-//! plane, with HTTP 400, error code `ValidationException` and one fixed message
-//! (see [`REFUSAL_MESSAGE`]) that echoes neither the offending token nor any
-//! other request value and reports no `fieldList`. The asset plane words the
-//! same refusal its own way, which is why one of its listings rides along as a
-//! contrast row rather than as a row of the same table.
+//! never issued is refused, by every listing of this service, with HTTP 400, error
+//! code `ValidationException` and ONE fixed message per listing (see
+//! [`expected_refusal`]) that echoes neither the offending token nor any other request
+//! value and reports no `fieldList`. Which words a listing states is a property of the
+//! listing and not of the token: the general listings answer in
+//! [`GENERAL_REFUSAL_MESSAGE`], the listing of the account's agent spaces in
+//! [`AGENT_SPACE_REFUSAL_MESSAGE`], and the asset plane in its own words, which is why
+//! one of its listings rides along as a contrast row rather than as a row of the same
+//! table.
 //!
 //! Each table spans its class rather than one row: every non-asset listing of the
 //! service (control plane and data plane, token in the query string and token in the
@@ -42,11 +45,26 @@ const AUTHORIZATION: &str = concat!(
     "SignedHeaders=host, Signature=0123456789abcdef"
 );
 
-/// The words every listing of this service outside the asset plane refuses a
-/// `nextToken` it never issued in: wholly fixed text, written out here so the suite
-/// pins the wording itself rather than whatever the service's constant happens to
-/// hold.
-const REFUSAL_MESSAGE: &str = "Invalid pagination token format";
+/// The words the listings of this service outside the asset plane refuse a `nextToken`
+/// they never issued in: wholly fixed text, written out here so the suite pins the
+/// wording itself rather than whatever the service's constant happens to hold.
+const GENERAL_REFUSAL_MESSAGE: &str = "Invalid pagination token format";
+
+/// The words the listing of the account's agent SPACES refuses such a token in, which
+/// is NOT the message above: that one listing words this refusal its own way.
+const AGENT_SPACE_REFUSAL_MESSAGE: &str = "Invalid `nextToken` provided.";
+
+/// The operation whose refusal carries those words.
+const AGENT_SPACE_LISTING: &str = "ListAgentSpaces";
+
+/// The words `operation` refuses a token it never issued in.
+fn expected_refusal(operation: &str) -> &'static str {
+    if operation == AGENT_SPACE_LISTING {
+        AGENT_SPACE_REFUSAL_MESSAGE
+    } else {
+        GENERAL_REFUSAL_MESSAGE
+    }
+}
 
 /// The words the asset plane's catalogue listing refuses such a token in, which is
 /// NOT the message above — the contrast row keeps the two apart.
@@ -161,10 +179,11 @@ struct Listing {
     cursor_kind: &'static str,
 }
 
-/// Every listing of this service that words this refusal the service's general way,
-/// addressed inside `space` where the binding names an agent space — from
+/// Every listing of this service outside the asset plane, addressed inside `space`
+/// where the binding names an agent space — from
 /// `smithy_query(query="operation", operation="ListAgentSpaces,ListGoals,ListChats,\
-/// ListBacklogTasks,ListAssociations,ListTriggers,ListJournalRecords")`.
+/// ListBacklogTasks,ListAssociations,ListTriggers,ListJournalRecords")`. Each states
+/// the words [`expected_refusal`] gives for it.
 fn non_asset_listings(space: &str) -> Vec<Listing> {
     vec![
         Listing {
@@ -294,10 +313,11 @@ async fn a_token_this_service_never_issued_is_refused_in_one_fixed_wording() {
                 "ValidationException",
                 "case {case:?}: expected ValidationException, got {body}"
             );
+            let expected = expected_refusal(listing.operation);
             assert_eq!(
                 error_message(&body),
-                REFUSAL_MESSAGE,
-                "case {case:?}: expected the refusal message {REFUSAL_MESSAGE:?}, got {:?}",
+                expected,
+                "case {case:?}: expected the refusal message {expected:?}, got {:?}",
                 error_message(&body)
             );
             assert!(
@@ -370,8 +390,8 @@ async fn refusing_a_forged_token_leaves_an_issued_one_resuming() {
     );
     assert_eq!(
         error_message(&refused),
-        REFUSAL_MESSAGE,
-        "case forged token mid-walk: expected {REFUSAL_MESSAGE:?}, got {:?}",
+        AGENT_SPACE_REFUSAL_MESSAGE,
+        "case forged token mid-walk: expected {AGENT_SPACE_REFUSAL_MESSAGE:?}, got {:?}",
         error_message(&refused)
     );
 
@@ -472,14 +492,14 @@ async fn a_token_issued_over_another_listing_is_refused_in_the_same_wording() {
     let listings = non_asset_listings(&space);
     let space_listing = listings
         .iter()
-        .find(|listing| listing.operation == "ListAgentSpaces")
+        .find(|listing| listing.operation == AGENT_SPACE_LISTING)
         .expect("the space listing is one of the listings under test");
     let chat_listing = listings
         .iter()
         .find(|listing| listing.operation == "ListChats")
         .expect("the chat listing is one of the listings under test");
     let issued = [
-        issued_token(&router, space_listing, "ListAgentSpaces", AGENT_SPACE_CURSOR).await,
+        issued_token(&router, space_listing, AGENT_SPACE_LISTING, AGENT_SPACE_CURSOR).await,
         issued_token(&router, chat_listing, "ListChats", CHAT_CURSOR).await,
     ];
 
@@ -514,10 +534,11 @@ async fn a_token_issued_over_another_listing_is_refused_in_the_same_wording() {
                 "ValidationException",
                 "case {case:?}: expected ValidationException, got {body}"
             );
+            let expected = expected_refusal(listing.operation);
             assert_eq!(
                 error_message(&body),
-                REFUSAL_MESSAGE,
-                "case {case:?}: expected the refusal message {REFUSAL_MESSAGE:?}, got {:?}",
+                expected,
+                "case {case:?}: expected the refusal message {expected:?}, got {:?}",
                 error_message(&body)
             );
             assert!(

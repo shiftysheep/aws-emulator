@@ -31,7 +31,8 @@
 //! service-published data that no model describes.
 
 use super::published_image_metadata::{
-    ImageMetadataHierarchy, PublishedImage, SCHEMA_VERSION_LEAF,
+    ImageMetadataHierarchy, PublishedImage, PUBLISHED_METADATA_SCHEMA_VERSION,
+    SCHEMA_VERSION_LEAF,
 };
 use super::{BOOT_MODE_UEFI, BOOT_MODE_UEFI_PREFERRED};
 
@@ -47,10 +48,6 @@ pub const PUBLISHED_KUBERNETES_MINORS: &[&str] = &["1.32", "1.33", "1.34"];
 /// The leaf a node image's release version is published under — the build of the AMI, which is
 /// what a node group records as the version it is running.
 const RELEASE_VERSION_LEAF: &str = "release_version";
-
-/// The schema version the EKS node-image hierarchies are published under, carried as a member
-/// of the manifest as well as as a leaf of its own.
-const EKS_SCHEMA_VERSION: &str = "1";
 
 /// The `CreationDate` of every EKS-optimized build this catalog publishes: one publication of
 /// the recommended builds, so two hierarchies cannot report two different publication
@@ -86,7 +83,7 @@ const EKS_1_34_DESCRIPTION: &str =
 const fn eks_node_facts(release_version: &'static str) -> [(&'static str, &'static str); 2] {
     [
         (RELEASE_VERSION_LEAF, release_version),
-        (SCHEMA_VERSION_LEAF, EKS_SCHEMA_VERSION),
+        (SCHEMA_VERSION_LEAF, PUBLISHED_METADATA_SCHEMA_VERSION),
     ]
 }
 

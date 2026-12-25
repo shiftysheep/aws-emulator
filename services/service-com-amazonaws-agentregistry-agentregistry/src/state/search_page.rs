@@ -36,9 +36,13 @@ use super::page_tokens::{self, PageTokenKey};
 /// first page."
 pub const TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
-/// Version tag inside the opaque token, so a string in any other shape is refused rather
-/// than misread as a position in a result set.
-const TOKEN_PREFIX: &str = "v1:";
+/// How many fields a position in a search's ranked records is framed over: when this
+/// search's pages stop being resumable, how many of its records the earlier pages served,
+/// and the digest of the search itself. The framing around them — the version tag, the
+/// separator and the verdict for a payload carrying any other number of fields — belongs to
+/// both paginated reads of this service, so it is stated once ([`page_tokens::framed`] /
+/// [`page_tokens::framed_payload`]).
+const POSITION_FIELDS: usize = 3;
 
 /// The search a token belongs to: the digest of the members a resuming request must repeat.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +119,14 @@ pub enum TokenRefusal {
     Expired,
 }
 
+impl From<page_tokens::NotIssued> for TokenRefusal {
+    /// A value that frames no position of a search is no token this read issued, which is
+    /// the one verdict both paginated reads of this service take from the framing they share.
+    fn from(_: page_tokens::NotIssued) -> Self {
+        Self::NotIssued
+    }
+}
+
 /// The page a request that carries no token is served: the first, with this search's
 /// documented lifetime starting now.
 pub fn first_page() -> Page {
@@ -147,17 +159,11 @@ pub fn resume_at(
     now: u64,
 ) -> Result<Page, TokenRefusal> {
     // The authenticator first: a value this store did not mint names no position, whatever
-    // it spells, so nothing below is parsed out of a string a caller assembled.
-    let decoded = page_tokens::payload(key, token).ok_or(TokenRefusal::NotIssued)?;
-    let payload = decoded
-        .strip_prefix(TOKEN_PREFIX)
-        .ok_or(TokenRefusal::NotIssued)?;
-    let mut parts = payload.split(':');
-    let (Some(expires_at), Some(served), Some(fingerprint), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(TokenRefusal::NotIssued);
-    };
+    // it spells, so nothing below is parsed out of a string a caller assembled. The framing
+    // around the fields — the version tag, the separator and how many fields a position of
+    // THIS read carries — is the one both reads of this service mint and parse under.
+    let [expires_at, served, fingerprint] =
+        page_tokens::framed_payload::<POSITION_FIELDS>(key, token)?;
     let (Ok(expires_at), Ok(served)) = (expires_at.parse::<u64>(), served.parse::<usize>()) else {
         return Err(TokenRefusal::NotIssued);
     };
@@ -186,10 +192,9 @@ pub fn token(
     served: usize,
     of: &SearchFingerprint,
 ) -> String {
-    page_tokens::mint(
-        key,
-        &format!("{TOKEN_PREFIX}{}:{served}:{}", page.expires_at, of.as_str()),
-    )
+    let expires_at = page.expires_at.to_string();
+    let served = served.to_string();
+    page_tokens::framed(key, &[expires_at.as_str(), served.as_str(), of.as_str()])
 }
 
 /// The current wall-clock instant, in seconds since the Unix epoch.

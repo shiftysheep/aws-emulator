@@ -212,6 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             firewall_rule_group_id: &input.firewall_rule_group_id,
             firewall_domain_list_id: input.firewall_domain_list_id.as_deref(),
             firewall_threat_protection_id: input.firewall_threat_protection_id.as_deref(),
+            states_query_options: input.query_options.is_some(),
             domain_status: query_options.and_then(|options| options.domain_status.as_deref()),
             sort_by: query_options.and_then(|options| options.sort_by.as_deref()),
             sort_order: query_options.and_then(|options| options.sort_order.as_deref()),

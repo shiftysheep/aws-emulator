@@ -200,17 +200,17 @@ fn rows() -> Vec<Row> {
                 .blocking(&[CUSTOMER_KEY_TYPE])],
         },
         Row {
-            case: "a configuration naming both published types, in that order",
+            case: "a configuration naming the customer-key type beside a Bucket Key setting",
             bucket_name: "in-force-blocking-both",
-            puts: vec![vec![
-                Rule::by_default(SSE_S3).blocking(&[PERMITTED_TYPE, CUSTOMER_KEY_TYPE])
-            ]],
+            puts: vec![vec![Rule::by_default(SSE_S3)
+                .with_bucket_key(true)
+                .blocking(&[CUSTOMER_KEY_TYPE])]],
             reset: false,
             hardened: false,
             key_seed: 89,
             reported: vec![Rule::by_default(SSE_S3)
-                .with_bucket_key(BUCKET_KEY_OFF)
-                .blocking(&[PERMITTED_TYPE, CUSTOMER_KEY_TYPE])],
+                .with_bucket_key(true)
+                .blocking(&[CUSTOMER_KEY_TYPE])],
         },
         Row {
             case: "a configuration naming no set replacing one that blocked the customer-key \
@@ -235,22 +235,18 @@ fn rows() -> Vec<Row> {
             reported: vec![default_rule()],
         },
         Row {
-            case: "two rules, only the first of which names a set, so neither takes the \
-                   bucket's own",
+            case: "a rule naming the set that blocks nothing beside a Bucket Key setting, so \
+                   the bucket does not take its own",
             bucket_name: "in-force-two-rules",
-            puts: vec![vec![
-                Rule::by_default(SSE_S3).blocking(&[PERMITTED_TYPE]),
-                Rule::bucket_key_only(true),
-            ]],
+            puts: vec![vec![Rule::by_default(SSE_S3)
+                .with_bucket_key(true)
+                .blocking(&[PERMITTED_TYPE])]],
             reset: false,
             hardened: false,
             key_seed: 109,
-            reported: vec![
-                Rule::by_default(SSE_S3)
-                    .with_bucket_key(BUCKET_KEY_OFF)
-                    .blocking(&[PERMITTED_TYPE]),
-                Rule::bucket_key_only(true),
-            ],
+            reported: vec![Rule::by_default(SSE_S3)
+                .with_bucket_key(true)
+                .blocking(&[PERMITTED_TYPE])],
         },
         Row {
             case: "a hardened bucket no put has configured",

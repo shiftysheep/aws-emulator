@@ -372,6 +372,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ALIAS_AND_USERNAME_ATTRIBUTES_MESSAGE.to_string(),
             ));
         }
+        // The legacy member that fixed how long an administrator-created user's
+        // temporary password stays usable is no longer in use, and the password
+        // policy's own member replaced it, so a create naming BOTH states one
+        // period twice and is refused rather than stored with whichever member
+        // won ([`crate::state::legacy_unused_account_validity_days`], the same
+        // question `UpdateUserPool` asks of the same members). Read off the
+        // values the REQUEST carried, before any defaulting fills them in.
+        if crate::state::legacy_unused_account_validity_days(
+            input.policies.as_ref(),
+            input.admin_create_user_config.as_ref(),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::LEGACY_UNUSED_ACCOUNT_VALIDITY_MESSAGE.to_string(),
+            ));
+        }
+        // The password is the factor every pool signs its users in with, so a
+        // create whose sign-in policy permits the other factors INSTEAD OF it is
+        // refused rather than stored
+        // ([`crate::state::sign_in_policy_without_the_password_factor`], the same
+        // question `UpdateUserPool` asks of the same member).
+        if crate::state::sign_in_policy_without_the_password_factor(input.policies.as_ref()) {
+            return Err(invalid_parameter(
+                crate::state::PASSWORD_FIRST_AUTH_FACTOR_MESSAGE.to_string(),
+            ));
+        }
         // A CUSTOM attribute of a pool carries no required-value precondition,
         // so a `Schema` that declares one is refused before the pool is built —
         // the same rule `AddCustomAttributes` applies to a schema that grows
@@ -412,6 +437,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same rule `AddCustomAttributes` applies to a schema that grows after
         // the pool exists ([`crate::state::schema_length_bound_refusal`]).
         if let Some(refusal) = crate::state::schema_length_bound_refusal(
+            input.schema.as_deref().unwrap_or_default(),
+            crate::state::SchemaWriter::Create,
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
+        // The two bounds a `Schema` entry declares bound ONE quantity from below
+        // and from above, so a maximum below the minimum describes a window no
+        // value could fall in and is refused before the pool is built — the same
+        // rule `AddCustomAttributes` applies to a schema that grows after the
+        // pool exists ([`crate::state::schema_bound_order_refusal`]).
+        if let Some(refusal) = crate::state::schema_bound_order_refusal(
+            input.schema.as_deref().unwrap_or_default(),
+            crate::state::SchemaWriter::Create,
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
+        // One attribute is stored under exactly one name, so a `Schema` naming
+        // the same custom attribute twice is refused before the pool is built
+        // rather than stored with whichever declaration won — the same rule
+        // `AddCustomAttributes` applies to a schema that grows after the pool
+        // exists ([`crate::state::duplicate_schema_attribute_refusal`]).
+        if let Some(refusal) = crate::state::duplicate_schema_attribute_refusal(
+            input.schema.as_deref().unwrap_or_default(),
+            crate::state::SchemaWriter::Create,
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
+        // A `Schema` entry naming a STANDARD attribute modifies that attribute's
+        // properties; what the attribute IS — the type of value it holds, and
+        // whether it is developer-only — is not one of them, so an entry that
+        // retypes or hides one is refused before the pool is built
+        // ([`crate::state::standard_schema_attribute_change_refusal`]).
+        if let Some(refusal) = crate::state::standard_schema_attribute_change_refusal(
             input.schema.as_deref().unwrap_or_default(),
             crate::state::SchemaWriter::Create,
         ) {
@@ -565,6 +623,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::SMS_CONFIGURATION_REQUIRED_MESSAGE.to_string(),
             ));
         }
+        // An attribute whose update this pool would hold until the user verifies
+        // the new value is one the pool verifies at all, so a create naming one
+        // the pool does not auto-verify is refused rather than stored
+        // ([`crate::state::verification_before_update_without_auto_verification`],
+        // the same question `UpdateUserPool` asks of the same members).
+        if crate::state::verification_before_update_without_auto_verification(
+            &pool.auto_verified_attributes,
+            Some(&pool.user_attribute_update_settings),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::VERIFICATION_BEFORE_UPDATE_MESSAGE.to_string(),
+            ));
+        }
         // A pool that routes its messages to a custom sender trigger hands the
         // code to that function encrypted under the key the same `LambdaConfig`
         // names, so a configuration that names no key is refused rather than
@@ -667,6 +738,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // built-in one it would send under.
         if let Some(message) =
             crate::state::default_sender_refusal(Some(&pool.email_configuration))
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+        // The CALLER's own Amazon SES sends the pool's mail FROM a verified identity
+        // of that account, so a create naming that sending account without one is
+        // refused rather than stored as a sender nothing could send as
+        // ([`crate::state::developer_sender_refusal`], the mirror of the rule above and
+        // the same question `UpdateUserPool` asks of the same member). The
+        // configuration judged is the one the pool would be STORED with, and it names
+        // no identity for Amazon SES to be asked about, so it is asked here.
+        if let Some(message) =
+            crate::state::developer_sender_refusal(Some(&pool.email_configuration))
         {
             return Err(invalid_parameter(message.to_string()));
         }

@@ -698,6 +698,9 @@ async fn create_extension_association(
         &[EXTENSION_VERSION_NUMBER],
     )?;
     tagged(&mut request, &resource.properties, propagated);
+    if let Some(arn) = composed_resource_arn(region, &request) {
+        request.insert(RESOURCE_IDENTIFIER.to_string(), Value::String(arn));
+    }
     let answered = call_appconfig(
         ctx,
         region,
@@ -723,6 +726,32 @@ async fn create_extension_association(
 /// The attribute `AWS::AppConfig::Extension` publishes for the version its create opened, which
 /// is also the member `GetExtension` reports it under.
 const VERSION_NUMBER: &str = "VersionNumber";
+
+/// The ARN the association's create must carry for a `ResourceIdentifier` the declaration
+/// stated as an application's ID rather than as an ARN, or `None` when it is already an ARN.
+///
+/// `CreateExtensionAssociation$ResourceIdentifier` is "the ARN of an application, configuration
+/// profile, or environment"
+/// (`smithy_query(query="doc",shape="CreateExtensionAssociationRequest",member="ResourceIdentifier")`),
+/// and AppConfig refuses a value that is not one on the input. A declaration attaching an
+/// extension to an APPLICATION of the same stack states that application with a `Ref`, which
+/// answers the id AppConfig minted for it — and an application's ARN is rooted at nothing else
+/// ([`appconfig_arn`]), so the id is all the composition needs. A `Ref` to an environment or a
+/// configuration profile answers an id their ARNs root at their application, so such a
+/// declaration states the ARN itself (an `Fn::Sub` around the two references), which is already
+/// an ARN and passes straight through.
+///
+/// Whether a value IS an ARN is read through the one shared parse
+/// ([`::service_common::arn::parse`]) rather than by splitting the value here.
+fn composed_resource_arn(region: &str, request: &Map<String, Value>) -> Option<String> {
+    let identifier = request.get(RESOURCE_IDENTIFIER)?.as_str()?;
+    if ::service_common::arn::parse(identifier).is_some() {
+        return None;
+    }
+    // The application the id names is not declared here — this is the association's own
+    // declaration — and an application's ARN needs nothing from one.
+    appconfig_arn(Kind::Application, region, identifier, &Value::Null, None)
+}
 
 /// The ARN the owning service reported for the resource, under each of the four spellings a
 /// type's return values may read one off

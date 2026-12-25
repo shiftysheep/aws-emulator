@@ -174,44 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `maxItems`: "The maximum number of items to return (from 1 to 1024; the default
-        // is 10)". An absent member is the documented default; a page larger than the
-        // published maximum is one this endpoint cannot serve, so it is refused with the
-        // ceiling it publishes rather than quietly adjusted. A value below the published
-        // minimum never reaches here: the modelled range on the member refuses it first.
-        let requested = input
-            .max_items
-            .unwrap_or(crate::state::DEFAULT_ML_LIST_MAX_ITEMS);
-        let min_items = crate::state::ML_LIST_MIN_MAX_ITEMS;
-        let max_items = crate::state::ML_LIST_MAX_MAX_ITEMS;
-        if requested > max_items {
-            return Err(
-                ListMLModelTrainingJobsErrorModeled::InvalidParameterException(
-                    crate::state::ml_list_max_items_exceeded(),
-                )
-                .into(),
-            );
-        }
-        // `neptuneIamRoleArn` names the role Neptune reaches SageMaker and Amazon S3
-        // through. A list of job ids this engine already holds reads nothing of those
-        // services, so a role it can use decides nothing here — but a value that is no IAM
-        // role ARN names no role at all, which is a parameter Neptune cannot act on.
-        if input
-            .neptune_iam_role_arn
-            .as_deref()
-            .is_some_and(|role_arn| !crate::state::names_an_iam_role(role_arn))
-        {
-            return Err(
-                ListMLModelTrainingJobsErrorModeled::InvalidParameterException(
-                    crate::state::invalid_ml_iam_role_arn(),
-                )
-                .into(),
-            );
-        }
-        // The check above established the value is within the published range, and the
-        // clamp below makes that exactness visible at the conversion: no page size a
-        // caller can send turns into "report nothing".
-        let limit = usize::try_from(requested.clamp(min_items, max_items)).unwrap_or(0);
+        // The page this request asks for, decided by the parameter rule every ML list
+        // shares (see [`crate::state::ml_list_page_limit`]): the documented default when
+        // the request names no `maxItems`, and a modelled refusal for a page larger than
+        // the published maximum or a `neptuneIamRoleArn` that names no IAM role.
+        let limit = crate::state::ml_list_page_limit(
+            input.max_items,
+            input.neptune_iam_role_arn.as_deref(),
+        )
+        .map_err(ListMLModelTrainingJobsErrorModeled::InvalidParameterException)?;
 
         // A @readonly operation: the registry is read and never written, so listing the
         // jobs changes nothing a later caller sees.

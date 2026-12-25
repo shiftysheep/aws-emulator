@@ -14,13 +14,16 @@
 //! payload is HANDED ON to SageMaker AI as a `CreateTrainingJob` request, and from then on
 //! the service job's `ServiceJobStatus` is the status of that training job in Batch's own
 //! vocabulary: work still being done is `RUNNING`, work that finished is `SUCCEEDED`, and
-//! work that failed, was stopped, or was never accepted at all is `FAILED` carrying what
-//! that service said.
+//! work that failed or was stopped is `FAILED` carrying what that service said. A payload that
+//! service will not take creates no work at all, so there is no status of one to report and
+//! the job keeps waiting in its queue.
 //!
-//! The tables span what the rule generalises over: what the downstream service does with the
-//! payload (accepts it and completes the work, accepts it and the work fails, refuses it
-//! outright), and whether the payload names the training job itself or leaves the service job
-//! to name it.
+//! The tables span what the rule generalises over: in
+//! `a_service_jobs_status_is_the_status_of_the_work_it_was_dispatched_as`, what the downstream
+//! service does with a payload it TAKES (completes the work, or the work fails) and whether the
+//! payload names the training job itself or leaves the service job to name it; in
+//! `a_payload_that_service_will_not_take_leaves_the_job_queued`, why that service will not take
+//! the payload at all.
 //!
 //! Also asserted here, because they are the same fact read through other operations: the
 //! `RUNNABLE` service job `GetJobQueueSnapshot` reports at the front of its queue, the
@@ -216,12 +219,18 @@ async fn environment_and_queue(emulator: &Emulator, suffix: &str) -> String {
 /// its model artifact goes to; `complete` decides whether it carries the
 /// `AlgorithmSpecification` that service requires to know what to run.
 fn payload(named: Option<&str>, output: &str, complete: bool) -> String {
+    payload_for(named, output, complete, INSTANCE_COUNT)
+}
+
+/// [`payload`], with the instances its `ResourceConfig` asks for, so a row that varies only
+/// that member states nothing else twice.
+fn payload_for(named: Option<&str>, output: &str, complete: bool, instances: i64) -> String {
     let mut request = json!({
         "RoleArn": format!("arn:aws:iam::{ACCOUNT}:role/service-role/batch-training"),
         "OutputDataConfig": { "S3OutputPath": format!("s3://{output}/artifacts") },
         "ResourceConfig": {
             "InstanceType": INSTANCE_TYPE,
-            "InstanceCount": INSTANCE_COUNT,
+            "InstanceCount": instances,
             "VolumeSizeInGB": 10,
         },
         "StoppingCondition": { "MaxRuntimeInSeconds": 3600 },
@@ -308,8 +317,6 @@ struct Dispatch {
     complete: bool,
     /// The `ServiceJobStatus` the row must end in.
     ends: &'static str,
-    /// Whether the downstream service accepted the work at all.
-    accepted: bool,
 }
 
 /// The rows: what the downstream service does with the payload, and who names the training
@@ -323,7 +330,6 @@ fn dispatches() -> Vec<Dispatch> {
             output: BUCKET,
             complete: true,
             ends: "SUCCEEDED",
-            accepted: true,
         },
         Dispatch {
             label: "the same payload, with the service job naming the training job",
@@ -332,7 +338,6 @@ fn dispatches() -> Vec<Dispatch> {
             output: BUCKET,
             complete: true,
             ends: "SUCCEEDED",
-            accepted: true,
         },
         Dispatch {
             label: "a payload whose work fails, because its output location holds no bucket",
@@ -341,16 +346,6 @@ fn dispatches() -> Vec<Dispatch> {
             output: ABSENT_BUCKET,
             complete: true,
             ends: "FAILED",
-            accepted: true,
-        },
-        Dispatch {
-            label: "a payload the downstream service refuses outright",
-            suffix: "refused",
-            names_the_training_job: true,
-            output: BUCKET,
-            complete: false,
-            ends: "FAILED",
-            accepted: false,
         },
     ]
 }
@@ -358,9 +353,8 @@ fn dispatches() -> Vec<Dispatch> {
 /// RULE: a placed service job's payload is handed on to SageMaker AI as a
 /// `CreateTrainingJob` request, and the service job's status from then on is the status of
 /// that training job — `SUCCEEDED` for work that finished, `FAILED` carrying what that
-/// service said for work that failed or was never accepted. The attempt reports the
-/// `TrainingJobArn` that service answered, and the training job is one that service's own
-/// `DescribeTrainingJob` holds.
+/// service said for work that failed. The attempt reports the `TrainingJobArn` that service
+/// answered, and the training job is one that service's own `DescribeTrainingJob` holds.
 #[tokio::test]
 async fn a_service_jobs_status_is_the_status_of_the_work_it_was_dispatched_as() {
     let emulator = Emulator::new();
@@ -443,25 +437,6 @@ async fn a_service_jobs_status_is_the_status_of_the_work_it_was_dispatched_as() 
                 json!({ "TrainingJobName": addressed }),
             )
             .await;
-        if !row.accepted {
-            assert_ne!(
-                training_status, 200,
-                "case {case}: a payload that service refused creates no training job, got \
-                 {training}"
-            );
-            assert!(
-                detail["statusReason"]
-                    .as_str()
-                    .is_some_and(|reason| !reason.is_empty()),
-                "case {case}: the failure must carry what that service said, got {detail}"
-            );
-            assert_eq!(
-                detail["latestAttempt"], Value::Null,
-                "case {case}: nothing was dispatched, so there has been no attempt, got \
-                 {detail}"
-            );
-            continue;
-        }
         assert_eq!(
             training_status, 200,
             "case {case}: the training job {addressed} must be one that service holds, got \
@@ -532,6 +507,109 @@ async fn a_service_jobs_status_is_the_status_of_the_work_it_was_dispatched_as() 
             detail["capacityUsage"],
             json!([{"capacityUnit": INSTANCE_TYPE, "quantity": INSTANCE_QUANTITY}]),
             "case {case}: a finished job still reports its configured capacity, got {detail}"
+        );
+    }
+}
+
+/// The payloads the downstream service will NOT take, one reason per row.
+///
+/// Each is refused by that service's own `CreateTrainingJob`: a request naming no
+/// `AlgorithmSpecification` says nothing about what to run, one whose `ResourceConfig` asks
+/// for no instance says nothing about what to run it on, and a payload that is not a JSON
+/// document is not a request at that API at all. What the rows generalise over is WHY the
+/// request is unacceptable — a missing member, a member with an unusable value, and a body
+/// that is not a request — because the rule is about there being no work, not about the
+/// reason there is none.
+fn unacceptable_payloads() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "a payload naming no AlgorithmSpecification, so nothing says what to run",
+            payload(None, BUCKET, false),
+        ),
+        (
+            "a payload whose ResourceConfig asks for no instance to run on",
+            payload_for(None, BUCKET, true, 0),
+        ),
+        (
+            "a payload that is not a JSON document at all",
+            "not a request at that service's API".to_string(),
+        ),
+    ]
+}
+
+/// RULE: a service job's `ServiceJobStatus` past `RUNNABLE` is the status of the work it was
+/// dispatched as, so a payload the downstream service will NOT take creates no work and
+/// leaves the job WAITING in its queue — it stays in the non-terminal `RUNNABLE`, carries no
+/// `statusReason` and no attempt, and that service holds no training job for it — rather than
+/// being reported as having run or failed.
+///
+/// The control row — a payload that service does take, submitted to the same queue AFTER the
+/// others — is what proves the plane dispatched at all: by the time its work has run to the
+/// end, every payload submitted before it has been handed on and answered.
+#[tokio::test]
+async fn a_payload_that_service_will_not_take_leaves_the_job_queued() {
+    let emulator = Emulator::new();
+    emulator.given_bucket(BUCKET).await;
+    let queue = environment_and_queue(&emulator, "unacceptable").await;
+
+    let rows = unacceptable_payloads();
+    let mut queued: Vec<(&str, String, String)> = Vec::new();
+    for (index, (case, request)) in rows.iter().enumerate() {
+        let job_name = format!("sj-unacceptable-{index}");
+        let job_id = submit(&emulator, &queue, &job_name, request).await;
+        queued.push((case, job_id, job_name));
+    }
+    let control = submit(
+        &emulator,
+        &queue,
+        "sj-control",
+        &payload(Some("t-control"), BUCKET, true),
+    )
+    .await;
+
+    // The CONDITION this waits for, never a span: the control's own work has been handed on
+    // and has run to the end.
+    polled_until_status(&emulator, "the control", &control, "SUCCEEDED").await;
+
+    for (case, job_id, job_name) in &queued {
+        let detail = described(&emulator, case, job_id).await;
+        assert_eq!(
+            status_of(&detail),
+            "RUNNABLE",
+            "case {case}: a job whose work that service would not take keeps waiting in its \
+             queue, got {detail}"
+        );
+        assert_eq!(
+            detail["statusReason"],
+            Value::Null,
+            "case {case}: nothing ran, so there is no reason to report, got {detail}"
+        );
+        assert_eq!(
+            detail["stoppedAt"],
+            Value::Null,
+            "case {case}: a job that is still queued has not stopped, got {detail}"
+        );
+        assert_eq!(
+            detail["latestAttempt"],
+            Value::Null,
+            "case {case}: no resource was created, so there has been no attempt, got {detail}"
+        );
+        assert_eq!(
+            detail["attempts"],
+            json!([]),
+            "case {case}: the attempts of a job nothing was created for are none, got {detail}"
+        );
+        // Nothing of the work exists with the service it would have been dispatched to.
+        let (training_status, training) = emulator
+            .sagemaker(
+                "DescribeTrainingJob",
+                json!({ "TrainingJobName": job_name }),
+            )
+            .await;
+        assert_ne!(
+            training_status, 200,
+            "case {case}: a payload that service will not take creates no training job, got \
+             {training}"
         );
     }
 }

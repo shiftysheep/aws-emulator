@@ -13,9 +13,10 @@
 //!   object's name as the source and the new name of the object as the destination within the
 //!   same directory bucket" (its own documentation) — so after a rename the destination holds
 //!   what the source held and the source holds nothing;
-//! * the source arrives in `x-amz-rename-source`, as the object's name with or without the
-//!   bucket in front of it and with the one leading slash the member's pattern admits;
-//! * a source the bucket does not hold is `NoSuchKey` (404);
+//! * the source arrives in `x-amz-rename-source`, as the object's own key with the one leading
+//!   slash the member's pattern admits, no segment of which is read as a bucket;
+//! * a source the bucket does not hold is `NoSuchKey` (404), whose `<Key>` carries the source
+//!   value exactly as the request sent it;
 //! * "to prevent overwriting an object, you can use the `If-None-Match` conditional header
 //!   … Amazon S3 then returns a `412 Precondition Failed` error if the object with the
 //!   specified name already exists", and the source and destination conditional members are
@@ -63,12 +64,13 @@ async fn stored(router: &MultiServiceRouter, bucket_name: &str, key: &str) -> Op
 }
 
 /// RULE: a rename MOVES the object inside one directory bucket — the destination holds what
-/// the source held, and the source holds nothing — whichever of the forms the source name is
-/// written in.
+/// the source held, and the source holds nothing — the source being the KEY the
+/// `x-amz-rename-source` value spells, with the one leading slash the member's pattern admits
+/// taken off it.
 ///
-/// The rows differ along the form of `x-amz-rename-source` (the key alone, the key with the
-/// bucket in front of it, the same with the leading slash the member's pattern admits) and
-/// along the shape of the keys (a flat name and one with slashes in it).
+/// The rows differ along the form of `x-amz-rename-source` (the key alone, the same with the
+/// leading slash the member's pattern admits, a key whose own first segment looks like a
+/// qualifier) and along the shape of the keys (a flat name and one with slashes in it).
 #[tokio::test]
 async fn a_rename_moves_the_object_to_its_new_name() {
     let router = router();
@@ -79,16 +81,18 @@ async fn a_rename_moves_the_object_to_its_new_name() {
     let rows: [(&str, &str, &str, &str); 4] = [
         ("the object's name alone", "flat-source.txt", "flat-destination.txt", "flat-source.txt"),
         (
-            "the bucket in front of the name",
-            "qualified-source.txt",
-            "qualified-destination.txt",
-            "renames--use1-az4--x-s3/qualified-source.txt",
+            "a leading slash before the name",
+            "/slashed-source.txt",
+            "logs/2026/slashed-destination.txt",
+            "/slashed-source.txt",
         ),
         (
-            "a leading slash before the bucket",
-            "slashed-source.txt",
-            "logs/2026/slashed-destination.txt",
-            "/renames--use1-az4--x-s3/slashed-source.txt",
+            // A first segment that is shaped like a bucket name is still part of the KEY:
+            // nothing in the value tells a qualifier from the first directory of a key.
+            "a key whose first segment is shaped like a bucket",
+            "renames--use1-az4--x-s3/qualified-source.txt",
+            "qualified-destination.txt",
+            "renames--use1-az4--x-s3/qualified-source.txt",
         ),
         (
             "a key with slashes in it",
@@ -153,7 +157,7 @@ async fn a_rename_is_refused_for_the_address_it_names() {
     );
 
     // (case, the bucket addressed, the source written, the status and code expected)
-    let rows: [(&str, &str, &str, u16, &str); 4] = [
+    let rows: [(&str, &str, &str, u16, &str); 5] = [
         (
             "a source this directory bucket does not hold",
             name,
@@ -162,11 +166,22 @@ async fn a_rename_is_refused_for_the_address_it_names() {
             "NoSuchKey",
         ),
         (
-            "a source naming no key at all",
+            // The value is the key in full, so a value that is nothing but the separator names
+            // a key ending in the delimiter, which names a directory and not an object.
+            "a source naming only a slash",
             name,
             "/",
             400,
             "InvalidRequest",
+        ),
+        (
+            // An EMPTY value names no key at all, which S3 answers by naming the member it
+            // rejected and the value it carried.
+            "a source naming no key at all",
+            name,
+            "",
+            400,
+            "InvalidArgument",
         ),
         (
             "a rename addressed to a general purpose bucket",

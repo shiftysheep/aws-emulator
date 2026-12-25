@@ -68,7 +68,13 @@
 //! ([`super::container_runtime`]), because nothing of it is kept in this service's store: the
 //! container's environment is built from what the owning service answers then. A value that
 //! has gone away between the two — a secret deleted in between — starts no program and
-//! records no exit code, because nothing ran.
+//! records no exit code, because nothing ran; and the TASK such a container belongs to is
+//! stopped where that read answers, with the stop of a task whose containers Amazon ECS could
+//! not create and this module's own account of the resource it could not retrieve
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::stop_task_whose_containers_could_not_start`]).
+//! A task none of whose containers was ever created is not one that is running: it is stopped
+//! wherever the agent gave up on creating them, so a client waiting for the task it placed to
+//! settle is answered rather than left waiting for a container nothing is going to start.
 //!
 //! LOCK ORDER: the cross-service reads here take the Secrets Manager store's lock (which
 //! takes the IAM store's), each holding no other while it does, and hand back owned values —
@@ -404,12 +410,15 @@ const SECRET_RESOURCE_TYPE: &str = "secret";
 /// are in place: `environment` with every `secrets` entry's value under the name that entry
 /// spells.
 ///
-/// `None` when a secret the container takes could not be read at all — the container's
-/// program is then not started, because the agent starts no container whose secrets it could
-/// not resolve, and a container that never ran reports no exit code. A launch whose values
-/// could not be read is normally stopped before this is reached
-/// ([`settle_secret_retrievals`]); what is left for this to meet is a value that went away
-/// between that step and the start.
+/// `Err` when a secret the container takes could not be read at all, carrying the agent's own
+/// account of what it could not retrieve — the same sentence the launch step that retrieves a
+/// task's resources records ([`unable_to_retrieve_secret_message`],
+/// [`unable_to_fetch_parameter_message`]), so one failure is worded once however it is met. The
+/// container's program is then not started, because the agent starts no container whose secrets
+/// it could not resolve, and a container that never ran reports no exit code; the TASK is
+/// stopped with that account ([`super::container_runtime`]). A launch whose values could not be
+/// read is normally stopped before this is reached ([`settle_secret_retrievals`]); what is left
+/// for this to meet is a value that went away between that step and the start.
 ///
 /// Each value is read through Secrets Manager's OWN `GetSecretValue` over the emulator's
 /// in-process callback, with the version the reference selects, so what the container sees is
@@ -419,24 +428,28 @@ pub async fn fetched_environment(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     environment: &BTreeMap<String, String>,
     secrets: &[ContainerSecret],
-) -> Option<BTreeMap<String, String>> {
+) -> Result<BTreeMap<String, String>, String> {
     let mut resolved = environment.clone();
     for secret in secrets {
         // A reference this emulator resolves nothing for leaves the variable as the
         // container's own environment has it: the store it names is not one of the two these
         // values are read from, exactly as the launch decision does not decide against it.
         let value = if let Some(reference) = SecretsManagerReference::parse(&secret.value_from) {
-            retrieved_value(callback, &reference).await.ok()?
+            retrieved_value(callback, &reference)
+                .await
+                .map_err(|failure| unable_to_retrieve_secret_message(&failure))?
         } else if let Some(reference) =
             ParameterStoreReference::parse(&secret.value_from, &secret.region)
         {
-            retrieved_parameter_value(callback, &reference).await.ok()?
+            retrieved_parameter_value(callback, &reference)
+                .await
+                .map_err(|failure| unable_to_fetch_parameter_message(&failure))?
         } else {
             continue;
         };
         resolved.insert(secret.name.clone(), value);
     }
-    Some(resolved)
+    Ok(resolved)
 }
 
 /// What ONE launched task's execution resources are RETRIEVED for: the task the verdict

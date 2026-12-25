@@ -213,17 +213,25 @@ fn publisher_bears_a_namespace(level: &str, published: &[ParameterRecord]) -> bo
 /// reserved Secrets Manager reference namespace is one too, because a read of Parameter Store
 /// serves names from it ([`super::secretsmanager_reference`]) even though no parameter is
 /// published there; it is the namespace ITSELF, not the hierarchy of a name, because the
-/// names it serves are the secrets held under it.
+/// names it serves are the secrets held under it. The service half of the Global
+/// Infrastructure catalogue ([`super::global_infrastructure::SERVICES_PATH`]) is one for the
+/// other reason a namespace exists without a name of its own: AWS publishes in it, and this
+/// endpoint holds none of that per-service data, so a read of it reports the nothing it holds
+/// rather than saying the namespace is closed.
 fn namespaces(published: &[ParameterRecord]) -> Vec<&str> {
-    let mut namespaces = vec![super::secretsmanager_reference::REFERENCE_PATH];
+    // A set, so the dedup of one name's hierarchy against the ones already seen does not walk
+    // the namespaces found so far: a catalog of several hundred published names is read this
+    // way on every reserved-hierarchy call.
+    let mut namespaces: std::collections::BTreeSet<&str> = std::collections::BTreeSet::from([
+        super::secretsmanager_reference::REFERENCE_PATH,
+        super::global_infrastructure::SERVICES_PATH,
+    ]);
     for record in published {
         let name = canonical_name(&record.name);
         let hierarchy = name.rsplit_once('/').map_or(name, |(above, _leaf)| above);
-        if !namespaces.contains(&hierarchy) {
-            namespaces.push(hierarchy);
-        }
+        namespaces.insert(hierarchy);
     }
-    namespaces
+    namespaces.into_iter().collect()
 }
 
 /// What a hierarchy read of a path in the reserved hierarchy that names no namespace of it

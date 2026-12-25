@@ -1048,28 +1048,30 @@ async fn a_reported_metric_is_measured_from_the_table_that_was_evaluated() {
     }
 }
 
-/// One row of the value-bound table: a rule bounding a column's values on one side, the
-/// metric that bound is decided by, and whether the staged rows satisfy it.
+/// One row of the value-bound table: a rule bounding a column's values, the metrics those
+/// bounds are decided by, and whether the staged rows satisfy it.
 struct ValueBoundCase {
     case: &'static str,
     /// The one rule the ruleset declares, as its author writes it.
     rule: &'static str,
-    /// The metric the rule's result reports, under the name it is reported by, or `None` where
-    /// the condition is decided by no one value of the column.
-    metric: Option<(&'static str, f64)>,
+    /// The metrics the rule's result reports, each under the name it is reported by, in the
+    /// order the check measures them — EMPTY where the condition is decided by no value of the
+    /// column at all.
+    metrics: &'static [(&'static str, f64)],
     /// Whether the staged rows satisfy the rule.
     passes: bool,
 }
 
-/// A condition on a column's VALUES is decided by the extremum on the side it bounds, and a
+/// A condition on a column's VALUES is decided by the extremum on each side it bounds, and a
 /// rule the data did not satisfy says what the evaluation measured.
 ///
 /// Two rules at once, over the same table of rows:
 ///
 /// * a rule bounding the values from below (`>`, `>=`) is decided by the column's SMALLEST
 ///   value and reports it as `Column.<column>.Minimum`; one bounding them from above (`<`,
-///   `<=`) by its LARGEST, as `Column.<column>.Maximum`; and a condition no one value decides
-///   — an equality or a set — measures nothing, as the metric table above pins;
+///   `<=`) by its LARGEST, as `Column.<column>.Maximum`; one bounding them on BOTH sides (a
+///   `between` span) by both, so it reports both; and a condition no value of the column
+///   decides — an equality or a set — measures nothing, as the metric table above pins;
 /// * every rule result the data did not satisfy reports the modelled `EvaluationMessage`
 ///   naming the value the check measured, whatever kind of metric that is (the dataset's own
 ///   row count is one row below), and a rule the data satisfied reports none.
@@ -1078,8 +1080,9 @@ struct ValueBoundCase {
 /// mode of a run `StartDataQualityRulesetEvaluationRun` started (the other modelled value,
 /// `EVALUATION_CONFIG`, is a run a data quality evaluation configuration started).
 ///
-/// The rows differ along which side the condition bounds, whether the rows satisfy it, the
-/// column it is over, and the two conditions decided by no extremum at all.
+/// The rows differ along which side the condition bounds, whether it bounds one side or both,
+/// whether the rows satisfy it, the column it is over, and the conditions decided by no
+/// extremum at all.
 #[tokio::test]
 async fn a_value_bound_reports_the_extremum_it_measured_and_why_it_failed() {
     let (router, engine) = emulator_with_s3();
@@ -1087,58 +1090,66 @@ async fn a_value_bound_reports_the_extremum_it_measured_and_why_it_failed() {
 
     // `id` holds 1, 2 and 3 over the staged rows, so the smallest value is 1 and the largest
     // is 3.
-    let cases: [ValueBoundCase; 8] = [
+    let cases: [ValueBoundCase; 9] = [
         ValueBoundCase {
             case: "a lower bound the smallest value does not clear",
             rule: "ColumnValues \"id\" > 1",
-            metric: Some(("Column.id.Minimum", 1.0)),
+            metrics: &[("Column.id.Minimum", 1.0)],
             passes: false,
         },
         ValueBoundCase {
             case: "a lower bound the smallest value sits on",
             rule: "ColumnValues \"id\" >= 1",
-            metric: Some(("Column.id.Minimum", 1.0)),
+            metrics: &[("Column.id.Minimum", 1.0)],
             passes: true,
         },
         ValueBoundCase {
             case: "an upper bound the largest value does not clear",
             rule: "ColumnValues \"id\" < 3",
-            metric: Some(("Column.id.Maximum", 3.0)),
+            metrics: &[("Column.id.Maximum", 3.0)],
             passes: false,
         },
         ValueBoundCase {
             case: "an upper bound the largest value sits on",
             rule: "ColumnValues \"id\" <= 3",
-            metric: Some(("Column.id.Maximum", 3.0)),
+            metrics: &[("Column.id.Maximum", 3.0)],
             passes: true,
         },
         ValueBoundCase {
             case: "a lower bound under every value",
             rule: "ColumnValues \"id\" > 0",
-            metric: Some(("Column.id.Minimum", 1.0)),
+            metrics: &[("Column.id.Minimum", 1.0)],
             passes: true,
         },
         ValueBoundCase {
             case: "a count of the rows the data does not satisfy",
             rule: "RowCount = 999",
-            metric: Some(("Dataset.*.RowCount", 3.0)),
+            metrics: &[("Dataset.*.RowCount", 3.0)],
             passes: false,
         },
         ValueBoundCase {
             case: "an equality over text, which no extremum decides",
             rule: "ColumnValues \"status\" = \"ACTIVE\"",
-            metric: None,
+            metrics: &[],
             passes: false,
         },
         ValueBoundCase {
-            case: "a span, which no one extremum decides",
+            case: "a span the rows sit inside, decided by both extrema",
             rule: "ColumnValues \"id\" between 0 and 10",
-            metric: None,
+            metrics: &[("Column.id.Minimum", 1.0), ("Column.id.Maximum", 3.0)],
             passes: true,
+        },
+        ValueBoundCase {
+            case: "a span the rows fall outside, decided by both extrema",
+            rule: "ColumnValues \"id\" between 5 and 10",
+            metrics: &[("Column.id.Minimum", 1.0), ("Column.id.Maximum", 3.0)],
+            passes: false,
         },
     ];
 
-    for (position, ValueBoundCase { case, rule, metric, passes }) in cases.into_iter().enumerate() {
+    for (position, ValueBoundCase { case, rule, metrics, passes }) in
+        cases.into_iter().enumerate()
+    {
         let ruleset = format!("bound-ruleset-{position}");
         store_ruleset(&router, &ruleset, &[rule]).await;
         let run_id = start_run(&router, "bounds", &[ruleset.as_str()]).await;
@@ -1174,23 +1185,49 @@ async fn a_value_bound_reports_the_extremum_it_measured_and_why_it_failed() {
             "case {case:?}: the rule {rule:?} is answered over the staged rows, got {entry}"
         );
 
-        match metric {
-            Some((name, expected)) => {
-                let measured = entry
+        match metrics {
+            [] => {
+                assert!(
+                    entry.get("EvaluatedMetrics").is_none()
+                        && entry.get("EvaluationMessage").is_none(),
+                    "case {case:?}: checking {rule:?} measures no value, so neither the metric \
+                     map nor an evaluation message is reported, got {entry}"
+                );
+            }
+            [first, ..] => {
+                let reported_metrics = entry
                     .get("EvaluatedMetrics")
                     .and_then(Value::as_object)
-                    .and_then(|metrics| metrics.get(name))
-                    .and_then(Value::as_f64)
                     .unwrap_or_else(|| {
-                        panic!(
-                            "case {case:?}: checking {rule:?} measures {name:?}, got {entry}"
-                        )
+                        panic!("case {case:?}: checking {rule:?} measures a metric, got {entry}")
                     });
-                assert!(
-                    (measured - expected).abs() < SCORE_TOLERANCE,
-                    "case {case:?}: the metric {name:?} measures {expected}, got {measured}"
+                assert_eq!(
+                    reported_metrics.len(),
+                    metrics.len(),
+                    "case {case:?}: checking {rule:?} measures {} metric(s), got {entry}",
+                    metrics.len()
                 );
+                for (name, expected) in metrics {
+                    let measured = reported_metrics
+                        .get(*name)
+                        .and_then(Value::as_f64)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "case {case:?}: checking {rule:?} measures {name:?}, got {entry}"
+                            )
+                        });
+                    assert!(
+                        (measured - expected).abs() < SCORE_TOLERANCE,
+                        "case {case:?}: the metric {name:?} measures {expected}, got {measured}"
+                    );
+                }
+                // A rule the data did not satisfy names the FIRST value the check measured,
+                // which for a span is the extremum on its lower side.
                 let expected_message = (!passes).then(|| {
+                    let measured = reported_metrics
+                        .get(first.0)
+                        .and_then(Value::as_f64)
+                        .unwrap_or_default();
                     format!("Value: {measured:?} does not meet the constraint requirement!")
                 });
                 assert_eq!(
@@ -1201,14 +1238,6 @@ async fn a_value_bound_reports_the_extremum_it_measured_and_why_it_failed() {
                     expected_message,
                     "case {case:?}: a rule the data did not satisfy names the value it \
                      measured, and one it satisfied names nothing, got {entry}"
-                );
-            }
-            None => {
-                assert!(
-                    entry.get("EvaluatedMetrics").is_none()
-                        && entry.get("EvaluationMessage").is_none(),
-                    "case {case:?}: checking {rule:?} measures no value, so neither the metric \
-                     map nor an evaluation message is reported, got {entry}"
                 );
             }
         }

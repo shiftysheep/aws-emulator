@@ -20,6 +20,11 @@
 //!
 //! * A listing that KNOWS, as it cuts a page, whether another follows hands a token back
 //!   only while items remain ([`Continuation::WhileItemsRemain`]).
+//!
+//! What a token of NO CHARACTERS says is decided once, by [`carried_empty`], because the two
+//! answers belong to different services: the listings this service serves itself read it as
+//! the request having named no page, while the two SMS listings it fronts for AWS End User
+//! Messaging read the member as a parameter value of its own and refuse an empty one.
 //! * A listing that does not settle that question when it serves a page hands one back for
 //!   every page that reported anything at all ([`Continuation::WhileAPageReportsSomething`]),
 //!   and the caller's walk ends on the page that reports nothing — one request more than the
@@ -85,12 +90,13 @@ pub enum Continuation {
 /// `None` for a token this listing never minted, which each caller reports as its own
 /// modelled error.
 ///
-/// A token of NO CHARACTERS is not such a value: a pagination token is the cursor of the page
-/// to serve, and an empty one carries no cursor at all, so it says the same as a request that
-/// named none — the listing starts at the beginning. That is what a caller threading a
-/// possibly-empty cursor through its own paging loop sends on its first call, and every
-/// listing of this service reads it the same way ([`Spelling`] included: there is nothing to
-/// decode).
+/// A token of NO CHARACTERS is not such a value HERE: a pagination token is the cursor of the
+/// page to serve, and an empty one carries no cursor at all, so for a listing that reads it
+/// this way it says the same as a request that named none — the listing starts at the
+/// beginning ([`Spelling`] included: there is nothing to decode). That is what a caller
+/// threading a possibly-empty cursor through its own paging loop sends on its first call. A
+/// listing that instead REFUSES an empty token decides that for itself, ahead of any page
+/// being cut ([`carried_empty`]).
 pub fn page<T>(
     items: Vec<T>,
     token: Option<&str>,
@@ -136,4 +142,87 @@ pub fn continued_page<T>(
         Spelling::Opaque,
         Continuation::WhileAPageReportsSomething,
     )
+}
+
+/// Whether the request CARRIED its pagination-token member and left it EMPTY.
+///
+/// ONE reading of "carried, but empty", so a listing that reads such a token as no cursor
+/// ([`page`]) and a listing that refuses it as an empty parameter value judge the same value
+/// rather than each asking the question for itself. Naming the member at all is what makes
+/// this true: a call that carried no token is not a call that carried an empty one.
+pub fn carried_empty(token: Option<&str>) -> bool {
+    token.is_some_and(str::is_empty)
+}
+
+/// The member the SMS listings name a pagination token by in their own refusals: the wire name
+/// of the argument the service behind them carries it as, which is not SNS's own `NextToken`
+/// spelling of the same member.
+pub const SMS_NEXT_TOKEN_ARGUMENT: &str = "nextToken";
+
+/// The sentence the SMS service states for the arguments of a call it found null, empty or
+/// invalid, inside the `Invalid parameter:` frame SNS surfaces it in.
+///
+/// Wholly fixed text apart from the bracketed list, whose members are the wire names of the
+/// offending arguments, each quoted, in the order the call lays them out — so a caller reading
+/// the sentence can find which value to fix. Recorded evidence: `ListSMSSandboxPhoneNumbers`
+/// carrying a `NextToken` of no characters answers `400 InvalidParameter` with exactly this
+/// sentence over the single argument [`SMS_NEXT_TOKEN_ARGUMENT`].
+pub fn sms_null_empty_or_invalid_refusal(arguments: &[&str]) -> String {
+    let named: Vec<String> = arguments
+        .iter()
+        .map(|argument| format!("'{argument}'"))
+        .collect();
+    format!(
+        "Invalid parameter: The following parameters are null, empty or invalid: [{}]",
+        named.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A member a request named and left empty is "carried, but empty"; one it did not name at
+    /// all, and one carrying any character, are not.
+    #[test]
+    fn only_a_named_token_of_no_characters_is_carried_empty() {
+        for (case, token, expected) in [
+            ("the member was not named at all", None, false),
+            ("the member was named with no characters", Some(""), true),
+            ("a blank token", Some(" "), false),
+            ("a minted position", Some("0"), false),
+            ("a token of several characters", Some("bogus"), false),
+        ] {
+            let actual = carried_empty(token);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// The sentence is fixed text around the quoted, comma-separated argument names.
+    #[test]
+    fn the_refusal_names_the_offending_arguments() {
+        for (case, arguments, expected) in [
+            (
+                "the pagination token alone",
+                vec![SMS_NEXT_TOKEN_ARGUMENT],
+                "Invalid parameter: The following parameters are null, empty or invalid: \
+                 ['nextToken']",
+            ),
+            (
+                "two arguments, in the order the call lays them out",
+                vec!["nextToken", "maxResults"],
+                "Invalid parameter: The following parameters are null, empty or invalid: \
+                 ['nextToken', 'maxResults']",
+            ),
+        ] {
+            let actual = sms_null_empty_or_invalid_refusal(&arguments);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 }

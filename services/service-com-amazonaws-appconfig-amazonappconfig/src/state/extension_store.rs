@@ -193,26 +193,11 @@ impl ComAmazonawsAppconfigAmazonappconfigState {
     /// than echoed back, so what the association stores is this service's own ARN for the
     /// resource it found — not whatever partition or account the caller typed.
     ///
-    /// The member's type is `Identifier`, the same shape every "ID or name" member of this
-    /// service targets, so an identifier that is not an ARN at all is resolved the way
-    /// every other `ApplicationIdentifier` is ([`Self::resolve_application_id`]): an
-    /// application is the one resource of the three that an id or a name addresses
-    /// unambiguously on its own.
+    /// A value that is no ARN addresses nothing here: whether the member carries one is the
+    /// member's own SHAPE, checked on the input before any lookup ([`is_resource_arn`]), so
+    /// what reaches this resolution is already an ARN.
     pub fn resolve_association_resource(&self, identifier: &str, region: &str) -> Option<String> {
-        let resource = match parse_resource_arn(identifier) {
-            Some(resource) => resource,
-            // Not an ARN: an application id or name, which is the one form of the three
-            // that addresses a resource on its own.
-            None => {
-                let application_id = self.resolve_application_id(identifier)?;
-                return Some(::engine::emulator_arn(
-                    SERVICE_NAMESPACE,
-                    region,
-                    &format!("application/{application_id}"),
-                ));
-            }
-        };
-        let portion = match resource {
+        let portion = match parse_resource_arn(identifier)? {
             TaggedResource::Application { application_id } => {
                 let application = self.applications.get(application_id)?;
                 format!("application/{}", application.id)

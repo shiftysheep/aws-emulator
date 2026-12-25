@@ -37,7 +37,10 @@ use md5::{Digest, Md5};
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::support::{attribute_count, call, create_ok, emulator, error_code, messages, ok};
+use super::support::{
+    attribute_count, attribute_digest_encoding, call, create_ok, emulator, error_code, messages,
+    ok, STRING_TRANSPORT,
+};
 
 /// A valid X-Ray trace header string, the value `AWSTraceHeader` carries.
 const TRACE_HEADER: &str =
@@ -78,23 +81,10 @@ fn attribute_names(message: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The Amazon SQS digest encoding of one `StringValue` attribute, written out by hand
-/// from the Developer Guide ("Calculating the MD5 message digest for message
-/// attributes"): the name, the `DataType` and the value each prefixed with a 4-byte
-/// big-endian length, with the transport-type byte `1` (String) before the value.
+/// The Amazon SQS digest encoding of one `StringValue` attribute, over the shared reading of
+/// that encoding ([`super::support::attribute_digest_encoding`]).
 fn string_attribute_encoding(name: &str, data_type: &str, value: &str) -> Vec<u8> {
-    let length_prefixed = |part: &str| {
-        let bytes = part.as_bytes();
-        let length = u32::try_from(bytes.len()).expect("a test value shorter than 4 GiB");
-        [&length.to_be_bytes()[..], bytes].concat()
-    };
-    [
-        length_prefixed(name),
-        length_prefixed(data_type),
-        vec![1],
-        length_prefixed(value),
-    ]
-    .concat()
+    attribute_digest_encoding(name, data_type, STRING_TRANSPORT, value.as_bytes())
 }
 
 /// A `Number` attribute's value is judged as a NUMBER: the published precision bound is
@@ -732,8 +722,9 @@ async fn a_taken_attribute_comes_back_on_the_receive() {
     );
 }
 
-/// `MessageSystemAttributes` takes the one name its key shape publishes, digests it into
-/// `MD5OfMessageSystemAttributes` and hands it back on a receive that selects it; a name
+/// `MessageSystemAttributes` takes the one name its key shape publishes, digests every value
+/// it carried into `MD5OfMessageSystemAttributes` and hands the trace header back on a
+/// receive that selects it; a name
 /// this API does not publish and a value the request supplies in a form other than the one
 /// the attribute's type names are refused with nothing enqueued, while a value this service
 /// cannot read as the header the attribute carries leaves the send to succeed and is simply
@@ -808,10 +799,11 @@ async fn message_system_attributes_take_only_the_trace_header() {
     // `(case, the system attribute map, taken, propagated)`
     //
     // What the request SUPPLIES for the attribute is a requirement on the request: a name
-    // this API does not publish, a declared type other than `String`, a value supplied in
+    // this API does not publish, a value supplied in
     // the field another type names, the two list members the shape reserves for future use,
     // and a value member that is absent or holds no byte are each refused with nothing
-    // enqueued.
+    // enqueued. WHICH of the three logical types the request declared is not such a
+    // requirement: a non-empty value of any of them is taken and digested.
     // What the supplied value MEANS is content the service either reads or does not: a
     // value this service cannot read as a correctly formatted X-Ray trace header is TAKEN
     // — this operation's model declares no refusal for it — and simply not carried on the
@@ -844,13 +836,13 @@ async fn message_system_attributes_take_only_the_trace_header() {
         (
             "the published name with a Number type",
             json!({ "AWSTraceHeader": { "DataType": "Number", "StringValue": "1" } }),
-            false,
+            true,
             false,
         ),
         (
             "the published name with a Binary type and value",
             json!({ "AWSTraceHeader": { "DataType": "Binary", "BinaryValue": "3q2+7w==" } }),
-            false,
+            true,
             false,
         ),
         (
@@ -882,7 +874,7 @@ async fn message_system_attributes_take_only_the_trace_header() {
             json!({
                 "AWSTraceHeader": { "DataType": "String.xray", "StringValue": TRACE_HEADER },
             }),
-            false,
+            true,
             false,
         ),
         (
@@ -951,13 +943,14 @@ async fn message_system_attributes_take_only_the_trace_header() {
                 "case {case}: an accepted send must enqueue one message, held {before} then \
                  {after}"
             );
-            // A system attribute the service could not read is on neither the digest the
-            // answer reports nor the message a receive hands back.
+            // The digest covers every system attribute the REQUEST carried, whether or not
+            // the service could read it as a trace header; only the message itself is left
+            // without one it could not read.
             let digested = answer.get("MD5OfMessageSystemAttributes").is_some();
-            assert_eq!(
-                digested, *propagated,
-                "case {case}: expected MD5OfMessageSystemAttributes present={propagated}, got \
-                 {answer}"
+            assert!(
+                digested,
+                "case {case}: an accepted send that carried a system attribute must digest \
+                 it, got {answer}"
             );
             let received = messages(
                 &ok(

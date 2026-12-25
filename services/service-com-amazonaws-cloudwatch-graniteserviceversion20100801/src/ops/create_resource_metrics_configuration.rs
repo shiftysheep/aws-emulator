@@ -6,10 +6,12 @@
 //! under the ARN of the resource it applies to
 //! ([`crate::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State::keep_resource_metrics_configuration`]),
 //! a resource that already has one is refused as a conflict rather than reconfigured
-//! ([`crate::state::configuration_exists_message`]), and a resource whose detailed metrics this
-//! service collects none of is refused as a fault of the request before anything is looked up or
-//! written ([`crate::state::collects_detailed_metrics`], the one rule every resource metrics
-//! configuration operation reads).
+//! ([`crate::state::configuration_exists_message`]), an ARN that names no resource type and a
+//! resource whose detailed metrics this service collects none of are refused as faults of the
+//! request before anything is looked up or written ([`crate::state::resource_arn_fault`], the one
+//! judgement every resource metrics configuration operation makes), and a resource the service
+//! that OWNS it holds none of is refused as the resource that does not exist
+//! ([`crate::state::target_is_absent`]).
 //!
 //! ## Shape of an operation
 //!
@@ -166,8 +168,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A configuration is held under the ARN of the resource it applies to, and that ARN
         // carries the partition, Region and account that resource lives in — so the Region the
-        // request was signed for neither selects nor scopes what this call writes.
-        let _ = ctx;
+        // request was signed for neither selects nor scopes what this call writes, and the
+        // resource is resolved in the Region its own ARN names. `ctx` is what the hop to that
+        // resource's owner is made over.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateResourceMetricsConfigurationErrorModeled::InternalServiceFault(
                 InternalServiceFault {
@@ -179,15 +182,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The ARN is judged as a VALUE before anything is read or written: a resource whose
-        // detailed metrics this service collects none of can hold no configuration at all, so
-        // naming one is a fault of the request rather than a resource that could be configured —
-        // the same judgement, in the same words, that a read, an update and a removal of a
-        // configuration make.
-        if !crate::state::collects_detailed_metrics(&input.resource_arn) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::UNSUPPORTED_RESOURCE_TYPE,
-            ));
+        // The ARN is judged as a VALUE before anything is read or written: a resource part that
+        // states no resource type says nothing about what kind of resource is meant, and a
+        // resource whose detailed metrics this service collects none of can hold no
+        // configuration at all — so naming either is a fault of the request rather than a
+        // resource that could be configured. The same judgement, in the same words, that the
+        // read of a configuration makes ([`crate::state::resource_arn_fault`]).
+        if let Some(fault) = crate::state::resource_arn_fault(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(fault));
+        }
+
+        // "If the Amazon Web Services resource that you specify in ResourceArn does not exist,
+        // this operation returns a ResourceNotFoundException." — so the resource is resolved
+        // where its OWNER holds it before anything is written
+        // ([`crate::state::resource_metrics_targets`]), or a client is told collection is
+        // configured for a resource that has none. The hop is awaited with NO guard of this
+        // store held, and only the owner's own answer that it holds no such resource refuses the
+        // create.
+        if crate::state::target_is_absent(ctx, &input.resource_arn).await {
+            return Err(
+                CreateResourceMetricsConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        resource_type: None,
+                        resource_id: None,
+                        message: Some(crate::state::RESOURCE_DOES_NOT_EXIST.to_string()),
+                    },
+                )
+                .into(),
+            );
         }
 
         // One instant for both stamps: this call is when the configuration was created AND when

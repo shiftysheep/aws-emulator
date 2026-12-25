@@ -25,7 +25,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::multiplex_lifecycle::{
-    create_body, created, describe_multiplex, settings, MULTIPLEXES,
+    assert_output_destinations, create_body, created, describe_multiplex, settings, MULTIPLEXES,
 };
 use crate::multiplex_start::{add_programs, start_multiplex};
 use crate::wire::{call, error_code, medialive};
@@ -304,9 +304,16 @@ async fn a_deleted_multiplex_is_not_resurrected_by_its_idempotency_token() {
         // The retry really STORED that multiplex: the reader reports it, and the
         // deleted record stayed exactly as the clock had left it.
         let read = described(&router, case, &retried_id).await;
+        // A read publishes the per-pipeline MediaConnect entitlements the
+        // multiplex was granted, which the body answering a create does not, so
+        // that member is compared against what the read reports and everything
+        // else against what the retry answered.
+        assert_output_destinations(case, &read);
+        let mut expected = without_state(&retried);
+        expected["destinations"] = read["destinations"].clone();
         assert_eq!(
             without_state(&read),
-            without_state(&retried),
+            expected,
             "case {case:?}: expected the reader to report the multiplex the retry stored, got {read}"
         );
         assert!(
@@ -440,8 +447,13 @@ async fn deleting_one_multiplex_leaves_every_other_token_replaying() {
             survivor_id,
             "case {case:?}: expected the surviving token to replay {survivor_id:?}, got {replayed}"
         );
+        // A retried create is the same call as the first one, so it answers the
+        // same way: the stored multiplex, with the entitlements only a READ of it
+        // publishes left off.
+        let mut expected = stored.clone();
+        expected["destinations"] = json!([]);
         assert_eq!(
-            replayed, stored,
+            replayed, expected,
             "case {case:?}: expected the replay to report the stored multiplex, got {replayed}"
         );
 

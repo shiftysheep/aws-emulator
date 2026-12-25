@@ -62,6 +62,9 @@ const SYSTEM_DEFINED: &str = "SYSTEM_DEFINED";
 /// with (`smithy_query(query="operation",operation="Converse")`: client, HTTP 404).
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
+/// The error shape a request the service refuses on its input names.
+const VALIDATION: &str = "ValidationException";
+
 /// The cross-region profile the recorded deployment copies from, by the
 /// `inferenceProfileId` Amazon Bedrock publishes it under in this geography — a profile over
 /// a model that is offered through a profile ONLY, which is the case that cannot be served
@@ -495,19 +498,20 @@ async fn a_deployed_application_inference_profile_is_invocable_by_its_published_
         "case \"the deployed profile, InvokeModel\": expected HTTP 200, got {} ({}) with {}",
         invoked.status, invoked.error_code, invoked.body
     );
+    // A surface that only NAMES a model resolves the profile too. `CountTokens` counts
+    // for a model named by its MODEL ID alone, and an ARN names a resource of an account,
+    // so the profile's own ARN earns that operation's capability refusal rather than a
+    // count — and never the refusal of a resource that does not exist, which is what says
+    // the profile WAS resolved.
     let counted = count_tokens(&router, &profile_arn).await;
-    let counted_directly = count_tokens(&router, CROSS_REGION_PROFILE_ID).await;
     assert_eq!(
         (counted.status, counted.error_code.as_str()),
-        (counted_directly.status, counted_directly.error_code.as_str()),
-        "case \"the deployed profile, CountTokens\": naming the model through the profile must \
-         answer what naming it directly answers: got {} ({}) with {} against {} ({}) with {}",
+        (400, VALIDATION),
+        "case \"the deployed profile, CountTokens\": an ARN names no model id to count for, \
+         so the count is refused on the input: got {} ({}) with {}",
         counted.status,
         counted.error_code,
-        counted.body,
-        counted_directly.status,
-        counted_directly.error_code,
-        counted_directly.body
+        counted.body
     );
     assert_ne!(
         counted.error_code, RESOURCE_NOT_FOUND,
@@ -622,33 +626,26 @@ async fn an_application_profile_is_served_as_the_source_it_copies_from() {
             assert_served_turn(case, &through_profile);
         }
 
-        // The same holds for a surface that only NAMES a model: the profile is resolved to
-        // the same model, so the count it reports is that model's own.
+        // The same holds for a surface that only NAMES a model: the profile is resolved,
+        // and `CountTokens` then refuses the count for an identifier that names its model
+        // by ARN rather than by the model id it counts for — never as a resource that does
+        // not exist.
         let counted = count_tokens(&router, &profile_arn).await;
-        let counted_directly = count_tokens(&router, &row.directly).await;
         assert_eq!(
             (counted.status, counted.error_code.as_str()),
-            (
-                counted_directly.status,
-                counted_directly.error_code.as_str()
-            ),
-            "case {case:?}: CountTokens through the profile must answer what naming the model \
-             directly ({}) answers: got {} ({}) with {} against {} ({}) with {}",
-            row.directly,
+            (400, VALIDATION),
+            "case {case:?}: CountTokens on an ARN names no model id to count for, so the \
+             count is refused on the input: got {} ({}) with {}",
             counted.status,
             counted.error_code,
-            counted.body,
-            counted_directly.status,
-            counted_directly.error_code,
-            counted_directly.body
+            counted.body
         );
-        if counted_directly.status == 200 {
-            assert_eq!(
-                counted.body["inputTokens"], counted_directly.body["inputTokens"],
-                "case {case:?}: the profile counts the same model's input, got {} against {}",
-                counted.body, counted_directly.body
-            );
-        }
+        assert_ne!(
+            counted.error_code, RESOURCE_NOT_FOUND,
+            "case {case:?}: a profile this account holds must not be reported as absent, got \
+             {} with {}",
+            counted.status, counted.body
+        );
     }
 }
 

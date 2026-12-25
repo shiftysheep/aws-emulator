@@ -1163,3 +1163,133 @@ async fn an_ssm_typed_parameter_is_resolved_while_the_change_set_is_planned() {
          refuse the plan, got {code} {body}"
     );
 }
+
+/// An IMPORT may name only a type an import can bring a resource of under a stack's
+/// management: a type that identifies no resource OUTSIDE the stack that declares it — a
+/// policy whose resource is a document another service holds about one of ITS resources, a
+/// stack's own synchronisation, a custom resource whose id is its provider's to mint — has no
+/// resource anywhere for a change set to adopt, so the request is refused with a
+/// `ValidationError` naming the entry and no change set and no stack are created.
+///
+/// The rows differ along what the rule generalises over: the KIND of unimportable type (a
+/// policy over a list of another service's resources, the same shape in a second service, a
+/// stack's own handle, a custom resource), and the control row — the type whose resources an
+/// import CAN identify, which is accepted.
+#[tokio::test]
+async fn an_import_naming_a_type_no_resource_can_be_identified_of_is_refused() {
+    let (router, engine) = router_with_engine();
+    put_parameter(
+        &router,
+        "the importable control row",
+        "/import/importable",
+        "String",
+        "held",
+    )
+    .await;
+
+    // (case, the stack the import addresses, the type, its declared properties, the
+    // identifier key and value the entry supplies, whether the import is accepted)
+    let rows: &[(&str, &str, &str, &str, &str, &str, bool)] = &[
+        (
+            "a queue policy, whose document is an attribute of the queues it names",
+            "import-queue-policy",
+            "AWS::SQS::QueuePolicy",
+            r#"{"Queues":["https://sqs.us-east-1.amazonaws.com/000000000000/q"],
+                "PolicyDocument":{"Version":"2012-10-17","Statement":[]}}"#,
+            "Id",
+            "a-queue-policy",
+            false,
+        ),
+        (
+            "a topic policy, the same shape in another service",
+            "import-topic-policy",
+            "AWS::SNS::TopicPolicy",
+            r#"{"Topics":["arn:aws:sns:us-east-1:000000000000:t"],
+                "PolicyDocument":{"Version":"2012-10-17","Statement":[]}}"#,
+            "Id",
+            "a-topic-policy",
+            false,
+        ),
+        (
+            "a wait condition handle, which is a stack's own synchronisation",
+            "import-handle",
+            "AWS::CloudFormation::WaitConditionHandle",
+            "{}",
+            "Id",
+            "a-handle",
+            false,
+        ),
+        (
+            "a custom resource, whose physical id its own provider mints",
+            "import-custom",
+            "Custom::Thing",
+            r#"{"ServiceToken":"arn:aws:sns:us-east-1:000000000000:provider"}"#,
+            "Id",
+            "a-custom-resource",
+            false,
+        ),
+        (
+            "a parameter, whose resources an import CAN identify",
+            "import-importable",
+            "AWS::SSM::Parameter",
+            r#"{"Name":"/import/importable","Type":"String","Value":"held"}"#,
+            "Name",
+            "/import/importable",
+            true,
+        ),
+    ];
+
+    for (case, stack, resource_type, properties, key, value, accepted) in rows {
+        let template = format!(
+            r#"{{"Resources":{{"Adopted":{{"Type":"{resource_type}",
+                "DeletionPolicy":"Retain","Properties":{properties}}}}}}}"#
+        );
+        let (code, body) = create_change_set(
+            &router,
+            stack,
+            "cs",
+            &[
+                member("ChangeSetType", "IMPORT"),
+                member("TemplateBody", &template),
+                member("ResourcesToImport.member.1.ResourceType", resource_type),
+                member("ResourcesToImport.member.1.LogicalResourceId", "Adopted"),
+                member("ResourcesToImport.member.1.ResourceIdentifier.entry.1.key", key),
+                member(
+                    "ResourcesToImport.member.1.ResourceIdentifier.entry.1.value",
+                    value,
+                ),
+            ],
+        )
+        .await;
+        if *accepted {
+            assert_eq!(
+                code, 200,
+                "case {case:?}: the import must be accepted, got {code} {body}"
+            );
+            settle_the_store(&router, &engine).await;
+            let (_, plan) = describe_change_set(&router, "cs", Some(stack)).await;
+            assert_eq!(
+                xml_texts(&plan, "Action"),
+                vec![change_action::IMPORT.to_string()],
+                "case {case:?}: expected one Import of the existing resource, got {plan}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (code, xml_text(&body, "Code").unwrap_or_default()),
+            (400, "ValidationError".to_string()),
+            "case {case:?}: the import must be refused, got {code} {body}"
+        );
+        let message = xml_text(&body, "Message").unwrap_or_default();
+        assert!(
+            message.contains("Adopted") && message.contains(resource_type),
+            "case {case:?}: the refusal must name the entry it is about, got {message:?}"
+        );
+        // "No stack is created": the name the refused request addressed resolves to nothing.
+        let (code, body) = describe_stack(&router, stack).await;
+        assert_eq!(
+            code, 400,
+            "case {case:?}: the refused import must have created no stack, got {code} {body}"
+        );
+    }
+}

@@ -164,6 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             verified_access_trust_provider_limit_exceeded,
             verified_access_trust_provider_payload_bytes, MAX_CLIENT_TOKEN_CHARS,
             MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE, MAX_VERIFIED_ACCESS_TRUST_PROVIDERS,
+            tag_limit_exceeded_message,
             REDACTED_CLIENT_SECRET, TRUST_PROVIDER_TYPE_DEVICE, TRUST_PROVIDER_TYPE_USER,
             USER_TRUST_PROVIDER_TYPE_OIDC, VERIFIED_ACCESS_TRUST_PROVIDER_TAGGABLE_RESOURCE,
         };
@@ -284,11 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if tags.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "A Verified Access trust provider carries at most {MAX_TAGS_PER_RESOURCE} \
-                 tags, not {}",
-                tags.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
         if input
             .client_token

@@ -7,6 +7,11 @@
 //! write. It writes nothing of its own; the only state change on this path is the
 //! domain lifecycle step the clock already owed.
 //!
+//! A refusal is the shared resource-tagging layer's rather than this model's: an ARN the
+//! layer cannot read is its bad-request class and one resolving to no resource is its
+//! not-found class, exactly as its two sibling operations answer them (see
+//! [`crate::service::error_type_locator`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -138,7 +143,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{is_service_arn, now_ms, UNKNOWN_TAGGED_RESOURCE_MESSAGE};
+        use crate::service::error_type_locator::{unreadable_resource_arn, unresolved_resource};
+        use crate::state::{is_service_arn, now_ms};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::InternalServerException(InternalServerException {
@@ -148,25 +154,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock(now_ms());
 
-        // Same refusal as `TagResource`: `resourceArn` has no modelled pattern, so
-        // text that is not an ARN of this service is refused as a bad request.
+        // Same refusals as `TagResource`: `resourceArn` has no modelled pattern, so text the
+        // tagging layer in front of this service cannot read as an ARN is refused under that
+        // layer's bad-request class, and an ARN it resolves to no stored resource under its
+        // not-found class (see [`crate::service::error_type_locator`]).
         if !is_service_arn(&input.resource_arn) {
-            return Err(ListTagsForResourceErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "resourceArn {} is not an Amazon DataZone resource ARN",
-                        input.resource_arn
-                    ),
-                },
-            )
-            .into());
+            return Err(ListTagsForResourceError::tagging(unreadable_resource_arn()));
         }
 
-        let stored = store.resource_tags(&input.resource_arn).ok_or_else(|| {
-            ListTagsForResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: UNKNOWN_TAGGED_RESOURCE_MESSAGE.to_string(),
-            })
-        })?;
+        let stored = store
+            .resource_tags(&input.resource_arn)
+            .ok_or_else(|| ListTagsForResourceError::tagging(unresolved_resource()))?;
 
         // A resource carrying no tags reports an EMPTY map, not an absent one: the
         // caller asked what the tag set is, and the answer is "nothing".

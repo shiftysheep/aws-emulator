@@ -339,7 +339,8 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///   so reporting it as a store that is absent would tell the caller to create one;
     /// * an association naming a key value store this service does not hold — the ARN is
     ///   compared against the STORED ARN of a key value store, never taken on trust from
-    ///   the request.
+    ///   the request — which CloudFront words as the parameter that is unusable
+    ///   ([`invalid_key_value_store_association_message`]).
     ///
     /// A whole message rather than a reason fragment, because a condition the service
     /// states a sentence of its OWN for carries that sentence and nothing else: the
@@ -367,9 +368,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
                 ));
             }
             if self.key_value_store_by_arn(arn).is_none() {
-                return Some(super::invalid_argument_message(format!(
-                    "the key value store {arn} does not exist"
-                )));
+                return Some(invalid_key_value_store_association_message(arn));
             }
         }
 
@@ -783,6 +782,29 @@ pub fn invalid_function_association_message(function_arn: &str) -> String {
     format!(
         "The parameter {FUNCTION_ASSOCIATION_ARN_PARAMETER} is invalid; {name} was not found \
          or is not published."
+    )
+}
+
+/// The message the refusal of an association naming a key value store the account does not
+/// hold carries, on the wire: the parameter that is unusable and the ARN that association
+/// named, which is its one variable part.
+///
+/// The form CloudFront words an unusable association in — "The parameter <member> is invalid;
+/// <reason>." — as [`invalid_function_association_message`] carries it for an unusable
+/// function association and [`TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE`] for the quota on
+/// these associations: the member named is the one the parameter travels as
+/// ([`super::KEY_VALUE_STORE_ASSOCIATION_ARN_PARAMETER`]) and the ARN is taken from the
+/// request that submitted it, since that is what names the store a caller would create.
+///
+/// ONE producer for both payloads that associate a store — a CloudFront function's
+/// configuration ([`ComAmazonawsCloudfrontCloudfront20200531State::function_config_unusable`])
+/// and a connection function's — so the two cannot word the one condition differently. The
+/// condition is served as the `InvalidArgument` (HTTP 400) every function-writing operation
+/// models for an argument CloudFront cannot use.
+pub fn invalid_key_value_store_association_message(arn: &str) -> String {
+    format!(
+        "The parameter {} is invalid; {arn} was not found.",
+        super::KEY_VALUE_STORE_ASSOCIATION_ARN_PARAMETER
     )
 }
 

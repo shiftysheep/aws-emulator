@@ -224,8 +224,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateTaskErrorModeled::InvalidRequestException(refusal).into());
         }
 
-        let mut store = state.lock();
-        store.advance_clock(crate::state::clock_now(&*self.engine));
+        // The locked section: every check against what this service HOLDS, and the store of
+        // the task itself. Bound to a block, so the guard is released at its end and the
+        // cross-service hop below — which awaits — runs with no lock of this service held.
+        let (task_arn, source_location, destination_location) = {
+            let mut store = state.lock();
+            store.advance_clock(crate::state::clock_now(&*self.engine));
 
         for arn in [
             &input.source_location_arn,
@@ -242,6 +246,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+
+        // The two locations themselves, read under this one lock: what DataSync needs them
+        // for below is where it REACHES each of them, which is a reading of the location's
+        // own record rather than of the request.
+        let source_location = store.locations.get(&input.source_location_arn).cloned();
+        let destination_location = store.locations.get(&input.destination_location_arn).cloned();
 
         // Four cross-member rules the shapes cannot state, each refused before anything is
         // stored. A task copies one location onto another, so the two `LocationArn`
@@ -312,10 +322,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 tags: input.tags.unwrap_or_default(),
                 creation_time: now,
                 current_task_execution_arn: None,
+                // Filled in below, once the interfaces Amazon EC2 minted for this task are
+                // known: nothing is reported for a side until that service has answered.
+                source_network_interface_arns: Vec::new(),
+                destination_network_interface_arns: Vec::new(),
                 execution_arns: Vec::new(),
             },
         );
-        drop(store);
+            (task_arn, source_location, destination_location)
+        };
+
+        // The network interfaces this task needs in the account's own network: a location
+        // DataSync reaches through that network — a file system — is reached through
+        // interfaces in its subnets, which are resources of Amazon EC2 and are therefore
+        // created THERE ([`crate::state::network_interfaces`]), with no state guard held.
+        // What that service minted is what the task then reports, so a side it answered
+        // nothing for reports no interface rather than an ARN with nothing behind it.
+        let interfaces = crate::state::network_interfaces::create_task_interfaces(
+            ctx.callback(),
+            &region,
+            source_location.as_ref(),
+            destination_location.as_ref(),
+        )
+        .await;
+        if !interfaces.source.is_empty() || !interfaces.destination.is_empty() {
+            let mut store = state.lock();
+            if let Some(task) = store.tasks.get_mut(&task_arn) {
+                task.source_network_interface_arns = interfaces.source;
+                task.destination_network_interface_arns = interfaces.destination;
+            }
+        }
 
         Ok(CreateTaskOutput {
             task_arn: Some(task_arn),

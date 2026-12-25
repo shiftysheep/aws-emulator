@@ -173,6 +173,29 @@ pub(crate) fn error_code(body: &Value) -> &str {
     body["__type"].as_str().unwrap_or("<no __type>")
 }
 
+/// The message member of an error body, under either spelling: the model names the member
+/// `Message`, and the JSON protocols render an error message member lowercase. Either one
+/// present means the service sent a message, so both are looked up, and `None` means the
+/// refusal carries no message member at all.
+///
+/// `pub(crate)` beside [`error_code`] for the same reason: one rule for reading the member,
+/// read by every suite of this target, rather than one copy of it per suite.
+pub(crate) fn error_message(body: &Value) -> Option<&Value> {
+    ["Message", "message"]
+        .into_iter()
+        .find_map(|key| body.get(key))
+}
+
+/// The TEXT of [`error_message`], for the suites that compare the wording: the message the
+/// refusal carries under either spelling, or the empty string for a refusal that carries
+/// none.
+pub(crate) fn error_message_text(body: &Value) -> String {
+    error_message(body)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// The primary billing view of the account this emulator presents: the billing service's
 /// `billingview/primary` under `engine::mock_account_id`, with no region segment, which
 /// is the form the modelled `BillingViewArn` pattern admits

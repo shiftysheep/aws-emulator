@@ -141,13 +141,13 @@ impl Row {
     }
 }
 
-/// A base model the published catalogue offers batch inference for: `features_supported`
-/// carries `BATCH_INFERENCE`, which is the per-model fact the catalogue reports as
+/// A base model the published catalogue offers batch inference for: the in-region scope's own
+/// supported-models list carries it, which is the per-model fact the catalogue reports as
 /// `batchSupported.baseModelSupported`.
 fn batch_models() -> Vec<&'static bedrock::state::FoundationModel> {
     bedrock::state::FOUNDATION_MODELS
         .iter()
-        .filter(|model| model.features_supported.contains(&"BATCH_INFERENCE"))
+        .filter(|model| bedrock::state::model_batch_supported(model))
         .collect()
 }
 

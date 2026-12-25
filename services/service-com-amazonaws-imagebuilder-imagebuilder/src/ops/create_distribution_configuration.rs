@@ -269,6 +269,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Each `launchTemplateConfigurations` entry "identifies an Amazon EC2 launch template to
+        // use for a specific account" — a resource of Amazon EC2 rather than of this service —
+        // so the id is resolved against EC2 before anything is written, and an id EC2 reports no
+        // launch template for is refused under EC2's own not-found class
+        // ([`crate::state::missing_launch_template`], the one reading a create and an update
+        // share). Read before the Parameter Store outputs below, the order the entry's own
+        // members are declared in, and after the entries have been read, so an entry this
+        // service cannot accept at all is refused without a cross-service hop.
+        if let Some(missing) =
+            crate::state::missing_launch_template(ctx, &input.distributions).await
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::LAUNCH_TEMPLATE_NOT_FOUND_CODE,
+                crate::state::LAUNCH_TEMPLATE_NOT_FOUND_STATUS,
+                crate::state::missing_launch_template_message(&missing),
+            ));
+        }
+
         // A Parameter Store output names a parameter "in the target Region or account. The
         // image distribution creates the Parameter if it doesn't already exist. Otherwise, it
         // updates the parameter" — so a parameter that is ALREADY there has to be one this
@@ -380,7 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region,
                 name: input.name,
                 description: input.description,
-                distributions: input.distributions,
+                // "The account ID that this configuration applies to": the account every
+                // launch template configuration applies to is resolved where the list is
+                // STORED, so a request that named none still reads back as applying to the
+                // calling account ([`crate::state::with_launch_template_accounts`]).
+                distributions: crate::state::with_launch_template_accounts(input.distributions),
                 tags: input.tags.map(crate::state::into_ordered_tags),
                 date_created: created_at,
                 date_updated: None,

@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call, emulator, error_code};
+use crate::api_lifecycle::{as_str, call, emulator, error_code, routes_for_staged_route_settings};
 
 /// The largest page a paginated ApiGatewayV2 reader serves, and the page size used when
 /// a request names no `MaxResults` (`crate::state::MAX_PAGE_SIZE`).
@@ -65,12 +65,16 @@ async fn create_api(emulator: &MultiServiceRouter, case: &str, request: &Value) 
 }
 
 /// Create one stage under `api_id` and answer its `StageName`.
+///
+/// Every key of the stage's `routeSettings` map names a route of the api being staged, so
+/// the api is given those routes first ([`routes_for_staged_route_settings`]).
 async fn create_stage(
     emulator: &MultiServiceRouter,
     case: &str,
     api_id: &str,
     request: &Value,
 ) -> String {
+    routes_for_staged_route_settings(emulator, case, api_id, request).await;
     let (status, created) = call(
         emulator,
         "POST",

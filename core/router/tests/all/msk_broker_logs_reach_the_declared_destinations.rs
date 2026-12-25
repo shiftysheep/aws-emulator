@@ -1028,3 +1028,271 @@ async fn the_published_plaintext_endpoint_answers_and_its_brokers_logs_are_deliv
     );
     assert_stays_empty(&router, case, unwired, "the unwired group").await;
 }
+
+/// Poll `DescribeClusterV2` until the cluster is `ACTIVE` again AND reports `log_group` as the
+/// CloudWatch Logs destination its `LoggingInfo.BrokerLogs` names, and answer that answer.
+///
+/// Both conditions together, because a monitoring update is in flight for its own span: the
+/// cluster reads `UPDATING` first and the submitted `LoggingInfo` is the cluster's own only
+/// once the clock has applied the operation.
+async fn until_logging_names(
+    router: &MultiServiceRouter,
+    case: &str,
+    cluster_arn: &str,
+    log_group: &str,
+) -> Value {
+    let uri = format!("/api/v2/clusters/{}", label(cluster_arn));
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let (status, described) = kafka(router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeClusterV2 must succeed, got {status} {described}"
+        );
+        let active =
+            described.pointer("/clusterInfo/state").and_then(Value::as_str) == Some("ACTIVE");
+        let named = described
+            .pointer("/clusterInfo/provisioned/loggingInfo/brokerLogs/cloudWatchLogs/logGroup")
+            .and_then(Value::as_str)
+            == Some(log_group);
+        if active && named {
+            return described;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the cluster never came back ACTIVE naming {log_group:?}, last read \
+             {described}"
+        );
+        tokio::time::sleep(PROBE).await;
+    }
+}
+
+/// Every key the bucket `bucket` holds under `prefix`.
+async fn keys_under(router: &MultiServiceRouter, bucket: &str, prefix: &str) -> Vec<String> {
+    keys_in(router, bucket)
+        .await
+        .into_iter()
+        .filter(|key| key.starts_with(prefix))
+        .collect()
+}
+
+/// Poll the bucket `bucket` until it holds at least one object under `prefix`, and answer
+/// those keys.
+async fn until_objects_under(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+    prefix: &str,
+) -> Vec<String> {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let keys = keys_under(router, bucket, prefix).await;
+        if !keys.is_empty() {
+            return keys;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the prefix {prefix:?} the cluster declares received no broker log \
+             object"
+        );
+        tokio::time::sleep(PROBE).await;
+    }
+}
+
+/// RULE, over the axis the rows above hold fixed: the destinations a cluster's brokers deliver
+/// to are the ones its OWN `LoggingInfo.BrokerLogs` enables and names AT THE TIME, and
+/// `UpdateMonitoring` carries a `LoggingInfo` of its own ("Updates the monitoring settings for
+/// the cluster"), so a cluster re-pointed at another log group and another key prefix delivers
+/// what its brokers write afterwards THERE, the group and prefix it no longer names receive
+/// nothing further, and a group no `LoggingInfo` ever named still receives nothing.
+///
+/// This is the same rule the rows above assert at create time, read one step further: a client
+/// that moves its broker logs has to be able to tell that the move took effect and that the old
+/// destination went quiet — which is exactly the "a destination `LoggingInfo` does not name
+/// receives nothing" leg, over a cluster whose `LoggingInfo` changed rather than one created
+/// with it.
+#[tokio::test]
+async fn a_re_pointed_logging_info_moves_the_delivery_and_leaves_the_old_destination_alone() {
+    let case = "a cluster whose LoggingInfo is re-pointed";
+    let router = emulator();
+    let first = "msk-broker-logs-repointed-first";
+    let second = "msk-broker-logs-repointed-second";
+    let never = "msk-broker-logs-repointed-never-named";
+    let bucket = "msk-broker-logs-repointed";
+    let first_prefix = "repointed/first";
+    let second_prefix = "repointed/second";
+    let delivered_under = |prefix: &str| {
+        format!("{prefix}/{DELIVERED_LOGS_SEGMENT}/{ACCOUNT}/{BROKER_LOGS_SEGMENT}/{REGION}/")
+    };
+    for group in [first, second, never] {
+        given_log_group(&router, case, group).await;
+    }
+    given_bucket(&router, case, bucket).await;
+
+    let (status, answered) = kafka(
+        &router,
+        "POST",
+        "/v1/clusters",
+        Some(json!({
+            "clusterName": "msk-broker-logs-repointed",
+            "kafkaVersion": KAFKA_VERSION,
+            "numberOfBrokerNodes": SUBNETS.len(),
+            "brokerNodeGroupInfo": {
+                "instanceType": INSTANCE_TYPE,
+                "clientSubnets": SUBNETS,
+            },
+            "encryptionInfo": {
+                "encryptionInTransit": { "clientBroker": "PLAINTEXT", "inCluster": true },
+            },
+            "clientAuthentication": { "unauthenticated": { "enabled": true } },
+            "loggingInfo": {
+                "brokerLogs": {
+                    "cloudWatchLogs": { "enabled": true, "logGroup": first },
+                    "s3": { "enabled": true, "bucket": bucket, "prefix": first_prefix },
+                    "firehose": { "enabled": false },
+                },
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateCluster must be accepted, got {status} {answered}"
+    );
+    let cluster_arn = answered
+        .get("clusterArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the create must report a clusterArn, got {answered}")
+        })
+        .to_string();
+
+    // What the brokers wrote coming up reaches the destinations the create named.
+    let described = until_active(&router, case, &cluster_arn).await;
+    let started = until_events(&router, case, first).await;
+    for (_, message) in &started {
+        assert!(
+            is_broker_log_line(message),
+            "case {case:?}: every delivered event must be an Apache Kafka broker log line, got \
+             {message:?}"
+        );
+    }
+    let first_keys = until_objects_under(&router, case, bucket, &delivered_under(first_prefix))
+        .await;
+
+    // The cluster is then re-pointed at the second group and the second prefix, through the
+    // version it reports now.
+    let current_version = described
+        .pointer("/clusterInfo/currentVersion")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the cluster must report a currentVersion, got {described}")
+        })
+        .to_string();
+    let (status, updated) = kafka(
+        &router,
+        "PUT",
+        &format!("/v1/clusters/{}/monitoring", label(&cluster_arn)),
+        Some(json!({
+            "currentVersion": current_version,
+            "loggingInfo": {
+                "brokerLogs": {
+                    "cloudWatchLogs": { "enabled": true, "logGroup": second },
+                    "s3": { "enabled": true, "bucket": bucket, "prefix": second_prefix },
+                    "firehose": { "enabled": false },
+                },
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: UpdateMonitoring must be accepted, got {status} {updated}"
+    );
+    assert!(
+        updated
+            .get("clusterOperationArn")
+            .and_then(Value::as_str)
+            .is_some_and(|arn| !arn.is_empty()),
+        "case {case:?}: the update must report the cluster operation it filed, got {updated}"
+    );
+    until_logging_names(&router, case, &cluster_arn, second).await;
+
+    // Everything the brokers write from here on goes to the destinations in force now.
+    let settled = events_in(&router, first).await.len();
+    let settled_keys = keys_under(&router, bucket, &delivered_under(first_prefix)).await.len();
+    assert_eq!(
+        settled_keys,
+        first_keys.len(),
+        "case {case:?}: the prefix the cluster no longer names must hold what it already held, \
+         got {settled_keys} against {}",
+        first_keys.len()
+    );
+    let (status, answered) = kafka(
+        &router,
+        "POST",
+        &format!("/v1/clusters/{}/topics", label(&cluster_arn)),
+        Some(json!({
+            "topicName": TOPIC,
+            "partitionCount": PARTITIONS,
+            "replicationFactor": SUBNETS.len(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateTopic must be accepted, got {status} {answered}"
+    );
+
+    let moved = until_events(&router, case, second).await;
+    assert!(
+        moved.iter().any(|(_, message)| {
+            is_broker_log_line(message) && message.contains(TOPIC) && message.contains("Created log")
+        }),
+        "case {case:?}: the group the cluster names now must hold the topic's partition logs, \
+         got {moved:?}"
+    );
+    for (stream, message) in &moved {
+        assert!(
+            is_broker_log_line(message),
+            "case {case:?}: every delivered event must be an Apache Kafka broker log line, got \
+             {message:?}"
+        );
+        assert!(
+            stream.starts_with("msk-broker-logs-repointed") && stream.contains("broker-"),
+            "case {case:?}: a broker's lines go in a stream naming its cluster and itself, got \
+             {stream:?}"
+        );
+    }
+    let moved_keys = until_objects_under(&router, case, bucket, &delivered_under(second_prefix))
+        .await;
+    let body = object(&router, case, bucket, &moved_keys[0]).await;
+    assert_eq!(
+        body.get(..2),
+        Some(GZIP_MAGIC.as_slice()),
+        "case {case:?}: a delivered log file is a gzip stream, got the first bytes {:?}",
+        body.get(..2)
+    );
+
+    // While the destinations the cluster no longer names receive nothing further, and the group
+    // no LoggingInfo ever named receives nothing at all — looked at repeatedly, so a delivery
+    // that merely arrived later would still be caught.
+    for _ in 0..QUIET_LOOKS {
+        let held = events_in(&router, first).await;
+        assert_eq!(
+            held.len(),
+            settled,
+            "case {case:?}: the group the cluster no longer names must receive no further \
+             event, got {held:?}"
+        );
+        let keys = keys_under(&router, bucket, &delivered_under(first_prefix)).await;
+        assert_eq!(
+            keys.len(),
+            first_keys.len(),
+            "case {case:?}: the prefix the cluster no longer names must receive no further \
+             object, got {keys:?}"
+        );
+        tokio::time::sleep(PROBE).await;
+    }
+    assert_stays_empty(&router, case, never, "the group no LoggingInfo names").await;
+}

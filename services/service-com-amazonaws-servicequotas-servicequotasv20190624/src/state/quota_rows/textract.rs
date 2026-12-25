@@ -25,8 +25,9 @@ const TEXTRACT_USAGE_SERVICE: &str = "Textract";
 ///
 /// The per-second LIMIT is not a fact of the class: it belongs to the one operation the
 /// row is published for, so it is passed per row and a row whose own limit no source
-/// available here states is left unpublished rather than filled in from a neighbour's. So
-/// is the `Description`, which this service words around the plane the transactions are
+/// available here states carries the figure of its own class
+/// ([`TEXTRACT_ANALYSIS_TRANSACTION_RATE`]), marked where it is built. So is the
+/// `Description`, which this service words around the plane the transactions are
 /// counted on ([`textract_async_api_description`],
 /// [`textract_api_description`]).
 ///
@@ -57,18 +58,16 @@ fn textract_async_api_description(api_name: &str) -> String {
     )
 }
 
-/// The sentence this catalog publishes for the throttle limit of a Textract operation that
-/// is NOT one of its asynchronous APIs.
+/// The sentence Amazon Textract publishes for the throttle limit of an API operation that
+/// is NOT one of its asynchronous APIs: the same sentence as
+/// [`textract_async_api_description`] with the qualifier that names the asynchronous APIs
+/// left out, so the operation's name is followed directly by `API`.
 ///
-/// No source available here states the sentence such a row is published with. It is the
-/// sentence of the same CLASS as [`textract_async_api_description`] — the service's own
-/// wording for a per-operation transactions-per-second limit — with the qualifier that
-/// names the asynchronous APIs left out, because the operation it is built for is not one
-/// of them. That omission is a choice of this catalog rather than a published fact, marked
-/// here, and such a row is replaced the moment its own sentence can be sourced.
+/// SOURCE: the recorded default-quota listing of `textract`, which states exactly this
+/// sentence for the adapter-version create (`L-F94EF855`).
 fn textract_api_description(api_name: &str) -> String {
     format!(
-        "The maximum number of transactions per second for the {api_name} API that you can \
+        "The maximum number of transactions per second for {api_name} API that you can \
          perform in this account in the current region."
     )
 }
@@ -83,6 +82,17 @@ const TEXTRACT_QUOTA_CALCULATOR_SENTENCE: &str =
     "You can use Textract Service quota calculator \
      (https://console.aws.amazon.com/textract/home#/quotaCalculator) to estimate the \
      required value of this limit.";
+
+/// The transactions per second Amazon Textract publishes the throttle of a DOCUMENT-ANALYSIS
+/// operation at.
+///
+/// SOURCE: the recorded default-quota listing of `textract`, which states this figure for the
+/// two analysis rows whose own limit it states — the asynchronous analysis start
+/// (`L-5E3A5D59`) and the lending-analysis read (`L-78993479`). It is the figure that class
+/// is published at rather than one row's own limit, so an analysis row whose own figure no
+/// source available here states carries it, marked where it is built, and is replaced the
+/// moment its own figure can be sourced.
+const TEXTRACT_ANALYSIS_TRANSACTION_RATE: f64 = 25.0;
 
 /// Amazon Textract's published default-quota catalog.
 ///
@@ -99,12 +109,29 @@ const TEXTRACT_QUOTA_CALCULATOR_SENTENCE: &str =
 /// operation guessed at here.
 pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
     vec![
+        // The asynchronous DOCUMENT-ANALYSIS start, published under the code the recorded
+        // listing states the operation, the one-second window, the limit and the call count
+        // of — one of this service's asynchronous APIs, so its sentence is the class's with
+        // that qualifier in it.
+        textract_throttle_limit("StartDocumentAnalysis", TEXTRACT_ANALYSIS_TRANSACTION_RATE)
+            .code("L-5E3A5D59")
+            .describe(&textract_async_api_description("StartDocumentAnalysis")),
         // The LENDING-ANALYSIS read, published under the code the recorded listing states
         // the operation, the limit, the call count and the row's own sentence of — one of
         // this service's asynchronous APIs.
-        textract_throttle_limit("GetLendingAnalysis", 25.0)
+        textract_throttle_limit("GetLendingAnalysis", TEXTRACT_ANALYSIS_TRANSACTION_RATE)
             .code("L-78993479")
             .describe(&textract_async_api_description("GetLendingAnalysis")),
+        // The EXPENSE analysis, published under the code that listing states the operation
+        // of. It is one of this service's synchronous APIs, so its sentence is the class's
+        // without the asynchronous qualifier ([`textract_api_description`]); that listing
+        // states no figure of its own for the row, so it carries the figure this service
+        // publishes its document-analysis throttles at
+        // ([`TEXTRACT_ANALYSIS_TRANSACTION_RATE`]) rather than a number chosen here, and is
+        // replaced the moment this code's own figure can be sourced.
+        textract_throttle_limit("AnalyzeExpense", TEXTRACT_ANALYSIS_TRANSACTION_RATE)
+            .code("L-80A81B07")
+            .describe(&textract_api_description("AnalyzeExpense")),
         // The asynchronous TEXT-DETECTION start, published under the code that listing
         // states the operation, the one-second window, the limit, the call count and the
         // row's own text of — the class's sentence followed by the second sentence this row
@@ -116,10 +143,10 @@ pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
                 textract_async_api_description("StartDocumentTextDetection")
             )),
         // The ADAPTER-VERSION create, published under the code that listing states the
-        // operation, the one-second window, the limit, the call count and the hard limit of.
-        // It is not one of this service's asynchronous APIs, so its sentence is the class's
-        // own without that qualifier ([`textract_api_description`]), a choice of this
-        // catalog rather than a published fact.
+        // operation, the one-second window, the limit, the call count, the hard limit and
+        // the row's own sentence of — the sentence of this service's SYNCHRONOUS form, which
+        // names the operation without the asynchronous qualifier
+        // ([`textract_api_description`]).
         textract_throttle_limit("CreateAdapterVersion", 1.0)
             .code("L-F94EF855")
             .fixed()

@@ -90,6 +90,13 @@ pub const UNSPECIFIED_BIND_ADDRESS: &str = "0.0.0.0";
 /// the declared ports to.
 pub const MAX_BOUND_PORT_MAPPINGS: usize = 100;
 
+/// The `PortMapping$protocol` value that reserves a UDP port of the host rather than a TCP
+/// one: "valid values are `tcp` and `udp` (case-sensitive). The default is `tcp`. Amazon ECS
+/// treats any other specified value as `tcp`", so this is the ONE value that names the other
+/// protocol — one of the `TransportProtocol` values
+/// ([`crate::ops::types::TRANSPORT_PROTOCOL_VALUES`]).
+pub const TRANSPORT_PROTOCOL_UDP: &str = "udp";
+
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Record the host-port bindings of the containers of a task placed on
     /// `container_instance_arn`, in place on `containers`.
@@ -173,15 +180,48 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// The host ports the tasks ALREADY on `instance_arn` hold: a port carries at most one
     /// container of the host at a time, so an assignment skips every one of these.
     ///
-    /// A task that has stopped holds none: its containers are gone, so the ports they were
-    /// bound to are the host's again.
+    /// Every protocol, since that is what a placement is held to: a port a container of the
+    /// host is bound to is no port a new container can be given, whichever protocol either
+    /// names.
     fn host_ports_in_use(&self, instance_arn: &str) -> HashSet<i32> {
+        self.bound_host_ports(instance_arn, |_| true)
+    }
+
+    /// The host ports the tasks on `instance_arn` are bound to over ONE protocol: the UDP ones
+    /// when `udp`, else the TCP ones.
+    ///
+    /// Which protocol a binding reserves is the port mapping's own: `PortMapping$protocol` is
+    /// "the protocol that's used for the port mapping. Valid values are `tcp` and `udp`
+    /// (case-sensitive). The default is `tcp`. Amazon ECS treats any other specified value as
+    /// `tcp`" — so a binding naming nothing, or naming anything else, is a TCP reservation.
+    /// Read for the two port resources a host reports its reservations under
+    /// ([`super::instance_capacity`]): a container bound to a UDP port holds no TCP port of
+    /// the host.
+    pub fn instance_bound_host_ports(&self, instance_arn: &str, udp: bool) -> HashSet<i32> {
+        self.bound_host_ports(instance_arn, |binding| {
+            (binding.protocol.as_deref() == Some(TRANSPORT_PROTOCOL_UDP)) == udp
+        })
+    }
+
+    /// The host ports the containers of the tasks on `instance_arn` are bound to by a binding
+    /// `wanted` admits — the ONE reading of what those tasks hold, which both the
+    /// protocol-agnostic reading a placement is held to and the per-protocol readings a host
+    /// reports its reservations under go through.
+    ///
+    /// A task that has stopped holds none: its containers are gone, so the ports they were
+    /// bound to are the host's again — and that rule lives here, once.
+    fn bound_host_ports(
+        &self,
+        instance_arn: &str,
+        wanted: impl Fn(&NetworkBinding) -> bool,
+    ) -> HashSet<i32> {
         self.tasks
             .values()
             .filter(|task| task.container_instance_arn.as_deref() == Some(instance_arn))
             .filter(|task| task.last_status != STATUS_STOPPED)
             .flat_map(|task| task.containers.iter())
             .flat_map(|container| container.network_bindings.iter())
+            .filter(|binding| wanted(binding))
             .filter_map(|binding| binding.host_port)
             .collect()
     }

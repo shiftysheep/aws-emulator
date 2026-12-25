@@ -114,44 +114,42 @@ pub fn allocated_bytes_in_use(allocated_gib: i32, stored_bytes: i64) -> i64 {
     i64::try_from(filled.min(i128::from(allocated))).unwrap_or(allocated)
 }
 
-/// How far ABOVE the storage an instance has allocated its autoscaling ceiling has to sit, as a
-/// percentage of that allocation: the maximum storage threshold must be at least 10 percent above
-/// the allocated storage (Amazon RDS User Guide, "Managing capacity automatically with Amazon RDS
-/// storage autoscaling", the page `MaxAllocatedStorage` points at).
-pub const MIN_AUTOSCALING_HEADROOM_PERCENT: i32 = 10;
+/// What a `MaxAllocatedStorage` BELOW the storage the instance ends up with is refused with: the
+/// fixed sentence Amazon RDS answers, which names neither the threshold nor the allocation — the
+/// one way out is a threshold that is not under the allocation.
+pub const MAX_ALLOCATED_STORAGE_BELOW_ALLOCATION_MESSAGE: &str =
+    "Max storage size must be greater than storage size";
 
-/// The smallest `MaxAllocatedStorage` an instance holding `allocated_gib` of storage accepts: the
-/// allocation plus [`MIN_AUTOSCALING_HEADROOM_PERCENT`] of it, rounded UP, because the member
-/// counts whole gibibytes and a threshold a fraction of a gibibyte short of the headroom is still
-/// short of it.
-#[must_use]
-pub fn min_max_allocated_storage(allocated_gib: i32) -> i32 {
-    let allocated = i64::from(allocated_gib.max(0));
-    let scaled = allocated * i64::from(100 + MIN_AUTOSCALING_HEADROOM_PERCENT) + 99;
-    i32::try_from(scaled / 100).unwrap_or(i32::MAX)
-}
-
-/// What a `MaxAllocatedStorage` that leaves less than that headroom is refused with: the fixed
-/// sentence Amazon RDS answers, which names neither the value nor the allocation — the one way out
-/// is a higher threshold, and the percentage is the published rule
-/// ([`MIN_AUTOSCALING_HEADROOM_PERCENT`]).
-pub const MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE: &str =
-    "The maximum allocated storage must be increased by at least 10 percent.";
-
-/// Hold a requested autoscaling ceiling to the headroom the published rule requires over the
-/// storage the instance ends up with.
+/// Hold a requested autoscaling ceiling to the storage the instance ends up with.
 ///
 /// `MaxAllocatedStorage` is "the upper limit in gibibytes (GiB) to which Amazon RDS can
-/// automatically scale the storage of the DB instance", and autoscaling only has room to work when
-/// the ceiling is at least [`MIN_AUTOSCALING_HEADROOM_PERCENT`] above the allocation — so a lower
-/// threshold is refused rather than stored, whichever operation carries the pair: the create that
-/// provisions the instance, the modification that re-aims it, the replica and the restores. One
-/// rule and one sentence, so no two of them can drift.
+/// automatically scale the storage of the DB instance", so a ceiling UNDER that storage is no
+/// upper limit of it at all and is refused rather than stored, whichever operation carries the
+/// pair: the create that provisions the instance, the modification that re-aims it, the replica
+/// and the restores. A ceiling EQUAL to the allocation is accepted — it is the value that names
+/// no room to grow into, which is how autoscaling is turned off
+/// ([`stored_max_allocated_storage`]). One rule and one sentence, so no two doors can drift.
 pub fn check_max_allocated_storage(allocated_gib: i32, max_gib: i32) -> Result<(), String> {
-    if max_gib < min_max_allocated_storage(allocated_gib) {
-        return Err(MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE.to_string());
+    if max_gib < allocated_gib {
+        return Err(MAX_ALLOCATED_STORAGE_BELOW_ALLOCATION_MESSAGE.to_string());
     }
     Ok(())
+}
+
+/// What a MODIFICATION that sets `MaxAllocatedStorage` to `max_gib` leaves on an instance whose
+/// storage is `allocated_gib`: the threshold itself, or `None` for one that turns autoscaling
+/// OFF.
+///
+/// "To turn off autoscaling, set the maximum storage threshold to the currently allocated
+/// storage" (Amazon RDS User Guide, "Managing capacity automatically with Amazon RDS storage
+/// autoscaling", the page `MaxAllocatedStorage` points at): a threshold that names no room above
+/// the allocation leaves Amazon RDS nothing to scale into, so the instance carries no ceiling
+/// from then on and reports none — which is what a client reads to see that autoscaling is off.
+/// A CREATE stores what it was given instead: nothing is being turned off there, and the
+/// instance reports the threshold it was created with.
+#[must_use]
+pub fn stored_max_allocated_storage(allocated_gib: i32, max_gib: i32) -> Option<i32> {
+    (max_gib > allocated_gib).then_some(max_gib)
 }
 
 /// How much of an instance's allocated storage is still FREE, as a share of it, given the

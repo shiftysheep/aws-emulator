@@ -58,8 +58,12 @@
 //! its own credentials (see [`report_transcription_job_locations`]). What that
 //! document holds is the envelope the service itself
 //! owns (the job, the account, the status) around the words its media carried — one item
-//! per token and one segment per utterance ([`transcript_document`]) — and no caption,
-//! because nothing segments captions yet ([`subtitle_document`]); a job whose media
+//! per token and one segment per utterance ([`transcript_document`]) — together with the
+//! LAYERS over that word stream the request asked for: the speakers the recording holds
+//! where it asked for speaker partitioning ([`SpeakerPartition`]), the personally
+//! identifiable information taken out of the redacted copy where it asked for redaction
+//! ([`PiiRedaction`]), and the captions of the same speech in each subtitle format it
+//! asked for ([`subtitle_document`], [`subtitle_cues`]); a job whose media
 //! carried no speech this service could read serves every member of a result PRESENT and
 //! empty rather than absent, so a client that walks one finds a list it can read to its
 //! end and no word is invented for audio that held none. The write that stores one states
@@ -68,9 +72,12 @@
 //! choosing — so the object store records its own default for each and a read of the
 //! document reports those ([`store_job_outputs`], [`s3_client`]).
 //! A member the service itself DETERMINES is reported where the request, the stored
-//! media's own header or the name it is stored under states what it is determined from,
+//! media's own header, the SPEECH in its samples or the name it is stored under states
+//! what it is determined from,
 //! and withheld where only decoding the audio could say. The
-//! language a job asked the service to IDENTIFY is of the first kind: `LanguageOptions`
+//! language a job asked the service to IDENTIFY is of the first kind: the audio itself
+//! declares the language its speech is spoken in ([`spoken_language_tag`]) and
+//! `LanguageOptions`
 //! restricts what identification may answer with, so a finished job reports the
 //! identification it asked for — the single `LanguageCode` with its
 //! `IdentifiedLanguageScore` ([`identified_language`]), or the per-language
@@ -215,8 +222,16 @@ mod recognition;
 pub use recognition::*;
 mod recovered_speech;
 pub use recovered_speech::*;
+mod redacted_speech;
+pub use redacted_speech::*;
+mod speaker_partition;
+pub use speaker_partition::*;
+mod subtitle_cues;
+pub use subtitle_cues::*;
 mod sync_audio;
 pub use sync_audio::*;
+mod written_speech;
+pub use written_speech::*;
 
 /// `TranscriptionJobStatus` values, from the model's enum
 /// (`smithy_query(query="shape", shape="TranscriptionJobStatus")`).
@@ -1298,6 +1313,26 @@ pub fn not_deletable_message(kind: &str) -> String {
     format!("The {kind} couldn't be deleted. Make sure it exists and isn't pending.")
 }
 
+/// How this service refuses a request that asked for SPEAKER PARTITIONING without saying
+/// how many speakers to partition into.
+///
+/// Entirely FIXED text naming the two members, as Amazon Transcribe words this one
+/// refusal: it carries no request or state value and no member path. It answers the
+/// direction the service has its own sentence for — the partitioning asked for with no
+/// ceiling to bound it; the OTHER direction, a ceiling named with no partitioning asked
+/// for, is a different condition and keeps this service's own template for a broken
+/// co-requirement ([`missing_companion_message`]). Single-homed here because every settings
+/// shape of this service that carries the pair ([`co_required_setting_error`]) is refused
+/// with it.
+pub const SPEAKER_LABELING_REFUSAL: &str = "To enable speaker labeling, you must set \
+     ShowSpeakerLabels to true and provide a value for MaxSpeakerLabels.";
+
+/// `Settings` member names the co-requirements are decided over, spelled as the model
+/// spells them (`smithy_query(query="shape", shape="Settings")`).
+pub const SHOW_SPEAKER_LABELS_MEMBER: &str = "ShowSpeakerLabels";
+/// See [`SHOW_SPEAKER_LABELS_MEMBER`].
+pub const MAX_SPEAKER_LABELS_MEMBER: &str = "MaxSpeakerLabels";
+
 /// How this service refuses a `Settings` toggle and the value that qualifies it when
 /// only one of the two is in the request, or `None` when the pair holds together.
 ///
@@ -1317,13 +1352,27 @@ pub fn not_deletable_message(kind: &str) -> String {
 /// `enabled` is whether the toggle is present AND asks for the feature; `qualifier_set`
 /// whether the qualifying member is present at all — a qualifier with the toggle
 /// absent and one with the toggle explicitly off are the same refusal.
+///
+/// The SPEAKER-PARTITIONING pair asked for with no ceiling to bound it is refused in the
+/// service's own words for that condition ([`SPEAKER_LABELING_REFUSAL`]), which name the
+/// feature rather than a member path; every other broken pair — that one's other
+/// direction included — is worded by the one template this service refuses a broken
+/// co-requirement with ([`missing_companion_message`]).
 pub fn co_required_setting_error(
     toggle: &str,
     enabled: bool,
     qualifier: &str,
     qualifier_set: bool,
 ) -> Option<String> {
-    co_required_pair_error("Settings", toggle, enabled, qualifier, qualifier_set)
+    let broken = co_required_pair_error("Settings", toggle, enabled, qualifier, qualifier_set)?;
+    if enabled
+        && !qualifier_set
+        && toggle == SHOW_SPEAKER_LABELS_MEMBER
+        && qualifier == MAX_SPEAKER_LABELS_MEMBER
+    {
+        return Some(SPEAKER_LABELING_REFUSAL.to_string());
+    }
+    Some(broken)
 }
 
 /// How this service refuses a member pair that is co-required in BOTH directions when

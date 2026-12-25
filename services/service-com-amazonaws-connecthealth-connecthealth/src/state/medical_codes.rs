@@ -526,6 +526,11 @@ fn code_entry(code: &MedicalCode) -> ::serde_json::Value {
     entry
 }
 
+/// The same document over DRAWN notes and DRAWN spans: the invariant every cited passage
+/// satisfies, asserted over the class of notes a job can carry rather than over picked ones.
+#[cfg(test)]
+mod drawn_notes;
+
 #[cfg(test)]
 mod tests {
     use super::*;

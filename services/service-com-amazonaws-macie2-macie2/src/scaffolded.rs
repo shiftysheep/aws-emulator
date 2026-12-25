@@ -177,6 +177,72 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `Message` member of the synthetic `SerializationException` error shape.
+///
+/// Capitalised, unlike the `message` every error this service's model declares carries: a
+/// refusal of the layer that READS a request states its sentence under that key, and a client
+/// reading this class finds nothing under the lowercase one. It is the same member the
+/// request-deserialization layer in front of the handlers states a body it could not read
+/// under (`crate::service::request_layer`), because the two are one class.
+static SERIALIZATION_EXCEPTION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#SerializationException$Message",
+        "smithy.framework",
+        "Message",
+    ),
+    ShapeType::String,
+    "Message",
+    0,
+)
+.with_xml_name("Message")
+.with_json_name("Message");
+
+/// Schema for the synthetic `SerializationException` error shape — the PROTOCOL's own refusal
+/// of a value the request could not be read into, which no model declares and no operation
+/// lists.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above: it is in no
+/// service's model, so it must not collide with a modelled one.
+pub static SERIALIZATION_EXCEPTION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#SerializationException",
+        "smithy.framework",
+        "SerializationException",
+    ),
+    ShapeType::Structure,
+    &[&SERIALIZATION_EXCEPTION_MESSAGE],
+);
+
+/// The payload of a `SerializationException`: what the request could not be read as.
+#[derive(Debug, Clone)]
+pub struct SerializationException {
+    pub message: String,
+}
+
+impl SerializationException {
+    /// A `SerializationException` carrying `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for SerializationException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SerializationException: {}", self.message)
+    }
+}
+
+impl std::error::Error for SerializationException {}
+
+impl SerializableStruct for SerializationException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&SERIALIZATION_EXCEPTION_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -203,6 +269,17 @@ pub enum Scaffolded<E> {
     /// `MalformedQueryString` rather than `ValidationException`, so a client
     /// matching on the error code there sees two codes for one logical failure.
     ValidationException(ValidationException),
+    /// A value the request carried that never BECAME a value of the type its member
+    /// is read as. Renders as HTTP 400 with the error code `SerializationException`
+    /// and its sentence under the capitalised `Message`.
+    ///
+    /// A different CLASS from [`Self::ValidationException`], and the difference is
+    /// which layer answered: this one is the reading of the request, which a handler
+    /// makes for a member whose type the model leaves to it, while a
+    /// `ValidationException` reports a value that WAS read and then broke a rule. A
+    /// client branching on the code learns whether to fix its serializer or fix a
+    /// value.
+    SerializationException(SerializationException),
 }
 
 /// The sentence the resource-tagging layer in front of this service refuses a tag WRITE
@@ -240,6 +317,20 @@ impl<E> Scaffolded<E> {
         Self::ValidationException(ValidationException::new(message))
     }
 
+    /// Refuse a value the request carried that cannot be READ as the type its member
+    /// is read as, with HTTP 400 `SerializationException`.
+    ///
+    /// Reach for this where a value never became a value at all — a request-line
+    /// parameter the model types as a string and the member's own documentation
+    /// states a Boolean, a number or another scalar for, so no walk ahead of the
+    /// handler could convert it. It is the class the layer that READS a request
+    /// answers with, so it is stated before anything about the state this request
+    /// addresses is consulted, and NOT as a constraint refusal: a value nothing could
+    /// read broke no rule about values.
+    pub fn unreadable_request_value(message: impl Into<String>) -> Self {
+        Self::SerializationException(SerializationException::new(message))
+    }
+
     /// Refuse a `resourceArn` the resource-tagging layer in front of this service
     /// cannot read as an ARN, as that layer refuses it — before any resource is looked
     /// up, because there is nothing to look up.
@@ -275,6 +366,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => write!(f, "{e}"),
             Self::Tagging(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
+            Self::SerializationException(e) => write!(f, "{e}"),
         }
     }
 }
@@ -288,6 +380,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::Tagging(e) => e.source(),
             Self::ValidationException(e) => e.source(),
+            Self::SerializationException(e) => e.source(),
         }
     }
 }
@@ -303,6 +396,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::Tagging(e) => e,
             Self::ValidationException(e) => e,
+            Self::SerializationException(e) => e,
         }
     }
 
@@ -312,6 +406,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::Tagging(e) => e.schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
+            Self::SerializationException(_) => &SERIALIZATION_EXCEPTION_SCHEMA,
         }
     }
 
@@ -325,6 +420,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::Tagging(e) => e.error_code(),
             Self::ValidationException(_) => "ValidationException",
+            Self::SerializationException(_) => "SerializationException",
         }
     }
 
@@ -338,6 +434,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.http_status(),
             Self::Tagging(e) => e.http_status(),
             Self::ValidationException(_) => 400,
+            // The caller sent something that cannot be read, which is a client fault:
+            // the same 400 the framework answers a body it cannot process at all with.
+            Self::SerializationException(_) => 400,
         }
     }
 
@@ -353,6 +452,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Tagging(_) => None,
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+            // Same reason again: the shape is in no model.
+            Self::SerializationException(_) => None,
         }
     }
 }

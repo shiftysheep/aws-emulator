@@ -10,7 +10,7 @@
 //! ([`smithy_server_runtime::Service::override_refusal`]). The envelope, the member paths and
 //! every requirement sentence are the shared AWS rendering
 //! (`service_common::validation_message`), so nothing about them is spelled twice. What this
-//! module decides is the three things that are this service's own, each read off its recorded
+//! module decides is the four things that are this service's own, each read off its recorded
 //! refusals:
 //!
 //! * a clause states NO value half at all — the member and what it had to satisfy are the
@@ -26,15 +26,23 @@
 //! * the clauses of ONE member are stated with that member's `@pattern` ahead of every bound
 //!   on the same value ([`stated_order`]), rather than in the order the walk happens to run
 //!   its checks in: the expression is the shape of the value and a `@length` bound is a
-//!   measure of it.
+//!   measure of it;
+//! * an enumerated type's value set is listed in the order the HASH TABLE of its admissible
+//!   values is walked (`service_common::validation_message::in_hashed_enum_order`, the tree's
+//!   one derivation of that order) rather than in the order the model happens to declare
+//!   them — ascending bucket of each value's own string hash, a shared bucket read from the
+//!   head it was pushed onto. The order is computed from the admissible values themselves, so
+//!   it belongs to the enumerated TYPE: one type is listed alike wherever it is carried, and a
+//!   type the model gains needs no row anywhere.
 //!
-//! The CHECK is untouched by all three: a value is still held to the expression the model
-//! declares (and, for the placeholder above, to the narrower class the front door applies);
-//! only the words change.
+//! The CHECK is untouched by all four: a value is still held to the expression the model
+//! declares (and, for the placeholder above, to the narrower class the front door applies), and
+//! to exactly the value set the model admits; only the words change.
 
 use ::service_common::validation::unanchored;
 use ::service_common::validation_message::{
-    aws_validation_refusal_withholding_violations_with, in_pattern_first_order,
+    aws_validation_refusal_withholding_violations_with, in_hashed_enum_order,
+    in_pattern_first_order,
 };
 use ::smithy_server_runtime::{Refusal, Refused, Violation};
 
@@ -59,19 +67,24 @@ pub(crate) fn refused(violations: &[Violation]) -> Option<Refused> {
     aws_validation_refusal_withholding_violations_with(&stated, quoted_expression, withholds_value)
 }
 
-/// The violations of one refusal in the order this service states them: the members in the
-/// order the validating walk found them, and within ONE member the `@pattern` it must match
-/// ahead of every bound on that same value
+/// The violations of one refusal as this service states them: the members in the order the
+/// validating walk found them, and within ONE member the `@pattern` it must match ahead of
+/// every bound on that same value
 /// (`service_common::validation_message::in_pattern_first_order`, the tree's one home for that
-/// order).
+/// order), each enumerated type's value set listed in the order the hash table of its
+/// admissible values is walked
+/// (`service_common::validation_message::in_hashed_enum_order`, the tree's one derivation of
+/// that order), which is not the order the model declares those values in. That listing is a
+/// function of the admissible values alone, so the member that carried one, the operation that
+/// carried that member and the depth it sat at do not enter into it.
 ///
-/// Only the ORDER changes: each clause, its member path and its requirement stay the shared
-/// rendering's, so this cannot word a constraint differently from a service that keeps the
-/// walk's order.
+/// Only the ORDER changes — of the clauses, and of the values one clause lists: each clause,
+/// its member path and its requirement stay the shared rendering's, so this cannot word a
+/// constraint differently from a service that keeps the walk's order.
 fn stated_order(violations: &[Violation]) -> Vec<Violation> {
     in_pattern_first_order(violations)
         .into_iter()
-        .cloned()
+        .map(in_hashed_enum_order)
         .collect()
 }
 
@@ -210,7 +223,7 @@ mod tests {
                 ),
                 one_error(
                     "aggregationLevels.1.member",
-                    "Member must satisfy enum value set: [ACTION, RESOURCE, SESSION]",
+                    "Member must satisfy enum value set: [RESOURCE, SESSION, ACTION]",
                 ),
             ),
             (

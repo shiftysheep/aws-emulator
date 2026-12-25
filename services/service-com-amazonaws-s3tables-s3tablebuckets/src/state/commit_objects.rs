@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two Avro objects ONE commit of a table's channel writes: the manifest
-//! naming the data objects that commit adds, and the manifest list naming every
-//! manifest the table then consists of.
+//! The two Avro objects ONE commit of a table writes: the manifest naming the
+//! data objects that commit adds, and the manifest list naming every manifest
+//! the table then consists of.
 //!
 //! An Iceberg snapshot reaches its data through those two containers, so what a
 //! commit has to produce is them and their keys together
 //! ([`super::warehouse_files`]) — which is this module's concern, kept apart
-//! from the commit that stores them and advances the table
-//! ([`super::channel_commit`]).
+//! from the commits that store them and advance the table
+//! ([`super::channel_commit`], [`super::migration_commit`]).
 //!
 //! The counts in both are the OBJECTS' own: a manifest entry states the records
 //! and the bytes of the data object it names, and the manifest-list entry states
@@ -42,6 +42,56 @@ pub fn committed_objects(
     snapshot_id: i64,
     sequence_number: i64,
 ) -> Option<CommittedObjects> {
+    containers(
+        warehouse_location,
+        held,
+        pending,
+        snapshot_id,
+        sequence_number,
+        &snapshot_manifest_id(snapshot_id, sequence_number),
+    )
+}
+
+/// The objects a commit of the data a MIGRATION migrated writes: the same two
+/// containers, named for the id that commit minted for them
+/// ([`super::ComAmazonawsS3tablesS3tablebucketsState::commit_migrated_data`]).
+///
+/// The list holds ONE manifest, naming every data object the destination table
+/// consists of: a migration commits the source as it stands when it runs — "for a
+/// sync, the counts can include objects that earlier migrations migrated"
+/// (`MigrationStats`) — so the manifest this commit writes states the whole of
+/// the migrated table rather than the delta of one run, and a table a migration
+/// is filling takes no other commit until that migration is complete.
+#[must_use]
+pub fn migrated_objects(
+    warehouse_location: &str,
+    migrated: &[PendingDataFile],
+    snapshot_id: i64,
+    sequence_number: i64,
+    manifest_id: &str,
+) -> Option<CommittedObjects> {
+    containers(
+        warehouse_location,
+        &[],
+        migrated,
+        snapshot_id,
+        sequence_number,
+        manifest_id,
+    )
+}
+
+/// The two containers of one commit, written under the keys `manifest_id` names
+/// them with: the one place either is produced, so every commit of this service
+/// writes the same entries.
+#[must_use]
+fn containers(
+    warehouse_location: &str,
+    held: &[::service_common::iceberg_manifest::ManifestFileEntry],
+    pending: &[PendingDataFile],
+    snapshot_id: i64,
+    sequence_number: i64,
+    manifest_id: &str,
+) -> Option<CommittedObjects> {
     let rows = pending
         .iter()
         .map(|file| file.records)
@@ -57,7 +107,7 @@ pub fn committed_objects(
         })
         .collect();
     let manifest = ::service_common::iceberg_manifest::manifest(&entries)?;
-    let manifest_key = manifest_key(&snapshot_manifest_id(snapshot_id, sequence_number));
+    let manifest_key = manifest_key(manifest_id);
     let mut manifests = held.to_vec();
     manifests.push(::service_common::iceberg_manifest::ManifestFileEntry {
         manifest_path: warehouse_object_location(warehouse_location, &manifest_key),
@@ -68,10 +118,7 @@ pub fn committed_objects(
         sequence_number,
     });
     let manifest_list = ::service_common::iceberg_manifest::manifest_list(&manifests)?;
-    let manifest_list_key = manifest_list_key(
-        snapshot_id,
-        &snapshot_manifest_id(snapshot_id, sequence_number),
-    );
+    let manifest_list_key = manifest_list_key(snapshot_id, manifest_id);
     Some(CommittedObjects {
         manifest: (manifest_key, manifest),
         manifest_list: (manifest_list_key, manifest_list),

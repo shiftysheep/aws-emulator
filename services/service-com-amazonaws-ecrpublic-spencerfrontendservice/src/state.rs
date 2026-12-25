@@ -76,6 +76,14 @@ pub mod registry_address;
 /// emulator holds — the registries beside this account's that a pull can be decided against.
 pub mod published_images;
 
+/// What a COMPLETED layer costs this process, and the ceilings on the bytes it retains.
+pub mod layer_storage;
+
+pub use layer_storage::{
+    layer_storage_ceiling_reached, LayerStorageCeiling, MAX_LAYER_BYTES_PER_REPOSITORY,
+    MAX_STORED_LAYER_BYTES,
+};
+
 pub use logo_asset::{logo_asset_route, logo_url, StoredLogo};
 pub use logo_socket::{ensure_logo_asset_base, LogoAssetSocket};
 pub use gallery_socket::{published_gallery_authority, GallerySocket};
@@ -96,8 +104,8 @@ use crate::ops::types::{
 /// (`OPERATIONS.md`, "Wire protocol": ARN namespace `ecr-public`).
 pub const ARN_NAMESPACE: &str = "ecr-public";
 
-/// The Regions an ECR Public API endpoint is published in — every Region a caller can
-/// ADDRESS this surface at.
+/// The Regions an `api.ecr-public` endpoint is published in — every Region whose DNS name
+/// resolves to this surface.
 ///
 /// `UnsupportedCommandException` ("The action isn't supported in this Region", client,
 /// HTTP 400) is a SERVICE-level error in this model: it is bound to every one of the 23
@@ -106,39 +114,39 @@ pub const ARN_NAMESPACE: &str = "ecr-public";
 /// templates a host per Region (`endpointPrefix` `api.ecr-public`) — so the model says any
 /// ECR Public call CAN be refused for the Region it was signed for, and says nothing about
 /// which Regions the service answers in. AWS's service-endpoint reference lists exactly
-/// these two for `api.ecr-public`, and the repository, image, layer upload, tag, policy
-/// and repository-catalog surface — plus the registry catalog READ — is served from either
-/// of them.
+/// these two for `api.ecr-public`.
 ///
-/// ADDRESSING this API from a Region is not the same as an action being OFFERED there: a
-/// caller signed for any Region in this list reaches the surface, while the one
-/// Region-scoped call is offered in a strictly narrower set ([`serves_region`]).
+/// ADDRESSING this API from a Region is NOT the same as an action being performed there:
+/// recorded behaviour shows a well-formed call signed for the second Region on this list
+/// refused all the same, so what decides whether an action is served is the one Region this
+/// API performs its actions in ([`API_REGION`], [`serves_region`]) and not this list. It is
+/// kept because it is what a Region refusal is stated AGAINST: reaching the surface from a
+/// published endpoint still does not make the action supported there.
 pub const ENDPOINT_REGIONS: &[&str] = &["us-east-1", "us-west-2"];
 
-/// The ONE Region the Region-scoped call of this service is performed in: an
-/// account-global control action is carried out in a single Region of its surface, which
-/// here is the primary one (the first of [`ENDPOINT_REGIONS`]).
+/// The ONE Region this API performs its actions in: every ECR Public call is served there
+/// and refused everywhere else, which is the primary Region of its surface (the first of
+/// [`ENDPOINT_REGIONS`]).
 ///
-/// It is the Region the Region refusal below directs a caller to, and the Region ordinary
-/// (Region-independent) calls are signed for.
+/// It is the Region the Region refusal below directs a caller to, and the Region every call
+/// of this service is signed for.
 pub const API_REGION: &str = ENDPOINT_REGIONS[0];
 
-/// Whether a Region-scoped call a request names `region` for is performed there:
-/// `UnsupportedCommandException` says the action is not supported in the caller's Region,
-/// and an account-global control action is performed in exactly one Region
-/// ([`API_REGION`]), so only a request whose credential scope names that Region is served.
+/// Whether a call a request names `region` for is performed there: AWS performs every ECR
+/// Public action in exactly one Region ([`API_REGION`]), and
+/// `UnsupportedCommandException` says the action is not supported in the caller's Region, so
+/// only a request whose credential scope names that Region is served.
 ///
 /// A Region that merely publishes an endpoint of this API ([`ENDPOINT_REGIONS`]) is NOT
-/// enough: a caller reaches every Region-independent operation there while this one is
-/// still refused.
+/// enough: a caller reaches the surface there and the action is still refused.
 ///
 /// A Region name is case-insensitive, so the comparison is too.
 pub fn serves_region(region: &str) -> bool {
     region.eq_ignore_ascii_case(API_REGION)
 }
 
-/// The `UnsupportedCommandException` a Region-scoped call naming `region` is refused with,
-/// or `None` when that Region is one the call is served from ([`serves_region`]).
+/// The `UnsupportedCommandException` a call naming `region` is refused with, or `None` when
+/// that Region is the one the call is performed in ([`serves_region`]).
 ///
 /// The message is a deterministic function of the request and of the service: the operation
 /// the caller named, then the Region such a caller is directed to ([`API_REGION`]).
@@ -156,14 +164,16 @@ pub fn unsupported_for_region(
     })
 }
 
-/// The `UnsupportedCommandException` a Region-scoped ECR Public call signed for a Region
-/// that does not perform it is refused with, or `None` when it is served
-/// ([`unsupported_for_region`]).
+/// The `UnsupportedCommandException` an ECR Public call signed for a Region that does not
+/// perform it is refused with, or `None` when it is served ([`unsupported_for_region`]).
 ///
-/// This is the gate of the ONE Region-scoped operation: it is called by
-/// `PutRegistryCatalogData` before it touches the account-global record, and by nothing
-/// else — an operation AWS serves whatever Region its caller named must not consult it, or
-/// a caller that reached ECR Public from another Region is refused everything.
+/// This is the gate EVERY operation of this service is served behind, consulted by the one
+/// Region admission in front of the dispatch (`crate::service`'s `region_gate`) rather than
+/// by a handler: the action a caller asked for is not supported outside the one Region that
+/// performs it, so the call is refused before its input is validated against the model and
+/// before any handler reads or writes registry, repository, image or upload state — what
+/// this registry holds decides nothing about such a call, and a refused one reveals nothing
+/// about it.
 ///
 /// The Region a request carries is the one in its SigV4 credential scope, parsed by
 /// `emulator_server::sigv4_credential_scope` (the single source of SigV4-scope parsing). A
@@ -508,11 +518,13 @@ pub const MAX_IN_FLIGHT_LAYER_BYTES: usize = 256 * 1024 * 1024;
 ///
 /// `CompleteLayerUpload` is the only operation that adds one, and a completed layer is
 /// recorded for the life of the process (no read may stop answering what was stored), so
-/// the count needs a ceiling for the same reason [`MAX_REPOSITORIES`] does. Only the
-/// digest and the layer's size are kept per entry, so this is set far above the layer
-/// count of any image a client pushes; past it the completion is refused with the
-/// `ServerException` `CompleteLayerUpload` models — reaching the ceiling is this
-/// registry's own capacity, not a fault in the caller's request.
+/// the count needs a ceiling for the same reason [`MAX_REPOSITORIES`] does. It bounds how
+/// many ENTRIES one repository records and nothing about their size, so the bytes those
+/// entries retain are bounded separately and on the same two scopes
+/// ([`layer_storage`]); this is set far above the layer count of any image a client pushes.
+/// Past it the completion is refused with the `ServerException` `CompleteLayerUpload`
+/// models — reaching the ceiling is this registry's own capacity, not a fault in the
+/// caller's request.
 pub const MAX_LAYERS_PER_REPOSITORY: usize = 10_000;
 
 /// One in-flight layer upload: what `InitiateLayerUpload` opened, addressed by the
@@ -709,8 +721,10 @@ impl AssociationEnd {
 /// digest (`crate::service::registry_v2`) — a pull fetches every blob the manifest it resolved
 /// references — and the size is what `BatchCheckLayerAvailability` and an image's own
 /// `imageSizeInBytes` report. What one repository may hold is bounded by
-/// [`MAX_LAYERS_PER_REPOSITORY`] layers of at most [`MAX_LAYER_UPLOAD_BYTES`] each, the same
-/// ceilings the uploads themselves are held to.
+/// [`MAX_LAYERS_PER_REPOSITORY`] entries, and the BYTES those entries retain by
+/// [`MAX_LAYER_BYTES_PER_REPOSITORY`] in one repository and [`MAX_STORED_LAYER_BYTES`] across
+/// the registry ([`layer_storage`]) — the same two scopes the uploads themselves are bounded
+/// on.
 #[derive(Debug, Clone)]
 pub struct StoredLayer {
     /// The layer's bytes, exactly as the upload's parts carried them — the content the
@@ -989,6 +1003,15 @@ impl StoredRepository {
                 ))
             })
             .collect()
+    }
+
+    /// How many layer bytes THIS repository retains, which is what
+    /// [`MAX_LAYER_BYTES_PER_REPOSITORY`] bounds ([`layer_storage`]).
+    ///
+    /// Counted over the content itself rather than kept beside it, so the figure a ceiling is
+    /// measured against cannot drift from what this repository holds.
+    pub fn retained_layer_bytes(&self) -> usize {
+        self.layers.values().map(|layer| layer.bytes.len()).sum()
     }
 
     /// Recompute the `imageSizeInBytes` every image in this repository reports.
@@ -1462,6 +1485,18 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         self.uploads
             .values()
             .map(|upload| upload.received.len())
+            .sum()
+    }
+
+    /// How many layer bytes every repository of this registry RETAINS between them, which is
+    /// what [`MAX_STORED_LAYER_BYTES`] bounds ([`layer_storage`]).
+    ///
+    /// Counted over the content itself rather than kept beside it, so the figure a ceiling is
+    /// measured against cannot drift from what this process holds.
+    pub fn retained_layer_bytes(&self) -> usize {
+        self.repositories
+            .values()
+            .map(StoredRepository::retained_layer_bytes)
             .sum()
     }
 

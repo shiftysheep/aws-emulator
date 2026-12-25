@@ -16,7 +16,9 @@
 //!    compute their values, and a call none of their signatures admits fails the
 //!    execution `States.QueryEvaluationError`;
 //! 3. `$now` formats the execution's own instant by the picture it is given, `$millis`
-//!    takes no argument, and `$toMillis` reads a timestamp by the picture it is given.
+//!    takes no argument, and `$toMillis` reads a timestamp by the picture it is given;
+//! 4. an instant `$now` or `$fromMillis` writes is the literal text of that picture with
+//!    every component marker in it replaced, so a picture carrying no text writes none.
 //!
 //! The harness (`Emulator`, `create_machine`, `start_execution`, `settled_execution`) is
 //! the one `state_machine_lifecycle` builds; `tests/all/main.rs` picks this file up, so
@@ -497,6 +499,97 @@ async fn the_instant_functions_are_read_as_the_language_declares_them() {
     let emulator = Emulator::new();
     let expressions: Vec<&str> = rows.iter().map(|(_, expression, _)| *expression).collect();
     let executions = started(&emulator, "instant", &expressions).await;
+
+    for ((case, expression, expected), execution) in rows.iter().zip(executions) {
+        let described = settled_execution(&emulator, case, &execution).await;
+        assert_eq!(
+            described.get("status").and_then(Value::as_str),
+            Some("SUCCEEDED"),
+            "case {case:?}: expected {expression} to evaluate, got {described:?}"
+        );
+        let produced = output_of(&described);
+        assert_eq!(
+            &produced, expected,
+            "case {case:?}: expected {expected}, got {produced}"
+        );
+    }
+}
+
+/// An instant is WRITTEN as the literal text of the picture the call gives it, with every
+/// component marker that text carries replaced by the component it marks — so a picture
+/// carrying no marker is that text itself, and a picture carrying no text at all is written
+/// as no text; only a call giving NO picture is written in the ISO 8601 form.
+///
+/// Rows span what a picture carries (no text at all, literal text and no marker, markers
+/// between literal text written outside ASCII, a marker for the zone), the two functions
+/// that write an instant (`$now`, over the execution's own clock, and `$fromMillis`, over an
+/// instant the expression fixes), and the call that gives no picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_instant_is_written_as_the_literal_text_of_its_picture() {
+    // The instant the fixed rows write: 2020-04-13T00:00:00.000Z, and one carrying a time
+    // of day with a millisecond fraction, 2020-04-13T06:30:00.820Z.
+    const MIDNIGHT: i64 = 1_586_736_000_000;
+    const AFTERNOON: i64 = 1_586_759_400_820;
+    // (case, the expression the Output is, the value it must produce)
+    let rows: Vec<(&str, String, Value)> = vec![
+        (
+            "the execution's own instant by a picture carrying no text",
+            "$now('')".to_string(),
+            json!(""),
+        ),
+        (
+            "the same, written in a zone of its own",
+            "$now('', '-0500')".to_string(),
+            json!(""),
+        ),
+        (
+            "the instant the run was sampled at, by a picture carrying no text",
+            "$fromMillis($millis(), '')".to_string(),
+            json!(""),
+        ),
+        (
+            "a fixed instant by a picture carrying no text",
+            format!("$fromMillis({MIDNIGHT}, '')"),
+            json!(""),
+        ),
+        (
+            "a picture carrying literal text and no marker",
+            format!("$fromMillis({MIDNIGHT}, '\u{2014}')"),
+            json!("\u{2014}"),
+        ),
+        (
+            "a picture whose markers name the date",
+            format!("$fromMillis({MIDNIGHT}, '[Y0001]-[M01]-[D01]')"),
+            json!("2020-04-13"),
+        ),
+        (
+            "a picture whose literal text is written outside ASCII",
+            format!("$fromMillis({MIDNIGHT}, '[Y0001]\u{5E74}[M01]\u{6708}[D01]\u{65E5}')"),
+            json!("2020\u{5E74}04\u{6708}13\u{65E5}"),
+        ),
+        (
+            "a picture naming the seconds and not the milliseconds",
+            format!("$fromMillis({AFTERNOON}, '[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01]Z')"),
+            json!("2020-04-13T06:30:00Z"),
+        ),
+        (
+            "a picture naming the zone the instant is written in",
+            format!("$fromMillis({MIDNIGHT}, '[Z01:01]', '-0500')"),
+            json!("-05:00"),
+        ),
+        (
+            "a call giving no picture at all, which is the ISO 8601 form",
+            format!("$fromMillis({MIDNIGHT})"),
+            json!("2020-04-13T00:00:00.000Z"),
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    let expressions: Vec<&str> = rows
+        .iter()
+        .map(|(_, expression, _)| expression.as_str())
+        .collect();
+    let executions = started(&emulator, "written", &expressions).await;
 
     for ((case, expression, expected), execution) in rows.iter().zip(executions) {
         let described = settled_execution(&emulator, case, &execution).await;

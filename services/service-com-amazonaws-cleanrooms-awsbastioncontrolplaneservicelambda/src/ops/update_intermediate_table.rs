@@ -231,7 +231,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !owns_tables {
             return Err(UpdateIntermediateTableErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(st::authorization_denied_message(Self::NAME, &membership.arn)),
+                    // Worded as every member-ability refusal of this service is
+                    // (`st::member_ability_denied_message`): the decision was taken on the
+                    // membership's GRANT, not on the caller's IAM policy.
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_QUERY,
+                    )),
                     reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )

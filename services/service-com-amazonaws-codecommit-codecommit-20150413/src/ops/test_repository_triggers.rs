@@ -184,7 +184,7 @@ impl<Eng> TestRepositoryTriggers<Eng> {
 /// declares for it — shared with `PutRepositoryTriggers`, which takes the same list
 /// and models the same errors for it, so the two cannot classify or word one refusal
 /// differently.
-fn refusal(problem: crate::state::TriggerProblem) -> TestRepositoryTriggersError {
+fn refusal(problem: crate::state::TriggerProblem<'_>) -> TestRepositoryTriggersError {
     crate::trigger_refusal!(TestRepositoryTriggersErrorModeled, problem).into()
 }
 

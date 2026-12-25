@@ -782,6 +782,17 @@ pub fn denial(
     if crate::state::access_points::addressed_outside_its_vpc().is_some() {
         return refusal(state::RESOURCE_POLICY_DENY_REASON);
     }
+    // And the SCOPE that access point carries, which confines the path to the object prefixes
+    // and the API operations the scope names ([`crate::state::access_point_scope`] holds the
+    // rule and the one reading of it). A scope is a restriction on the PATH rather than a
+    // document too, so it is decided here as well: before any policy is read, and therefore
+    // not liftable by a grant in any of them. It is refused in S3's own published wording for
+    // the code ([`state::ACCESS_DENIED_MESSAGE`]) rather than in the sentence IAM words about
+    // an identity, because what withheld the request is the path the caller came in over and
+    // not anything the principal's documents say.
+    if crate::state::access_point_scope::addressed_outside_its_scope(action, resource).is_some() {
+        return Some(state::ACCESS_DENIED_MESSAGE.to_string());
+    }
     let prepared = policy.map(iam::PreparedDocument::read);
     let access_point_policy = through
         .as_ref()

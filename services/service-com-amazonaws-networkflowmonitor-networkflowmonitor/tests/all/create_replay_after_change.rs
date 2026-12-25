@@ -167,6 +167,13 @@ fn remote_region(region: &str) -> Value {
     json!({ "type": "AWS::Region", "identifier": region })
 }
 
+/// A remote resource naming an Amazon Web Services service — the `AWS::AWSService`
+/// type, whose identifier is one of the service strings the shape documents
+/// (`smithy_query(query="shape",shape="MonitorRemoteResource")`).
+fn remote_service(service: &str) -> Value {
+    json!({ "type": "AWS::AWSService", "identifier": service })
+}
+
 /// A performance monitor's target: the one target type the model declares, with an
 /// ARN identifier of the modelled length (20..128).
 fn performance_target(id: &str) -> Value {
@@ -312,19 +319,19 @@ fn rows() -> Vec<Row> {
                 json!({
                     "monitorName": "replay-remote",
                     "localResources": [local_vpc("1"), local_vpc("2")],
-                    "remoteResources": [remote_region("us-east-1")],
+                    "remoteResources": [remote_region(REGION)],
                 }),
                 423,
             ),
             changes: vec![
-                Change::Update(json!({ "remoteResourcesToAdd": [remote_region("eu-west-1")] })),
+                Change::Update(json!({ "remoteResourcesToAdd": [remote_service("S3")] })),
                 Change::Tag(json!({ "env": "prod" })),
             ],
             different: with_token(
                 json!({
                     "monitorName": "replay-remote",
                     "localResources": [local_vpc("1")],
-                    "remoteResources": [remote_region("us-east-1")],
+                    "remoteResources": [remote_region(REGION)],
                 }),
                 423,
             ),

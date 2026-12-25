@@ -10,15 +10,15 @@
 //! read from the state struct, so an answer that is not computed from persisted state cannot
 //! pass.
 //!
-//! RULE: a `DirectoryId` a request carries is resolved against the directories the account
-//! holds NOW, and nothing else. So the poll after a delete passes through the stages the
-//! teardown chain owes — the record is still held while it runs — and then SETTLES on the
-//! modelled "specified entity could not be found", because once that chain has run out the
-//! account holds no directory under the id and the id names nothing at all. The two absences
-//! are one absence: an id whose directory is gone draws exactly the answer an id the account
-//! was never issued draws, from the reporting call whose `DirectoryIds` is a filter
-//! (`DescribeDirectories`) and from a read OF one directory alike (`ListSchemaExtensions`).
-//! That refusal is what makes the poll of a client that deletes and waits TERMINATE.
+//! RULE: a `DirectoryId` a request carries is resolved against the ids this account was
+//! ISSUED. So the poll after a delete passes through the stages the teardown chain owes — the
+//! record is still held while it runs — and then SETTLES on a SERVED answer that reports
+//! nothing under the id, because once that chain has run out the account holds no directory
+//! under an id it nonetheless issued: the reporting call whose `DirectoryIds` is a filter
+//! (`DescribeDirectories`) reports no description for it and the read of ONE directory's
+//! children (`ListSchemaExtensions`) reports no extension. An id the account was NEVER issued
+//! is the one those two calls refuse, as the value the caller has to fix. That settled answer
+//! is what makes the poll of a client that deletes and waits TERMINATE.
 //!
 //! The rows differ along what the rule generalises over: the create that persisted the
 //! directory (and so the directory type, its size, edition and placement), whether the id ever
@@ -49,12 +49,15 @@ const NEVER_ISSUED: [&str; 3] = ["d-0000000000", "d-ffffffffff", "d-5a4b3c2d1e"]
 enum Look {
     /// The account still holds a directory under the id, reported in this stage.
     Stage(String),
-    /// The id names no directory of this account: the modelled not-found refusal, with the
-    /// sentence it states.
+    /// The id is one this account was issued and holds no directory under any more: the read
+    /// is SERVED and reports nothing under it.
+    ReportsNothing,
+    /// The id names no directory this account was ever issued: the modelled not-found
+    /// refusal, with the sentence it states.
     Unresolved(String),
 }
 
-/// Take that look, asserting the answer is one of the two the rule admits.
+/// Take that look, asserting the answer is one of the three the rule admits.
 async fn look(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Look {
     let (status, parsed) = call(
         router,
@@ -80,13 +83,15 @@ async fn look(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Lo
         .as_array()
         .cloned()
         .unwrap_or_default();
-    assert_eq!(
-        page.len(),
-        1,
-        "case {case:?}: expected a served read of {directory_id} to report the one directory it \
-         names, got {page:?}"
+    assert!(
+        page.len() <= 1,
+        "case {case:?}: expected a served read of {directory_id} to report at most the one \
+         directory it names, got {page:?}"
     );
-    Look::Stage(string(&page[0], "Stage", case))
+    match page.first() {
+        None => Look::ReportsNothing,
+        Some(described) => Look::Stage(string(described, "Stage", case)),
+    }
 }
 
 /// One row of the table: the create that persists the directory the row deletes.
@@ -138,10 +143,10 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> String {
 }
 
 /// RULE (above): the poll a delete-and-wait client runs passes through the teardown's own
-/// stages and then settles on the refusal an id that names no directory draws — the same
-/// refusal an id the account was never issued draws.
+/// stages and then settles on the served answer that reports nothing under an id this account
+/// was issued — while an id the account was never issued is refused.
 #[tokio::test]
-async fn a_delete_and_wait_poll_settles_on_the_refusal_an_unresolved_id_draws() {
+async fn a_delete_and_wait_poll_settles_on_the_id_reporting_nothing() {
     let router = service();
     let rows = rows();
 
@@ -212,7 +217,7 @@ async fn a_delete_and_wait_poll_settles_on_the_refusal_an_unresolved_id_draws() 
                 }
                 observed
             },
-            |observed| matches!(observed, Look::Unresolved(_)),
+            |observed| matches!(observed, Look::ReportsNothing),
         )
         .await;
 
@@ -245,42 +250,38 @@ async fn a_delete_and_wait_poll_settles_on_the_refusal_an_unresolved_id_draws() 
              got {walked:?}"
         );
 
-        // And what it settled on is the refusal that names the id as an unresolved filter
-        // value — the END of the teardown, stated with the sentence that family words an
-        // unresolved value with and the refusal's own request id.
-        let stated = match &settled {
-            Look::Unresolved(message) => message.clone(),
-            other => panic!("case {case:?}: expected the poll of {id} to settle, got {other:?}"),
-        };
-        assert!(
-            stated.starts_with(&invalid_directory_ids(&[id])),
-            "case {case:?}: expected the settled answer for {id} to state the unresolved-value \
-             sentence, got {stated:?}"
+        // And what it settled on is the SERVED answer that reports nothing under the id — the
+        // END of the teardown — on that look and on any later one.
+        assert_eq!(
+            settled,
+            Look::ReportsNothing,
+            "case {case:?}: expected the poll of {id} to settle on the id reporting nothing"
         );
-        refused_with(
-            &router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [id] }),
-            &invalid_directory_ids(&[id]),
-            &format!("{case}, a later look"),
-        )
-        .await;
+        assert_eq!(
+            look(&router, id, &format!("{case}, a later look")).await,
+            Look::ReportsNothing,
+            "case {case:?}: expected a later look at {id} to report nothing as well"
+        );
 
-        // A read OF the directory the id names takes the same reading: there is no directory
-        // to list the schema extensions of.
-        refused_with(
+        // A read of what hung OFF the directory the id names takes the same reading: the id is
+        // one this account was issued, so the listing is served and reports no extension.
+        let listed = ok(
             &router,
             "ListSchemaExtensions",
             json!({ "DirectoryId": id }),
-            &does_not_exist(id),
             &format!("{case}, the extensions of a directory that is gone"),
         )
         .await;
+        assert_eq!(
+            listed["SchemaExtensionsInfo"],
+            json!([]),
+            "case {case:?}: expected the extensions of {id} to be reported as none, got {listed}"
+        );
     }
 
-    // An id the account was never issued draws the identical answers, from the first look: the
-    // poll of a client that deleted a directory and the poll of one that made the id up settle
-    // the same way, because the two absences are one absence.
+    // An id the account was never issued is the one REFUSED, from the first look: the poll of a
+    // client that deleted a directory settles on a served answer, while the poll of one that
+    // made the id up is refused the value it has to fix.
     for never in NEVER_ISSUED {
         let case = format!("an id the account was never issued, {never}");
         let observed = look(&router, never, &case).await;

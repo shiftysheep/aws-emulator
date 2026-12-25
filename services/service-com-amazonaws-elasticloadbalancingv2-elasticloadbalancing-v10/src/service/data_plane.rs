@@ -1343,12 +1343,26 @@ pub async fn serve<Eng: Send + Sync + 'static>(
             break Served::status(super::request_framing::REFUSED_FRAMING_STATUS);
         }
 
+        // The trace this load balancer serves the request under, composed ONCE here so the
+        // id WAF reports the request under, the identifier its target is handed and the one
+        // its access log records are the SAME ([`super::request_tracing`]): "the load
+        // balancer adds a header with a trace identifier to each request it receives", and a
+        // request has one such identifier however many of its readers report it. Nothing is
+        // stamped onto the request yet — that happens where the request leaves for a target.
+        let traced =
+            traces_requests.then(|| super::request_tracing::traced_value(&request.headers, now));
+
         // The web ACL `AssociateWebACL` bound to this load balancer, which decides the
         // request BEFORE the listener's own action — the load balancer's ARN is the one the
         // binding was written under, so each load balancer in a chain is decided by the one
         // bound to IT.
-        let (decided, logged) =
-            super::web_acl::decision(engine, &load_balancer_arn, req, &request);
+        let (decided, logged) = super::web_acl::decision(
+            engine,
+            &load_balancer_arn,
+            req,
+            &request,
+            traced.as_deref(),
+        );
         // What that web ACL LOGS about the request it has just decided, delivered to the
         // destination its own `LoggingConfiguration` names: WAF records the request it
         // inspected, so the record is delivered for a request it refused at the edge as much
@@ -1420,9 +1434,10 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                     request.tls.client_certificate.as_deref(),
                 );
                 // And the trace of the request itself ([`super::request_tracing`]): the
-                // target is told which chain the load balancer served it on.
-                if traces_requests {
-                    super::request_tracing::stamped(&mut request.headers, now);
+                // target is told which chain the load balancer served it on, under the one
+                // identifier this request is served with.
+                if let Some(traced) = traced.clone() {
+                    super::request_tracing::stamp(&mut request.headers, traced);
                 }
                 break super::lambda_target::served(ctx, &forwarded, &request, body).await;
             }
@@ -1457,9 +1472,10 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                     request.tls.client_certificate.as_deref(),
                 );
                 // And the trace of the request itself ([`super::request_tracing`]): the
-                // target is told which chain the load balancer served it on.
-                if traces_requests {
-                    super::request_tracing::stamped(&mut request.headers, now);
+                // target is told which chain the load balancer served it on, under the one
+                // identifier this request is served with.
+                if let Some(traced) = traced.clone() {
+                    super::request_tracing::stamp(&mut request.headers, traced);
                 }
                 break super::instance_target::served(engine, &forwarded, &request);
             }

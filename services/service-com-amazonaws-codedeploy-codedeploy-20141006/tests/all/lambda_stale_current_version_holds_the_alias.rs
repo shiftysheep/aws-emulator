@@ -25,7 +25,7 @@ use crate::lambda_traffic_shift::{
     given_lambda_group,
 };
 
-/// The alias every case moves traffic on.
+/// The alias the first row, and the second test, move traffic on.
 const ALIAS: &str = "live";
 
 /// The `ErrorCode` a deployment whose AppSpec's Lambda deployment configuration cannot be
@@ -39,19 +39,16 @@ const INVALID_LAMBDA_CONFIGURATION_PREFIX: &str =
     "The deployment failed because the AppSpec file that specifies the AWS Lambda deployment \
      configuration is missing or has an invalid configuration.";
 
-/// The whole sentence such a deployment fails with when the alias has been moved on since its
-/// AppSpec was written: the fixed statement above, then the clause naming the function, the
-/// alias, the version the alias is on and the `CurrentVersion` the document states.
-fn stale_current_version_message(
-    function: &str,
-    declared_version: &str,
-    on_version: &str,
-) -> String {
-    format!(
-        "{INVALID_LAMBDA_CONFIGURATION_PREFIX} The alias {ALIAS} of the Lambda function \
-         {function} is on version {on_version}, not the CurrentVersion {declared_version} the \
-         AppSpec file specifies."
-    )
+/// The clause CodeDeploy adds to that statement when the alias has been moved on since the
+/// AppSpec was written: the second half of the sentence pair, fixed like the first and
+/// naming no function, alias or version.
+const STALE_CURRENT_VERSION_CLAUSE: &str =
+    "The Lambda function alias version does not match the current version in AppSpec file.";
+
+/// The whole message such a deployment fails with: the two fixed sentences, and nothing of
+/// the request or of the alias's live state.
+fn stale_current_version_message() -> String {
+    format!("{INVALID_LAMBDA_CONFIGURATION_PREFIX} {STALE_CURRENT_VERSION_CLAUSE}")
 }
 
 /// RULE: see the module docs — a redeploy of an AppSpec whose `CurrentVersion` is no longer
@@ -59,10 +56,13 @@ fn stale_current_version_message(
 #[tokio::test]
 async fn a_stale_current_version_fails_the_deployment_and_the_alias_holds() {
     // Rows differ along what the rule generalises over: which version the alias has been moved
-    // to (the AppSpec's own target, a later version, and back to an earlier one) and which
-    // version the stale AppSpec states it was on.
+    // to (the AppSpec's own target, a later version, and back to an earlier one), which version
+    // the stale AppSpec states it was on, and which alias of which function carries it — the
+    // message is the same fixed sentence pair in every row.
     struct Row {
         case: &'static str,
+        /// The alias the AppSpec names, so the message is read for more than one of them.
+        alias: &'static str,
         /// How many versions the function publishes.
         versions: usize,
         /// The version the alias invokes when the stale deployment is created.
@@ -75,6 +75,7 @@ async fn a_stale_current_version_fails_the_deployment_and_the_alias_holds() {
     let rows: &[Row] = &[
         Row {
             case: "the alias already on the version the AppSpec targets",
+            alias: ALIAS,
             versions: 2,
             on_version: "2",
             stated_current: "1",
@@ -82,6 +83,7 @@ async fn a_stale_current_version_fails_the_deployment_and_the_alias_holds() {
         },
         Row {
             case: "the alias moved past both versions the AppSpec names",
+            alias: "blue",
             versions: 3,
             on_version: "3",
             stated_current: "1",
@@ -89,6 +91,7 @@ async fn a_stale_current_version_fails_the_deployment_and_the_alias_holds() {
         },
         Row {
             case: "the alias moved back to an earlier version",
+            alias: "prod-traffic",
             versions: 3,
             on_version: "1",
             stated_current: "2",
@@ -103,7 +106,7 @@ async fn a_stale_current_version_fails_the_deployment_and_the_alias_holds() {
         given_function(&emulator, &function, row.versions).await;
         // The alias is created where it IS now, which is what the stale AppSpec disagrees
         // with: a deployment that moved it there is the same fact about the alias.
-        given_alias(&emulator, &function, ALIAS, row.on_version, None).await;
+        given_alias(&emulator, &function, row.alias, row.on_version, None).await;
         let group = given_lambda_group(&emulator, &application).await;
 
         let stale = deploy(
@@ -112,7 +115,7 @@ async fn a_stale_current_version_fails_the_deployment_and_the_alias_holds() {
             &group,
             app_spec_revision(&app_spec_yaml(
                 &function,
-                ALIAS,
+                row.alias,
                 row.stated_current,
                 row.target,
             )),
@@ -132,24 +135,37 @@ async fn a_stale_current_version_fails_the_deployment_and_the_alias_holds() {
             ),
             (
                 Some(INVALID_LAMBDA_CONFIGURATION),
-                Some(
-                    stale_current_version_message(
-                        &function,
-                        row.stated_current,
-                        row.on_version,
-                    )
-                    .as_str()
-                ),
+                Some(stale_current_version_message().as_str()),
             ),
             "case {:?}: expected the failure CodeDeploy reports for an AppSpec whose \
              configuration no longer describes the alias, got {:?}",
             row.case,
             info["errorInformation"]
         );
+        // The message is the SAME sentence pair in every row: nothing of this row's
+        // function, alias or versions appears in it.
+        let message = info["errorInformation"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        for leaked in [
+            function.as_str(),
+            row.alias,
+            row.on_version,
+            row.stated_current,
+            row.target,
+        ] {
+            assert!(
+                !message.contains(leaked),
+                "case {:?}: expected no request or state value in the message, got {leaked:?} in \
+                 {message:?}",
+                row.case
+            );
+        }
 
         // And the alias holds: the version it invokes and the routing it carries are
         // untouched, so none of the traffic the stale AppSpec asked to move has moved.
-        let held = alias_of(&emulator, &function, ALIAS).await;
+        let held = alias_of(&emulator, &function, row.alias).await;
         assert_eq!(
             held["FunctionVersion"].as_str(),
             Some(row.on_version),

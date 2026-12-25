@@ -19,8 +19,9 @@ use service_com_amazonaws_dynamodb_dynamodb_20120810::state::NumberKey;
 use service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-// The refusal-code reader is the harness's, so there is one implementation of it.
-use crate::emulator::error_code;
+// The refusal-code reader is the harness's, so there is one implementation of it, and so
+// are the bounds every poll for a clock-owed transition is held to.
+use crate::emulator::{error_code, ACTIVE_DEADLINE, POLL_INTERVAL};
 
 /// A SigV4-shaped `Authorization` header: its credential scope is what routes the
 /// request to this service (signing name `dynamodb`) and names the region the ARNs
@@ -111,15 +112,22 @@ pub(crate) async fn create_active_table(
 /// Report the table once the `CREATING` -> `ACTIVE` transition the clock owes it has been
 /// settled, which must be `ACTIVE`.
 ///
-/// ONE call: `DescribeTable` answers a create's poll once that transition has fallen due
-/// (see that handler), so nothing here waits on the clock itself.
+/// A bounded POLL for that condition: the reader reports the status the clock holds when
+/// the request arrives (see that handler), so a table is `CREATING` until its transition
+/// falls due and the wait is for the CONDITION rather than for a span of this suite's
+/// choosing.
 async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> Value {
-    let described = ok(router, "DescribeTable", json!({"TableName": name})).await;
-    assert_eq!(
-        described["Table"]["TableStatus"],
-        json!("ACTIVE"),
-        "case wait {name}: the table becomes ACTIVE once the transition is due, got {described}"
-    );
+    let started = std::time::Instant::now();
+    let mut described = ok(router, "DescribeTable", json!({"TableName": name})).await;
+    while described["Table"]["TableStatus"] != json!("ACTIVE") {
+        assert!(
+            started.elapsed() < ACTIVE_DEADLINE,
+            "case wait {name}: the table never became ACTIVE within {ACTIVE_DEADLINE:?}, last \
+             {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+        described = ok(router, "DescribeTable", json!({"TableName": name})).await;
+    }
     described
 }
 
@@ -128,8 +136,8 @@ async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> Value {
 ///
 /// The creates are ISSUED first and waited for afterwards, so the spans the clock owes them
 /// run together rather than one after another — which is what lets a suite give every row a
-/// table of its own without paying one span per row. `DescribeTable` waits out the remainder
-/// of a table's clock-owed creation itself, so the wait is for the CONDITION.
+/// table of its own without paying one span per row. Each wait is the bounded poll for the
+/// CONDITION ([`wait_until_active`]).
 pub(crate) async fn create_active_tables(
     router: &MultiServiceRouter,
     names: &[String],
@@ -159,13 +167,7 @@ pub(crate) async fn create_active_tables(
         .await;
     }
     for name in names {
-        let described = ok(router, "DescribeTable", json!({"TableName": name})).await;
-        assert_eq!(
-            described["Table"]["TableStatus"],
-            json!("ACTIVE"),
-            "case create {name}: the table becomes ACTIVE once its transition is due, got \
-             {described}"
-        );
+        wait_until_active(router, name).await;
     }
 }
 
@@ -568,9 +570,9 @@ async fn table_and_item_round_trip_reports_what_was_written() {
         "case get while deleting: expected 400 ResourceNotFoundException, got {status} {while_deleting}"
     );
 
-    // ...and the reader a client POLLS answers that poll once the removal the clock owes has
-    // fallen due, which for a completed delete is the not-found below, so nothing waits for
-    // the span here.
+    // ...and the reader a client POLLS reports the table `DELETING` until the removal the
+    // clock owes has fallen due, after which a completed delete is the not-found below.
+    crate::emulator::table_when_gone(&router, "after delete", "Music").await;
     for (operation, body) in [
         ("DescribeTable", json!({"TableName": "Music"})),
         (

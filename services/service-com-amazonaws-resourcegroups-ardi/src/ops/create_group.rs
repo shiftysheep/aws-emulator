@@ -212,6 +212,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // none: the mutual-exclusion rule below is about a group CONTAINING a
         // configuration, and an empty list contains nothing.
         let configured = input.configuration.as_ref().is_some_and(|c| !c.is_empty());
+        // A group holds the resources a resource query resolves or the ones the service
+        // a configuration associates it with governs — "You can optionally include
+        // either a resource query or a service configuration" — so a create that
+        // supplies NEITHER defines no membership at all. Neither member is
+        // `@required`, so the requirement is this one, stated over the members that
+        // define a membership ([`crate::state::MEMBERSHIP_DEFINING_MEMBERS`]) and
+        // judged before any state is written, so a refused create creates nothing.
+        if input.resource_query.is_none()
+            && !input
+                .configuration
+                .as_deref()
+                .is_some_and(crate::state::associates_a_service)
+        {
+            return Err(bad_request(crate::state::missing_parameters_message(
+                crate::state::MEMBERSHIP_DEFINING_MEMBERS,
+            )));
+        }
         // Modelled: "A resource group can contain either a ResourceQuery or a
         // Configuration, but not both." The refusal is the service's own FIXED
         // sentence, naming the two request members and nothing the caller sent.
@@ -219,16 +236,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(
                 "Please use only 'configuration' or 'query' in the request, but not both.",
             ));
-        }
-        // `Criticality`, `Owner` and `DisplayName` describe an APPLICATION group
-        // ("The critical rank of the application group", "the owner of this
-        // application group", "The name of the application group"), so a request
-        // that defines a group populated by a `ResourceQuery` instead carries a
-        // parameter that group cannot hold: it is refused, before anything is
-        // stored, with the service's own FIXED sentence rather than creating a group
-        // that would then report an attribute of a kind it is not.
-        if input.resource_query.is_some() && application_group_members_named(&input) {
-            return Err(bad_request(UNSUPPORTED_PARAMETER_MESSAGE));
         }
         // The service-configuration rules this service decides in one place, so
         // every operation that takes a `Configuration` refuses the same documents
@@ -244,6 +251,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .flatten()
             .any(|item| item.r#type == crate::state::APPLICATION_GROUP_CONFIGURATION_TYPE);
+        // `Criticality`, `Owner` and `DisplayName` describe the APPLICATION group
+        // alone ([`crate::state::APPLICATION_GROUP_MEMBERS`]) — "the critical rank of
+        // the application group", "the owner of this application group", "the name of
+        // the application group" — so a group this create does not make one of carries
+        // none of them: a create sending one for such a group, whatever else defines
+        // it, is refused before anything is stored. The group's form is the one the
+        // configuration this request carries declares, which is the only thing a
+        // create knows it by.
+        crate::state::check_application_group_attributes(
+            application_group,
+            input.criticality,
+            input.owner.as_deref(),
+            input.display_name.as_deref(),
+        )
+        .map_err(bad_request)?;
         // An application group's ARN QUALIFIES its name with its application id,
         // and the modelled `ApplicationArn` writes that name segment narrower
         // than a group name may be, so a longer name cannot be given the
@@ -384,18 +406,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         Ok(output)
     }
-}
-
-/// The fixed sentence a create is refused with when it carries a parameter the kind
-/// of group it defines cannot hold.
-const UNSUPPORTED_PARAMETER_MESSAGE: &str = "Unsupported parameter for this operation";
-
-/// Whether `input` names any of the application-group members — `Criticality`,
-/// `Owner` or `DisplayName`, the three `CreateGroupInput` members the model
-/// documents as attributes of an application group
-/// (`smithy_query(query="operation",operation="CreateGroup")`).
-fn application_group_members_named(input: &CreateGroupInput) -> bool {
-    input.criticality.is_some() || input.owner.is_some() || input.display_name.is_some()
 }
 
 /// A `BadRequestException` (HTTP 400) — the modelled refusal for a request whose

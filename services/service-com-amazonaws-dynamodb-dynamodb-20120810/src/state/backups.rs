@@ -79,14 +79,19 @@ pub const MAX_CONCURRENT_RESTORES: usize = 50;
 /// A table becomes one a backup operation can work on only once its creation has
 /// finished, and stops being one as soon as its deletion has started: in either
 /// transient status there is no settled table for the backup path to take a copy of or to
-/// hold continuous-backups settings on. WHICH refusal that earns is each operation's own,
-/// decided by the errors its model declares: `CreateBackup` declares
-/// `TableInUseException` for exactly this state — "A target table with the specified name
-/// is either being created or deleted" (that shape's doc) — and answers the conflict a
-/// caller retries in place ([`table_being_created_or_deleted_message`]), while
-/// `UpdateContinuousBackups` declares no in-use error at all and so reports no table
-/// under that name ([`table_not_found_message`]). A table whose configuration is being
-/// updated IS a table, and is backed up.
+/// hold continuous-backups settings on. A table whose configuration is being updated IS a
+/// table, and is backed up.
+///
+/// WHICH refusal that earns is each operation's own. A table that is still being CREATED is
+/// no table this path holds at all — nothing was registered under that name for it to copy
+/// or to hold a setting on — so both operations report the table as not found
+/// ([`table_not_found_message`]), which is the one error `UpdateContinuousBackups` declares
+/// and the refusal recorded for either operation against a `CREATING` table. A table whose
+/// DELETION has started is a table the path did hold and can no longer act on, which is
+/// what `CreateBackup`'s own `TableInUseException` is declared for — "A target table with
+/// the specified name is either being created or deleted" (that shape's doc) — so that
+/// operation answers the conflict a caller retries in place
+/// ([`table_being_created_or_deleted_message`]).
 pub fn backup_path_acts_on(status: TableStatus) -> bool {
     matches!(status, TableStatus::Active | TableStatus::Updating)
 }
@@ -421,11 +426,13 @@ impl Backup {
     /// reports `AVAILABLE` and only then calling `RestoreTableFromBackup` — "you can call
     /// `DescribeBackup` at a maximum rate of 10 times per second", and a backup that is not
     /// available yet is no source for a restore — so that reader answers such a poll once
-    /// the transition has fallen due, never later than one [`STATUS_TRANSITION`], exactly as
-    /// the table reader answers a creation's poll ([`Table::creation_settles_in`]). A poll
+    /// the transition has fallen due, never later than one [`STATUS_TRANSITION`]. A poll
     /// landing inside the span would otherwise be told the backup is still being taken for a
     /// transition already a fraction of a second away, and a client that looks again only on
-    /// its own cadence would never observe it settling.
+    /// its own cadence would never observe it settling. A TABLE's own transient statuses are
+    /// reported as they stand instead ([`crate::ops::describe_table`]), because operations
+    /// are refused while they hold and that window is itself the contract; nothing is gated
+    /// on a backup still being taken but the restore that names it.
     pub fn creation_settles_in(&self, now: SystemTime) -> Option<Duration> {
         self.available_at
             .duration_since(now)

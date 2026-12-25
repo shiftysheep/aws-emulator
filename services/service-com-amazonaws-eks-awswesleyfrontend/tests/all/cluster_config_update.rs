@@ -722,6 +722,26 @@ async fn the_update_reports_the_requested_values_and_settles_to_successful() {
             serde_json::json!({ "enabled": false }),
         ),
         (
+            // A STRING scalar: the value is reported as the JSON document the request
+            // submitted for it, which for a string is the QUOTED form — the same
+            // encoding the structures and lists above carry, so one parse reads any
+            // param.
+            "an authentication mode, which is a string scalar",
+            "param-auth-mode",
+            serde_json::json!({ "accessConfig": { "authenticationMode": "API_AND_CONFIG_MAP" } }),
+            "AuthenticationMode",
+            serde_json::json!("API_AND_CONFIG_MAP"),
+        ),
+        (
+            "a control plane egress mode, which is a string scalar too",
+            "param-egress-mode",
+            serde_json::json!({
+                "resourcesVpcConfig": { "controlPlaneEgressMode": "CUSTOMER_ROUTED" },
+            }),
+            "ControlPlaneEgressMode",
+            serde_json::json!("CUSTOMER_ROUTED"),
+        ),
+        (
             "hybrid node networks being removed",
             "param-remote-network",
             serde_json::json!({

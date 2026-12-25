@@ -32,7 +32,7 @@ use service_com_amazonaws_acmpca_acmprivateca::state::{
     REPLICA_REQUEST_IN_PROGRESS_MESSAGE, RESERVED_TAG_MESSAGE,
     RESOURCE_ASSOCIATED_ELSEWHERE_MESSAGE, SERVICE_AFFILIATION_MEMBER,
     SERVICE_AFFILIATION_WITHOUT_THE_MODE_MESSAGE, SETTLE_AFTER, STATUS_ACTIVE, STATUS_CREATING,
-    USAGE_MODE_SERVICE_AFFILIATED,
+    STATUS_PENDING_CERTIFICATE, USAGE_MODE_SERVICE_AFFILIATED,
 };
 use service_com_amazonaws_acmpca_acmprivateca::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -4402,6 +4402,38 @@ impl Emulator {
         self.router.dispatch(wire.request(operation, body)).await
     }
 
+    /// Call `operation` over `wire` again and again until its answer satisfies `ready`, and
+    /// return that answer's members.
+    ///
+    /// The protocol-aware twin of [`poll_until`]: a case that drives one protocol waits on
+    /// that same protocol. What is waited for is the CONDITION, never a span of time — a
+    /// transition the clock owes comes due at an instant of its own, so a case that slept
+    /// for a fixed span would pass or fail on how fast the host runs. The deadline is
+    /// generous and exists only so a condition that never holds fails with the last answer
+    /// in hand instead of hanging.
+    pub(crate) async fn poll_until_on(
+        &self,
+        wire: Wire,
+        case: &str,
+        operation: &str,
+        body: &Value,
+        ready: impl Fn(u16, &Value) -> bool,
+    ) -> Value {
+        let deadline = Instant::now() + POLL_DEADLINE;
+        loop {
+            let (status, answer) = self.call_on(wire, operation, body).await;
+            if ready(status, &answer) {
+                return answer;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: {operation} over {wire:?} never answered what this case waits \
+                 for; last answer {status} {answer:?}"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
     /// Call `operation` over `wire`, requiring success.
     pub(crate) async fn ok_on(
         &self,
@@ -4633,6 +4665,11 @@ async fn each_declared_protocol_serves_every_operation_and_answers_in_itself() {
 /// The rows differ along the protocol the resource was created over, and each is read back
 /// over BOTH — so the answer asserted is the whole document, member for member, rather than
 /// the one member a single row happens to look at.
+///
+/// Each row waits for the CA to reach the status its creation settles into before it
+/// compares any two reads: the documents of one resource agree once the clock owes it no
+/// further change, and waiting for that condition rather than for a span of time is what
+/// keeps the comparison a verdict on the service instead of on the speed of the host.
 #[tokio::test]
 async fn a_private_ca_created_over_one_protocol_is_read_back_over_the_other() {
     let emulator = Emulator::new();
@@ -4650,7 +4687,32 @@ async fn a_private_ca_created_over_one_protocol_is_read_back_over_the_other() {
             .await;
         let arn = string(&created, "CertificateAuthorityArn", &case);
 
-        let mut answers: Vec<(Wire, Value)> = Vec::with_capacity(DECLARED_WIRES.len());
+        // A create hands back a CA the clock still owes one transition — `CREATING` into the
+        // status the create settles into — so what the reads compared below report is the CA
+        // once that transition has come due. The wait is a LOOK in a loop for the condition
+        // the create started, never a span of time: a pair of reads that straddled the due
+        // instant would report two documents each of which is right for the instant it was
+        // taken, which is a verdict on how fast the host runs rather than on the service.
+        let settled = emulator
+            .poll_until_on(
+                created_over,
+                &case,
+                "DescribeCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn}),
+                |status, answer| {
+                    status == 200
+                        && answer
+                            .pointer("/CertificateAuthority/Status")
+                            .and_then(Value::as_str)
+                            == Some(STATUS_PENDING_CERTIFICATE)
+                },
+            )
+            .await;
+
+        // The settled read goes into the comparison as a row of its own, so the answers
+        // asserted equal span both protocols AND two instants of the same resting CA.
+        let mut answers: Vec<(Wire, Value)> = Vec::with_capacity(DECLARED_WIRES.len() + 1);
+        answers.push((created_over, settled));
         for read_over in DECLARED_WIRES.iter().copied() {
             answers.push((
                 read_over,
@@ -4678,6 +4740,13 @@ async fn a_private_ca_created_over_one_protocol_is_read_back_over_the_other() {
                 .and_then(Value::as_str),
             Some(arn.as_str()),
             "case {case:?}: expected the CA the create minted, got {first:?}"
+        );
+        assert_eq!(
+            first
+                .pointer("/CertificateAuthority/Status")
+                .and_then(Value::as_str),
+            Some(STATUS_PENDING_CERTIFICATE),
+            "case {case:?}: expected the status a settled create rests in, got {first:?}"
         );
     }
 }

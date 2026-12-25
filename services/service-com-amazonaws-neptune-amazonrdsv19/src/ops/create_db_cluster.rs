@@ -279,6 +279,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let identifier = st::normalize_cluster_identifier(&input.db_cluster_identifier)
             .map_err(Scaffolded::validation)?;
         let engine = st::validate_engine(&input.engine).map_err(Scaffolded::validation)?;
+        // A Serverless capacity range is held to the range a cluster of this engine is
+        // CONFIGURED in, to the half-step increments the member documents and to its own
+        // order: the ceiling of that range is the one every platform version this service
+        // publishes reports ([`st::check_serverless_v2_scaling`]), so a capacity past it names
+        // a platform no cluster here can run on. A value refused this way is one member's own
+        // value, which is the `InvalidParameterValue` class rather than a combination.
+        if let Some(scaling) = input.serverless_v2_scaling_configuration.as_ref() {
+            st::check_serverless_v2_scaling(scaling.min_capacity, scaling.max_capacity)
+                .map_err(Scaffolded::invalid_parameter_value)?;
+        }
         let backup_retention_period =
             st::resolve_backup_retention_period(input.backup_retention_period)
                 .map_err(Scaffolded::validation)?;

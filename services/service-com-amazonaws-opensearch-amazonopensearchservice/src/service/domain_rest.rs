@@ -917,6 +917,7 @@ pub fn served<Eng: Send + Sync + 'static>(
             method: req.method().to_ascii_uppercase(),
             query: uri.query().unwrap_or_default(),
             body: req.body().bytes().unwrap_or_default(),
+            content_type: req.headers().get("content-type"),
             presented: presented_credential(authorization),
             // Read by the module that owns the question for both addresses
             // ([`published_credential`]), never from the scheme a header carries: at this door
@@ -1022,6 +1023,10 @@ pub async fn serve_published<Eng: Send + Sync + 'static>(
             method: req.method().as_str().to_ascii_uppercase(),
             query: req.uri().query().unwrap_or_default(),
             body: req.body(),
+            content_type: req
+                .headers()
+                .get(::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
             presented: presented_credential(authorization),
             credential,
             caller: Caller {
@@ -1093,6 +1098,9 @@ struct Incoming<'r> {
     method: String,
     query: &'r str,
     body: &'r [u8],
+    /// The `Content-Type` field the request presented, which is the media type its body is
+    /// framed in; `None` for a request that stated none.
+    content_type: Option<&'r str>,
     /// The user name and password an HTTP Basic credential presented, if any.
     presented: Option<(String, String)>,
     /// What the AWS credential this request presents counts for: none, one this emulator
@@ -1116,6 +1124,13 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
                  this cluster takes"
             ),
         ));
+    }
+    // The MEDIA TYPE the body is framed in, decided by the REST layer in front of every route
+    // and before the cluster is asked anything, exactly as the size of the body above is: a body
+    // the engine has no reader for is never parsed as though it had been JSON
+    // ([`content_type`]).
+    if let Some(refusal) = content_type::refusal(incoming.content_type, incoming.body) {
+        return Served::of(refusal);
     }
     let now = SystemTime::now();
     // THE CREDENTIAL FIRST, and in front of the cluster: a request presenting AWS credential
@@ -4856,6 +4871,11 @@ fn rendered(status: u16, body: &Value) -> RtResponse {
 
 #[cfg(test)]
 mod tests;
+
+/// WHICH media types the cluster's REST layer reads a request body in, and how it refuses one
+/// stated in any other.
+mod content_type;
+
 /// WHICH documents a query selects: the clause tree a request's query states, and how that
 /// tree is asked of one document of one index.
 mod selection;

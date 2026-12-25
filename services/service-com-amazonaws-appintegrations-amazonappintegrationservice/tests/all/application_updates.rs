@@ -555,21 +555,21 @@ async fn a_rename_onto_a_name_taken_in_the_same_namespace_is_refused() {
         let subject_id = subject.string("Id").expect("the create reported an Id");
 
         let refused = update(&emulator, &subject_id, json!({ "Name": taken })).await;
+        // The same breach the create refuses, answered the same way: see
+        // `name_already_in_use.rs`, which pins the two refusals against each other.
         assert_eq!(
-            refused.status, 409,
-            "case {taken:?}: expected HTTP 409 for a rename onto a taken name, got {} / {}",
+            refused.status, 400,
+            "case {taken:?}: expected HTTP 400 for a rename onto a taken name, got {} / {}",
             refused.status, refused.body
         );
         assert_eq!(
-            refused.error_type, "ConflictException",
-            "case {taken:?}: expected ConflictException, got {:?}",
+            refused.error_type, "InvalidRequestException",
+            "case {taken:?}: expected InvalidRequestException, got {:?}",
             refused.error_type
         );
         assert_eq!(
-            refused.message(),
-            Some(format!(
-                "An application named {taken} already exists in namespace shared-namespace."
-            )),
+            refused.message().as_deref(),
+            Some(super::applications::NAME_ALREADY_IN_USE),
             "case {taken:?}: expected the duplicate-name message, got body {}",
             refused.body
         );

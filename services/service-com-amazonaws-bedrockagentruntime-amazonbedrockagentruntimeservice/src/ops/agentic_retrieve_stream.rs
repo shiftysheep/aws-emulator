@@ -39,18 +39,22 @@
 //! that own one are served by this emulator, so the leg is RESOLVED against them rather than
 //! refused (`crate::state::agentcore_memory`):
 //!
-//! * the memory itself is resolved in the planes that own it: a container the account does
-//!   not hold — one never created, or one whose deletion has been accepted — is the modelled
-//!   `ResourceNotFoundException` (HTTP 404), and one the control plane does not yet report
-//!   `ACTIVE` is refused with the modelled `ValidationException`, because the member names a
-//!   resource that must be in that state;
+//! * the memory itself is resolved in the planes that own it, and a `memoryId` that does not
+//!   resolve there is a fault in the MEMBER rather than a missing resource of this
+//!   operation: a container the account does not hold — one never created, or one whose
+//!   deletion has been accepted — and one the control plane does not yet report `ACTIVE` are
+//!   both refused with the modelled `ValidationException` (HTTP 400), because the member
+//!   names a resource that must exist in the account and be in that state. The refusal is
+//!   taken before the stream opens, so no event travels ahead of it;
 //! * the AgentCore reads and the write the leg makes are authorized as AgentCore's own actions
 //!   on that container — `bedrock-agentcore:ListEvents` for a session binding,
 //!   `:RetrieveMemoryRecords` for a long-term read, `:CreateEvent` for the turn a persisted
 //!   retrieval writes back. A grant that does not cover one of them does not make the REQUEST
 //!   wrong, so it is not refused: the retrieval is served with what it could do, and the step
 //!   that read or write belongs to reports the refusal among its own `failures`
-//!   ([`memory_access_denied_message`]) — `SessionHistoryLoad` FAILED where the restore itself
+//!   ([`memory_access_denied_message`]), beside the retriever that read was asked of — a step
+//!   names every source its plan asked it to read, so the memory whose read was refused is
+//!   one of them — `SessionHistoryLoad` FAILED where the restore itself
 //!   did not happen, the `Retrieval` step FAILED where the long-term read did not, and the
 //!   session's step carrying the failure beside the history it did restore where only the
 //!   write was refused. That is the behaviour the recorded streams of this operation show: a
@@ -745,8 +749,11 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
         let resource = memory::memory_resource_arn(ctx, memory_id);
         let session = configuration.session_binding.as_ref();
         let retrieval_configs = configuration.retrieval_configs.as_deref().unwrap_or(&[]);
+        // The account the caller acts in, which is the account the container is looked for
+        // in and the one a refusal naming an unresolvable `memoryId` reports.
+        let account = self.caller_account(ctx);
         memory::resolve_active_memory(&*self.engine, memory_id)
-            .map_err(|refusal| memory_refusal(memory_id, refusal))?;
+            .map_err(|refusal| memory_refusal(memory_id, &account, refusal))?;
         // Restoring the session reads its events, which is one `ListEvents` of the memory
         // plane: a grant that does not cover it restores nothing.
         let session_refusal = session
@@ -758,7 +765,7 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
                 &binding.actor_id,
                 &binding.session_id,
             )
-            .map_err(|refusal| memory_refusal(memory_id, refusal))?,
+            .map_err(|refusal| memory_refusal(memory_id, &account, refusal))?,
             _ => Vec::new(),
         };
         // Reading the long-term namespaces is one `RetrieveMemoryRecords` of that plane, and
@@ -770,6 +777,7 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
             .flatten();
         Ok(Some(MemoryLeg {
             memory_id,
+            account,
             resource,
             session,
             restored,
@@ -784,6 +792,15 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
                 && persists_the_turn(configuration)
                 && input.generate_response,
         }))
+    }
+
+    /// The account the principal THIS request speaks for acts in, read off that principal's
+    /// own ARN ([`crate::state::caller_account`]) — the account every resource of this
+    /// emulator belongs to for a credential that names none.
+    fn caller_account(&self, ctx: &OperationContext<'_>) -> String {
+        let caller = crate::state::caller(&*self.engine, ctx);
+        crate::state::caller_account(&caller)
+            .unwrap_or_else(|| ::engine::emulator_account_id().to_string())
     }
 
     /// What the trace states when the caller may NOT perform the AgentCore `action` on the
@@ -813,7 +830,7 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
             return Ok(Vec::new());
         };
         memory::remembered_records(&*self.engine, leg.memory_id, query, leg.retrieval_configs)
-            .map_err(|refusal| memory_refusal(leg.memory_id, refusal))
+            .map_err(|refusal| memory_refusal(leg.memory_id, &leg.account, refusal))
     }
 
     /// Append the turn to the bound session, answering the sentence the stream reports when
@@ -855,6 +872,9 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
 struct MemoryLeg<'request> {
     /// The memory the configuration names.
     memory_id: &'request str,
+    /// The account the caller acts in: the account the container was resolved in, kept so a
+    /// refusal taken after the resolution names the same account that one did.
+    account: String,
     /// The memory container's ARN: the resource every AgentCore decision of this call was
     /// made against, computed once so the read and the write are judged against one resource.
     resource: String,
@@ -913,14 +933,25 @@ fn retrieval_refusal(
 }
 
 /// What a retrieval that cannot use the AgentCore memory it names is refused with: one
-/// refusal per reason, so a memory the account does not hold, one that is not ACTIVE yet and
-/// a store this emulator does not carry are told apart by the status class a client acts on.
-fn memory_refusal(memory_id: &str, refusal: memory::MemoryRefusal) -> AgenticRetrieveStreamError {
+/// refusal per reason, so a memory this account cannot use and a store this emulator does
+/// not carry are told apart by the status class a client acts on.
+///
+/// A `memoryId` the owning planes do not resolve to a usable container is a fault in that
+/// MEMBER — the request is wrong whatever else it carries — so it is the input-validation
+/// class (400) rather than a report about a missing resource of this operation, and
+/// `account` is the account the caller acts in, which is where the container was looked for.
+fn memory_refusal(
+    memory_id: &str,
+    account: &str,
+    refusal: memory::MemoryRefusal,
+) -> AgenticRetrieveStreamError {
     match refusal {
         memory::MemoryRefusal::StoreUnavailable => {
             internal("the AgentCore memory store is unavailable")
         }
-        memory::MemoryRefusal::NotFound => not_found(memory::memory_not_found_message(memory_id)),
+        memory::MemoryRefusal::NotFound => {
+            validation(memory::memory_not_found_message(memory_id, account))
+        }
         memory::MemoryRefusal::NotActive(status) => {
             validation(memory::memory_not_active_message(memory_id, &status))
         }
@@ -1316,9 +1347,10 @@ fn retrieval_step(
         .collect();
     // "Long-term memory retrievals report under the Retrieval step with this source type"
     // (`smithy_query(query="shape",shape="AgenticRetrieveType")`), so the memory is a source
-    // of this step exactly where the retrieval read one — a read the caller's grant did not
-    // cover read nothing, so it is no source of what this step returned.
-    if let Some(leg) = memory.filter(|leg| leg.reads_records()) {
+    // of this step wherever the plan asked it to be read — including a read the caller's
+    // grant did not cover, because the failure of that read is reported on the step naming
+    // the retriever it was asked of, which is where a client reads the verdict for it.
+    if let Some(leg) = memory.filter(|leg| !leg.retrieval_configs.is_empty()) {
         sources.push(AgenticRetrieveSourceMetadata {
             identifier: Some(leg.memory_id.to_string()),
             retrieval_type: Some(MEMORY_SOURCE.to_string()),

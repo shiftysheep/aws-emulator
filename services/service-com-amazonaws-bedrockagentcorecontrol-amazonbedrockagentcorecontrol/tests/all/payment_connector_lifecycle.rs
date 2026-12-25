@@ -172,7 +172,7 @@ impl Emulator {
                 "appId": format!("{name}-app"),
                 "authorizationId": format!("{name}-authorization"),
                 "appSecret": "cHJpdnktYXBwLXNlY3JldA==",
-                "authorizationPrivateKey": "wallet-auth:cHJpdmF0ZS1rZXk=",
+                "authorizationPrivateKey": crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY_PREFIXED.as_str(),
             }})
         };
         let created = self

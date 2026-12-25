@@ -19,11 +19,12 @@
 //! AND on the entry read back, because what the entry reports has to come from the
 //! stored record. Two further rows span what the rule generalises over: a request
 //! that DOES send groups for a type that takes them keeps exactly those, and an
-//! update that sends an empty list leaves a derived grant where it is.
+//! update that sends an empty list leaves a derived grant where it is — the
+//! operation that would change it applies to `STANDARD` entries alone.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    is_node_access_entry_type, server_managed_kubernetes_groups, ACCESS_ENTRY_TYPES,
-    ACCESS_ENTRY_TYPE_STANDARD, NODE_AUTHORIZATION_GROUP,
+    is_node_access_entry_type, server_managed_kubernetes_groups, ACCESS_ENTRY_NOT_STANDARD,
+    ACCESS_ENTRY_TYPES, ACCESS_ENTRY_TYPE_STANDARD, NODE_AUTHORIZATION_GROUP,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -211,7 +212,8 @@ async fn groups_the_request_sends_are_kept_where_the_type_accepts_them() {
 
 // ---------------------------------------------------------------------------
 // CONTROL: an update cannot drop a derived grant by sending an empty list — those
-// groups are the server's, so there is nothing for the caller to clear.
+// groups are the server's, and the operation that would change them applies to
+// `STANDARD` entries alone, so there is nothing for the caller to clear.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -247,19 +249,23 @@ async fn an_update_with_no_groups_leaves_a_derived_grant_where_it_is() {
             &serde_json::json!({ "kubernetesGroups": [] }).to_string(),
         )
         .await;
+        // The identity a non-`STANDARD` entry confers is the server's altogether, so
+        // the call that would change it is refused in this API's one sentence for that
+        // rule rather than served as a change of nothing.
         assert_eq!(
-            updated.status, 200,
-            "case {entry_type:?}: an empty list is not a refusal, got {updated:?}"
+            updated.status, 400,
+            "case {entry_type:?}: expected the non-STANDARD refusal, got {updated:?}"
+        );
+        assert_eq!(
+            updated.message(),
+            ACCESS_ENTRY_NOT_STANDARD,
+            "case {entry_type:?}: expected {ACCESS_ENTRY_NOT_STANDARD:?}, got {:?}",
+            updated.message()
         );
         let expected: Vec<String> = server_managed_kubernetes_groups(entry_type)
             .iter()
             .map(|group| (*group).to_string())
             .collect();
-        assert_eq!(
-            groups(&updated),
-            expected,
-            "case {entry_type:?}: the derived grant must stand, got {updated:?}"
-        );
         let read = describe_entry(&router, &principal).await;
         assert_eq!(
             groups(&read),

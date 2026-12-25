@@ -4,13 +4,19 @@
 //!
 //! Adds the request's `Tags` to the tag set stored on the resource its `ResourceArn`
 //! names, through
-//! [`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::tags_of_mut`]
+//! [`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::write_tags_of`]
 //! — the tag set on that resource's own record, so `ListTagsForResource` and every
 //! `Get`/`List` that reports `Tags` read the change back.
 //!
 //! A key the resource already carries takes the request's value and a key it does not
 //! is added, so tagging the same resource twice leaves one entry per key; a tag the
 //! request does not name is left alone (removing one is `UntagResource`'s job).
+//!
+//! A tag set is a member of the resource's record, so a call that CHANGES it changes the
+//! resource: the record's own `last_modified_time` moves to this call's instant and, on a
+//! record that keeps one, the region it was last modified in becomes this call's region,
+//! exactly as the update paths of this service move them. A call that re-sends the tags
+//! already stored changed nothing and leaves both alone.
 //!
 //! A successful call answers HTTP 204 with no content members, the status AWS answers on
 //! the tagging surface of this service for an operation whose output carries no members;
@@ -165,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::InternalServiceError(InternalServiceError {
                 message: Some("the AppIntegrations store is unavailable".to_string()),
@@ -173,11 +179,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        let stored = state.tags_of_mut(&input.resource_arn).ok_or_else(|| {
+        let not_found = || {
             TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(crate::state::tagged_resource_not_found(&input.resource_arn)),
             })
-        })?;
+        };
+        let stored = state.tags_of(&input.resource_arn).ok_or_else(not_found)?;
 
         // How many entries the resource would carry once the request's keys are merged
         // in: the ones it already has, plus the requested keys it does not. A tag set is
@@ -204,20 +211,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        for (key, value) in input.tags {
-            stored.insert(key, value);
-        }
+        // The merge itself, applied to the resource's own record: the record's clock moves
+        // with it when the set actually came out different, and stays put when the request
+        // only re-sent what was already there.
+        let changed = state
+            .write_tags_of(&input.resource_arn, &region, |stored| {
+                for (key, value) in input.tags {
+                    stored.insert(key, value);
+                }
+            })
+            .ok_or_else(not_found)?;
 
         // An operator's record that this call changed state: the operation, the resource
         // it touched (the ARN as this service stored it, which is what the request had to
-        // match) and how many tags moved. The keys and values themselves are a caller's
-        // data and are counted rather than logged.
+        // match), how many tags moved and whether the stored set came out different. The
+        // keys and values themselves are a caller's data and are counted rather than
+        // logged.
         ::tracing::info!(
             operation = Self::NAME,
             resource_arn = %input.resource_arn,
             requested_tags = requested,
             replaced_tags = replaced,
             total_tags = merged,
+            outcome = if changed { "updated" } else { "unchanged" },
             "applied a TagResource"
         );
 

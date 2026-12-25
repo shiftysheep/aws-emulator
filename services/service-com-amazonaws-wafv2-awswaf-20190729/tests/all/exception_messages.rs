@@ -11,11 +11,10 @@
 //! forms: the body carries that type's one sentence, and it discloses nothing the
 //! request supplied (no name, id, ARN, scope or lock token).
 //!
-//! The sentences for the duplicate-item, optimistic-lock, nonexistent-item and
-//! associated-item exceptions are the wire wording recorded from WAF — the shape's
-//! own documented sentence prefixed with the service name; the limits sentence is
-//! the one the model documents for that shape
-//! (`smithy_query(query="shape",shape="WAFLimitsExceededException")`). They are
+//! The sentences for the duplicate-item, optimistic-lock, nonexistent-item,
+//! associated-item and limits-exceeded exceptions are the wire wording recorded from
+//! WAF — the service-name-prefixed refusal sentence, which for several of them is the
+//! shape's own documented sentence with that prefix. They are
 //! spelled out here as literals, independently of the service's own constants, so
 //! this suite pins the text and not merely its reuse.
 
@@ -43,11 +42,11 @@ const ASSOCIATED_ITEM: &str = "AWS WAF couldn’t perform the operation because 
      resource is being used by another resource or it’s associated with another \
      resource.";
 
-/// `WAFLimitsExceededException`'s sentence, as the model documents it.
-const LIMITS_EXCEEDED: &str = "WAF couldn’t perform the operation because you \
-     exceeded your resource limit. For example, the maximum number of WebACL \
-     objects that you can create for an Amazon Web Services account. For more \
-     information, see WAF quotas in the WAF Developer Guide.";
+/// `WAFLimitsExceededException`'s sentence, as recorded from WAF, for a refusal that
+/// names no quota. The shape's `doc` paragraph goes on to illustrate the class and
+/// point at the developer guide; the wire message does not.
+const LIMITS_EXCEEDED: &str =
+    "AWS WAF couldn’t perform the operation because you exceeded your resource limit";
 
 /// An `EntityId`-shaped id (`^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$`) that
 /// no create minted, so it names nothing stored.

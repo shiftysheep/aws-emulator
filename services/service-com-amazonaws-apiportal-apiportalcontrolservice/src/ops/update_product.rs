@@ -234,12 +234,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every navigation entry is a REFERENCE to a page resource, and the order the
-        // service persists carries only references it can dereference: a product page
-        // the service does not hold is refused, and a product API page it does not hold
-        // is no part of the section that named it.
+        // service persists carries only references it can dereference: a value that is
+        // not an API page ARN at all is refused, a product page the service does not
+        // hold is refused, and a product API page it does not hold is no part of the
+        // section that named it.
         let display_order = match input.display_order {
             None => None,
             Some(requested) => {
+                if !crate::state::every_product_api_page_reference_is_well_formed(&requested) {
+                    return Err(UpdateProductErrorModeled::BadRequestException(
+                        BadRequestException {
+                            message: crate::state::PRODUCT_API_PAGE_ARN_MALFORMED_MESSAGE
+                                .to_string(),
+                        },
+                    )
+                    .into());
+                }
                 if !store.holds_every_product_page_reference(&requested) {
                     return Err(UpdateProductErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {

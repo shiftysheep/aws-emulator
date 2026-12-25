@@ -251,17 +251,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             receipt_handle: handle,
                         });
                     }
-                    // The ONE sentence the record surface states this fault in, whatever the
-                    // value the entry carried and whichever path the operation addressed
-                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): the entry reports the
-                    // handle it carried beside it, and the sentence echoes nothing of it.
+                    // The sentences the record surface states an unusable handle in, one place
+                    // for the whole surface
+                    // ([`crate::state::record_entry_failure_message`]): a value this queue holds
+                    // no record under, worded by the form that value takes, and a handle whose
+                    // record this queue is still delivering on its receive path. The entry
+                    // reports the handle it carried beside the sentence.
                     crate::state::VisibilityChange::HandleNotValid => {
+                        let message = crate::state::record_entry_failure_message(
+                            crate::state::RecordEntry::HandleNotValid,
+                            &handle,
+                        );
+                        failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
+                            receipt_handle: handle,
+                            error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
+                                .to_string(),
+                            error_message: Some(message),
+                        });
+                    }
+                    crate::state::VisibilityChange::OnTheOtherPath(on) => {
+                        let message = crate::state::record_entry_failure_message(
+                            crate::state::RecordEntry::OnTheOtherPath(on),
+                            &handle,
+                        );
+                        failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
+                            receipt_handle: handle,
+                            error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
+                                .to_string(),
+                            error_message: Some(message),
+                        });
+                    }
+                    // The record's total time in flight is bounded by the same limit the
+                    // member's own range declares, counted from the delivery the record is in
+                    // flight for
+                    // ([`crate::state::visibility_timeout_total_beyond_the_limit_message`]).
+                    crate::state::VisibilityChange::TotalBeyondTheLimit => {
                         failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
                                 .to_string(),
                             error_message: Some(
-                                crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
+                                crate::state::visibility_timeout_total_beyond_the_limit_message(
+                                    entry.visibility_timeout_seconds,
+                                ),
                             ),
                         });
                     }

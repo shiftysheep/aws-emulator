@@ -45,6 +45,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // one element's text — or every occurrence of a repeated one, with the serializer's escaping
 // undone — out of an XML answer: written ONCE in `query_wire`.
 use crate::query_wire::{element, elements, form_encode, path_encode};
+use crate::withdrawal_propagation::answered_once_withdrawn;
 
 /// The region every request here is signed for.
 const REGION: &str = "us-east-1";
@@ -773,7 +774,15 @@ async fn a_session_of_a_deleted_role_no_longer_resolves() {
     );
 
     for stage in ["the role is deleted", "the role is recreated by name"] {
-        let (status, body) = get_object(&router, &session, bucket, ASCII_KEY).await;
+        // The going of the role reaches a credential already issued for it one propagation span
+        // after the delete, so the read is re-issued until the credential stops resolving
+        // rather than read once: before that instant it still resolves, and the read earns
+        // whatever the role's now-deleted document leaves.
+        let (status, body) = answered_once_withdrawn(
+            || get_object(&router, &session, bucket, ASCII_KEY),
+            |_, answered| answered.contains("InvalidAccessKeyId"),
+        )
+        .await;
         assert_eq!(
             status, 403,
             "case {stage:?}: the session's principal is gone, got {status}: {body}"

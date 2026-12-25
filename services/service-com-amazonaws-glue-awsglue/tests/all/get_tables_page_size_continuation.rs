@@ -6,15 +6,16 @@
 //! RULE: `MaxResults` is "the maximum number of tables to return in a single response", and a
 //! listing's continuation token names the position AND the page size the listing was started
 //! with — so a call that just hands the token back is served another page cut to that same
-//! size, with a `NextToken` while the selection has a position after it, and only a
-//! continuation that names a `MaxResults` of its own changes the size from there on. The size
-//! the client asked for is therefore what every page of the walk is cut to, and the walk ends
-//! exactly where the SELECTION does — an `Expression` chooses which tables the listing holds,
-//! so the ones it leaves out are passed over instead of taking a page's place.
+//! size, with a `NextToken` while the database has a table after it, and only a continuation
+//! that names a `MaxResults` of its own changes the size from there on. The size the client
+//! asked for is therefore what bounds every response of the walk, and the walk ends where the
+//! database's TABLES run out — an `Expression` selects inside the window one response reads, so
+//! a response whose window holds a table the pattern leaves out is short, and one whose window
+//! holds none of the matches is empty and still continues.
 //!
 //! The rows differ along what the rule generalises over: how many tables the database holds,
-//! the page size the listing is started with, whether an `Expression` narrows the selection,
-//! and whether the continuation names a page size of its own.
+//! the page size the listing is started with, whether an `Expression` narrows what the window
+//! reports, and whether the continuation names a page size of its own.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -82,10 +83,10 @@ struct WalkCase {
     stored: usize,
     /// The page size the listing is STARTED with, or `None` where it names none.
     started_with: Option<i64>,
-    /// The `Expression` that narrows the selection, where the row carries one.
+    /// The `Expression` that narrows what each window reports, where the row carries one.
     expression: Option<&'static str>,
-    /// The sizes of the pages the walk must serve, in order. Every page but the last is the
-    /// size asked for, because a table the `Expression` leaves out is not in the selection.
+    /// The sizes of the responses the walk must serve, in order. Every response but the last
+    /// reads the size asked for, and reports the matches among the tables it read.
     pages: &'static [usize],
     /// The tables the walk must report, in order.
     reported: &'static [&'static str],
@@ -128,24 +129,25 @@ const WALKS: &[WalkCase] = &[
         reported: &["cloudfront_access_logs", "elb_logs", "flow_logs"],
     },
     WalkCase {
-        case: "a filtered listing paged one table at a time",
+        case: "a filtered listing reading one table at a time",
         stored: 5,
         started_with: Some(1),
         // In this pattern language `*` stands for any run of characters, including none
         // (`GetTablesRequest$Expression`), so this selects the two tables whose names end in
-        // `flow_logs` — the third and the fifth of the catalog's list, and the three it leaves
-        // out are passed over rather than taking a page each.
+        // `flow_logs` — the third and the fifth of the catalog's list. Each of the other three
+        // fills a window of its own, which reports nothing and still continues the walk.
         expression: Some("*flow_logs"),
-        pages: &[1, 1],
+        pages: &[0, 0, 1, 0, 1],
         reported: &["flow_logs", "vpc_flow_logs"],
     },
     WalkCase {
-        case: "a filtered listing paged two tables at a time",
+        case: "a filtered listing reading two tables at a time",
         stored: 5,
         started_with: Some(2),
         expression: Some("*flow_logs"),
-        // The selection holds exactly two tables, so one page of two carries it whole.
-        pages: &[2],
+        // Windows of two over five tables: the first holds neither match, the second holds the
+        // third table, and the last holds the fifth.
+        pages: &[0, 1, 1],
         reported: &["flow_logs", "vpc_flow_logs"],
     },
 ];
@@ -193,8 +195,8 @@ async fn a_continued_listing_keeps_the_page_size_it_was_started_with() {
         assert_eq!(
             served,
             row.pages.to_vec(),
-            "case {case}: every page of the walk is the next tables of the selection, cut to \
-             the size the listing was started with, got {served:?}"
+            "case {case}: every response of the walk reads the size the listing was started \
+             with and reports the matches among what it read, got {served:?}"
         );
         assert_eq!(
             reported,

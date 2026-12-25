@@ -495,15 +495,19 @@ async fn initialization_timeout_accepts_each_published_bound_and_refuses_one_pas
     }
 }
 
-/// How AppIntegrations refuses a create whose `Name` is already in use in the
+/// How AppIntegrations refuses a request whose `Name` is already in use in the
 /// `Namespace` it names: HTTP 400 `InvalidRequestException` with a sentence that is
 /// entirely fixed text — it names neither the application nor the namespace, so no two
 /// rows of the table below can tell their refusals apart.
-const NAME_ALREADY_IN_USE: &str = "Application name is invalid. Name already in use.";
+///
+/// Shared with the suites that cover the other side of that one invariant
+/// (`name_already_in_use.rs`, `application_updates.rs`), so no two of them can pin
+/// different wordings for one breach.
+pub(crate) const NAME_ALREADY_IN_USE: &str = "Application name is invalid. Name already in use.";
 
 /// Every assertion about a refused duplicate: the status, the error code and the whole
 /// message.
-fn assert_refused_as_name_in_use(label: &str, reply: &Reply) {
+pub(crate) fn assert_refused_as_name_in_use(label: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 400,
         "case {label:?}: expected HTTP 400 for a duplicate (Namespace, Name), got {} / {}",

@@ -120,12 +120,12 @@ use std::time::SystemTime;
 
 use crate::state::import;
 use crate::state::pipeline::{
-    already_exists_message, dataset_import_job_arn, due_after, limit_reached_message,
-    not_active_yet_message, DatasetImportJobRecord, DEFAULT_IMPORT_MODE, INCREMENTAL_IMPORT_MODE,
+    already_exists_message, dataset_import_job_arn, import_completes_at, import_job_status,
+    limit_reached_message, not_active_yet_message, DatasetImportJobRecord, DEFAULT_IMPORT_MODE,
+    INCREMENTAL_IMPORT_MODE,
 };
 use crate::state::{
-    creation_status, resource_not_found_message, MissingResource, MAX_DATASET_IMPORT_JOBS,
-    STATUS_ACTIVE,
+    is_creating, resource_not_found_message, MissingResource, MAX_DATASET_IMPORT_JOBS,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -246,17 +246,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // A dataset takes one bulk import at a time: a second job submitted while
             // the first is still running would race it for the dataset's records.
-            if let Some(running) = store.dataset_import_jobs.values().find(|job| {
-                job.dataset_arn == input.dataset_arn
-                    && creation_status(job.active_at) != STATUS_ACTIVE
-            }) {
+            if let Some(running) = store
+                .dataset_import_jobs
+                .values()
+                .find(|job| job.dataset_arn == input.dataset_arn && is_creating(import_job_status(job)))
+            {
                 return Err(
                     CreateDatasetImportJobErrorModeled::ResourceInUseException(
                         ResourceInUseException {
                             message: Some(not_active_yet_message(
                                 "Dataset import job",
                                 &running.dataset_import_job_arn,
-                                creation_status(running.active_at),
+                                import_job_status(running),
                             )),
                         },
                     )
@@ -326,11 +327,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 imported_rows,
                 creation_date_time: now,
                 last_updated_date_time: now,
-                // The import itself has already run and its rows are already stored, so
-                // the job's terminal status — `ACTIVE`, or `CREATE FAILED` with the reason
-                // above — is due at this instant (`crate::state::CREATE_SPAN`), and never
-                // before the dataset it imported into is due.
-                active_at: due_after(now, dataset_active_at),
+                // The import's rows are stored by this submission, but the import itself
+                // "takes time": the job's terminal status — `ACTIVE`, or `CREATE FAILED`
+                // with the reason above — falls due a span after the submission
+                // (`crate::state::import::IMPORT_RUNS_FOR`), and never before the dataset
+                // it imported into is due.
+                active_at: import_completes_at(now, dataset_active_at),
                 failure_reason,
                 tags: input.tags.unwrap_or_default(),
             },

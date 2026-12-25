@@ -25,9 +25,10 @@
 //! released (the pipeline was pointed at another configuration, the optional reference was
 //! dropped, the pipeline was deleted), why an ARN resolves to nothing (deleted, or stored in
 //! another Region than the endpoint the call reached) and which of this service's two
-//! missing-resource sentences each answer carries — a configuration's own READ, in either
-//! family, and the infrastructure configuration's delete quoting the ARN the request named,
-//! while the routes that MUTATE a distribution configuration name the kind its ARN identifies.
+//! missing-resource sentences each answer carries — the INFRASTRUCTURE configuration's own READ
+//! and its own delete quoting the ARN the request named,
+//! while every route of the distribution-configuration family, its own read included, names the
+//! kind its ARN identifies.
 
 use std::sync::Arc;
 
@@ -247,16 +248,16 @@ fn resource_dependency_message(arn: &str) -> String {
     )
 }
 
-/// The missing-resource sentence a CONFIGURATION's own read carries — either family's — and the
-/// infrastructure configuration's own delete with it: the ARN the request named, quoted, naming
+/// The missing-resource sentence the INFRASTRUCTURE configuration's own read and its own delete
+/// carry: the ARN the request named, quoted, naming
 /// no kind.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
 /// The missing-resource sentence that names the kind the ARN identifies — what every lookup
-/// of this service carries except the configuration reads and the infrastructure
-/// configuration's own delete, the distribution configuration's own delete among them.
+/// of this service carries except the infrastructure configuration's own read and its own
+/// delete, the distribution configuration's own read and delete among them.
 fn required_resource_message(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
@@ -340,7 +341,7 @@ const DISTRIBUTION: Family = Family {
     echoed: "distributionConfigurationArn",
     reference: Reference::Distribution,
     dependency: resource_dependency_message,
-    missing_on_read: configuration_not_found_message,
+    missing_on_read: |arn| required_resource_message("DistributionConfiguration", arn),
     missing_on_delete: |arn| required_resource_message("DistributionConfiguration", arn),
 };
 

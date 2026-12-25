@@ -16,9 +16,10 @@
 //!   `disabled`."
 //! * `ExecuteCommandConfiguration$logConfiguration`: "When `logging=OVERRIDE` is
 //!   specified, a `logConfiguration` must be provided."
-//! * `ClusterServiceConnectDefaultsRequest$namespace`: "If you update the cluster with
-//!   an empty string `""` for the namespace name, the cluster configuration for Service
-//!   Connect is removed."
+//! * `ClusterServiceConnectDefaultsRequest$namespace`: "If you enter an existing namespace
+//!   name or ARN, then that namespace will be used ... If you enter a new name, a Cloud Map
+//!   namespace will be created", and "If you update the cluster with an empty string `""` for
+//!   the namespace name, the cluster configuration for Service Connect is removed."
 //! * `Cluster$attachmentsStatus`: `UPDATE_IN_PROGRESS` ("The available capacity
 //!   providers for the cluster are updating") -> `UPDATE_COMPLETE` ("The capacity
 //!   providers have successfully updated"), a transition the CLOCK owes.
@@ -34,7 +35,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    count, create_auto_scaling_group, list, ok, refused, register_instance, service,
+    count, create_auto_scaling_group, list, ok, refused, register_instance, service, ACCOUNT,
+    SIGNED_REGION,
 };
 
 /// Long enough for one clock-owed transition (`state::TRANSITION_SPAN` is 500 ms) to
@@ -530,7 +532,10 @@ async fn cluster_configuration_and_service_connect_defaults_round_trip() {
         }
     }
 
-    // The Service Connect default is set by name and REMOVED by the empty namespace.
+    // The Service Connect default is RESOLVED to a Cloud Map namespace: the cluster reads back
+    // the namespace's ARN whichever form the request named it in, a NAME nothing holds
+    // provisions the namespace rather than being stored verbatim, and the empty namespace
+    // removes the default.
     let cluster = "service-connect";
     ok(
         &router,
@@ -539,14 +544,35 @@ async fn cluster_configuration_and_service_connect_defaults_round_trip() {
         "service connect",
     )
     .await;
-    for (case, namespace, expected) in [
-        ("a namespace name", "shared-namespace", Some("shared-namespace")),
-        (
-            "a namespace ARN",
-            "arn:aws:servicediscovery:us-west-2:000000000000:namespace/ns-abc",
-            Some("arn:aws:servicediscovery:us-west-2:000000000000:namespace/ns-abc"),
-        ),
-        ("an empty namespace removes it", "", None),
+    let namespace_arn_prefix =
+        format!("arn:aws:servicediscovery:{SIGNED_REGION}:{ACCOUNT}:namespace/ns-");
+    let case = "a namespace name, which provisions the namespace";
+    ok(
+        &router,
+        "UpdateCluster",
+        json!({
+            "cluster": cluster,
+            "serviceConnectDefaults": { "namespace": "shared-namespace" },
+        }),
+        case,
+    )
+    .await;
+    let described = describe(&router, cluster, json!([]), case).await;
+    let provisioned = described
+        .pointer("/serviceConnectDefaults/namespace")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        provisioned.starts_with(&namespace_arn_prefix),
+        "case {case:?}: expected the cluster to name the Cloud Map namespace by ARN, got \
+         {provisioned:?} in {described}"
+    );
+    // The SAME name again resolves the namespace that is there rather than making a second
+    // one, and the ARN it resolved to names the same namespace when the request spells it.
+    for (case, namespace) in [
+        ("the same namespace name again", "shared-namespace".to_string()),
+        ("the ARN the name resolved to", provisioned.clone()),
     ] {
         ok(
             &router,
@@ -563,10 +589,52 @@ async fn cluster_configuration_and_service_connect_defaults_round_trip() {
             .pointer("/serviceConnectDefaults/namespace")
             .and_then(Value::as_str);
         assert_eq!(
-            actual, expected,
-            "case {case:?}: expected the stored default namespace to be {expected:?}, got {described}"
+            actual,
+            Some(provisioned.as_str()),
+            "case {case:?}: expected the one namespace the name resolves to, got {described}"
         );
     }
+    // An ARN names ONE namespace, so one nothing in this account holds is refused rather than
+    // stored as a default pointing at nothing — and the cluster keeps the default it had.
+    let case = "an ARN of a namespace nothing holds";
+    refused(
+        &router,
+        "UpdateCluster",
+        json!({
+            "cluster": cluster,
+            "serviceConnectDefaults": {
+                "namespace": format!("{namespace_arn_prefix}0123456789abcdef"),
+            },
+        }),
+        "NamespaceNotFoundException",
+        case,
+    )
+    .await;
+    let described = describe(&router, cluster, json!([]), case).await;
+    assert_eq!(
+        described
+            .pointer("/serviceConnectDefaults/namespace")
+            .and_then(Value::as_str),
+        Some(provisioned.as_str()),
+        "case {case:?}: a refused update leaves the stored default where it was, got {described}"
+    );
+    // And the empty namespace removes the default.
+    let case = "an empty namespace removes it";
+    ok(
+        &router,
+        "UpdateCluster",
+        json!({
+            "cluster": cluster,
+            "serviceConnectDefaults": { "namespace": "" },
+        }),
+        case,
+    )
+    .await;
+    let described = describe(&router, cluster, json!([]), case).await;
+    assert!(
+        described["serviceConnectDefaults"].is_null(),
+        "case {case:?}: expected the empty namespace to remove the default, got {described}"
+    );
 }
 
 #[tokio::test]

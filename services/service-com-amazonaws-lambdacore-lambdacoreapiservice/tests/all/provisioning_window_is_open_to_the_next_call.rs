@@ -28,20 +28,22 @@
 //! hold, so a refusal that silently applied it would be caught by the read that follows.
 //!
 //! THAT THE RECORD CARRIES THE TRANSIENT AT ALL is read off the RECORD the create wrote rather
-//! than raced: the create leaves the provisioning owed from the instant it recorded for itself,
-//! so the state it stored is `PENDING` and the outcome is owed from that instant onwards — which
-//! is why the poll a client runs converges on its first probe. The calls of half 1 have to meet
-//! a connector whose provisioning the clock still owes, so each row holds that provisioning open
-//! by moving the due instant the record carries (`lifecycle_convergence::reschedule`) and
-//! reaches that instant before half 2: whether the record still owes the provisioning is what
-//! the due instant says, never how long the host took between two calls. Nothing here waits for
-//! a span: every wait is the harness's poll for the CONDITION.
+//! than raced: the create stores `PENDING` and leaves the provisioning owed until an instant a
+//! span past the call itself (`state::PROVISIONING_COMPLETES_AFTER`), so a client's next request
+//! still meets the connector provisioning. The calls of half 1 have to meet a connector whose
+//! provisioning the clock still owes, so each row holds that provisioning open by moving the due
+//! instant the record carries (`lifecycle_convergence::reschedule`) and reaches that instant
+//! before half 2: whether the record still owes the provisioning is what the due instant says,
+//! never how long the host took between two calls. Nothing here waits for a span: every wait is
+//! the harness's poll for the CONDITION.
 
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::json;
-use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::service_state;
+use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::{
+    service_state, PROVISIONING_COMPLETES_AFTER,
+};
 
 use crate::lifecycle_convergence::{reschedule, ALREADY_DUE, NOT_YET_DUE};
 use crate::network_connector_lifecycle::{
@@ -68,20 +70,25 @@ fn created_and_due(engine: &Arc<engine::InMemoryEngine>, name: &str) -> (SystemT
     (connector.last_modified, pending.due)
 }
 
-/// Assert the create of `name` left the provisioning OWED on the record, due from the instant
-/// the create recorded for itself — the transient is the state it stored and the create's own
-/// answer, and the outcome is owed from then on, so the poll a client runs converges on its
-/// first probe whatever interval that poll probes at.
-fn assert_provisioning_is_owed_from_the_create(
+/// Assert the create of `name` left the provisioning OWED on the record for a window that
+/// OUTLIVES the create: the transient is the state it stored, not only the value its own answer
+/// carried, so the request a client sends next still meets the connector provisioning and the
+/// refusals the model states over that state are reachable.
+///
+/// Read off the two instants the service itself recorded, so the length asserted is the
+/// arithmetic the service did rather than anything this test measured.
+fn assert_provisioning_outlives_the_create(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     name: &str,
 ) {
     let (recorded_at, due) = created_and_due(engine, name);
+    let window = due.duration_since(recorded_at).unwrap_or_default();
     assert!(
-        due <= recorded_at,
-        "case {case:?}: the provisioning is owed from the instant the create recorded for \
-         itself ({recorded_at:?}), but the record falls due at {due:?}"
+        window >= PROVISIONING_COMPLETES_AFTER,
+        "case {case:?}: the provisioning must stay owed for {PROVISIONING_COMPLETES_AFTER:?} \
+         past the instant the create recorded for itself ({recorded_at:?}), but it falls due at \
+         {due:?}, {window:?} later"
     );
 }
 
@@ -127,8 +134,8 @@ async fn the_call_after_a_create_meets_the_provisioning_window() {
             _ => arn.clone(),
         };
 
-        // The create left the provisioning owed on the record, from its own instant onwards.
-        assert_provisioning_is_owed_from_the_create(&engine, row, name);
+        // The create left the provisioning owed on the record for a window that outlives it.
+        assert_provisioning_outlives_the_create(&engine, row, name);
 
         // Half 1, with the provisioning the clock owes held open for exactly these calls.
         reschedule(&engine, name, row, SystemTime::now() + NOT_YET_DUE);

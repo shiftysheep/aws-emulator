@@ -12,9 +12,9 @@
 //!   [`crate::state::ComplianceInquiry::materialise`], which applies the transition the
 //!   CLOCK already owed the inquiry — the same transition every other reader of it
 //!   materialises, owed at the same instant whether or not anybody called. That transition
-//!   is also what RELEASES each query's answer: from the due instant a query reports the
-//!   response the retrieval over the published compliance material produced for it and the
-//!   citations
+//!   is the INQUIRY's own: a query was answered where it was submitted, so from its first
+//!   read a query reports the response the retrieval over the published compliance material
+//!   produced for it and the citations
 //!   naming where those sources are published
 //!   ([`crate::state::InquiryQuery::reported_answer`]).
 //! * The queries are reported in `queryIdentifier` order ("[s]equential identifier of the

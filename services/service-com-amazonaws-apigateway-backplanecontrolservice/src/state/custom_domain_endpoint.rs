@@ -28,6 +28,15 @@
 //! this emulator's own, so a record that published one published an address no client could
 //! reach, while the control plane reported the domain name AVAILABLE.
 //!
+//! BOTH values are recorded in that register ([`CustomDomainEndpoint::announces`] for the name
+//! and the open itself for the address), because a caller writes its own DNS record at whichever
+//! of them it was handed — "you set up this association by adding a DNS record that points the
+//! custom domain name to this regional domain name" — and a resolver following that record has
+//! to answer the addresses the value stands for
+//! (`::service_common::in_vpc_published_endpoint`, read by the resolvers that carry a query
+//! asked inside a VPC, and `service_com_amazonaws_route53_awsdnsv20130401`'s own reading of an
+//! alias target).
+//!
 //! That name has to STAND FOR something, so each regional custom domain name also gets a
 //! socket of the EMULATOR's own, opened through the core
 //! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the
@@ -140,9 +149,13 @@ pub struct CustomDomainEndpoint {
     /// goes on to publish can be recorded there too ([`CustomDomainEndpoint::announces`]).
     /// `None` on an engine that vends no register.
     planes: Option<::service_common::published_data_planes::PublishedPlanes>,
-    /// The record that says this emulator answers for the name the record PUBLISHES, once the
-    /// create has composed it. Never read: it is held because dropping it withdraws the name,
-    /// exactly as dropping the listener closes the port.
+    /// The record that says this emulator answers at the ADDRESS this socket is bound on, which
+    /// is the value the record PUBLISHES as its `regionalDomainName`. Never read: it is held
+    /// because dropping it withdraws the address, exactly as dropping the listener closes the
+    /// port. `None` on an engine that vends no register.
+    _answers_at: Option<::service_common::published_data_planes::AnnouncedPlane>,
+    /// The record that says this emulator answers for the name kept beside that address, once
+    /// the create has composed it. Never read, for the reason above.
     _announced: Option<::service_common::published_data_planes::AnnouncedPlane>,
     /// The listener itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
@@ -236,9 +249,20 @@ pub async fn open_custom_domain_endpoint<Eng: Send + Sync + 'static>(
     })
     .await;
     let listener = opened.ok().flatten()?;
+    let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
+    let planes = ::service_common::published_data_planes::PublishedPlanes::of(engine);
+    // The ADDRESS this socket answers at is the value the record PUBLISHES, so it is recorded
+    // as an endpoint of this service's own: a resolver that follows a caller's record to that
+    // value reads the addresses it stands for out of that register
+    // (`::service_common::in_vpc_published_endpoint`), and a request sent to it is this plane's
+    // ([`crate::service::invoke`]). Held for exactly as long as the port is open.
+    let _answers_at = planes.as_ref().map(|planes| {
+        planes.announcing(&authority, crate::service::invoke::EXECUTE_API_LABEL)
+    });
     Some(CustomDomainEndpoint {
-        authority: ::service_common::data_plane_addressing::listener_authority(&listener),
-        planes: ::service_common::published_data_planes::PublishedPlanes::of(engine),
+        authority,
+        planes,
+        _answers_at,
         _announced: None,
         _listener: listener,
     })

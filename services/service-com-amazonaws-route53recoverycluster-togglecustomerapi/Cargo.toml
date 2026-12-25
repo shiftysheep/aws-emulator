@@ -8,11 +8,14 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
-# `service-common` carries two readers the authorization gate
-# (`src/service/authorization.rs`) needs. `iam_authorization`: the shared evaluation of IAM
+# `service-common` carries the readers the authorization gate
+# (`src/service/authorization.rs`) needs, and the workspace's one continuation-token
+# implementation `src/state.rs` issues this service's `NextToken`s with.
+# `iam_authorization`: the shared evaluation of IAM
 # policy documents against an action on a resource, so this service reads a document
 # exactly as every other service does, and the shared wording of the refusal.
 # `iam_role`: which IAM entity a principal ARN names.
+# `page_tokens`: the opaque rendering and read-back of an authenticated page cursor.
 service-common = { path = "../common" }
 # The STS store, for the identity an access key id speaks for: the principal
 # `sts:GetCallerIdentity` answers for the credentials a request signed with.
@@ -33,9 +36,6 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Opaque `NextToken` cursors for ListRoutingControls are hex-encoded with this
-# crate (already a workspace dependency) rather than a hand-written codec.
-hex = { workspace = true }
 # The recovery-control CONFIG (control-plane) service, which creates every cluster,
 # control panel and routing control this data plane reads and toggles: its store is the
 # registry `src/state.rs` reads through the shared engine.

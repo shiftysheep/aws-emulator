@@ -20,11 +20,15 @@
 //! KMS the key the exported data is encrypted under, and Amazon RDS the DB instance, its
 //! snapshot and the export task.
 //!
-//! The rows differ along what the rule generalises over: WHICH destination the export names —
-//! two well-formed names of different form and length that the object store holds nothing
-//! under, and the bucket the stack itself created, which is the control that must be accepted.
-//! The two refusals assert the sentence the fault carries, built here from the name the REQUEST
-//! named rather than from any one run's value.
+//! The rows differ along what the rule generalises over: WHICH destination the export names, and
+//! what the OBJECT STORE holds under that name when the call is made — two well-formed names of
+//! different form and length the store holds nothing under, the bucket the stack itself created,
+//! which is the control that must be accepted, and a bucket the stack created and the client then
+//! DELETED, which is refused again: the verdict follows what the service that owns buckets holds
+//! at the instant of the call, not what the stack once created and not what the export role is
+//! granted on, since the role this estate declares is granted on that destination too. Each
+//! refusal asserts the sentence the fault carries, built here from the name the REQUEST named
+//! rather than from any one run's value.
 //!
 //! Every wait is on the CONDITION the next step needs. The two waits a CLIENT of this chain also
 //! makes — the snapshot's and the export task's — are looked at the way that client looks at
@@ -39,6 +43,7 @@
 
 use std::time::Duration;
 
+use bytes::Bytes;
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -49,7 +54,9 @@ use crate::cfn_custom_resource_rds_export_settles::{
 };
 // The deploy that asserts its own acceptance and polls for a status no longer in flight, and the
 // Region and account every call here is made in.
-use crate::cloudformation_completed_stack_output_values::{completed_stack, ACCOUNT, REGION};
+use crate::cloudformation_completed_stack_output_values::{
+    authorization, completed_stack, dispatch, Answered, ACCOUNT, REGION,
+};
 use crate::query_wire::{element, opt_element, outputs_of, unescape};
 
 /// How far apart the reads a CLIENT of this chain makes are, and how many reads of ONE step the
@@ -68,6 +75,11 @@ const STACK: &str = "rds-export-estate";
 
 /// The bucket the stack creates, which is the destination the control export writes to.
 const GOOD_BUCKET: &str = "rds-export-estate-destination";
+
+/// A SECOND bucket the stack creates, which the export role is granted on exactly as it is on
+/// [`GOOD_BUCKET`] and which no export below writes to: the row that takes it OUT of the object
+/// store again reads the destination verdict for a name the stack really created.
+const SPARE_BUCKET: &str = "rds-export-estate-spare-destination";
 
 /// The export role the stack creates.
 const EXPORT_ROLE: &str = "rds-export-estate-role";
@@ -109,6 +121,10 @@ struct Row {
     /// the destination's verdict is about the destination rather than about how the request
     /// spelled the key.
     key_by_id: bool,
+    /// Whether the row takes the destination OUT of the object store before the export names it:
+    /// a bucket the stack really created, and that the export role really is granted on, which
+    /// the service that owns buckets no longer holds when the call is made.
+    deleted_first: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -118,6 +134,7 @@ const ROWS: &[Row] = &[
         bucket: "rds-export-estate-no-such-bucket",
         held: false,
         key_by_id: false,
+        deleted_first: false,
     },
     Row {
         // Another absent destination, of a different form and length: the refusal is about the
@@ -127,6 +144,7 @@ const ROWS: &[Row] = &[
         bucket: "exports.elsewhere-99",
         held: false,
         key_by_id: false,
+        deleted_first: false,
     },
     Row {
         // The same refusal with the key spelled the other way the model admits: a key that
@@ -137,6 +155,7 @@ const ROWS: &[Row] = &[
         bucket: "rds-export-estate-nor-this-one",
         held: false,
         key_by_id: true,
+        deleted_first: false,
     },
     Row {
         case: "the destination the stack itself created",
@@ -144,6 +163,7 @@ const ROWS: &[Row] = &[
         bucket: GOOD_BUCKET,
         held: true,
         key_by_id: false,
+        deleted_first: false,
     },
     Row {
         case: "the destination the stack created, with the key named by its key ID",
@@ -151,8 +171,60 @@ const ROWS: &[Row] = &[
         bucket: GOOD_BUCKET,
         held: true,
         key_by_id: true,
+        deleted_first: false,
+    },
+    Row {
+        // The destination the stack created and the client then took away: the export role is
+        // granted on it exactly as it is on the control above, so what the refusal is about is
+        // the object store's holdings at the instant of the call.
+        case: "a destination the stack created and the client deleted",
+        task: "rds-export-estate-deleted",
+        bucket: SPARE_BUCKET,
+        held: false,
+        key_by_id: false,
+        deleted_first: true,
     },
 ];
+
+/// One request on Amazon S3's REST surface, path-style: the object store is asked about its own
+/// holdings through the service that OWNS them.
+async fn s3(router: &MultiServiceRouter, method: &str, path: &str) -> Answered {
+    dispatch(
+        router,
+        method,
+        &format!("s3.{REGION}.amazonaws.com"),
+        path,
+        &[("authorization", &authorization("s3"))],
+        Bytes::new(),
+    )
+    .await
+}
+
+/// Take `bucket` out of the object store, and confirm the service that owns it no longer holds
+/// it.
+///
+/// `DeleteBucket` "deletes the S3 bucket" and answers 204 for one it emptied of nothing, and a
+/// `HeadBucket` naming a bucket that is not there answers 404 — which is the state of the object
+/// store the export that follows is decided against.
+async fn delete_bucket(router: &MultiServiceRouter, case: &str, bucket: &str) {
+    let deleted = s3(router, "DELETE", &format!("/{bucket}")).await;
+    assert_eq!(
+        deleted.status,
+        204,
+        "case {case:?}: DeleteBucket({bucket:?}) must leave the object store holding nothing \
+         under it, got HTTP {} with {}",
+        deleted.status,
+        deleted.text()
+    );
+    let read = s3(router, "HEAD", &format!("/{bucket}")).await;
+    assert_eq!(
+        read.status,
+        404,
+        "case {case:?}: expected Amazon S3 to report {bucket:?} gone once it was deleted, got \
+         HTTP {}",
+        read.status
+    );
+}
 
 /// Read the Amazon RDS `action` the way a CLIENT with an interval of its own reads it: once
 /// straight away, then again every [`READ_INTERVAL`] until `tag` leaves the statuses the step is
@@ -194,8 +266,8 @@ pub(crate) fn invalid_bucket_sentence(bucket: &str) -> String {
     )
 }
 
-/// The estate's template: the four resources an export needs, and the outputs a deploy reads
-/// the identities of what it created from.
+/// The estate's template: the resources an export needs, and the outputs a deploy reads the
+/// identities of what it created from.
 ///
 /// Also what `crate::cfn_rds_export_estate_on_a_started_emulator` deploys: that suite differs
 /// from this one along the EMULATOR the estate is deployed through — the built binary, in its
@@ -207,6 +279,7 @@ pub(crate) fn template() -> String {
         "Parameters": {
             "RoleName": {"Type": "String"},
             "GoodBucketName": {"Type": "String"},
+            "SpareBucketName": {"Type": "String"},
             "DbInstanceId": {"Type": "String"},
             "MasterUserPassword": {"Type": "String", "NoEcho": true},
         },
@@ -214,6 +287,10 @@ pub(crate) fn template() -> String {
             "GoodBucket": {
                 "Type": "AWS::S3::Bucket",
                 "Properties": {"BucketName": {"Ref": "GoodBucketName"}},
+            },
+            "SpareBucket": {
+                "Type": "AWS::S3::Bucket",
+                "Properties": {"BucketName": {"Ref": "SpareBucketName"}},
             },
             "ExportRole": {
                 "Type": "AWS::IAM::Role",
@@ -230,8 +307,10 @@ pub(crate) fn template() -> String {
                         }],
                     },
                     // The actions "to allow the transfer of files from Amazon RDS or Amazon
-                    // Aurora to an S3 bucket" (`StartExportTask$IamRoleArn`), on the bucket
-                    // this stack creates and the objects in it.
+                    // Aurora to an S3 bucket" (`StartExportTask$IamRoleArn`), on the buckets
+                    // this stack creates and the objects in them — BOTH of them, so a
+                    // destination of this estate that the object store no longer holds is one
+                    // the role is granted on.
                     "Policies": [{
                         "PolicyName": "export-to-s3",
                         "PolicyDocument": {
@@ -248,6 +327,8 @@ pub(crate) fn template() -> String {
                                 "Resource": [
                                     {"Fn::Sub": "arn:aws:s3:::${GoodBucketName}"},
                                     {"Fn::Sub": "arn:aws:s3:::${GoodBucketName}/*"},
+                                    {"Fn::Sub": "arn:aws:s3:::${SpareBucketName}"},
+                                    {"Fn::Sub": "arn:aws:s3:::${SpareBucketName}/*"},
                                 ],
                             }],
                         },
@@ -298,6 +379,7 @@ pub(crate) fn template() -> String {
             "ExportRoleArn": {"Value": {"Fn::GetAtt": ["ExportRole", "Arn"]}},
             "ExportKmsKeyArn": {"Value": {"Fn::GetAtt": ["ExportKmsKey", "Arn"]}},
             "GoodBucketName": {"Value": {"Ref": "GoodBucket"}},
+            "SpareBucketName": {"Value": {"Ref": "SpareBucket"}},
             "DbInstanceId": {"Value": {"Ref": "DbInstance"}},
         },
     })
@@ -318,6 +400,7 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
         &[
             ("RoleName", EXPORT_ROLE),
             ("GoodBucketName", GOOD_BUCKET),
+            ("SpareBucketName", SPARE_BUCKET),
             ("DbInstanceId", INSTANCE),
             ("MasterUserPassword", MASTER_PASSWORD),
         ],
@@ -330,6 +413,7 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
             format!("arn:aws:iam::{ACCOUNT}:role/{EXPORT_ROLE}"),
         ),
         ("GoodBucketName", GOOD_BUCKET.to_string()),
+        ("SpareBucketName", SPARE_BUCKET.to_string()),
         ("DbInstanceId", INSTANCE.to_string()),
     ] {
         assert_eq!(
@@ -416,6 +500,11 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
     // ---- the exports: each destination decided on the call ----
     for row in ROWS {
         let Row { case, task, .. } = row;
+        // The row whose destination the stack created and the client then took away: the object
+        // store holds nothing under that name by the time the export names it.
+        if row.deleted_first {
+            delete_bucket(&router, case, row.bucket).await;
+        }
         // ONE key, spelled either way the model admits.
         let key = if row.key_by_id { &key_id } else { &key_arn };
         let answered = rds(

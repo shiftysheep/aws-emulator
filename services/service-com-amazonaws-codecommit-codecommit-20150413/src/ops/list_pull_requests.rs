@@ -7,12 +7,13 @@
 //! pagination rule ([`crate::state::page_of`]).
 //!
 //! `AuthorDoesNotExistException` ("the specified ARN does not exist in the account") is
-//! never the answer here, for the reason `DescribePullRequestEvents` never answers
-//! `ActorDoesNotExistException`: which identities exist is not something this emulator
-//! holds — a caller is identified by the access key id its request is signed with and any
-//! such id is served — so an `authorArn` is judged on its FORM alone
-//! ([`crate::state::is_identity_arn`]), and a well-formed ARN that created no pull request
-//! here simply matches none.
+//! answered for the reason `DescribePullRequestEvents` answers
+//! `ActorDoesNotExistException`: the listing is filtered by an identity, so an
+//! `authorArn` that is a well-formed identity ARN but names no identity this account
+//! holds ([`crate::state::identity_arn_is_held`]) is refused rather than answered with
+//! the pull requests it matches none of. A value that is not an identity ARN at all is
+//! refused on its FORM instead ([`crate::state::is_identity_arn`]), and an ARN naming
+//! an identity the account does hold matches whatever pull requests it created.
 //!
 //! ## Shape of an operation
 //!
@@ -234,6 +235,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(ListPullRequestsErrorModeled::InvalidAuthorArnException(
                     InvalidAuthorArnException {
                         message: Some(crate::state::INVALID_AUTHOR_ARN_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+            // And it has to NAME an identity of this account, read from the account's
+            // own IAM records — the same resolution `DescribePullRequestEvents` makes
+            // of its `actorArn`, because it is the same question about the same
+            // account.
+            if !crate::state::identity_arn_is_held(&*self.engine, requested) {
+                return Err(ListPullRequestsErrorModeled::AuthorDoesNotExistException(
+                    AuthorDoesNotExistException {
+                        message: Some(crate::state::author_does_not_exist_message(requested)),
                     },
                 )
                 .into());

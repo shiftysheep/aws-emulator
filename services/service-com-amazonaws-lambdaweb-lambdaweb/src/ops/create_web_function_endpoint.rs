@@ -558,6 +558,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &state,
             &key,
             &input.endpoint_name,
+            ctx.callback(),
         )
         .await
         .ok_or_else(|| {

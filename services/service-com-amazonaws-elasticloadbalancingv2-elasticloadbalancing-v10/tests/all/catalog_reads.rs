@@ -28,6 +28,7 @@
 //! catalogue reports rather than over the one entry the recorded request named.
 
 use crate::provisioning_loop::{action, call, emulator, first_text, members, p, Reply};
+use crate::ssl_policy_load_balancer_types::published_for;
 use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::{
     LISTENERS_PER_LOAD_BALANCER, LOAD_BALANCER_QUOTA, TARGETS_PER_TARGET_GROUP,
     TARGET_GROUP_QUOTA,
@@ -414,11 +415,18 @@ async fn every_predefined_security_policy_is_reported_in_full() {
 
         // A TLS policy can be set on an HTTPS listener of an Application Load Balancer
         // or a TLS listener of a Network Load Balancer; `LoadBalancerTypeEnum`'s third
-        // value, `gateway`, has no TLS listener to set one on.
+        // value, `gateway`, has no TLS listener to set one on. Which of the two a policy
+        // is published for is the entry's own (`all/ssl_policy_load_balancer_types.rs`).
         let types = members(policy, "SupportedLoadBalancerTypes");
         assert!(
             !types.is_empty(),
             "case {name:?}: a policy supports at least one load balancer type, got {policy}"
+        );
+        assert_eq!(
+            types,
+            published_for(&name),
+            "case {name:?}: expected {:?}, got {types:?}",
+            published_for(&name)
         );
         for lb_type in &types {
             assert!(
@@ -544,14 +552,24 @@ async fn the_security_policy_catalogue_is_narrowed_by_the_modelled_filters() {
             expected: None,
         },
         Row {
+            // Every predefined policy is published for an Application Load Balancer's
+            // HTTPS listener, so this type narrows nothing.
             case: "LoadBalancerType application",
             fields: vec![p("LoadBalancerType", "application")],
             expected: None,
         },
         Row {
+            // A policy published for an Application Load Balancer only is out of this
+            // narrowed catalogue, the rest of it in catalogue order.
             case: "LoadBalancerType network",
             fields: vec![p("LoadBalancerType", "network")],
-            expected: None,
+            expected: Some(
+                whole
+                    .iter()
+                    .filter(|name| published_for(name).iter().any(|t| t == "network"))
+                    .cloned()
+                    .collect(),
+            ),
         },
         Row {
             // `LoadBalancerTypeEnum`'s third value: a Gateway Load Balancer has no TLS

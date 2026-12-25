@@ -10,12 +10,13 @@
 //! The rule under test: "if your bucket uses the bucket owner enforced setting for S3 Object
 //! Ownership, ACLs are disabled … Requests to set ACLs or update ACLs fail and return the
 //! AccessControlListNotSupported error code" (`PutBucketAcl`'s own documentation) — a
-//! precondition of the BUCKET, so it is judged before anything about the ACL the request names
-//! is: the value a canned ACL carries, the account a grantee names, the owner a policy claims.
+//! precondition of the BUCKET, so it is judged before anything about WHO the ACL the request
+//! names grants to: the account a grantee names, the owner a policy claims.
 //! What comes BEFORE it is what the request ITSELF states — its document does not validate
 //! against the schema the API publishes for an access control policy, there is none where one
-//! is required, it names one ACL in two forms at once, or it carries a body beside an ACL its
-//! headers already name — each of which S3 answers as it reads the request, before it reads
+//! is required, it names one ACL in two forms at once, it carries a body beside an ACL its
+//! headers already name, or its `x-amz-acl` carries a value outside the set the surface
+//! accepts — each of which S3 answers as it reads the request, before it reads
 //! anything about the bucket that request addressed.
 //!
 //! So one request can be refused three ways depending on the bucket it is sent to and on what
@@ -124,16 +125,29 @@ fn rows() -> Vec<Row> {
                 MISSING_REQUEST_BODY_MESSAGE.to_string(),
             ),
         },
-        // What the ACL NAMES: a bucket that takes no ACL at all has nothing to say about it,
-        // so the posture is what refuses the call there.
         Row {
             case: "a canned value the surface does not accept",
             canned: Some("everyone-read"),
             grants: Vec::new(),
             body: String::new(),
+            // The VALUE the `x-amz-acl` header carries is a statement the request itself
+            // makes, so it is answered as the request is read — before the bucket's posture,
+            // which is why both columns are the same refusal.
             enabled: (INVALID_ARGUMENT, String::new()),
-            disabled: acl_not_supported.clone(),
+            disabled: (INVALID_ARGUMENT, String::new()),
         },
+        Row {
+            case: "a canned value published in another case",
+            // The accepted set is spelled exactly, so a value differing from a published one
+            // in its case alone is outside it.
+            canned: Some("Private"),
+            grants: Vec::new(),
+            body: String::new(),
+            enabled: (INVALID_ARGUMENT, String::new()),
+            disabled: (INVALID_ARGUMENT, String::new()),
+        },
+        // What the ACL NAMES: a bucket that takes no ACL at all has nothing to say about it,
+        // so the posture is what refuses the call there.
         Row {
             case: "a grantee whose id is no canonical user id",
             canned: None,
@@ -215,6 +229,60 @@ async fn bucket_with(router: &MultiServiceRouter, name: &str, ownership: Option<
         written.status,
         text(&written)
     );
+}
+
+/// RULE, read along the one member the canned-ACL refusal carries: the refusal of a value
+/// outside the accepted set names the request FIELD it was carried in and echoes the value as
+/// the request spelled it, whatever the bucket's ownership setting is — so a client is told
+/// which header to correct rather than that the bucket takes no ACLs.
+///
+/// The rows differ along what the rule generalises over: which operation set the ACL, the
+/// bucket's ownership posture, and HOW the value fails to be one of the set — a word no row of
+/// the published table names, a published value spelled in another case, and one carrying
+/// surrounding space.
+#[tokio::test]
+async fn a_refused_canned_acl_names_the_header_and_echoes_the_value_whatever_the_posture() {
+    let router = router();
+    bucket_with(&router, "acl-argument-disabled", None).await;
+    bucket_with(&router, "acl-argument-enabled", Some("ObjectWriter")).await;
+
+    for write in [Write::Bucket, Write::Object] {
+        for bucket in ["acl-argument-disabled", "acl-argument-enabled"] {
+            for value in ["everyone-read", "Private", "PUBLIC-READ", " private"] {
+                let case = format!("{} on {bucket}: {value:?}", write.operation());
+                let answer = put_acl(
+                    &router,
+                    write,
+                    bucket,
+                    &Row {
+                        case: "a canned value outside the accepted set",
+                        canned: Some(value),
+                        grants: Vec::new(),
+                        body: String::new(),
+                        enabled: ("", String::new()),
+                        disabled: ("", String::new()),
+                    },
+                )
+                .await;
+                assert_eq!(
+                    (answer.status, answer.error_code()),
+                    (400, INVALID_ARGUMENT.to_string()),
+                    "case {case:?}: expected 400 {INVALID_ARGUMENT}, got {} with body {:?}",
+                    answer.status,
+                    text(&answer)
+                );
+                let body = text(&answer);
+                assert!(
+                    body.contains("<ArgumentName>x-amz-acl</ArgumentName>"),
+                    "case {case:?}: expected the refused field named, got {body:?}"
+                );
+                assert!(
+                    body.contains(&format!("<ArgumentValue>{value}</ArgumentValue>")),
+                    "case {case:?}: expected the value echoed as sent, got {body:?}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

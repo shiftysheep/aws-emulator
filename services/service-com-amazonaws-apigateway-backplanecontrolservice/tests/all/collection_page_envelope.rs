@@ -27,10 +27,12 @@
 //! * the documentation-part collection is ordered by the ADDRESS of the API entity each
 //!   part documents, which is the address its cursor spells.
 //!
-//! The rows span four collections of three different element identities — a minted resource
-//! id (`GetRestApis`, `GetApiKeys`), a caller-chosen name (`GetModels`) and a composite
+//! The rows span three collections of three different element identities — a minted resource
+//! id (`GetRestApis`), a caller-chosen name (`GetModels`) and a composite
 //! location (`GetDocumentationParts`) — crossed with the page sizes the `limit` member
-//! publishes, each published bound and one past each.
+//! publishes, each published bound and one past each. The account's API KEYS are walked by an
+//! OPAQUE cursor rather than by an element's own identity, so the same envelope is asserted for
+//! them in `crate::api_key_collection_cursor`.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
@@ -40,12 +42,7 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
 use crate::rest_api_lifecycle::{create_api, page_items, string_member, Answer, Gateway};
 
 /// The collections this suite drives, named by the operation that lists each.
-const COLLECTIONS: &[&str] = &[
-    "GetRestApis",
-    "GetApiKeys",
-    "GetModels",
-    "GetDocumentationParts",
-];
+const COLLECTIONS: &[&str] = &["GetRestApis", "GetModels", "GetDocumentationParts"];
 
 /// One collection stood up with `count` elements: the listing's URI and the cursor of
 /// each element in the order the collection reports them.
@@ -83,24 +80,6 @@ async fn stand_up(gateway: &Gateway, collection: &str, count: usize) -> Listing 
             }
             Listing {
                 uri: "/restapis".to_string(),
-                cursors,
-            }
-        }
-        "GetApiKeys" => {
-            let mut cursors = Vec::new();
-            for index in 0..count {
-                let case = format!("CreateApiKey(#{index})");
-                let created = created(
-                    gateway,
-                    "/apikeys",
-                    json!({ "name": format!("envelope-key-{index}") }),
-                    &case,
-                )
-                .await;
-                cursors.push(string_member(&created, "id", &case));
-            }
-            Listing {
-                uri: "/apikeys".to_string(),
                 cursors,
             }
         }

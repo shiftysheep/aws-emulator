@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: rewrites the resource filters of a project the environment the request
+//! names already holds, so a later read reports the scope this call set. A member the
+//! request omits is left as it was. An environment or a project no create minted is the
+//! modelled `ResourceNotFoundException`, and the environment's own system-managed project
+//! name is the modelled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -151,20 +147,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProject"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateProjectErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The reserved project is the environment's own, so an update addressed at that
+        // name is refused on the name alone — before any environment is resolved, because
+        // no environment holds one for a caller to change.
+        if crate::state::names_the_system_managed_project(&input.project) {
+            return Err(UpdateProjectErrorModeled::ValidationException(ValidationException {
+                message: crate::state::system_managed_project_message(),
+            })
+            .into());
+        }
+
+        // The scope an update sets is a query, so it is judged as one, exactly as a create's
+        // is: a term naming a property no resource can be searched by is refused rather than
+        // written over the scope the project already had.
+        if let Some(token) =
+            crate::state::forbidden_filter_token(input.resource_filters.as_deref().unwrap_or(&[]))
+        {
+            return Err(UpdateProjectErrorModeled::ValidationException(ValidationException {
+                message: crate::state::forbidden_filter_prefix_message(token),
+            })
+            .into());
+        }
+
+        let mut store = state.lock();
+        // A project exists only under an environment, so the environment the request names
+        // is resolved first: there is no project to change otherwise.
+        let environment = store.environment_mut(&input.environment_arn).ok_or_else(|| {
+            UpdateProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+        // "Updates an existing project": a name the environment does not hold is reported
+        // rather than minted, so no update creates a project a create did not.
+        let project = environment.projects.get_mut(&input.project).ok_or_else(|| {
+            UpdateProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::project_not_found_message(&input.project),
+            })
+        })?;
+
+        // "Omit any field to leave it unchanged": the scope is rewritten only when the
+        // request carried one, so an update that names none leaves the filters the project
+        // already had — which is a different statement from an update to an empty list.
+        if input.resource_filters.is_some() {
+            project.resource_filters = input.resource_filters;
+        }
+
+        // Reported from the record this call left behind, which is the same record
+        // `GetProject` and `ListProjects` read.
+        Ok(UpdateProjectOutput {
+            project: Some(project.name.clone()),
+            resource_filters: project.resource_filters.clone(),
+        })
     }
 }

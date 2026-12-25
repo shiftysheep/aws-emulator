@@ -493,12 +493,11 @@ async fn the_cluster_lifecycle_is_computed_from_persisted_state() {
     let reader = text(&created, "ReaderEndpoint");
     assert!(
         reader != endpoint
-            && ::service_common::data_plane_addressing::host_only(&reader)
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|host| host.is_loopback()),
+            && ::service_common::data_plane_addressing::names_the_loopback_interface(&reader)
+            && ::service_common::data_plane_addressing::addressed_port(Some(&reader)).is_none(),
         "case \"create\": the reader endpoint fronts the cluster's OTHER path, so it is \
-         published as the address that path is answered at and differs from the writer's, got \
-         {created}"
+         published as a host of its own — one naming the interface this emulator answers that \
+         path on, with no port of its own — and differs from the writer's, got {created}"
     );
     assert_eq!(
         count(&created, "DBClusterMember"),

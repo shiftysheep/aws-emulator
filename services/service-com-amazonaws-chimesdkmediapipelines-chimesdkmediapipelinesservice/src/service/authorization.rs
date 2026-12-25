@@ -595,9 +595,11 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// identity and its policies through. The operation is built from that same shared engine, so
 /// there is no second store.
 ///
-/// The admitted request reaches it through [`super::quoted_values`], so a request this gate
-/// admits and a modelled constraint then refuses is worded with the value it carried; the
-/// decision below is still taken first, before the request is read for constraints at all.
+/// The admitted request reaches it through [`super::applied_patterns`] and
+/// [`super::quoted_values`], so a request this gate admits and a modelled constraint — or the
+/// class this service's validator holds a member to — then refuses is worded with the value it
+/// carried; the decision below is still taken first, before the request is read for
+/// constraints at all.
 pub struct Gated<Eng> {
     engine: Arc<Eng>,
     /// The action IAM's decision is taken about: the modelled name of the operation behind
@@ -605,7 +607,7 @@ pub struct Gated<Eng> {
     action: &'static str,
     /// The operation this gate hands an admitted request to, served behind the refusal whose
     /// clauses quote the value the request carried. Built once here, never per request.
-    admitted: super::quoted_values::Quoting,
+    admitted: Box<dyn ErasedOperation>,
 }
 
 impl<Eng> Gated<Eng> {
@@ -615,7 +617,9 @@ impl<Eng> Gated<Eng> {
         Self {
             engine,
             action: Op::NAME,
-            admitted: super::quoted_values::quoting_submitted_values(operation),
+            admitted: Box::new(super::applied_patterns::ApplyingTheClass::new::<Op>(
+                Box::new(super::quoted_values::quoting_submitted_values(operation)),
+            )),
         }
     }
 }

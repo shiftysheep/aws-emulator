@@ -41,6 +41,10 @@ hound = "3.5"
 # Amazon Connect's 8 kHz mono mu-law prompt format, and a source object may already be
 # companded (`state::prompt_audio`).
 audio-codec-algorithms = "0.8"
+# `chrono`: the hours-of-operation plane reports a WEEKDAY schedule against calendar dates, so
+# reading a date parameter and walking the days a pair of them spans is done with this rather
+# than by hand (`state::hours_of_operation_dates`). No clock is needed — only the calendar.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # `aws-sdk-s3`: the audio object a prompt is created from is read out of the account's own
 # object store, and the ingested prompt file is written back into this service's own, over
 # the emulator's in-process hop (`state::prompts`). Only the generated client is needed —
@@ -51,6 +55,12 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # in-process callback (`state::integration_target`). Only the generated client is needed —
 # the emulator supplies the transport.
 aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# `aws-sdk-kms`: a storage configuration encrypted under a customer managed key needs the
+# instance's own principal authorized on that key, and that authorization is a KMS grant this
+# service takes and retires over the emulator's in-process callback
+# (`state::storage_encryption`). Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

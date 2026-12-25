@@ -41,9 +41,11 @@ const OTHER_REGION: &str = "eu-central-1";
 /// `__stringMin7Max11PatternAws097`) and the SET is the one the recordings of
 /// this catalog report for it. It is the same in every account and every region,
 /// which is what makes it safe to spell out here.
-const PUBLISHED_TEMPLATE_IDS: [&str; 56] = [
+const PUBLISHED_TEMPLATE_IDS: [&str; 60] = [
+    "aws-0165772",
     "aws-0253256",
     "aws-0563153",
+    "aws-0679389",
     "aws-0799931",
     "aws-0977191",
     "aws-1006000",
@@ -68,6 +70,7 @@ const PUBLISHED_TEMPLATE_IDS: [&str; 56] = [
     "aws-5164293",
     "aws-5351038",
     "aws-5358904",
+    "aws-5577633",
     "aws-5828488",
     "aws-5842505",
     "aws-5871361",
@@ -86,6 +89,7 @@ const PUBLISHED_TEMPLATE_IDS: [&str; 56] = [
     "aws-7592420",
     "aws-8052261",
     "aws-8216560",
+    "aws-8249348",
     "aws-8435748",
     "aws-8530236",
     "aws-8557488",

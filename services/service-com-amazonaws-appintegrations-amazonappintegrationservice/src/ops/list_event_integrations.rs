@@ -155,16 +155,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at or after the one the token names, so a resource added or removed between
         // pages shifts nothing already reported. A token this service did not mint names
         // no position, so it is refused rather than silently read as "from the
-        // beginning".
+        // beginning". The scope is this listing, so a cursor a sibling listing issued
+        // names no position here either. `PageTokenKey` is `Copy`, so taking the store's
+        // secret keeps nothing of the guard.
+        let token_key = state.page_token_key;
+        let scope = crate::state::cursor_scope(Self::NAME, "");
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                ListEventIntegrationsErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some("The specified NextToken is not valid.".to_string()),
-                    },
-                )
-            })?),
+            Some(token) => Some(
+                crate::state::decode_cursor(&token_key, token, &scope).ok_or_else(|| {
+                    ListEventIntegrationsErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some("The specified NextToken is not valid.".to_string()),
+                        },
+                    )
+                })?,
+            ),
         };
 
         let page_size = crate::state::page_size(input.max_results);
@@ -184,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // follows the tokens stops exactly once every stored integration was reported.
         let next_token = remaining
             .next()
-            .map(|(name, _)| crate::state::encode_cursor(name));
+            .map(|(name, _)| crate::state::encode_cursor(&token_key, &scope, name));
 
         Ok(ListEventIntegrationsOutput {
             event_integrations: Some(page),

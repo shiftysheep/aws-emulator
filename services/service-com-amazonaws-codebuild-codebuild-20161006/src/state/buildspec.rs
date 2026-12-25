@@ -22,6 +22,16 @@
 //! each block in its own shell instance — so it ends neither the `finally` block after it
 //! nor the phases after that.
 //!
+//! WHETHER a failing phase is the phase's last word is decided by the same directive: an
+//! `on-failure` declaring a RETRY has the failing phase RE-RUN, as many times as the count
+//! written after the directive ([`run_declared_phase`]), and the attempts run in the same
+//! build environment, so a later one reads what the ones before it left. What the phase came
+//! to is what its LAST attempt answered. A value naming no directive at all — any
+//! unrecognised word — leaves the phase run once, exactly as a phase declaring no
+//! `on-failure` is, while a retry count outside the published range
+//! ([`RETRY_COUNT_RANGE`]) is a value that member does not take, so the specification
+//! declaring one makes no build.
+//!
 //! A build that ran its commands then does its own finishing work whether they succeeded
 //! or failed: what it produced is put where its artifacts say and the build reports an
 //! `UPLOAD_ARTIFACTS` phase for it, so a build its own build phase FAILED uploads what it
@@ -52,6 +62,12 @@
 //! same phase reports what CodeBuild states about the selection
 //! ([`runtime_install_context`]) — as does a build whose own SOURCE could not be obtained
 //! ([`BuildSeed::source_failure`]).
+//!
+//! A value the specification's own `env` block declares as a REFERENCE to another service's
+//! store may itself name one of the build's environment variables, which are in place before
+//! that reference is resolved: what it names is the value that variable holds
+//! ([`declared_references`] substitutes it), and what the reference is then WORTH is the
+//! owning service's answer ([`super::build_secrets`]).
 
 use std::collections::BTreeMap;
 
@@ -65,6 +81,7 @@ use crate::ops::types::{Build, BuildPhase, ExportedEnvironmentVariable, PhaseCon
 
 /// `StatusType` values a build and its phases report.
 pub const BUILD_STATUS_SUCCEEDED: &str = "SUCCEEDED";
+
 /// See [`BUILD_STATUS_SUCCEEDED`].
 pub const BUILD_STATUS_FAILED: &str = "FAILED";
 
@@ -280,6 +297,20 @@ const PATHS_KEY: &str = "paths";
 const ON_FAILURE_CONTINUE: &str = "CONTINUE";
 /// See [`ON_FAILURE_CONTINUE`].
 const ON_FAILURE_ABORT: &str = "ABORT";
+/// See [`ON_FAILURE_CONTINUE`]: `RETRY` RE-RUNS the phase whose command failed before the
+/// build goes on, as many times as the count written after the directive
+/// ([`RETRY_COUNT_SEPARATOR`]).
+const ON_FAILURE_RETRY: &str = "RETRY";
+/// What a retry directive writes its count after: `RETRY-2` declares the directive and the
+/// two re-runs it allows.
+const RETRY_COUNT_SEPARATOR: char = '-';
+/// How many times a retry directive that writes NO count re-runs the failing phase, so the
+/// phase may run twice: recorded behaviour of a bare `RETRY`.
+const DEFAULT_RETRY_COUNT: u32 = 1;
+/// The counts a retry directive may write: recorded behaviour — a count of 99 is accepted
+/// while one of 100 is out of range, and a retry that re-runs the phase no times re-runs
+/// nothing, so the accepted counts begin at one.
+const RETRY_COUNT_RANGE: ::std::ops::RangeInclusive<u32> = 1..=99;
 /// The value a buildspec's boolean members are declared ON with, beside YAML's own `true`
 /// — `discard-paths: yes`, as the buildspec reference writes it.
 const YES: &str = "yes";
@@ -363,6 +394,83 @@ pub struct DeclaredPhase {
     /// on — and, for a phase that declares neither, where in the sequence the phase sits
     /// ([`PREPARING_PHASES`]).
     pub ends_the_build: bool,
+    /// How many times a FAILING attempt of this phase is re-run before what the phase came to
+    /// is settled: the count the phase's own `on-failure` retry directive declared
+    /// ([`ON_FAILURE_RETRY`]), and zero for a phase that declares no retry, which runs once.
+    pub retries: u32,
+}
+
+/// What a phase's `on-failure` DECLARES happens when one of its commands fails.
+///
+/// The value is read as the directive it names, and a value naming none of them declares
+/// nothing at all — recorded behaviour: a phase whose `on-failure` carries an unrecognised
+/// value is run exactly as a phase that declares no `on-failure` is. A retry directive whose
+/// COUNT is a number is the one value read further: the count has a published range, and a
+/// count outside it is a value that member does not take at all
+/// ([`on_failure_directive`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnFailure {
+    /// `ABORT` "aborts the build" at the phase that declared it.
+    Abort,
+    /// `CONTINUE` goes on to the phase after it.
+    Continue,
+    /// `RETRY` re-runs the failing phase, this many times.
+    Retry(u32),
+}
+
+/// The directive the `on-failure` value `declared` names, `Ok(None)` for a value that names
+/// none ([`OnFailure`]), and `Err` for a retry count the directive may not write.
+///
+/// The directive words are compared without regard to case, as the other words of a
+/// buildspec are ([`read_buildspec`]), and a retry directive's count is the number written
+/// after it: `RETRY` alone re-runs the failing phase [`DEFAULT_RETRY_COUNT`] time and
+/// `RETRY-<n>` re-runs it `n` times. A count that is no number at all leaves the value naming
+/// no directive, as any other unrecognised word does; a count that IS a number and lies
+/// outside [`RETRY_COUNT_RANGE`] is answered here as the out-of-range count it is — recorded
+/// behaviour: a build whose phase declares one is REFUSED rather than run, while the same
+/// phase declaring the largest accepted count runs.
+fn on_failure_directive(declared: &str) -> Result<Option<OnFailure>, u32> {
+    let declared = declared.trim();
+    if declared.eq_ignore_ascii_case(ON_FAILURE_ABORT) {
+        return Ok(Some(OnFailure::Abort));
+    }
+    if declared.eq_ignore_ascii_case(ON_FAILURE_CONTINUE) {
+        return Ok(Some(OnFailure::Continue));
+    }
+    let (directive, count) = match declared.split_once(RETRY_COUNT_SEPARATOR) {
+        Some((directive, count)) => (directive, Some(count)),
+        None => (declared, None),
+    };
+    if !directive.eq_ignore_ascii_case(ON_FAILURE_RETRY) {
+        return Ok(None);
+    }
+    let Some(count) = count else {
+        return Ok(Some(OnFailure::Retry(DEFAULT_RETRY_COUNT)));
+    };
+    let Ok(count) = count.trim().parse::<u32>() else {
+        return Ok(None);
+    };
+    if !RETRY_COUNT_RANGE.contains(&count) {
+        return Err(count);
+    }
+    Ok(Some(OnFailure::Retry(count)))
+}
+
+/// What the phase that reads the specification reports for a phase declaring a retry count
+/// the directive may not write: the count it declared, the phase that declared it, and the
+/// counts a retry directive takes.
+///
+/// `phase` is the buildspec's own key for that phase (`build`), which is how a buildspec
+/// names it. AWS publishes no sentence for the condition, so it states the condition in this
+/// service's own terms, with the count and the phase taken from the specification and the
+/// range from [`RETRY_COUNT_RANGE`].
+fn invalid_retry_count_message(phase: &str, count: u32) -> String {
+    format!(
+        "Invalid on-failure retry count {count} in phase {phase}. The retry count must be \
+         between {} and {}",
+        RETRY_COUNT_RANGE.start(),
+        RETRY_COUNT_RANGE.end()
+    )
 }
 
 /// What one of a build's artifact destinations is made of, as the buildspec declares it:
@@ -501,16 +609,33 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
             .and_then(::yaml_rust2::Yaml::as_vec)
             .map(|listed| listed.iter().filter_map(scalar_string).collect())
             .unwrap_or_default();
-        // What a failure of this phase does to the phases after it: the directive the
-        // buildspec declared, and — for a phase that declares none — the default for a phase
-        // in that position ([`PREPARING_PHASES`]).
+        // What a failure of this phase does: the directive the buildspec declared, and — for
+        // a phase that declares none — the default for a phase in that position
+        // ([`PREPARING_PHASES`]). A retry directive re-runs the failing phase and leaves what
+        // its failure does to the phases AFTER it to that same default, since the phase
+        // declared neither `ABORT` nor `CONTINUE`.
         let declared_on_failure = phase
             .and_then(|phase| mapping_get(phase, ON_FAILURE_KEY))
             .and_then(scalar_string);
-        let ends_the_build = match declared_on_failure {
-            Some(on_failure) if on_failure.eq_ignore_ascii_case(ON_FAILURE_ABORT) => true,
-            Some(on_failure) if on_failure.eq_ignore_ascii_case(ON_FAILURE_CONTINUE) => false,
-            _ => failure_ends_the_build(phase_type),
+        let directive = match declared_on_failure.as_deref().map(on_failure_directive) {
+            // A count the directive may not write is a value that member does not take, so
+            // there is no build to make of this specification at all.
+            Some(Err(count)) => {
+                return Err(UnreadableBuildspec::Invalid(invalid_retry_count_message(
+                    key, count,
+                )))
+            }
+            Some(Ok(directive)) => directive,
+            None => None,
+        };
+        let ends_the_build = match directive {
+            Some(OnFailure::Abort) => true,
+            Some(OnFailure::Continue) => false,
+            Some(OnFailure::Retry(_)) | None => failure_ends_the_build(phase_type),
+        };
+        let retries = match directive {
+            Some(OnFailure::Retry(count)) => count,
+            _ => 0,
         };
         if key == INSTALL_PHASE_KEY {
             if let Some(runtimes) = phase
@@ -534,6 +659,7 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
                 .map(|listed| listed.iter().filter_map(scalar_string).collect())
                 .unwrap_or_default(),
             ends_the_build,
+            retries,
         });
     }
     Ok(read)
@@ -587,6 +713,9 @@ fn unreadable_context(unreadable: &UnreadableBuildspec) -> PhaseContext {
             message: Some(diagnostic.clone()),
         },
         UnreadableBuildspec::NotRead => yaml_file_error_context(UNREADABLE_YAML_MESSAGE),
+        // A specification whose own values make no build carries the same classification as
+        // one CodeBuild could not make a specification of, and states WHICH value it was.
+        UnreadableBuildspec::Invalid(stated) => yaml_file_error_context(stated),
     }
 }
 
@@ -873,6 +1002,10 @@ fn resolved_buildspec(
     };
     match read_buildspec(declared) {
         Ok(read) => Ok(read),
+        // A document this reading DID read as a specification, and whose own values make no
+        // build, is a specification rather than a path: what it declares is reported as it
+        // stands.
+        Err(unreadable @ UnreadableBuildspec::Invalid(_)) => Err(unreadable_context(&unreadable)),
         Err(unreadable) => {
             // A value written as ONE line is a path rather than a document: no buildspec is a
             // single line, and a path is what the member takes beside an inline definition.
@@ -907,19 +1040,107 @@ pub fn declared_buildspec(build: &Build) -> Option<&str> {
 }
 
 /// The references the specification `declared` names resolves to declares in its own `env`
-/// block ([`Buildspec::references`]), read from the same document the build will run.
+/// block ([`Buildspec::references`]), read from the same document the build will run, with
+/// every variable each one names substituted.
+///
+/// # The rule this implements
+///
+/// What one of those entries names is a value of ANOTHER service's store, and the build
+/// environment's own variables are in place before the specification's references are
+/// resolved — CodeBuild sets them for the build and resolves a typed one of them first
+/// ([`super::build_secrets`]) — so an entry that writes a variable reference
+/// (`$NAME`/`${NAME}`) names the value that variable holds, substituted before the reference
+/// is looked up. A variable the build holds nothing for substitutes nothing, which is what a
+/// shell substitutes for an unset one.
+///
+/// `start_millis` and `resolved` are what the build's own variables come to at that point:
+/// the instant the build was submitted (the variable CodeBuild publishes it in) and the value
+/// the environment resolved for each TYPED variable of the build's environment. The
+/// specification's own references are not among them — they are what this pass is for — so
+/// one of them cannot name another.
 ///
 /// Empty for a build whose specification could not be resolved or read at all: what such a
 /// build comes to is the run's own to report ([`run_commands`]), and a document that is not
 /// readable declares nothing to resolve.
 #[must_use]
 pub fn declared_references(
+    build: &Build,
     declared: Option<&str>,
     files: &[(String, String)],
+    start_millis: i64,
+    resolved: &BTreeMap<String, String>,
 ) -> Vec<DeclaredReference> {
-    resolved_buildspec(declared, files)
-        .map(|read| read.references)
-        .unwrap_or_default()
+    let Ok(read) = resolved_buildspec(declared, files) else {
+        return Vec::new();
+    };
+    let variables = session_variables(build, &read, start_millis, resolved, &BTreeMap::new());
+    read.references
+        .into_iter()
+        .map(|declared| DeclaredReference {
+            reference: substituted_variables(&declared.reference, &variables),
+            ..declared
+        })
+        .collect()
+}
+
+/// How long a buildspec value may come to once the variables it names are substituted.
+///
+/// CHOSEN, like the other bounds this reading is given ([`super::batchspec`]): substitution
+/// multiplies, so the written value's own length bounds nothing about the result. Past it the
+/// value is taken as WRITTEN, which names no value of another service's store and is refused
+/// as the reference it is rather than resolved against something.
+const MAX_SUBSTITUTED_VALUE_BYTES: usize = 8 * 1024;
+
+/// `written` with every `$NAME` and `${NAME}` reference replaced by the value `variables`
+/// holds for that name, and by nothing for a name it holds none for.
+///
+/// One pass over the characters, so a substituted value that itself spells a reference is not
+/// substituted again, and the result is bounded by [`MAX_SUBSTITUTED_VALUE_BYTES`].
+fn substituted_variables(written: &str, variables: &BTreeMap<String, String>) -> String {
+    if !written.contains('$') {
+        return written.to_string();
+    }
+    let mut resolved = String::with_capacity(written.len());
+    let mut characters = written.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '$' {
+            resolved.push(character);
+            continue;
+        }
+        let braced = characters.peek() == Some(&'{');
+        if braced {
+            characters.next();
+        }
+        let mut name = String::new();
+        while let Some(next) = characters.peek() {
+            if braced && *next == '}' {
+                characters.next();
+                break;
+            }
+            if !(next.is_ascii_alphanumeric() || *next == '_') {
+                break;
+            }
+            name.push(*next);
+            characters.next();
+        }
+        if name.is_empty() {
+            // A `$` that names nothing is the character itself.
+            resolved.push('$');
+            continue;
+        }
+        if let Some(value) = variables.get(&name) {
+            resolved.push_str(value);
+        }
+        if resolved.len() > MAX_SUBSTITUTED_VALUE_BYTES {
+            ::tracing::debug!(
+                limit = MAX_SUBSTITUTED_VALUE_BYTES,
+                "a buildspec value came to more than this reading substitutes into one, so it \
+                 is read as written"
+            );
+            return written.to_string();
+        }
+    }
+    resolved
 }
 
 /// The cached paths the specification `declared` names declares in its own `cache` block
@@ -1103,7 +1324,7 @@ pub fn run_commands(
     let mut clock = BuildClock::new(build, due_millis);
     for declared in &read.phases {
         let phase_start_millis = clock.at_millis;
-        let reported = match run_phase(&mut shell, declared, &mut clock) {
+        let reported = match run_declared_phase(&mut shell, declared, &mut clock) {
             PhaseOutcome::Ran(reported) => reported,
             PhaseOutcome::TimedOut => {
                 // The build's execution timeout fell due while this phase was running, so
@@ -1259,6 +1480,46 @@ enum PhaseOutcome {
     TimedOut,
 }
 
+/// Run one phase of a buildspec as many ATTEMPTS as its `on-failure` allows, and answer
+/// what the phase came to.
+///
+/// # The rule this implements
+///
+/// A phase whose `on-failure` declares a retry is RE-RUN after a failing attempt, up to the
+/// count that directive declared ([`DeclaredPhase::retries`]), so a phase declaring two
+/// re-runs may run three times; a phase that declares no retry runs once. The attempts stop
+/// at the first one that succeeded — there is nothing left to retry — and what the phase
+/// comes to is what its LAST attempt answered, so a phase an attempt succeeded is a phase
+/// that succeeded and one whose attempts were all spent reports the failure of the last of
+/// them.
+///
+/// Every attempt runs in the SAME build environment: the commands run over the working tree
+/// the attempts before them left, which is what lets a re-run meet a target the first
+/// attempt did not. Each attempt is its own program, so an `exit` that ended one does not
+/// end the next ([`run_phase`] forgets it before a `finally` block for the same reason).
+///
+/// A build whose execution timeout fell due in an attempt is ended there: no further attempt
+/// of that phase runs, as no further command of it does.
+fn run_declared_phase(
+    shell: &mut BuildShell,
+    declared: &DeclaredPhase,
+    clock: &mut BuildClock,
+) -> PhaseOutcome {
+    let mut answered = PhaseOutcome::Ran(None);
+    for attempt in 0..=declared.retries {
+        if attempt > 0 {
+            shell.clear_exit();
+        }
+        answered = run_phase(shell, declared, clock);
+        match answered {
+            // Nothing left to retry: the phase succeeded, or the build was ended in it.
+            PhaseOutcome::Ran(None) | PhaseOutcome::TimedOut => break,
+            PhaseOutcome::Ran(Some(_)) => {}
+        }
+    }
+    answered
+}
+
 /// Run one phase's command lines in `shell`, and answer what the phase came to.
 ///
 /// A phase stops at its first failing command ("CodeBuild runs each command, one at a
@@ -1269,6 +1530,9 @@ enum PhaseOutcome {
 ///
 /// A phase the build's execution timeout fell due in runs nothing further, `finally` block
 /// included: the build was ended at that instant, so no command of it ran afterwards.
+///
+/// ONE attempt of the phase: whether a failing attempt is re-run is the question
+/// [`run_declared_phase`] answers.
 fn run_phase(
     shell: &mut BuildShell,
     declared: &DeclaredPhase,
@@ -1511,11 +1775,125 @@ fn exported_variables(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{
-        finish_build, resolved_buildspec, run_commands, BuildSeed, BUILD_STATUS_FAILED,
-        BUILD_STATUS_SUCCEEDED, PHASE_STATUS_TIMED_OUT,
+        finish_build, on_failure_directive, resolved_buildspec, run_commands,
+        substituted_variables, BuildSeed, OnFailure, BUILD_STATUS_FAILED, BUILD_STATUS_SUCCEEDED,
+        PHASE_STATUS_TIMED_OUT,
     };
     use crate::ops::types::{Build, BuildPhase, ProjectSource};
+
+    /// RULE: an `on-failure` value names the directive it spells, whatever case it is written
+    /// in; a retry directive's count is the number written after it, one re-run for a value
+    /// that writes none; a value spelling no directive names none; and a numeric count outside
+    /// the accepted range is answered as the count a retry may not write.
+    ///
+    /// The rows differ along what the rule generalises over: which directive is written, the
+    /// case it is written in, whether a count is written, whether that count is a number, and
+    /// where the number lies against each published bound.
+    #[test]
+    fn an_on_failure_value_names_the_directive_it_spells() {
+        // (case, the value, the directive it names)
+        /// One row: the case, the `on-failure` value, and the directive it names.
+        type Row = (&'static str, &'static str, Result<Option<OnFailure>, u32>);
+        let rows: [Row; 12] = [
+            ("the abort directive", "ABORT", Ok(Some(OnFailure::Abort))),
+            (
+                "the continue directive in lower case",
+                "continue",
+                Ok(Some(OnFailure::Continue)),
+            ),
+            (
+                "a retry with no count",
+                "RETRY",
+                Ok(Some(OnFailure::Retry(1))),
+            ),
+            (
+                "a retry written in lower case",
+                "retry",
+                Ok(Some(OnFailure::Retry(1))),
+            ),
+            (
+                "a retry with a count",
+                "RETRY-3",
+                Ok(Some(OnFailure::Retry(3))),
+            ),
+            (
+                "a retry at the smallest accepted count",
+                "RETRY-1",
+                Ok(Some(OnFailure::Retry(1))),
+            ),
+            (
+                "a retry at the largest accepted count",
+                "RETRY-99",
+                Ok(Some(OnFailure::Retry(99))),
+            ),
+            ("a retry one past that count", "RETRY-100", Err(100)),
+            ("a retry one below the smallest", "RETRY-0", Err(0)),
+            (
+                "a retry whose count is no number",
+                "RETRY-TWICE",
+                Ok(None),
+            ),
+            ("a word naming no directive", "REBUILD", Ok(None)),
+            ("nothing written at all", "   ", Ok(None)),
+        ];
+        for (case, value, expected) in rows {
+            let named = on_failure_directive(value);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected {value:?} to name {expected:?}, got {named:?}"
+            );
+        }
+    }
+
+    /// RULE: a buildspec value names the build's environment variables, which are substituted
+    /// for the references it writes — and a name the build holds nothing for substitutes
+    /// nothing.
+    ///
+    /// The rows differ along what the rule generalises over: how the reference is spelled,
+    /// where in the value it sits, how many it writes, and whether the build holds a value for
+    /// the name.
+    #[test]
+    fn a_value_names_the_builds_environment_variables() {
+        let variables: BTreeMap<String, String> = [
+            ("SECRET".to_string(), "held/secret".to_string()),
+            ("MEMBER".to_string(), "token".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        // (case, the value as written, what it names)
+        let rows: [(&str, &str, &str); 8] = [
+            ("no reference at all", "held/secret:token", "held/secret:token"),
+            ("a bare reference", "$SECRET", "held/secret"),
+            ("a braced reference", "${SECRET}", "held/secret"),
+            (
+                "a reference followed by a selector",
+                "$SECRET:token",
+                "held/secret:token",
+            ),
+            (
+                "two references in one value",
+                "${SECRET}:${MEMBER}",
+                "held/secret:token",
+            ),
+            (
+                "a reference inside surrounding text",
+                "arn:aws:secretsmanager:::secret:$SECRET-x",
+                "arn:aws:secretsmanager:::secret:held/secret-x",
+            ),
+            ("a name nothing is held for", "$ABSENT:token", ":token"),
+            ("a dollar naming nothing", "$ :token", "$ :token"),
+        ];
+        for (case, written, expected) in rows {
+            let resolved = substituted_variables(written, &variables);
+            assert_eq!(
+                resolved, expected,
+                "case {case:?}: expected {written:?} to name {expected:?}, got {resolved:?}"
+            );
+        }
+    }
 
     /// RULE: the specification a build runs is resolved from what its source DECLARES and
     /// what its source TREE holds — a declared document is read inline, a declared path names

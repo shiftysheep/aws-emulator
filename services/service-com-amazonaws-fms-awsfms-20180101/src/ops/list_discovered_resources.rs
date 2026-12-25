@@ -27,12 +27,18 @@
 //!
 //! `MemberAccountIds` states two rules in one sentence pair, and BOTH are
 //! enforced: only one account per request, and that account must be one of the
-//! organisation's ([`crate::state::organization_accounts`] — the definition
-//! `ListMemberAccounts` answers with and the batch membership operations weigh a
-//! resource's account against). An account outside the organisation is therefore
-//! the modelled `InvalidInputException`, not an empty page: the empty page means
-//! "this MEMBER account owns nothing of that type", which a caller must be able
-//! to tell apart.
+//! organisation's. Who belongs to an organisation is AWS Organizations' own
+//! state, so the account is weighed against the roster that service records for
+//! the caller's organisation together with the accounts this service itself
+//! records as the organisation's
+//! ([`crate::state::organization_member_accounts`] over
+//! [`crate::state::caller_organization_accounts`] and
+//! [`crate::state::organization_accounts`] — the definition `ListMemberAccounts`
+//! answers with and the batch membership operations weigh a resource's account
+//! against). An account outside the organisation is therefore the modelled
+//! `InvalidInputException`, not an empty page: the empty page means "this MEMBER
+//! account owns nothing of that type", which a caller must be able to tell
+//! apart.
 //!
 //! That inventory is DISCOVERED, not registered: Firewall Manager holds no copy
 //! of the organisation's resources, so it is read from the stores of the
@@ -216,6 +222,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // services that own those resources, and this service holds no lock of
         // its own while it does (see `crate::state::discoverable_accounts`).
         let discoverable = crate::state::discoverable_accounts(&*self.engine, &region);
+        // The accounts AWS Organizations records as belonging to the caller's
+        // organization, read here for the same lock-order reason: that read takes
+        // the Organizations store's lock, so it is made before this store's guard
+        // is (see `crate::state::caller_organization_accounts`).
+        let roster = crate::state::caller_organization_accounts(&*self.engine);
         let accounts = {
             // The authorization gate, BEFORE the request's members are examined.
             // Its guard is released as soon as it has answered and the
@@ -225,7 +236,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `crate::state::discovered_resources`).
             let store = state.lock();
             crate::state::require_administrator_at(&store, &region, now)?;
-            crate::state::organization_accounts(&store, discoverable, now)
+            crate::state::organization_member_accounts(
+                roster,
+                crate::state::organization_accounts(&store, discoverable, now),
+            )
         };
 
         // "Only one account is supported per request" — `MemberAccountIds`' own
@@ -244,18 +258,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The account must be a member of your organization" — the OTHER half of
-        // the same sentence pair of `MemberAccountIds`' documentation. Who is in
-        // the organization is the one definition this service holds
+        // the same sentence pair of `MemberAccountIds`' documentation. Who
+        // belongs to an organization is AWS Organizations' own state, so an
+        // account that service records as belonging to the caller's organization
+        // is one of the organization's however little this service was told about
+        // it, and the accounts this service itself records as the organization's
         // ([`crate::state::organization_accounts`], the set `ListMemberAccounts`
-        // reports together with the accounts the inventory reports resources in),
-        // the SAME set the batch membership operations weigh a resource's account
-        // against — so an account the organization does not hold is refused here
-        // with the modelled `InvalidInputException` rather than answered with an
-        // empty page, which a caller cannot tell apart from "this member account
-        // owns nothing of that type". The refusal is worded where this service
-        // words every refusal of a member documented to name an account of the
-        // caller's organization ([`crate::state::not_an_organization_member`]),
-        // so this one and `AssociateAdminAccount`'s cannot drift apart.
+        // reports together with the accounts the inventory reports resources in)
+        // answer for it where Organizations records no organization at all
+        // ([`crate::state::organization_member_accounts`]). An account NEITHER
+        // holds is refused with the modelled `InvalidInputException` rather than
+        // answered with an empty page, which a caller cannot tell apart from
+        // "this member account owns nothing of that type". The refusal is worded
+        // where this service words every refusal of a member documented to name
+        // an account of the caller's organization
+        // ([`crate::state::not_an_organization_member`]), so this one and
+        // `AssociateAdminAccount`'s cannot drift apart.
         if !accounts.contains(account) {
             return Err(ListDiscoveredResourcesErrorModeled::InvalidInputException(
                 crate::state::not_an_organization_member("MemberAccountIds", account),

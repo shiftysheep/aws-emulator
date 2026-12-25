@@ -11,14 +11,16 @@
 //!
 //! The rule the rows assert, one level above the recorded case:
 //!
-//! > A user pool's token issuer is its PROVIDER NAME — `https://cognito-idp.<region>.
-//! > <dns-suffix>/<UserPoolId>`, which is the value `JWTConfiguration$Issuer` records — and
-//! > that value is the `iss` claim its tokens carry, whatever endpoint the pool was created
-//! > through or a later token was minted on, with the OpenID Connect discovery document and
-//! > the key set published by THIS emulator at an address a client of it can fetch
-//! > them from. A route whose `AuthorizationType` is `JWT` therefore admits a request to its
+//! > A user pool's token issuer is the base this emulator SERVES that pool's OpenID Connect
+//! > documents at — the endpoint the pool was created through with the pool's id as the path,
+//! > and the documented `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` for a client
+//! > that resolves AWS's own hostnames — and that value is the `iss` claim its tokens carry,
+//! > whatever endpoint a later token was minted on; the discovery document and the key set are
+//! > published by THIS emulator under it, where a client of it can fetch them. A pool answers
+//! > for its documented PROVIDER NAME too, which is what `JWTConfiguration$Issuer` records, so
+//! > a route whose `AuthorizationType` is `JWT` admits a request to its
 //! > integration exactly when the token at the authorizer's identity source is a signed JWT
-//! > whose `iss` is that authorizer's `Issuer` (compared as a base URI, so a trailing `/`
+//! > whose `iss` names that authorizer's `Issuer` (compared as a base URI, so a trailing `/`
 //! > names the same provider) and whose `aud` — or, for an access token, `client_id` —
 //! > matches one entry of its `Audience`, inside the token's validity window, WHEREVER the
 //! > pool and the api were addressed. Anything else is `401` `{"message":"Unauthorized"}`;
@@ -100,9 +102,9 @@ struct Addressing {
     cognito_host: &'static str,
     /// The authority the API Gateway V2 control plane is dialled at.
     control_host: &'static str,
-    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] names in
-    /// its tokens: the pool's provider name, the documented regional host of its Region,
-    /// which is the value `JWTConfiguration$Issuer` records.
+    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] records in
+    /// an authorizer's `JWTConfiguration$Issuer`: the pool's documented provider name, the
+    /// documented regional host of its Region.
     issuer_authority: &'static str,
     /// The AUTHORITY the pool's well-known documents are served on: the endpoint of this
     /// emulator that create reached — the one address a client of this emulator resolves —
@@ -580,17 +582,18 @@ async fn the_gate_at(addressing: &Addressing) {
         let admitted_token = access_tokens[0].clone();
         let second_client_token = access_tokens[1].clone();
 
-        // The issuer the pool names in its tokens: its provider name, which is the value a
-        // relying party and `JWTConfiguration$Issuer` record — while the documents under it
-        // are served at the address this emulator answers on.
+        // The issuer the pool names in its tokens: the base this emulator serves the pool's
+        // documents at, which is the URL a verifier dereferences after reading the claim.
+        // `JWTConfiguration$Issuer` records the pool's documented provider name, which names
+        // the same provider.
         let issuer = format!("https://{}/{pool_id}", addressing.issuer_authority);
         let served_base = format!("https://{}/{pool_id}", addressing.documents_authority);
         let (header, claims) = parts_of(&admitted_token);
         assert_eq!(
             claims.get("iss").and_then(Value::as_str),
-            Some(issuer.as_str()),
-            "case {case:?}: the pool's access token must name the pool's own issuer, \
-             got {claims}"
+            Some(served_base.as_str()),
+            "case {case:?}: the pool's access token must name the base its documents are \
+             served at, got {claims}"
         );
         // An ACCESS token names its client in `client_id` rather than in `aud`, which is
         // the audience a JWT authorizer of a user pool matches.

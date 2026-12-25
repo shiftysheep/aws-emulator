@@ -62,9 +62,14 @@ async fn the_primary_identifier_is_the_value_of_the_types_own_identifier_propert
         },
         Case {
             name: "the type's own name property, spelled in lower case",
-            type_name: "AWS::IoT::Thing",
-            desired: json!({ "thingname": "thing-1" }),
-            expected: Some("thing-1"),
+            // A type of the same namespace whose resources live in this service's own store:
+            // a type a PROVIDER stands behind reads its model against the type's own schema,
+            // where a property is spelled the one way that schema spells it, so the
+            // case-insensitive candidate match this row is about is reached only for a type
+            // whose identifier this service derives itself.
+            type_name: "AWS::IoT::Policy",
+            desired: json!({ "policyname": "policy-1" }),
+            expected: Some("policy-1"),
         },
         Case {
             name: "the type's own ARN property",
@@ -219,11 +224,6 @@ async fn the_same_identifier_under_two_types_is_two_resources() {
         "RetentionInDays": 7,
         "LogGroupClass": "STANDARD",
         "Arn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, "log-group:shared:*"),
-        "LogGroupArn": engine::emulator_arn(
-            "logs",
-            super::emulator::SIGNING_REGION,
-            "log-group:shared",
-        ),
         "DataProtectionPolicy": {},
         "FieldIndexPolicies": [],
         "DeletionProtectionEnabled": false,

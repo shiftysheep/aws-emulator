@@ -20,7 +20,11 @@
 //! That environment is provisioned BY this service acting as the request's `Role`, so a
 //! role the account's own IAM answers that Glue cannot assume
 //! ([`crate::state::glue_role_is_unassumable`]) is refused with the operation's modelled
-//! `InvalidInputException` before anything is written, and no session is provisioned.
+//! `InvalidInputException` before anything is written, and no session is provisioned. The
+//! checks that read nothing but the request — the `WorkerType` this service runs and the
+//! `GlueVersion` restriction the model states — are answered BEFORE that role is resolved, so
+//! a request that is malformed in itself is refused for what it carries rather than for the
+//! identity it named.
 //!
 //! ## Shape of an operation
 //!
@@ -220,6 +224,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // "The Glue version determines the versions of Apache Spark and Python that Glue
+        // supports. The GlueVersion must be greater than 2.0": a version that is not names no
+        // runtime this session could run on, so the create is refused before anything is
+        // written rather than storing a session no read could account for.
+        //
+        // Judged HERE, beside the worker type and ahead of the role: the check reads nothing
+        // but the request — the version it asked for against the restriction the model states
+        // — so it is a malformed request, which this surface answers before it resolves the
+        // identity the session would run as. A check that has to RESOLVE something the request
+        // names stays behind the role, where this surface's recordings put it.
+        if let Some(defect) = input
+            .glue_version
+            .as_deref()
+            .and_then(crate::state::session_glue_version_defect)
+        {
+            return Err(CreateSessionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(defect),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported
             // as that rather than as a client error the caller could act on.
@@ -260,22 +288,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The Glue version determines the versions of Apache Spark and Python that Glue
-        // supports. The GlueVersion must be greater than 2.0": a version that is not names
-        // no runtime this session could run on, so the create is refused before anything is
-        // written rather than storing a session no read could account for.
-        if let Some(defect) = input
-            .glue_version
-            .as_deref()
-            .and_then(crate::state::session_glue_version_defect)
-        {
-            return Err(CreateSessionErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(defect),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        }
+        // supports. The GlueVersion must be greater than 2.0": judged above, with the other
+        // checks that read nothing but the request.
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();

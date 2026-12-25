@@ -1012,10 +1012,22 @@ async fn the_hosted_endpoints_refuse_a_request_they_cannot_serve() {
             answered.status,
             answered.json()
         );
+        // RECORDED: the challenge names the scheme, the REALM it was refused in — the pool's
+        // own issuer, the URL its discovery document and the keys that verify its tokens are
+        // published under — and the error class in upper case, which is the `error` code of
+        // the body beside it.
+        let expected_challenge = format!(
+            "Bearer realm=https://{PUBLISHED_HOST}/{}, error={}",
+            hosted.user_pool_id,
+            match header {
+                None => "INVALID_REQUEST",
+                Some(_) => "INVALID_TOKEN",
+            }
+        );
         assert_eq!(
             answered.header("www-authenticate").as_deref(),
-            Some("Bearer"),
-            "case {case:?}: expected the refusal to name the scheme it expected, got {:?}",
+            Some(expected_challenge.as_str()),
+            "case {case:?}: expected the refusal to state {expected_challenge:?}, got {:?}",
             answered.header("www-authenticate")
         );
     }

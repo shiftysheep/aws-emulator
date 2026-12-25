@@ -157,12 +157,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if !store.endpoints.contains_key(&input.endpoint_arn) {
             return Err(not_found(
-                crate::state::refresh_endpoint_not_found_message(&input.endpoint_arn),
+                crate::state::refresh_schemas_status_endpoint_not_found_message(
+                    &input.endpoint_arn,
+                ),
             ));
         }
         let Some(record) = store.refresh_schemas.get(&input.endpoint_arn) else {
             return Err(invalid_state(
-                crate::state::schemas_never_refreshed_message(&input.endpoint_arn),
+                crate::state::refresh_schemas_status_never_refreshed_message(&input.endpoint_arn),
             ));
         };
 

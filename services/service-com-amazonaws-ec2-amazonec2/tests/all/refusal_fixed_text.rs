@@ -462,6 +462,10 @@ async fn a_subnet_block_refusal_names_the_requested_block_and_no_stored_subnet()
     }));
     for prefix in [MIN_SUBNET_IPV6_PREFIX - 1, MAX_SUBNET_IPV6_PREFIX + 8] {
         let block = format!("2001:db8::/{prefix}");
+        let sizes: Vec<String> = (MIN_SUBNET_IPV6_PREFIX..=MAX_SUBNET_IPV6_PREFIX)
+            .step_by(4)
+            .map(|prefix_length| format!("/{prefix_length}"))
+            .collect();
         rows.push(Row {
             case: format!("AssociateSubnetCidrBlock asking for the IPv6 block {block}"),
             action: "AssociateSubnetCidrBlock",
@@ -470,11 +474,12 @@ async fn a_subnet_block_refusal_names_the_requested_block_and_no_stored_subnet()
                 p("Ipv6CidrBlock", block.clone()),
             ],
             code: INVALID_SUBNET_RANGE,
-            // EC2 names the address FAMILY of the block it refused where that block is an
-            // IPv6 one, which is the one part of this sentence that differs between the two
-            // families.
-            message: format!("The IPv6 CIDR '{block}' is invalid."),
-            withheld: block_size_withheld(),
+            // A SIZE no subnet block has is the one class of this code whose sentence states
+            // the rule rather than only the block: the sizes a subnet's IPv6 block comes in.
+            message: format!("The CIDR '{block}' must be one of {}", sizes.join(", ")),
+            // Still nothing of the account's state — the subnet it was asked of, or the VPC
+            // whose block the subnet sits in.
+            withheld: vec![held_subnet_id.clone()],
         });
     }
 

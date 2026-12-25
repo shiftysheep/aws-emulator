@@ -185,16 +185,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "This value can be between 5 and 1000" (`DescribeTagsRequest$MaxResults`). The
         // model declares no `@range` on it, so the handler is the only place that published
-        // range is enforced, and it is refused through the one template this crate words a
-        // page size outside a published range with.
-        if let Some(max_results) = input.max_results {
-            if !(MIN_TAGS_PER_PAGE..=MAX_TAGS_PER_PAGE).contains(&max_results) {
-                return Err(crate::state::max_results_outside_published_range(
-                    MIN_TAGS_PER_PAGE,
-                    MAX_TAGS_PER_PAGE,
-                ));
-            }
-        }
+        // range is enforced ([`crate::state::ENFORCED_PAGE_SIZE_MINIMUMS`] and its ceiling
+        // counterpart, which carry this read's bounds), and a page size outside it is refused
+        // off the REQUEST alone — before any state is read — in the code and the sentence this
+        // operation's own recorded refusal carries.
+        crate::state::require_enforced_page_size(INPUT_SHAPE_NAME, input.max_results)?;
 
         // Matching cost is filters x values x value length x stored tags, and the model
         // bounds none of them (`FilterList` and `Filter$Values` carry no `@length`), so every
@@ -328,16 +323,14 @@ struct Reported {
     described: TagDescription,
 }
 
-/// The smallest page this operation serves: "This value can be between 5 and 1000"
-/// (`DescribeTagsRequest$MaxResults`).
-const MIN_TAGS_PER_PAGE: i32 = 5;
-
-/// The largest page this operation serves, from the same sentence.
-const MAX_TAGS_PER_PAGE: i32 = 1000;
+/// The input shape this operation reads, as the model names it: the key its page-size bounds
+/// and its recorded page-size wording are kept under ([`crate::state::ENFORCED_PAGE_SIZE_MINIMUMS`],
+/// [`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]).
+const INPUT_SHAPE_NAME: &str = "DescribeTagsRequest";
 
 /// The page size a request that names no `MaxResults` gets: the largest page this operation
 /// serves, so a request that asked for no limit is paged like one that asked for the most.
-const DEFAULT_MAX_RESULTS: usize = MAX_TAGS_PER_PAGE as usize;
+const DEFAULT_MAX_RESULTS: usize = crate::state::TAG_REPORT_PAGE_SIZE_RANGE.1 as usize;
 
 /// The filter names this operation documents, from `DescribeTagsRequest$Filters`:
 ///

@@ -103,6 +103,8 @@ const RESTATED_ELSEWHERE: &[&str] = &[
     "com.amazonaws.ssm#DocumentVersionName",
     "com.amazonaws.ssm#DescribeDocumentRequest",
     "com.amazonaws.ssm#ListDocumentVersionsRequest",
+    "com.amazonaws.ssm#GetDocumentRequest",
+    "com.amazonaws.ssm#DocumentFormat",
 ];
 
 /// The `shapes` object of one model document.

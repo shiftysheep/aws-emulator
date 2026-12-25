@@ -258,9 +258,9 @@ async fn a_legacy_conditional_parameter_refusal_is_counted_and_precedes_the_tabl
 }
 
 /// The one clause of the family whose FORM follows the operation: a combining member outside its
-/// value set. The writes that state the requirement ALONE publish the set that form publishes,
-/// the single-item delete names the member path and the rejected value over the set ITS form
-/// publishes, and both are settled before the table is looked up.
+/// value set. The write that states the requirement ALONE publishes the set that form publishes,
+/// the single-item put and delete name the member path and the rejected value over the set THEIR
+/// form publishes, and both are settled before the table is looked up.
 #[tokio::test]
 async fn the_combining_members_value_set_clause_follows_its_form_on_either_table() {
     let router = seeded().await;
@@ -277,7 +277,7 @@ async fn the_combining_members_value_set_clause_follows_its_form_on_either_table
             let expected = match operation {
                 // The clause that names the member path and the value it refused, over the set
                 // that form publishes.
-                "DeleteItem" => format!(
+                "DeleteItem" | "PutItem" => format!(
                     "{ENVELOPE}Value '{value}' at 'conditionalOperator' failed to satisfy \
                      constraint: Member must satisfy enum value set: [AND, OR]"
                 ),

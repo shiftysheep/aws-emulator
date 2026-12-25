@@ -200,9 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // This operation is served from every Region ECR Public publishes an endpoint in,
-        // so nothing here reads the Region the request was signed for — see
-        // `crate::state::unsupported_in_region` for the one call that is Region-scoped.
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
         // Authorization comes first: an action the caller's identity-based policies do not
         // allow is refused before this handler reads or writes anything, so a refused call
         // leaves the registry exactly as it was.
@@ -224,43 +224,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let registry_id = store.registry_id.clone();
 
-        // "If you do not specify a registry, the default public registry is assumed"
-        // (`registryId`), and the only registry this emulator serves is its own — named
-        // either by account id or by registry alias, which is what `RegistryIdOrAlias`
-        // admits.
-        if let Some(requested_registry) = input.registry_id.as_deref() {
-            if !store.is_this_registry(requested_registry) {
-                return Err(CompleteLayerUploadErrorModeled::RegistryNotFoundException(
-                    RegistryNotFoundException {
-                        message: Some(format!(
-                            "The registry with id or alias '{requested_registry}' does not exist"
-                        )),
-                    },
-                )
-                .into());
-            }
-        }
-
         // A layer is committed INTO a repository, so there has to be one — a repository
         // deleted while an upload against it was in flight included. Which repository that
         // is includes the tier the request selected
         // (`crate::state::selected_repository_type`).
+        //
+        // WHERE it is looked for is what `registryId` says, and nothing more: "if you do
+        // not specify a registry, the default public registry is assumed" (`registryId`),
+        // and `RegistryIdOrAlias` is constrained by length alone, so a value it admits
+        // states a registry rather than a parameter to validate. A registry this service
+        // does not serve holds no repository of any name, so a request naming one resolves
+        // to nothing and is answered by this same repository-level miss — naming the
+        // registry the request asked about verbatim
+        // (`crate::state::...::repository_not_found_in`), exactly as every other operation
+        // of this service answers a repository it cannot resolve.
+        let requested_registry = input.registry_id.as_deref();
         let repository_type =
             crate::state::selected_repository_type(input.repository_type.as_deref()).to_string();
         let repository_not_found = || {
             CompleteLayerUploadErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {
-                    message: Some(format!(
-                        "The repository with name '{}' does not exist in the registry with \
-                         id '{registry_id}'",
-                        input.repository_name
-                    )),
+                    message: Some(
+                        store.repository_not_found_in(&input.repository_name, requested_registry),
+                    ),
                 },
             )
         };
-        if store
-            .repository_in(&input.repository_name, &repository_type)
-            .is_none()
+        if !store.serves_requested_registry(requested_registry)
+            || store
+                .repository_in(&input.repository_name, &repository_type)
+                .is_none()
         {
             return Err(repository_not_found().into());
         }
@@ -352,15 +345,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // What the repository already holds decides the two remaining refusals, both read
         // before anything is written: "the image layer already exists in the associated
-        // repository" (`LayerAlreadyExistsException`), and this registry's own ceiling on
-        // how many layers one repository records (see
-        // `crate::state::MAX_LAYERS_PER_REPOSITORY`), past which the completion is
-        // refused with this operation's `ServerException` rather than a client error.
+        // repository" (`LayerAlreadyExistsException`), and this registry's own ceilings on
+        // what one repository records — how many layers (see
+        // `crate::state::MAX_LAYERS_PER_REPOSITORY`) and how many BYTES of layer content
+        // this process retains for it and for the registry as a whole (see
+        // `crate::state::layer_storage`) — past which the completion is refused with this
+        // operation's `ServerException` rather than a client error, because reaching a
+        // ceiling is this registry's own capacity.
+        let retained_in_registry = store.retained_layer_bytes();
         let Some(repository) = store.repository_in(&input.repository_name, &repository_type) else {
             return Err(repository_not_found().into());
         };
         let already_exists = repository.layers.contains_key(&layer_digest);
         let layer_count = repository.layers.len();
+        let retained_in_repository = repository.retained_layer_bytes();
         if already_exists {
             return Err(
                 CompleteLayerUploadErrorModeled::LayerAlreadyExistsException(
@@ -387,6 +385,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                          already holds the maximum of {} image layers",
                         input.repository_name,
                         crate::state::MAX_LAYERS_PER_REPOSITORY
+                    )),
+                })
+                .into(),
+            );
+        }
+        // The bytes this completion would retain, charged against both scopes the content
+        // is bounded on: a layer that would carry either past its ceiling is not stored.
+        if let Some(ceiling) = crate::state::layer_storage_ceiling_reached(
+            retained_in_repository,
+            retained_in_registry,
+            layer_bytes.len(),
+        ) {
+            let held_by = match ceiling {
+                crate::state::LayerStorageCeiling::Repository => format!(
+                    "The repository with name '{}' in registry with id '{registry_id}'",
+                    input.repository_name
+                ),
+                crate::state::LayerStorageCeiling::Registry => {
+                    format!("The registry with id '{registry_id}'")
+                }
+            };
+            return Err(
+                CompleteLayerUploadErrorModeled::ServerException(ServerException {
+                    message: Some(format!(
+                        "{held_by} already holds the maximum of {} bytes of image layers",
+                        ceiling.bytes()
                     )),
                 })
                 .into(),

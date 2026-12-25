@@ -7,16 +7,13 @@
 //! private address behind an elastic network interface this service created for it
 //! ([`super::ec2_cache_node_interfaces`]) — and the name AWS gives such a node
 //! (`Endpoint$Address`, "the DNS hostname of the cache node") is a record of that VPC's own DNS.
-//! This module is that DNS: which names there are, and which address each stands for. The control
-//! plane PUBLISHES exactly those names for an endpoint reachable from inside the VPC alone — every
-//! member and every role of a replication group, whose endpoints carry the port the group
-//! configured for its engine rather than a port of this process's own sockets, and every node of a
-//! cache this emulator serves no socket for at all — so the value a client is handed, the name it
-//! resolves there and the address this emulator answers it at are one. An endpoint a client of this
-//! MACHINE dials, a standalone cache cluster's, publishes the pair its own socket accepts
-//! connections at instead ([`super::announced_addresses`]), because such a client dials exactly
-//! what it was handed; its names below stand all the same, for the client inside the VPC that
-//! resolves one.
+//! This module is that DNS: which names there are, and which address each stands for. Every cache
+//! this emulator serves PUBLISHES the pair its own socket accepts connections at
+//! ([`super::announced_addresses`]), because a client dials exactly what it was handed and no
+//! resolver such a client has answers a name this service composed — and the names below stand all
+//! the same, for the client INSIDE the VPC that resolves one: each is recorded as an address the
+//! very plane that endpoint was published at answers, so the name it resolves there and the pair
+//! the control plane published lead to one node.
 //!
 //! * a NODE's own name answers exactly the address that node's interface holds, one `A` record,
 //!   so the members of one group resolve to as many addresses as the group has nodes and each one
@@ -348,6 +345,66 @@ pub(super) fn cluster_authorities(
             ),
         port,
     )
+}
+
+/// The addresses ONE NODE of a standalone cache cluster that has a socket of its OWN answers
+/// at, beside the pair that socket does: that node's own published name.
+///
+/// The same reading as [`cluster_authorities`] for a cluster whose nodes are each served by a
+/// socket of their own (a Memcached cluster, [`super::cache_data_plane::memcached_wire`]): a
+/// client inside the VPC resolves the name the control plane handed it and opens its
+/// connection through the register those addresses are recorded in, so the name of a node
+/// leads to THAT node's own items and no other's.
+///
+/// Empty for a cluster in no VPC of the account, for a cluster no record of this store holds,
+/// for a member of a replication group (named under its group's own zone) and for a port no
+/// socket could carry.
+#[must_use]
+pub(super) fn cluster_node_authorities(
+    store: &ComAmazonawsElasticacheAmazonelasticachev9State,
+    cache_cluster_id: &str,
+    cache_node_id: &str,
+    port: i32,
+) -> Vec<String> {
+    let Some(cluster) = in_vpc_cluster(store, cache_cluster_id) else {
+        return Vec::new();
+    };
+    authorities_at([cluster_node_host(cluster, cache_node_id)], port)
+}
+
+/// The address the CONFIGURATION endpoint of such a cluster answers at, beside the pair its own
+/// socket does: the name that endpoint is published at inside the account's VPC
+/// ([`configuration_host_in`]).
+#[must_use]
+pub(super) fn cluster_configuration_authorities(
+    store: &ComAmazonawsElasticacheAmazonelasticachev9State,
+    cache_cluster_id: &str,
+    port: i32,
+) -> Vec<String> {
+    let Some(cluster) = in_vpc_cluster(store, cache_cluster_id) else {
+        return Vec::new();
+    };
+    authorities_at(
+        [configuration_host_in(
+            &cluster_zone(cluster),
+            cache_cluster_id,
+            &cluster.dns_label,
+        )],
+        port,
+    )
+}
+
+/// The record of a STANDALONE cache cluster placed in a VPC of the account, which is the only
+/// cluster this service answers names for: `None` for a cluster in no VPC of it, for one no
+/// record of this store holds, and for a member of a replication group, whose names sit under
+/// its group's own zone.
+fn in_vpc_cluster<'store>(
+    store: &'store ComAmazonawsElasticacheAmazonelasticachev9State,
+    cache_cluster_id: &str,
+) -> Option<&'store CacheClusterRecord> {
+    let cluster = store.cache_clusters.get(cache_cluster_id)?;
+    (cluster.cache_subnet_group_name.is_some() && cluster.replication_group_id.is_none())
+        .then_some(cluster)
 }
 
 /// WHICH nodes of this service a name asked inside a VPC stands for.

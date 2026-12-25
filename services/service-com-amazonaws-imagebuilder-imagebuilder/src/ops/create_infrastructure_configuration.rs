@@ -17,8 +17,10 @@
 //!   name that account holds no profile under is refused as that parameter's value, with
 //!   nothing stored;
 //! * `snsTopicArn` names a topic of Amazon SNS, and "Image Builder validates the topic when
-//!   you create or update the configuration", so it is RESOLVED against Amazon SNS at create
-//!   time ([`crate::state::sns_topic_named`]) and an ARN no topic exists under is refused as
+//!   you create or update the configuration. You must have permission to publish to the
+//!   topic", so this operation's validation notification is PUBLISHED to it on the caller's
+//!   behalf at create time ([`crate::state::validate_sns_topic`]): an ARN no topic exists
+//!   under, and a topic Amazon SNS does not let the caller publish to, are each refused as
 //!   that parameter's value, with nothing stored;
 //! * the four reserved `resourceTags` keys may not be assigned;
 //! * `clientToken` is an idempotency token: a retry carrying it answers with the
@@ -355,24 +357,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // `snsTopicArn` names a resource of Amazon SNS, and the member's own documentation
-        // says when it is resolved: "Image Builder validates the topic when you create or
-        // update the configuration". The model constrains only the SHAPE of the ARN, so
-        // whether a topic exists under it is resolved against Amazon SNS itself, BEFORE
-        // anything is minted — a configuration referencing a topic that does not exist would
-        // otherwise be reported healthy while no build notification could ever be delivered.
-        // A lookup NOTHING answered establishes nothing and refuses nothing (see
-        // [`crate::state::sns_topic_named`]).
+        // `snsTopicArn` names a resource of Amazon SNS, and the member's own documentation says
+        // both when it is validated and what the validation is: "Image Builder validates the
+        // topic when you create or update the configuration. You must have permission to
+        // publish to the topic." The validation is the PUBLISH — this operation's own
+        // validation notification, published to the topic on the caller's behalf BEFORE
+        // anything is minted, so a topic that does not exist and a topic whose policy denies
+        // the caller `sns:Publish` each refuse the create as that parameter's value, and
+        // anything subscribed to the topic observes the event, as it does on the real service.
+        //
+        // The value the request carried is NOT a destination and cannot become one: the publish
+        // is made over the operation callback's own IN-PROCESS transport, which opens no socket
+        // and resolves no name, so the call performs no network egress; the endpoint it is
+        // addressed to is built from a Region LABEL alone, and the ARN rides that in-process
+        // request as its `TopicArn` parameter, where it selects a topic of this emulator's own
+        // Amazon SNS or selects nothing at all. A publish NOTHING answered establishes nothing
+        // and refuses nothing (see [`crate::state::validate_sns_topic`], whose module states
+        // both the confinement and the fail-open).
         if let Some(topic_arn) = input.sns_topic_arn.as_deref() {
-            if crate::state::sns_topic_named(ctx, topic_arn).await
-                == crate::state::SnsTopicLookup::Absent
+            if let crate::state::SnsTopicValidation::Refused(message) =
+                crate::state::validate_sns_topic(&*self.engine, ctx, topic_arn, Self::NAME).await
             {
                 return Err(
                     CreateInfrastructureConfigurationErrorModeled::InvalidParameterValueException(
                         InvalidParameterValueException {
-                            message: Some(crate::state::missing_sns_topic_message(
-                                crate::state::SNS_TOPIC_ARN_MEMBER,
-                            )),
+                            message: Some(message),
                         },
                     )
                     .into(),

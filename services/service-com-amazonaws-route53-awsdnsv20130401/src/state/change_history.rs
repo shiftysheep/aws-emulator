@@ -295,6 +295,19 @@ pub fn feature_not_enabled() -> FeatureNotEnabled {
 pub const NOT_RETAINED_MESSAGE: &str =
     "The specified change is not in this hosted zone's retained change history.";
 
+/// The refusal text a change-history listing asked to RESUME after a change the zone's
+/// retained history does not hold is answered with (`InvalidInput`, HTTP 400).
+///
+/// The value arrived in an input MEMBER, and the member's name is what tells the caller which
+/// parameter to correct — so the sentence states it, which is the one thing that distinguishes
+/// this refusal of a parameter from the 404 a read of a change itself is answered with
+/// ([`NOT_RETAINED_MESSAGE`]). The rest is fixed text for the class: a change another zone
+/// submitted, one the retention evicted and one nothing ever created all stand at no position
+/// in this zone's listing alike, so nothing else of the request is interpolated into it.
+pub fn resume_point_not_retained_message(member: &str) -> String {
+    format!("The specified {member} does not exist in this hosted zone's retained change history.")
+}
+
 /// The refusal text a change-history listing answers a name FILTER that is no DNS name
 /// with (`InvalidInput`, HTTP 400).
 ///

@@ -21,7 +21,10 @@
 //!   start rather than producing an unpoliced session;
 //! * the object has to be no larger than the ceiling published for that kind of configuration
 //!   ([`MAX_BROWSER_EXTENSION_BYTES`], [`MAX_BROWSER_ENTERPRISE_POLICY_BYTES`]), because a
-//!   session cannot carry data the service would not load;
+//!   session cannot carry data the service would not load — and a refusal past one states THAT
+//!   ceiling and the size the store reported ([`ConfiguredObject::too_large_message`]), so a
+//!   caller reads which limit was crossed and by how much rather than only that something was
+//!   too large;
 //! * an EXTENSION is loaded from a zip ARCHIVE, so the content type the store serves its object
 //!   as has to be one an archive is served as ([`served_as_a_zip`]): an object the store states
 //!   another type for — the byte stream it stores for a write that stated none included — is one
@@ -105,17 +108,66 @@ pub fn s3_object_not_found_message(bucket: &str, key: &str) -> String {
 /// around the same two values — told apart from [`s3_object_not_found_message`] because the two
 /// are different facts about the address which a caller fixes differently: one by staging the
 /// object, the other by opening the read to the principal the start is made by.
+///
+/// It closes with what the caller has to CHANGE for the read to go through, because the two ways
+/// an account loses a read of an object it addressed correctly — the principal not being granted
+/// the read, and the bucket belonging to someone else — are the two things the sentence tells it
+/// to verify. A refusal that stopped at the address would name the object and nothing a caller
+/// could act on.
 #[must_use]
 pub fn s3_object_access_denied_message(bucket: &str, key: &str) -> String {
-    format!("Access denied to S3 object - bucket: {bucket}, key: {key}")
+    format!(
+        "Access denied to S3 object - bucket: {bucket}, key: {key}. Verify that the caller has \
+         permission to access this bucket and is the bucket owner."
+    )
 }
 
-/// The fixed text the refusal of an object the read DID serve and that holds more bytes than
-/// the configuration may load carries, around those same two values: the third fact this
-/// resolution can establish about an address, worded in the same form as the other two.
+/// How many bytes one mebibyte holds: the unit both ceilings above are stated in, and the unit
+/// each size refusal states its own limit in.
+const BYTES_PER_MIB: u64 = 1024 * 1024;
+
+/// The fixed text the refusal of an EXTENSION archive the read DID serve and that holds more
+/// bytes than an extension may load carries: the address, the LIMIT in force on an extension
+/// ([`MAX_BROWSER_EXTENSION_BYTES`]) and the size the store reported for the object.
+///
+/// A size refusal states both numbers because that is what a caller acts on — which ceiling was
+/// crossed, and by how much — and each configuration states its OWN limit, so two ceilings
+/// cannot read alike on the wire. The size is written with its digits grouped in threes
+/// ([`grouped_digits`]), which is how a byte count of more than a thousand is reported here.
 #[must_use]
-pub fn s3_object_too_large_message(bucket: &str, key: &str) -> String {
-    format!("S3 object too large - bucket: {bucket}, key: {key}")
+pub fn extension_too_large_message(bucket: &str, key: &str, bytes: u64) -> String {
+    format!(
+        "File size exceeds {} MB limit for bucket: {bucket}, key: {key}. Current size: {} bytes",
+        MAX_BROWSER_EXTENSION_BYTES / BYTES_PER_MIB,
+        grouped_digits(bytes)
+    )
+}
+
+/// The same for one enterprise POLICY file past the ceiling a policy document may load under
+/// ([`MAX_BROWSER_ENTERPRISE_POLICY_BYTES`]): its own limit, named as a policy file's, so the
+/// refusal of a policy file and the refusal of an extension archive are told apart.
+#[must_use]
+pub fn enterprise_policy_too_large_message(bucket: &str, key: &str, bytes: u64) -> String {
+    format!(
+        "Policy file size exceeds {}MB limit for bucket: {bucket}, key: {key}. Current size: {} \
+         bytes",
+        MAX_BROWSER_ENTERPRISE_POLICY_BYTES / BYTES_PER_MIB,
+        grouped_digits(bytes)
+    )
+}
+
+/// `value`'s digits grouped in threes by commas, which is how a byte count of more than a
+/// thousand is written in the sentences above ("10,485,761 bytes").
+fn grouped_digits(value: u64) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// The fixed text the refusal of an EXTENSION object the store serves as something other than a
@@ -174,6 +226,52 @@ enum ResolvedObject {
     Unestablished,
 }
 
+/// WHICH configuration one location is resolved for: the ceiling in force on it, what the store
+/// has to serve it as, the member of the request it stands in, and how a refusal past its
+/// ceiling is worded. The two members that carry a location differ in exactly these, so the
+/// resolution below is one reading parameterised by this rather than two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfiguredObject {
+    /// `extensions[]`: the archive the session loads an extension from.
+    Extension,
+    /// `enterprisePolicies[]`: the policy document the session applies.
+    EnterprisePolicy,
+}
+
+impl ConfiguredObject {
+    /// The most bytes an object of this configuration may hold.
+    const fn max_bytes(self) -> u64 {
+        match self {
+            Self::Extension => MAX_BROWSER_EXTENSION_BYTES,
+            Self::EnterprisePolicy => MAX_BROWSER_ENTERPRISE_POLICY_BYTES,
+        }
+    }
+
+    /// Whether the object is loaded as a ZIP ARCHIVE, so the content type the store serves it as
+    /// has to be one an archive is served as. A policy file is a document rather than an
+    /// archive, so no archive type is required of it.
+    const fn must_be_a_zip(self) -> bool {
+        matches!(self, Self::Extension)
+    }
+
+    /// The sentence an object of this configuration past its own ceiling is refused in, naming
+    /// that ceiling and the size the store reported.
+    fn too_large_message(self, bucket: &str, key: &str, bytes: u64) -> String {
+        match self {
+            Self::Extension => extension_too_large_message(bucket, key, bytes),
+            Self::EnterprisePolicy => enterprise_policy_too_large_message(bucket, key, bytes),
+        }
+    }
+
+    /// Which member of the request the location at `position` stands in.
+    fn member_path(self, position: usize) -> String {
+        match self {
+            Self::Extension => extension_member_path(position),
+            Self::EnterprisePolicy => enterprise_policy_member_path(position),
+        }
+    }
+}
+
 /// Resolve every Amazon S3 object the start of a browser session is configured with.
 ///
 /// `extensions` and `enterprise_policies` are the request's own members and `request_region` is
@@ -199,11 +297,8 @@ pub async fn session_resource_objects(
             ctx,
             request_region,
             location,
-            MAX_BROWSER_EXTENSION_BYTES,
-            // An extension is loaded from a ZIP ARCHIVE, so the content type the store serves
-            // the object as has to be one an archive is served as.
-            true,
-            &extension_member_path(position),
+            ConfiguredObject::Extension,
+            position,
         )
         .await?;
     }
@@ -217,37 +312,32 @@ pub async fn session_resource_objects(
             ctx,
             request_region,
             location,
-            MAX_BROWSER_ENTERPRISE_POLICY_BYTES,
-            // A policy file is a document rather than an archive, so no archive type is
-            // required of it.
-            false,
-            &enterprise_policy_member_path(position),
+            ConfiguredObject::EnterprisePolicy,
+            position,
         )
         .await?;
     }
     Ok(())
 }
 
-/// `Err` when the object `location` names cannot be loaded into the session under the ceiling
-/// `max_bytes`, attributed to `member`. `must_be_a_zip` is set for a configuration loaded from
-/// an archive rather than from a document.
+/// `Err` when the object `location` names cannot be loaded into the session as the configuration
+/// `configured` is, attributed to the member that configuration carries its `position`th
+/// location in.
 async fn refused_location(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     request_region: &str,
     location: &S3Location,
-    max_bytes: u64,
-    must_be_a_zip: bool,
-    member: &str,
+    configured: ConfiguredObject,
+    position: usize,
 ) -> Result<(), UnresolvedSessionObject> {
     let message = match resolve_object(ctx, request_region, location).await {
-        ResolvedObject::Readable { bytes, .. } if bytes > max_bytes => {
-            s3_object_too_large_message(location.bucket.trim(), location.prefix.trim())
-        }
+        ResolvedObject::Readable { bytes, .. } if bytes > configured.max_bytes() => configured
+            .too_large_message(location.bucket.trim(), location.prefix.trim(), bytes),
         // The object is there and within the ceiling. What is left is WHAT the store serves it
         // as: a configuration loaded from an archive cannot be loaded from an object the store
         // states another content type for.
         ResolvedObject::Readable { content_type, .. } => {
-            if must_be_a_zip && !served_as_a_zip(content_type.as_deref()) {
+            if configured.must_be_a_zip() && !served_as_a_zip(content_type.as_deref()) {
                 s3_object_not_a_zip_message(location.bucket.trim(), location.prefix.trim())
             } else {
                 return Ok(());
@@ -264,7 +354,7 @@ async fn refused_location(
         ResolvedObject::Unestablished => return Ok(()),
     };
     Err(UnresolvedSessionObject {
-        member: member.to_string(),
+        member: configured.member_path(position),
         message,
     })
 }
@@ -391,17 +481,41 @@ mod tests {
             (
                 "an object the store would not let the read reach",
                 s3_object_access_denied_message("policies", "guarded/recommended.json"),
-                "Access denied to S3 object - bucket: policies, key: guarded/recommended.json",
+                "Access denied to S3 object - bucket: policies, key: guarded/recommended.json. \
+                 Verify that the caller has permission to access this bucket and is the bucket \
+                 owner.",
             ),
             (
-                "an object past the ceiling its configuration may load, at a flat key",
-                s3_object_too_large_message("extensions", "bundle.zip"),
-                "S3 object too large - bucket: extensions, key: bundle.zip",
+                "an extension archive one byte past the ceiling an extension is loaded under",
+                extension_too_large_message(
+                    "extensions",
+                    "bundle.zip",
+                    MAX_BROWSER_EXTENSION_BYTES + 1,
+                ),
+                "File size exceeds 10 MB limit for bucket: extensions, key: bundle.zip. Current \
+                 size: 10,485,761 bytes",
             ),
             (
-                "the same, at a nested key",
-                s3_object_too_large_message("policies", "over-limit/recommended.json"),
-                "S3 object too large - bucket: policies, key: over-limit/recommended.json",
+                "a much larger extension archive, at a nested key",
+                extension_too_large_message("extensions", "browser/addons/bundle.zip", 999),
+                "File size exceeds 10 MB limit for bucket: extensions, key: \
+                 browser/addons/bundle.zip. Current size: 999 bytes",
+            ),
+            (
+                "a policy file one byte past the ceiling a policy is loaded under",
+                enterprise_policy_too_large_message(
+                    "policies",
+                    "over-limit/recommended.json",
+                    MAX_BROWSER_ENTERPRISE_POLICY_BYTES + 1,
+                ),
+                "Policy file size exceeds 5MB limit for bucket: policies, key: \
+                 over-limit/recommended.json. Current size: 5,242,881 bytes",
+            ),
+            (
+                "a policy file far past it, at a flat key",
+                enterprise_policy_too_large_message("policies", "recommended.json", 12_345_678),
+                "Policy file size exceeds 5MB limit for bucket: policies, key: \
+                 recommended.json. Current size: 12,345,678 bytes",
             ),
             (
                 "an extension object the store serves as something other than an archive",
@@ -412,6 +526,34 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a byte count a refusal reports is written with its digits grouped in threes,
+    /// whatever its magnitude.
+    ///
+    /// The rows span what the rule generalises over: a count below the first group, one exactly
+    /// at each group boundary, one just under it, the sizes each ceiling's refusal reports, and
+    /// zero.
+    #[test]
+    fn a_reported_byte_count_is_written_in_groups_of_three_digits() {
+        for (value, expected) in [
+            (0u64, "0"),
+            (7, "7"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (10_000, "10,000"),
+            (999_999, "999,999"),
+            (1_000_000, "1,000,000"),
+            (MAX_BROWSER_ENTERPRISE_POLICY_BYTES + 1, "5,242,881"),
+            (MAX_BROWSER_EXTENSION_BYTES + 1, "10,485,761"),
+            (1_234_567_890, "1,234,567,890"),
+        ] {
+            let written = grouped_digits(value);
+            assert_eq!(
+                written, expected,
+                "case {value}: expected {expected:?}, got {written:?}"
             );
         }
     }

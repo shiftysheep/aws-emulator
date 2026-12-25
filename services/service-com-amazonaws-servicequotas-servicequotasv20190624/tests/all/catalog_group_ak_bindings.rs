@@ -303,7 +303,7 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     (
         "sns",
         "L-9D5EC8F7",
-        "ListPhoneNumbersOptedOut Transactions per Second",
+        "PublishBatch Transactions per Second",
     ),
 ];
 

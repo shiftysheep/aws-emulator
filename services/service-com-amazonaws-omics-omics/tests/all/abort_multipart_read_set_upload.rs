@@ -159,9 +159,9 @@ async fn in_progress(router: &MultiServiceRouter, case: &str, store: &str) -> Ve
         status, 200,
         "case {case:?}: expected 200 from ListMultipartReadSetUploads, got {body:?}"
     );
-    // A page that produced no item states its `uploads` member with null rather than with an
-    // empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads
-    // as the page of none it stands for.
+    // A page that produced no item states its `uploads` member as the empty array (the rule
+    // `tests/all/upload_page_empty_arrays.rs` pins), which `page_of` reads as the page of
+    // nothing it stands for.
     page_of(case, "uploads", &body)
         .iter()
         .map(|upload| {

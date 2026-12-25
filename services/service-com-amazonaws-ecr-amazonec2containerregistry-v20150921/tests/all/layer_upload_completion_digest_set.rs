@@ -5,15 +5,15 @@
 //!
 //! The rule under test: `CompleteLayerUpload` closes the upload it names by registering
 //! the bytes that upload accepted as a layer of its repository, under the digest the
-//! registry computed over those bytes — succeeding exactly when that computed digest is
-//! one of the digests the request asserts, whatever the size of the asserted set and
-//! whatever position the digest takes in it, and refusing with `InvalidLayerException`
-//! when the set does not hold it exactly. The model admits an asserted set of 1 to 100
-//! digests (`smithy_query(query="operation", operation="CompleteLayerUpload")`:
-//! `layerDigests`, `length {min: 1, max: 100}`), and it does not say which slot the
-//! layer's own digest sits in — so the rows span that range and every position in it,
-//! where the suite beside this one (`layer_upload_commit`) spans the layer's own bytes
-//! and part boundaries with a one-digest set.
+//! registry computed over those bytes — succeeding exactly when the digest the request
+//! asserts is that computed digest, and refusing with `InvalidLayerException` when it is
+//! not. The request asserts ONE digest, however many of the 1 to 100 entries the model
+//! admits it writes it in (`smithy_query(query="operation",
+//! operation="CompleteLayerUpload")`: `layerDigests`, `length {min: 1, max: 100}`) — so
+//! the rows span that range by repeating the one digest, where the suite beside this one
+//! (`layer_upload_commit`) spans the layer's own bytes and part boundaries with a
+//! one-entry list, and `layer_upload_parameter_refusals` covers a list that is not one
+//! digest at all.
 //!
 //! The last test is the completion's point: a manifest is only pushable once every blob
 //! it references has been COMPLETED into the repository, so the same `PutImage` that is
@@ -79,11 +79,10 @@ async fn upload_whole_part(
     .await;
 }
 
-/// One row of the asserted-set table: the case name, how many digests the request
-/// asserts, which slot of that list carries the digest the registry computed, and whether
-/// the request names `registryId` explicitly instead of leaving the default registry to
-/// be assumed.
-type AssertedSetCase<'a> = (&'a str, usize, usize, bool);
+/// One row of the asserted-list table: the case name, how many entries the request writes
+/// the one digest in, and whether the request names `registryId` explicitly instead of
+/// leaving the default registry to be assumed.
+type AssertedListCase<'a> = (&'a str, usize, bool);
 
 /// The bytes row `index` uploads: content that differs per row in both length and value,
 /// so every row registers a layer of its own rather than re-registering one another row
@@ -94,25 +93,9 @@ fn content_for(index: usize) -> Vec<u8> {
         .collect()
 }
 
-/// `count` digests to assert, carrying `digest` in slot `position` and, in every other
-/// slot, the content digest of bytes no upload ever sent. `position` outside `0..count`
-/// is a set that does not carry `digest` at all — see [`asserted_digests_without`].
-fn asserted_digests(count: usize, position: usize, digest: &str) -> Vec<String> {
-    (0..count)
-        .map(|slot| {
-            if slot == position {
-                digest.to_string()
-            } else {
-                layer_digest(format!("bytes uploaded nowhere, slot {slot}").as_bytes())
-            }
-        })
-        .collect()
-}
-
-/// `count` digests to assert, none of them the registry's own: every slot is the content
-/// digest of bytes no upload ever sent.
-fn asserted_digests_without(count: usize) -> Vec<String> {
-    asserted_digests(count, usize::MAX, "")
+/// `digest` written `count` times — the one assertion, repeated.
+fn asserted(count: usize, digest: &str) -> Vec<String> {
+    vec![digest.to_string(); count]
 }
 
 /// The completion request for `upload_id`, asserting `digests`.
@@ -140,31 +123,23 @@ async fn availability(
     .await
 }
 
-/// A completion whose asserted set holds the digest the registry computed registers the
-/// layer and reports the upload it closed, for every size the model admits for that set
-/// and every position the digest can take in it.
+/// A completion asserting the digest the registry computed registers the layer and reports
+/// the upload it closed, for every number of entries the model admits the one assertion to
+/// be written in.
 #[tokio::test]
-async fn a_completion_succeeds_when_the_asserted_set_holds_the_registry_digest() {
-    let cases: Vec<AssertedSetCase<'_>> = vec![
-        ("one digest, the model's minimum", 1, 0, false),
-        ("one digest, with the registry named", 1, 0, true),
-        ("two digests, the registry's first", 2, 0, false),
-        ("two digests, the registry's last", 2, 1, false),
-        ("ten digests, the registry's in the middle", 10, 5, false),
-        ("the model's maximum of 100, the registry's first", 100, 0, false),
-        (
-            "the model's maximum of 100, the registry's in the middle",
-            100,
-            49,
-            false,
-        ),
-        ("the model's maximum of 100, the registry's last", 100, 99, false),
-        ("the model's maximum of 100, with the registry named", 100, 73, true),
+async fn a_completion_succeeds_when_the_asserted_digest_is_the_registry_digest() {
+    let cases: Vec<AssertedListCase<'_>> = vec![
+        ("one entry, the model's minimum", 1, false),
+        ("one entry, with the registry named", 1, true),
+        ("the digest written twice", 2, false),
+        ("the digest written ten times", 10, false),
+        ("the model's maximum of 100 entries", 100, false),
+        ("the model's maximum of 100, with the registry named", 100, true),
     ];
 
     let router = emulator();
-    for (index, (case, asserted, position, name_registry)) in cases.into_iter().enumerate() {
-        let repository = format!("asserted-set-{index}");
+    for (index, (case, entries, name_registry)) in cases.into_iter().enumerate() {
+        let repository = format!("asserted-list-{index}");
         given_repository(&router, &repository, json!({})).await;
 
         let content = content_for(index);
@@ -173,7 +148,7 @@ async fn a_completion_succeeds_when_the_asserted_set_holds_the_registry_digest()
         let upload_id = given_upload(&router, case, &repository).await;
         upload_whole_part(&router, case, &repository, &upload_id, &content).await;
 
-        let digests = asserted_digests(asserted, position, &digest);
+        let digests = asserted(entries, &digest);
         let mut request = completion(&repository, &upload_id, &digests);
         if name_registry {
             // "If you do not specify a registry, the default registry is assumed" — so
@@ -208,7 +183,7 @@ async fn a_completion_succeeds_when_the_asserted_set_holds_the_registry_digest()
         );
 
         // Closed means closed: the upload id resolves to nothing afterwards, however many
-        // digests the second attempt asserts.
+        // entries the second attempt writes the assertion in.
         refused(
             &router,
             case,
@@ -220,18 +195,20 @@ async fn a_completion_succeeds_when_the_asserted_set_holds_the_registry_digest()
     }
 }
 
-/// A completion whose asserted set does not hold the digest the registry computed is
+/// A completion whose asserted digest is not the digest the registry computed is
 /// refused, registers nothing, and leaves the upload open — so the client can assert the
 /// right digest afterwards.
 ///
-/// The rows differ along the form of the set that misses: a set of one, a set of the
-/// model's maximum, and the near misses a broken client sends — the same hex in upper
-/// case, the same hex under another algorithm label, one hex character changed, the
-/// digest of a prefix of the bytes, and a digest carrying the right hex twice over.
+/// The rows differ along the form of the assertion that misses: a digest of bytes uploaded
+/// nowhere, and the near misses a broken client sends — the same hex in upper case, the
+/// same hex under another algorithm label, one hex character changed, the digest of a
+/// prefix of the bytes, and a digest carrying the right hex twice over. Each row is then
+/// repeated to the model's maximum of 100 entries, because one assertion written many times
+/// is the same assertion.
 #[tokio::test]
-async fn a_completion_whose_asserted_set_misses_the_registry_digest_is_refused() {
+async fn a_completion_whose_asserted_digest_misses_the_registry_digest_is_refused() {
     let router = emulator();
-    let repository = "asserted-set-misses";
+    let repository = "asserted-digest-misses";
     given_repository(&router, repository, json!({})).await;
 
     let content = content_for(3);
@@ -247,39 +224,44 @@ async fn a_completion_whose_asserted_set_misses_the_registry_digest_is_refused()
 
     let mut cases: Vec<(&str, Vec<String>)> = vec![
         (
-            "one digest, of bytes uploaded nowhere",
-            asserted_digests_without(1),
+            "one entry, the digest of bytes uploaded nowhere",
+            asserted(1, &layer_digest(b"bytes uploaded nowhere")),
         ),
         (
-            "the model's maximum of 100, none of them the layer's",
-            asserted_digests_without(100),
+            "the same hex in upper case",
+            asserted(1, &format!("sha256:{}", hex.to_uppercase())),
         ),
-        ("the same hex in upper case", vec![format!("sha256:{}", hex.to_uppercase())]),
-        ("the same hex under another algorithm", vec![format!("sha512:{hex}")]),
+        (
+            "the same hex under another algorithm",
+            asserted(1, &format!("sha512:{hex}")),
+        ),
         (
             "one hex character changed",
-            vec![format!(
-                "sha256:{}{}",
-                &hex[..hex.len() - 1],
-                if hex.ends_with('0') { '1' } else { '0' }
-            )],
+            asserted(
+                1,
+                &format!(
+                    "sha256:{}{}",
+                    &hex[..hex.len() - 1],
+                    if hex.ends_with('0') { '1' } else { '0' }
+                ),
+            ),
         ),
         (
             "the digest of a prefix of the bytes",
-            vec![layer_digest(&content[..content.len() / 2])],
+            asserted(1, &layer_digest(&content[..content.len() / 2])),
         ),
-        ("the right hex twice over", vec![format!("sha256:{hex}{hex}")]),
+        (
+            "the right hex twice over",
+            asserted(1, &format!("sha256:{hex}{hex}")),
+        ),
     ];
-    // The near misses again, hidden in a set of the size the model admits: a set that
-    // holds everything except the layer's own digest still misses it.
-    let mut crowded: Vec<(&str, Vec<String>)> = Vec::new();
-    for (case, digests) in &cases {
-        let mut padded = asserted_digests_without(99);
-        padded.extend(digests.iter().cloned());
-        padded.truncate(100);
-        crowded.push((*case, padded));
-    }
-    cases.extend(crowded);
+    // Every near miss again, written in the number of entries the model admits: the same
+    // assertion repeated misses the computed digest exactly as the single entry does.
+    let repeated: Vec<(&str, Vec<String>)> = cases
+        .iter()
+        .map(|(case, digests)| (*case, asserted(100, &digests[0])))
+        .collect();
+    cases.extend(repeated);
 
     for (case, digests) in &cases {
         refused(

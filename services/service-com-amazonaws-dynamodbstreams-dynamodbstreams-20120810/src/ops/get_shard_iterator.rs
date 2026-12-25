@@ -11,6 +11,12 @@
 //! asynchronous enable is still pending — which exposes no shards — has no shard to
 //! iterate and the request is `ResourceNotFoundException`.
 //!
+//! A cursor is minted only for a caller the policies in force ADMIT: the stream's own
+//! resource-based policy and the caller's identity-based policies are evaluated for
+//! `dynamodb:GetShardIterator` on the stream's ARN before any shard is resolved, and a
+//! caller neither admits is refused `AccessDeniedException`
+//! ([`crate::state::authorization`]) rather than handed a position to read from.
+//!
 //! A `StreamArn` that is not WRITTEN as a stream's ARN is refused before any stream or
 //! shard is resolved (`ValidationException`): it names no stream anywhere, so it is a
 //! permanent input fault rather than a resource a caller should keep polling for.
@@ -274,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Minting and recording the cursor is what the spec says this call DOES:
         // "Returns a shard iterator ... Use the shard iterator in a subsequent
         // GetRecords request".
-        let _ = ctx;
+        //
         // The SHAPE of the identifier this request names, decided before anything is
         // looked up: a value that is not written as a stream's ARN names no stream in
         // any account, so it is a permanent fault in the request rather than a
@@ -285,6 +291,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::INVALID_STREAM_ARN,
             ));
         }
+        // WHO this request speaks for, resolved before this service's store is locked:
+        // the STS and IAM stores are never reached while this service's guard is held.
+        let caller = crate::state::authorization::request_caller(&*self.engine, ctx);
+        let action = crate::state::authorization::action(ctx, Self::NAME);
         let now = std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetShardIteratorErrorModeled::InternalServerError(InternalServerError {
@@ -323,6 +333,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything the clock already owes, before the cursor is placed: a trim that
         // was due moves the trim horizon this iterator may be positioned at.
         guard.materialize_due_expiries(now);
+
+        // Whether the policies in force let this caller read the stream it named, decided
+        // BEFORE the stream and its shard are resolved: AWS authorizes at the IAM layer
+        // ahead of the service, so a caller nothing admits learns nothing about which
+        // streams or shards exist.
+        if let Some(denial) = crate::state::authorization::stream_denial(
+            &caller,
+            &action,
+            &input.stream_arn,
+            guard
+                .stream(&input.stream_arn)
+                .and_then(|stream| stream.resource_policy.as_ref()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
 
         let next_position = {
             // A stream this call can place a cursor in is one that SERVES shards at

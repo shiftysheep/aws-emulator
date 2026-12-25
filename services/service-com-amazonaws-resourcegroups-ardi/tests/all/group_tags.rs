@@ -34,7 +34,7 @@ use service_com_amazonaws_resourcegroups_ardi::state::{
     RESERVED_TAG_KEY_PREFIX,
 };
 
-use super::resource_group_lifecycle::{error_code, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator, ACCOUNT};
 
 /// Percent-encode one path segment: everything outside RFC 3986 §2.3's unreserved
 /// set is escaped, which is what an SDK client sends for an ARN bound to a
@@ -215,7 +215,7 @@ async fn tagging_merges_pairs_into_the_stored_map_and_reads_back() {
     for (region, name) in [("us-east-1", "tagged-east"), ("eu-west-1", "tagged.west_1")] {
         let emulator = Emulator::new();
         let (created_status, created) = emulator
-            .call_in(region, "/groups", &json!({ "Name": name }))
+            .call_in(region, "/groups", &queried_group(name))
             .await;
         assert_eq!(
             created_status, 200,
@@ -292,22 +292,27 @@ async fn get_tags_reports_the_stored_map_and_changes_nothing() {
         ReportingCase {
             case: "a group created with no Tags member at all",
             name: "untagged",
-            request: json!({ "Name": "untagged" }),
+            request: queried_group("untagged"),
             expected: Vec::new(),
         },
         ReportingCase {
             case: "a group created with an empty tag map",
             name: "empty-tag-map",
-            request: json!({ "Name": "empty-tag-map", "Tags": {} }),
+            request: {
+                let mut request = queried_group("empty-tag-map");
+                request["Tags"] = json!({});
+                request
+            },
             expected: Vec::new(),
         },
         ReportingCase {
             case: "a group created with several tags",
             name: "created-tagged",
-            request: json!({
-                "Name": "created-tagged",
-                "Tags": { "Stage": "Test", "Team": "Platform" }
-            }),
+            request: {
+                let mut request = queried_group("created-tagged");
+                request["Tags"] = json!({ "Stage": "Test", "Team": "Platform" });
+                request
+            },
             expected: vec![
                 ("Stage".to_string(), "Test".to_string()),
                 ("Team".to_string(), "Platform".to_string()),
@@ -375,12 +380,9 @@ async fn get_tags_reports_the_stored_map_and_changes_nothing() {
 #[tokio::test]
 async fn an_arn_that_addresses_no_stored_group_is_refused() {
     let emulator = Emulator::new();
-    emulator
-        .ok(
-            "/groups",
-            &json!({ "Name": "present", "Tags": { "Stage": "Test" } }),
-        )
-        .await;
+    let mut present_request = queried_group("present");
+    present_request["Tags"] = json!({ "Stage": "Test" });
+    emulator.ok("/groups", &present_request).await;
     let present = group_arn("us-east-1", "present");
     let expected: BTreeMap<String, String> =
         [("Stage".to_string(), "Test".to_string())].into_iter().collect();
@@ -522,12 +524,9 @@ fn refused_batches() -> Vec<(String, Vec<(String, String)>)> {
 #[tokio::test]
 async fn a_pair_this_service_refuses_stores_nothing() {
     let emulator = Emulator::new();
-    emulator
-        .ok(
-            "/groups",
-            &json!({ "Name": "refusals", "Tags": { "Stage": "Test" } }),
-        )
-        .await;
+    let mut request = queried_group("refusals");
+    request["Tags"] = json!({ "Stage": "Test" });
+    emulator.ok("/groups", &request).await;
     let arn = group_arn("us-east-1", "refusals");
     let expected: BTreeMap<String, String> =
         [("Stage".to_string(), "Test".to_string())].into_iter().collect();
@@ -569,12 +568,9 @@ async fn create_group_refuses_the_same_pairs_and_creates_nothing() {
     let emulator = Emulator::new();
     for (index, (case, batch)) in refused_batches().into_iter().enumerate() {
         let name = format!("create-refusal-{index}");
-        let (status, body) = emulator
-            .call(
-                "/groups",
-                &json!({ "Name": name, "Tags": tag_json(&batch) }),
-            )
-            .await;
+        let mut request = queried_group(&name);
+        request["Tags"] = tag_json(&batch);
+        let (status, body) = emulator.call("/groups", &request).await;
         assert_eq!(
             (status, error_code(&body)),
             (400, "BadRequestException"),
@@ -600,7 +596,7 @@ async fn create_group_refuses_the_same_pairs_and_creates_nothing() {
 #[tokio::test]
 async fn the_tags_per_group_ceiling_is_enforced_atomically() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "bounded" })).await;
+    emulator.ok("/groups", &queried_group("bounded")).await;
     let arn = group_arn("us-east-1", "bounded");
 
     let full: Vec<(String, String)> = (0..MAX_TAGS_PER_GROUP)
@@ -720,12 +716,9 @@ async fn the_tags_per_group_ceiling_is_enforced_atomically() {
     let over: Vec<(String, String)> = (0..=MAX_TAGS_PER_GROUP)
         .map(|index| (format!("key-{index}"), format!("value-{index}")))
         .collect();
-    let (status, body) = emulator
-        .call(
-            "/groups",
-            &json!({ "Name": "over-the-ceiling", "Tags": tag_json(&over) }),
-        )
-        .await;
+    let mut over_request = queried_group("over-the-ceiling");
+    over_request["Tags"] = tag_json(&over);
+    let (status, body) = emulator.call("/groups", &over_request).await;
     assert_eq!(
         (status, error_code(&body)),
         (400, "BadRequestException"),

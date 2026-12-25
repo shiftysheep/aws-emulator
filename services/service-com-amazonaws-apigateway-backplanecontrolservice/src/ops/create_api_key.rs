@@ -5,9 +5,10 @@
 //! id and answers with that STORED record. This is the ONLY file to touch for this
 //! operation.
 //!
-//! The key's `value` is the caller's `value` when the request carries one, and
+//! The key's `value` is the caller's `value` when the request SUPPLIES one, and
 //! otherwise a secret minted by the emulator's credential store
-//! ([`crate::state::mint_api_key_value`]) — never a value this handler constructs.
+//! ([`crate::state::mint_api_key_value`]) — never a value this handler constructs. A `value`
+//! carrying the empty string supplies none ([`supplied_value`]).
 //!
 //! ## Shape of an operation
 //!
@@ -143,6 +144,25 @@ pub fn bound_name(name: &str) -> Result<(), String> {
         return Err(name_exceeds_maximum());
     }
     Ok(())
+}
+
+/// The `value` this request SUPPLIES, or `None` for a request that supplies none.
+///
+/// "Specifies a value of the API key" is an optional member whose value the service MINTS when
+/// the request carries none, and a member carrying the EMPTY STRING states no value: there is
+/// no API key value of no characters, so a request whose `value` is empty is read as a request
+/// that named none and the key is minted one ([`crate::state::mint_api_key_value`]) rather than
+/// refused. That is the one reading of this member — a client, an SDK or a template renderer
+/// that serialises an unset optional string as `""` asks for a key exactly as one that leaves
+/// the member out does — and it is what the length bounds below are then applied to: what the
+/// request SUPPLIED, never a value it left to the service.
+///
+/// `pub` because a key's value reaches this service two ways, created one at a time here and
+/// read from a row of an `ImportApiKeys` payload, and both read an EMPTY value as no value at
+/// all — the import then skips such a row with its own warning, the payload's `key` column
+/// being required of every row (`crate::ops::import_api_keys`), where a create mints one.
+pub fn supplied_value(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
 }
 
 /// The refusal for a caller-supplied `value` shorter than the published minimum: a fixed
@@ -352,10 +372,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bounded first, before the store lock is taken at all.
         bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(bad_request)?;
 
+        // What the request SUPPLIED as the key's value: a member carrying the empty string
+        // supplies none, so such a request is served the minted value a request that left the
+        // member out is served ([`supplied_value`]).
+        let supplied = supplied_value(input.value);
+
         // A caller-supplied key value is what a client will present in `x-api-key`, so
         // it must be long enough to be a key at all. The model declares no length, so
         // the published bound is enforced here and the refusal names it.
-        if let Some(value) = input.value.as_deref() {
+        if let Some(value) = supplied.as_deref() {
             let length = value.chars().count();
             if length < MIN_VALUE_CHARS {
                 return Err(bad_request(value_too_short()));
@@ -397,7 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Minted BEFORE the store lock is taken, and only when the request supplies no
         // value of its own: the secret comes from the emulator's credential store, never
         // from this handler. See `crate::state::mint_api_key_value`.
-        let value = match input.value {
+        let value = match supplied {
             Some(value) => value,
             None => crate::state::mint_api_key_value(ctx.credential_store())
                 .ok_or_else(crate::state::state_unavailable)?,

@@ -265,7 +265,12 @@ async fn request_endpoint(
 }
 
 /// [`request_endpoint`] for a request of any method, which an unsigned request may be.
-async fn requested(
+///
+/// `pub(crate)` because the retry policy below is the suite-wide one: how many runs this
+/// process serves at once is a ceiling of the whole process, so every suite that drives a
+/// published address has to put its request again when it is answered the saturation rather
+/// than the endpoint's own decision — and one copy of that is what keeps them agreeing.
+pub(crate) async fn requested(
     emulator: &Emulator,
     function_name: &str,
     endpoint_name: &str,

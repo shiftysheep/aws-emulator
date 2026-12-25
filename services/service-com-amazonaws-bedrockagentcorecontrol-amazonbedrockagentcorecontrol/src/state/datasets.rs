@@ -31,15 +31,16 @@
 //!
 //! A DELETION is held here too, as the instant the clock owes it rather than as
 //! a removal the call performs: `DeleteDataset` is asynchronous, so the dataset
-//! reports `DELETING` for one span ([`DATASET_REMOVAL_DELAY`]) and what the
-//! request named — the whole record, or the one version it carried — is gone
-//! from the instant that span passes
+//! reports a deletion under way for one span ([`DATASET_REMOVAL_DELAY`]) —
+//! `DELETING` for the whole record, the `UPDATING` of a modification for one of
+//! its versions — and what the request named is gone from the instant that span
+//! passes
 //! ([`super::ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState::expire_deleted_datasets`]).
 //! Nothing sleeps for it, and what a caller observes in that window is the
-//! point: a dataset still readable and reporting `DELETING`, the writes that
-//! status blocks refused as conflicts, and the modelled 404 only once the
-//! removal is due — because that is how a client tells "busy, retry later" from
-//! "gone, stop".
+//! point: a dataset still readable and reporting that status, the writes it
+//! blocks refused as conflicts, and the modelled 404 only once the removal is
+//! due — because that is how a client tells "busy, retry later" from "gone,
+//! stop".
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
@@ -140,6 +141,40 @@ pub fn dataset_examples_not_found(example_ids: &[String]) -> ResourceNotFoundExc
             example_ids.join(", ")
         )),
     }
+}
+
+/// The modelled validation refusal for a version-scoped `DeleteDataset` whose
+/// `datasetVersion` is not a published version number ("datasetVersion must be a
+/// valid integer for version-specific delete").
+///
+/// A delete that carries a `datasetVersion` "deletes only that specific version"
+/// (`smithy_query doc shape=DeleteDataset`), and a specific version is one
+/// `CreateDatasetVersion` published — "a non-negative integer string
+/// representing a published version number" (`smithy_query shape=DatasetVersion`).
+/// The working copy is not such a version: it exists for as long as the dataset
+/// record does, so there is nothing a version-scoped delete can remove for it,
+/// and the whole sentence is fixed text naming the member the caller has to
+/// correct. `reason` says a field of the request failed validation; the sentence
+/// names that member, so there is no `fieldList` beside it.
+pub fn dataset_version_not_an_integer() -> ValidationException {
+    ValidationException {
+        message: "datasetVersion must be a valid integer for version-specific delete".to_string(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// Whether `dataset_version` is written as a published version number: digits,
+/// whatever number they spell.
+///
+/// The ONE reading of the member for a version-scoped request: "a non-negative
+/// integer string representing a published version number"
+/// (`smithy_query shape=DatasetVersion`), so `DRAFT` — the working copy, which no
+/// publication produced — is not one, and neither is any other spelling. WHICH
+/// published version a number names is the resource's own question, answered
+/// against the versions the dataset holds ([`DatasetRecord::version`]).
+pub fn names_a_version_number(dataset_version: &str) -> bool {
+    !dataset_version.is_empty() && dataset_version.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The modelled validation error for an Amazon S3 source this emulator cannot
@@ -987,6 +1022,25 @@ impl DatasetVersionRecord {
         i64::try_from(self.examples.len()).unwrap_or(i64::MAX)
     }
 
+    /// Whether this version's snapshot holds exactly `examples`: the same
+    /// examples under the same ids, in the same order.
+    ///
+    /// What "DRAFT content matches the latest published version exactly"
+    /// (`smithy_query shape=DraftStatus`) compares — the examples themselves, by
+    /// the id each is addressed by and the document it carries, so a working copy
+    /// nothing has changed since the publication matches and one that grew, lost
+    /// or rewrote an example does not.
+    pub fn holds_exactly(&self, examples: &[DatasetExampleRecord]) -> bool {
+        self.examples.len() == examples.len()
+            && self
+                .examples
+                .iter()
+                .zip(examples)
+                .all(|(frozen, held)| {
+                    frozen.example_id == held.example_id && frozen.content == held.content
+                })
+    }
+
     /// This version as `ListDatasetVersions` reports it: the three members
     /// `DatasetVersionSummary` declares, off the snapshot itself.
     pub fn summary(&self) -> DatasetVersionSummary {
@@ -1054,11 +1108,11 @@ pub struct DatasetRecord {
     /// asked of. Stored, never slept on, exactly as [`Self::settles_at`] is.
     pub removal_due_at: Option<SystemTime>,
     /// The versions a delete has been accepted for, each under the instant the
-    /// clock owes its removal: the `DatasetVersion` the request named, so
-    /// `DRAFT` (the working copy, whose EXAMPLES go) and a published version
-    /// number are recorded the same way. A version in here is still reported
+    /// clock owes its removal: the PUBLISHED version number the request named,
+    /// which is the only version a version-scoped delete addresses
+    /// ([`dataset_version_not_an_integer`]). A version in here is still reported
     /// until that instant — a deletion under way is not a deletion done.
-    deleting_versions: BTreeMap<String, SystemTime>,
+    deleting_versions: BTreeMap<u32, SystemTime>,
     /// Every version published from the working copy, in the order they were
     /// published. Grown only through [`Self::publish_version`], which caps it at
     /// [`MAX_VERSIONS_PER_DATASET`].
@@ -1068,10 +1122,6 @@ pub struct DatasetRecord {
     /// `DeleteDataset` removed does not let the next publication re-use its
     /// number: a `datasetVersion` addresses one snapshot for good.
     next_version: u32,
-    /// Whether the working copy holds changes no published version reflects,
-    /// which is what `draftStatus` reports. True for a dataset no version has
-    /// been published from, false from the instant one is.
-    draft_modified: bool,
     /// How many examples have entered this dataset, counting those already
     /// removed from the working copy: the sequence the next `ExampleId` is
     /// derived from, so an id is never reused after a delete.
@@ -1124,7 +1174,6 @@ impl DatasetRecord {
             deleting_versions: BTreeMap::new(),
             versions: Vec::new(),
             next_version: 1,
-            draft_modified: true,
             next_example_seq: 0,
         };
         // An example gets the id it is addressed by where it ENTERS the working
@@ -1168,12 +1217,30 @@ impl DatasetRecord {
 
     /// What `draftStatus` reports: whether the working copy holds changes no
     /// published version reflects.
+    ///
+    /// DERIVED from the content itself rather than remembered as a flag a write
+    /// sets, because the member is a statement ABOUT that content: `UNMODIFIED`
+    /// is "DRAFT content matches the latest published version exactly" and
+    /// `MODIFIED` is "changes not yet reflected in any published version, or no
+    /// versions … published yet" (`smithy_query shape=DraftStatus`). So every
+    /// change to either side of the comparison is reflected — a write of the
+    /// working copy, a publication, and the deletion of a published version,
+    /// which changes WHICH version is the latest and can leave a draft that
+    /// matched the one that went no longer matching the one that remains.
     pub fn draft_status(&self) -> &'static str {
-        if self.draft_modified {
-            DRAFT_STATUS_MODIFIED
-        } else {
-            DRAFT_STATUS_UNMODIFIED
+        match self.latest_version() {
+            Some(latest) if latest.holds_exactly(&self.draft_examples) => DRAFT_STATUS_UNMODIFIED,
+            _ => DRAFT_STATUS_MODIFIED,
         }
+    }
+
+    /// The latest version published from this dataset — the highest-numbered one
+    /// it still holds — or `None` for a dataset no version has been published
+    /// from, or whose every published version has been deleted.
+    fn latest_version(&self) -> Option<&DatasetVersionRecord> {
+        self.versions
+            .iter()
+            .max_by_key(|published| published.version)
     }
 
     /// Every version published from this dataset, in the order they were
@@ -1225,7 +1292,6 @@ impl DatasetRecord {
             examples: self.draft_examples.clone(),
             created_at: now,
         });
-        self.draft_modified = false;
         self.updated_at = now;
         self.transient_status = DATASET_STATUS_UPDATING.to_string();
         self.settled_status = DATASET_STATUS_ACTIVE.to_string();
@@ -1269,10 +1335,10 @@ impl DatasetRecord {
         self.updated_at = now;
     }
 
-    /// Whether the deletion of the version `label` names has already been
+    /// Whether the deletion of the published version `version` has already been
     /// accepted and is still under way.
-    pub fn version_deletion_accepted(&self, label: &str) -> bool {
-        self.deleting_versions.contains_key(label)
+    pub fn version_deletion_accepted(&self, version: u32) -> bool {
+        self.deleting_versions.contains_key(&version)
     }
 
     /// Accept the deletion of ONE version at `now`: "if provided, deletes only
@@ -1280,22 +1346,28 @@ impl DatasetRecord {
     /// holds stay.
     ///
     /// Asynchronous like the whole-dataset deletion and owed by the same clock:
-    /// the dataset reports `DELETING` until the span passes, the version it
-    /// named is still readable for exactly that long, and the status it was
-    /// already settled in is what it reports from then on — a version deleted
-    /// out of a dataset whose own ingestion or last mutation FAILED leaves that
-    /// failure, and the reason it carries, exactly as they were.
+    /// the version it named is still readable until the span passes, and the
+    /// status it was already settled in is what the dataset reports from then on
+    /// — a version deleted out of a dataset whose own ingestion or last mutation
+    /// FAILED leaves that failure, and the reason it carries, exactly as they
+    /// were.
+    ///
+    /// The dataset itself SURVIVES this deletion, so what it reports while the
+    /// removal is owed is the status of a dataset being modified — `UPDATING` —
+    /// and not `DELETING`, which is the status of a record on its way out: a
+    /// waiter polling the dataset after dropping one of its versions must see a
+    /// dataset it can keep using rather than one it concludes is going away.
     ///
     /// Idempotent for the same reason [`Self::accept_deletion`] is: a repeat
     /// naming the version a deletion is already under way for does not re-arm
     /// the clock.
-    pub fn accept_version_deletion(&mut self, label: &str, now: SystemTime) {
-        if self.version_deletion_accepted(label) {
+    pub fn accept_version_deletion(&mut self, version: u32, now: SystemTime) {
+        if self.version_deletion_accepted(version) {
             return;
         }
         let due_at = now + DATASET_REMOVAL_DELAY;
-        self.deleting_versions.insert(label.to_string(), due_at);
-        self.transient_status = DATASET_STATUS_DELETING.to_string();
+        self.deleting_versions.insert(version, due_at);
+        self.transient_status = DATASET_STATUS_UPDATING.to_string();
         self.settles_at = due_at;
         self.updated_at = now;
     }
@@ -1303,32 +1375,20 @@ impl DatasetRecord {
     /// Carry out every version deletion of this dataset the clock has already
     /// made due, which was owed at that instant whether or not anybody called.
     ///
-    /// A published version is gone from the dataset's history. The `DRAFT` is
-    /// the working copy, which exists for as long as the dataset record does
-    /// ("if absent, defaults to DRAFT" is how every dataset route addresses it),
-    /// so what a delete naming it removes is the examples it holds — leaving a
-    /// working copy whose content no published version reflects.
+    /// The version is gone from the dataset's published history; the record
+    /// itself, its other versions and the DRAFT working copy are left exactly as
+    /// they were.
     pub fn expire_deleted_versions(&mut self, now: SystemTime) {
-        let due: Vec<String> = self
+        let due: Vec<u32> = self
             .deleting_versions
             .iter()
             .filter(|(_, due_at)| now >= **due_at)
-            .map(|(label, _)| label.clone())
+            .map(|(version, _)| *version)
             .collect();
-        for label in due {
-            self.deleting_versions.remove(&label);
-            if label == DATASET_VERSION_DRAFT {
-                let held_examples = !self.draft_examples.is_empty();
-                self.draft_examples.clear();
-                self.draft_modified = self.draft_modified || held_examples;
-                continue;
-            }
-            // `DatasetVersion` is `^(DRAFT|[0-9]+)$`, so every other label a
-            // request can carry is a published version number.
-            if let Ok(version) = label.parse::<u32>() {
-                self.versions
-                    .retain(|published| published.version != version);
-            }
+        for version in due {
+            self.deleting_versions.remove(&version);
+            self.versions
+                .retain(|published| published.version != version);
         }
     }
 
@@ -1365,7 +1425,6 @@ impl DatasetRecord {
     /// are blocked" — until the clock owes it `ACTIVE`.
     pub fn add_examples(&mut self, examples: Vec<Document>, now: SystemTime) -> Option<Vec<String>> {
         let minted = self.push_examples(examples, now)?;
-        self.draft_modified = true;
         self.updated_at = now;
         self.transient_status = DATASET_STATUS_UPDATING.to_string();
         self.settled_status = DATASET_STATUS_ACTIVE.to_string();
@@ -1454,7 +1513,6 @@ impl DatasetRecord {
             }
             true
         });
-        self.draft_modified = true;
         self.updated_at = now;
         self.transient_status = DATASET_STATUS_UPDATING.to_string();
         self.settled_status = DATASET_STATUS_ACTIVE.to_string();
@@ -1546,7 +1604,6 @@ impl DatasetRecord {
             }
             self.write_example(example_id, content);
         }
-        self.draft_modified = true;
         self.updated_at = now;
         self.transient_status = DATASET_STATUS_UPDATING.to_string();
         self.settled_status = DATASET_STATUS_ACTIVE.to_string();
@@ -1776,7 +1833,10 @@ impl DatasetRecord {
             // the working copy whichever version was read.
             draft_status: Some(self.draft_status().to_string()),
             failure_reason: self.failure_reason_at(now),
-            schema_type: self.schema_type.clone(),
+            // The schema type the EXAMPLES being reported are under, so a
+            // version that holds none reports none
+            // ([`Self::reported_schema_type`]).
+            schema_type: self.reported_schema_type(version),
             kms_key_arn: self.kms_key_arn.clone(),
             example_count: version
                 .map_or_else(|| self.example_count(), DatasetVersionRecord::example_count),
@@ -1794,6 +1854,23 @@ impl DatasetRecord {
             updated_at: timestamp(self.updated_at),
             tags: self.reported_tags(),
         }
+    }
+
+    /// The schema type a read of `version` reports: the one the create declared,
+    /// for a version that holds examples, and nothing for one that holds none.
+    ///
+    /// `schemaType` is "the schema type declared at create time"
+    /// (`smithy_query doc shape=GetDatasetResponse member=schemaType`) and it is
+    /// what every example of the dataset is validated against
+    /// ([`validate_examples`]), so it describes the CONTENT a read is reporting:
+    /// a version holding no example has no content under it, and a read of such a
+    /// version carries no schema type — the member the model leaves optional is
+    /// then simply absent rather than reported for examples that are not there.
+    fn reported_schema_type(&self, version: Option<&DatasetVersionRecord>) -> Option<String> {
+        if self.version_examples(version).is_empty() {
+            return None;
+        }
+        self.schema_type.clone()
     }
 
     /// The examples the version a read resolved to holds: the DRAFT working

@@ -749,4 +749,296 @@ mod tests {
             );
         }
     }
+
+    /// The dimension pair a distribution's own series are reported under: the distribution the
+    /// traffic was addressed to, beside the Region a per-distribution series is reported for.
+    fn dimension_pair(distribution_id: &str) -> cloudwatch::state::DimensionSet {
+        [
+            (
+                DISTRIBUTION_ID_DIMENSION.to_string(),
+                distribution_id.to_string(),
+            ),
+            (REGION_DIMENSION.to_string(), GLOBAL_REGION.to_string()),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// Every series the shared store holds in [`NAMESPACE`], keyed by the dimension set it is
+    /// reported under and the metric's own name.
+    ///
+    /// Read out of the very map `ListMetrics` and `GetMetricStatistics` answer from, so what
+    /// this reports is what a client of those operations finds — a series under some other
+    /// dimension set included, which is a datapoint no reader of the documented pair can reach.
+    fn published(
+        engine: &::engine::InMemoryEngine,
+    ) -> std::collections::BTreeMap<
+        (cloudwatch::state::DimensionSet, String),
+        Vec<cloudwatch::state::StoredDatum>,
+    > {
+        let state = cloudwatch::state::service_state(engine)
+            .expect("the CloudWatch store is reachable through the shared engine");
+        let store = state.lock();
+        store
+            .metrics
+            .iter()
+            .filter(|(key, _)| key.namespace == NAMESPACE)
+            .map(|(key, data)| {
+                (
+                    (key.dimensions.clone(), key.metric_name.clone()),
+                    data.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// The names of the series [`published`] holds for `distribution_id` under the dimension
+    /// pair a per-distribution series is reported under.
+    fn series_of(
+        held: &std::collections::BTreeMap<
+            (cloudwatch::state::DimensionSet, String),
+            Vec<cloudwatch::state::StoredDatum>,
+        >,
+        distribution_id: &str,
+    ) -> std::collections::BTreeSet<String> {
+        let pair = dimension_pair(distribution_id);
+        held.keys()
+            .filter(|(dimensions, _)| *dimensions == pair)
+            .map(|(_, name)| name.clone())
+            .collect()
+    }
+
+    /// The series a distribution that served `gated`-observing traffic has while its opt-in says
+    /// `additional`: the DEFAULT ones always, the ADDITIONAL ones this answer is an observation
+    /// of only while a subscription enables them.
+    fn expected_series(
+        gated: &[&str],
+        additional: AdditionalMetrics,
+    ) -> std::collections::BTreeSet<String> {
+        let mut expected: std::collections::BTreeSet<String> = DISTRIBUTION_METRICS
+            .iter()
+            .map(|metric| (*metric).to_string())
+            .collect();
+        if additional == AdditionalMetrics::Enabled {
+            expected.extend(gated.iter().map(|metric| (*metric).to_string()));
+            // Every answer observes each per-status rate, whatever status it carried: the rate
+            // is "the percentage of all viewer requests" answered with that status.
+            expected.extend(
+                STATUS_ERROR_RATE_METRICS
+                    .iter()
+                    .map(|(_, metric)| (*metric).to_string()),
+            );
+        }
+        expected
+    }
+
+    /// One kind of answer the edge serves, with the ADDITIONAL series its own definition makes it
+    /// an observation of — beside the per-status rates, which every answer observes.
+    struct Answer {
+        case: &'static str,
+        method: &'static str,
+        status: u16,
+        served_from: ServedFrom,
+        gated: &'static [&'static str],
+    }
+
+    /// The answers the rows are driven with: they span the three things the additional series'
+    /// own definitions turn on — whether the request is a cacheable request (the method, and
+    /// whether the answer was of an error class), who produced the answer, and the status.
+    fn answers() -> [Answer; 6] {
+        [
+            Answer {
+                case: "a cacheable read an origin answered",
+                method: "GET",
+                status: 200,
+                served_from: ServedFrom::Origin,
+                gated: &[CACHE_HIT_RATE_METRIC, ORIGIN_LATENCY_METRIC],
+            },
+            Answer {
+                case: "the repeat of that read, held by the edge cache",
+                method: "GET",
+                status: 200,
+                served_from: ServedFrom::EdgeCache,
+                gated: &[CACHE_HIT_RATE_METRIC],
+            },
+            Answer {
+                case: "a conditional read the edge cache answered",
+                method: "HEAD",
+                status: 304,
+                served_from: ServedFrom::EdgeCache,
+                gated: &[CACHE_HIT_RATE_METRIC],
+            },
+            Answer {
+                case: "a read the origin refused, which is no cacheable request",
+                method: "GET",
+                status: 403,
+                served_from: ServedFrom::Origin,
+                gated: &[ORIGIN_LATENCY_METRIC],
+            },
+            Answer {
+                case: "an upload the origin answered, which is no cacheable request",
+                method: "POST",
+                status: 200,
+                served_from: ServedFrom::Origin,
+                gated: &[ORIGIN_LATENCY_METRIC],
+            },
+            Answer {
+                case: "an answer CloudFront produced itself, from no cache and no origin",
+                method: "GET",
+                status: 404,
+                served_from: ServedFrom::CloudFront,
+                gated: &[],
+            },
+        ]
+    }
+
+    /// One answer of `answer`'s kind, with a measured span for the answers an origin produced.
+    fn served_answer(answer: &Answer) -> ServedRequest<'static> {
+        ServedRequest {
+            method: answer.method,
+            status: answer.status,
+            response_bytes: 9,
+            request_bytes: 4,
+            served_from: answer.served_from,
+            origin_latency: matches!(answer.served_from, ServedFrom::Origin)
+                .then(|| Duration::from_millis(13)),
+        }
+    }
+
+    #[test]
+    fn the_store_receives_the_additional_series_only_while_the_subscription_enables_them() {
+        use crate::ops::types::{
+            MonitoringSubscription, RealtimeMetricsSubscriptionConfig,
+            REALTIME_METRICS_SUBSCRIPTION_STATUS_VALUES,
+        };
+
+        /// The distribution the traffic of every row is addressed to.
+        const DISTRIBUTION: &str = "E2QWIKZ3FCFOWE";
+
+        // The instant each answer was served at is handed to the publisher, so no row waits for
+        // or reads the host's clock.
+        let at = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        // The opt-ins span a distribution carrying no subscription at all, one carrying a
+        // subscription with no configuration, and one carrying a subscription for each value the
+        // modelled enumerated type takes — which is where the flags come from rather than a list
+        // restated here.
+        let mut opt_ins: Vec<(String, Option<MonitoringSubscription>)> = vec![
+            ("no subscription at all".to_string(), None),
+            (
+                "a subscription carrying no configuration".to_string(),
+                Some(MonitoringSubscription {
+                    realtime_metrics_subscription_config: None,
+                }),
+            ),
+        ];
+        for status in REALTIME_METRICS_SUBSCRIPTION_STATUS_VALUES {
+            opt_ins.push((
+                format!("a subscription reading {status}"),
+                Some(MonitoringSubscription {
+                    realtime_metrics_subscription_config: Some(RealtimeMetricsSubscriptionConfig {
+                        realtime_metrics_subscription_status: (*status).to_string(),
+                    }),
+                }),
+            ));
+        }
+
+        for (opt_in, subscription) in &opt_ins {
+            let additional = AdditionalMetrics::of_subscription(subscription.as_ref());
+            for answer in answers() {
+                let case = format!("{opt_in}, {}", answer.case);
+                let engine = ::engine::InMemoryEngine::new();
+                count_viewer_request(
+                    &engine,
+                    DISTRIBUTION,
+                    at,
+                    &served_answer(&answer),
+                    additional,
+                );
+
+                let held = published(&engine);
+                let actual = series_of(&held, DISTRIBUTION);
+                let expected = expected_series(answer.gated, additional);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected the store to hold {expected:?} for this \
+                     distribution, got {actual:?}"
+                );
+
+                // Nothing is published outside the dimension pair a reader narrows by, so no
+                // datapoint lands where a client watching this distribution cannot find it.
+                for (dimensions, name) in held.keys() {
+                    assert_eq!(
+                        *dimensions,
+                        dimension_pair(DISTRIBUTION),
+                        "case {case:?} ({name}): expected the series to be reported under {:?}, \
+                         got {dimensions:?}",
+                        dimension_pair(DISTRIBUTION)
+                    );
+                }
+
+                // One answer is one observation of each series it feeds, carrying the instant it
+                // was served at rather than the instant of some later read.
+                for ((_, name), data) in &held {
+                    assert_eq!(
+                        data.len(),
+                        1,
+                        "case {case:?} ({name}): one answer is one datapoint, got {data:?}"
+                    );
+                    assert_eq!(
+                        data[0].sample_count, 1.0,
+                        "case {case:?} ({name}): one answer is one observation, got {:?}",
+                        data[0]
+                    );
+                    assert_eq!(
+                        data[0].timestamp_secs,
+                        epoch_secs(at),
+                        "case {case:?} ({name}): expected the instant the answer was served at, \
+                         got {:?}",
+                        data[0]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_distributions_opt_in_buys_nothing_for_another_distribution() {
+        /// The distribution whose subscription enables the additional series.
+        const SUBSCRIBED: &str = "E1SUBSCRIBEDXX";
+        /// Its twin, which carries no subscription and is served the identical answer.
+        const CONTROL: &str = "E2CONTROLXXXXX";
+
+        let at = UNIX_EPOCH + Duration::from_secs(1_700_000_060);
+        // A cacheable read an origin answered: the answer that observes every additional series,
+        // so withholding one of them for the control cannot be hidden by the answer's own kind.
+        let answer = &answers()[0];
+        let engine = ::engine::InMemoryEngine::new();
+        for (distribution, additional) in [
+            (SUBSCRIBED, AdditionalMetrics::Enabled),
+            (CONTROL, AdditionalMetrics::Withheld),
+        ] {
+            count_viewer_request(
+                &engine,
+                distribution,
+                at,
+                &served_answer(answer),
+                additional,
+            );
+        }
+
+        let held = published(&engine);
+        for (distribution, additional) in [
+            (SUBSCRIBED, AdditionalMetrics::Enabled),
+            (CONTROL, AdditionalMetrics::Withheld),
+        ] {
+            let actual = series_of(&held, distribution);
+            let expected = expected_series(answer.gated, additional);
+            assert_eq!(
+                actual, expected,
+                "case {distribution:?}: identical traffic is told apart only by this \
+                 distribution's own opt-in, so expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 }

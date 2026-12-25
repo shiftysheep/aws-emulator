@@ -114,6 +114,8 @@ mod buildspec;
 /// The environment variables a START overrides a project's with, and the rule such a list
 /// has to satisfy.
 mod environment_overrides;
+/// WHICH values name a key this service can encrypt with.
+mod encryption_key;
 /// The SHAPE of the identifiers the operations that take one as a plain string accept.
 mod identifiers;
 /// Whether the CALLER's own identity-based IAM policies allow the action a request asks for
@@ -149,6 +151,9 @@ mod vpc_network;
 /// error list expresses.
 pub mod wire_refusals;
 mod reported_resources;
+/// The audit record one request of this service leaves behind.
+mod audit;
+pub use audit::*;
 pub use reported_resources::*;
 
 pub use arn_fields::*;
@@ -176,6 +181,7 @@ pub use build_secrets::*;
 pub use build_source::*;
 pub use build_tools::{BuildPrograms, BuildTools};
 pub use buildspec::*;
+pub use encryption_key::*;
 pub use environment_overrides::*;
 pub use identifiers::*;
 pub use project_reference::*;
@@ -459,12 +465,27 @@ pub const REPORT_EXPORT_TYPE_S3: &str = "S3";
 /// `UpdateReportGroup` about the merge of the request onto the stored group: one
 /// rule, one wording, whichever call arrived.
 ///
-/// The rule: an `S3` export has to name the bucket the raw data is exported to
-/// (`S3ReportExportConfig$bucket` — "The name of the S3 bucket where the raw data of
-/// a report are exported"). The model leaves `s3Destination` and its `bucket`
-/// optional because the same structure also describes a `NO_EXPORT` configuration,
-/// so the combination passes the boundary validator and is refused here.
+/// Two rules:
+///
+/// * the key the raw data is encrypted under has to NAME a key
+///   ([`encryption_key_violation`]): `S3ReportExportConfig$encryptionKey` carries a
+///   reference of the same two forms every other key member of this service takes, and
+///   the model types it as `NonEmptyString`, so a value in neither form passes the
+///   boundary validator and is refused here;
+/// * an `S3` export has to name the bucket the raw data is exported to
+///   (`S3ReportExportConfig$bucket` — "The name of the S3 bucket where the raw data of
+///   a report are exported"). The model leaves `s3Destination` and its `bucket`
+///   optional because the same structure also describes a `NO_EXPORT` configuration,
+///   so the combination passes the boundary validator and is refused here.
 pub fn report_export_config_violation(config: &ReportExportConfig) -> Option<String> {
+    if let Some(message) = config
+        .s3_destination
+        .as_ref()
+        .and_then(|destination| destination.encryption_key.as_deref())
+        .and_then(encryption_key_violation)
+    {
+        return Some(message.to_string());
+    }
     let exports_to_bucket = config.export_config_type.as_deref() == Some(REPORT_EXPORT_TYPE_S3);
     let names_a_bucket = config
         .s3_destination
@@ -3908,139 +3929,6 @@ pub fn report_ids_from_arn(arn: &str) -> Option<(&str, &str)> {
     (!name.is_empty() && !id.is_empty()).then_some((name, id))
 }
 
-/// Longest request-derived value one audit field carries.
-///
-/// A SigV4 access key id, a request path and a resource name are all
-/// caller-controlled, so an unbounded echo would let one request emit an
-/// arbitrarily long log line.
-const MAX_AUDIT_FIELD: usize = 256;
-
-/// What the `resource` field reads as when the call resolved no resource.
-pub const AUDIT_NO_RESOURCE: &str = "-";
-
-/// A request-derived value as it may appear in an audit record: control
-/// characters (above all CR and LF, which would forge a second record) replaced,
-/// and the whole value bounded by [`MAX_AUDIT_FIELD`] on a character boundary.
-fn audit_field(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| if character.is_control() { '.' } else { character })
-        .take(MAX_AUDIT_FIELD)
-        .collect()
-}
-
-/// What a call answered, as the one closed set [`audit`] records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuditOutcome {
-    /// A report group was minted and stored.
-    ReportGroupCreated,
-    /// A report group's settings were changed and stored.
-    ReportGroupUpdated,
-    /// A report group was removed from the store.
-    ReportGroupDeleted,
-    /// A compute fleet was minted and stored.
-    FleetCreated,
-    /// A compute fleet's settings were changed and stored.
-    FleetUpdated,
-    /// A compute fleet's deletion was started: the fleet is `PENDING_DELETION` until
-    /// the clock makes its removal from the store due.
-    FleetDeleted,
-    /// The request was refused as invalid (400 `InvalidInputException`).
-    ValidationRefused,
-    /// The caller's own identity-based policies do not allow the action the request asked
-    /// for on the resource it addressed (403 `AccessDeniedException`), so nothing was read
-    /// or written for it ([`identity_authorization`]).
-    AuthorizationRefused,
-    /// A resource of that name already exists (400
-    /// `ResourceAlreadyExistsException`).
-    AlreadyExists,
-    /// An account quota — the service's, or this emulator's own ceiling — was met
-    /// (400 `AccountLimitExceededException`).
-    QuotaExceeded,
-    /// A build project was minted and stored.
-    ProjectCreated,
-    /// A build project's settings were changed and stored.
-    ProjectUpdated,
-    /// A build project was removed from the store, with the resource-based policy
-    /// attached to it.
-    ProjectDeleted,
-    /// A batch build was removed from the store, with the builds of that batch.
-    BuildBatchDeleted,
-    /// A build was removed from the store, with its place in its project's index.
-    BuildDeleted,
-    /// A batch build that was still running was ended by a caller.
-    BuildBatchStopped,
-    /// A batch build that had failed was restarted by a caller, which runs its build
-    /// groups again.
-    BuildBatchRetried,
-    /// No resource of that name exists (400 `ResourceNotFoundException`).
-    NotFound,
-    /// A resource-based policy was stored against a resource's ARN.
-    ResourcePolicyStored,
-    /// A resource-based policy was removed from a resource's ARN, which unshares that
-    /// resource.
-    ResourcePolicyDeleted,
-}
-
-impl AuditOutcome {
-    /// The stable token this outcome is logged as.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ReportGroupCreated => "report-group-created",
-            Self::ReportGroupUpdated => "report-group-updated",
-            Self::ReportGroupDeleted => "report-group-deleted",
-            Self::FleetCreated => "fleet-created",
-            Self::FleetUpdated => "fleet-updated",
-            Self::FleetDeleted => "fleet-deleted",
-            Self::ValidationRefused => "validation-refused",
-            Self::AuthorizationRefused => "authorization-refused",
-            Self::AlreadyExists => "already-exists",
-            Self::QuotaExceeded => "quota-exceeded",
-            Self::ProjectCreated => "project-created",
-            Self::ProjectUpdated => "project-updated",
-            Self::ProjectDeleted => "project-deleted",
-            Self::BuildBatchDeleted => "build-batch-deleted",
-            Self::BuildDeleted => "build-deleted",
-            Self::BuildBatchStopped => "build-batch-stopped",
-            Self::BuildBatchRetried => "build-batch-retried",
-            Self::NotFound => "not-found",
-            Self::ResourcePolicyStored => "resource-policy-stored",
-            Self::ResourcePolicyDeleted => "resource-policy-deleted",
-        }
-    }
-}
-
-/// One structured audit record for a state-changing call: which operation, the
-/// identity the request presented, what it was addressed to, the resource it
-/// resolved and the outcome. The `tracing` subscriber supplies the timestamp.
-///
-/// There is no network peer in the record because a Smithy handler is not given
-/// one: the request's parts carry its method, URI, headers and extensions, and
-/// nothing in this framework puts a peer address in them, so the presented
-/// credential is what identifies the caller. Never the credential itself — only
-/// the access key id — and deliberately metadata only: no tag, buildspec or
-/// export destination is logged, so a caller's own data never reaches the log.
-/// Every interpolated value is request-derived, so [`audit_field`] bounds it and
-/// replaces the control characters that would otherwise let one request forge a
-/// second record.
-pub fn audit(
-    operation: &str,
-    parts: &::http::request::Parts,
-    outcome: AuditOutcome,
-    resource: Option<&str>,
-) {
-    ::tracing::info!(
-        target: "emulator::audit",
-        service = ARN_NAMESPACE,
-        operation = %audit_field(operation),
-        access_key_id = %audit_field(&request_initiator(parts)),
-        request_target = %audit_field(&format!("{} {}", parts.method, parts.uri.path())),
-        resource = %audit_field(resource.unwrap_or(AUDIT_NO_RESOURCE)),
-        outcome = outcome.as_str(),
-        "codebuild api call"
-    );
-}
-
 /// `arn:aws:codebuild:<region>:<account>:token/<server type, lowercased>` — the
 /// token ARN `ImportSourceCredentials` returns and `DeleteSourceCredentials`
 /// takes, as AWS documents it for the CLI
@@ -4449,9 +4337,34 @@ pub fn effective_environment(mut environment: ProjectEnvironment) -> ProjectEnvi
             .image_pull_credentials_type
             .unwrap_or_else(|| DEFAULT_IMAGE_PULL_CREDENTIALS_TYPE.to_string()),
     );
-    environment.environment_variables =
-        Some(environment.environment_variables.unwrap_or_default());
+    environment.environment_variables = Some(
+        environment
+            .environment_variables
+            .unwrap_or_default()
+            .into_iter()
+            .map(effective_environment_variable)
+            .collect(),
+    );
     environment
+}
+
+/// One environment variable as a started run — and the stored project it runs — reports it: the
+/// value the request carried, under the type it is read as.
+///
+/// A variable that states no type is read as one carrying its value in plain text:
+/// `EnvironmentVariable$type` documents `PLAINTEXT` as "an environment variable in plain text
+/// format. This is the default value", and a build of the project sets such a variable from the
+/// value itself rather than resolving it through another service
+/// ([`buildspec::PLAINTEXT_VARIABLE_TYPE`], the reading every part of this service gives an
+/// untyped variable). So the record states the type the variable is read under rather than
+/// leaving the member absent for each reader to default again.
+fn effective_environment_variable(mut variable: EnvironmentVariable) -> EnvironmentVariable {
+    variable.r#type = Some(
+        variable
+            .r#type
+            .unwrap_or_else(|| buildspec::PLAINTEXT_VARIABLE_TYPE.to_string()),
+    );
+    variable
 }
 
 /// How long a build may sit queued when nothing named a `queuedTimeoutInMinutes`.
@@ -4723,9 +4636,8 @@ pub const DEFAULT_BATCH_TIMEOUT_MINUTES: i32 = BATCH_TIMEOUT_MAX_MINUTES;
 /// `restrictions.maximumBuildsAllowed`.
 ///
 /// `BatchRestrictions$maximumBuildsAllowed` ("the maximum number of builds allowed") is
-/// optional and unconstrained in the model. Recorded behaviour: a batch started with a
-/// configuration that restricts nothing reports this count as the restriction it RUNS
-/// WITH.
+/// optional and unconstrained in the model. Recorded behaviour: a project or a batch whose
+/// configuration restricts nothing reports this count as the restriction it is held to.
 pub const DEFAULT_MAXIMUM_BUILDS_ALLOWED: i32 = 100;
 
 /// `buildBatchConfig` as a started batch build reports it: the configuration the batch
@@ -4735,24 +4647,13 @@ pub const DEFAULT_MAXIMUM_BUILDS_ALLOWED: i32 = 100;
 /// The same rule [`effective_cache`], [`effective_source`] and [`effective_environment`]
 /// apply to the other configuration objects a run carries: a started batch reports what
 /// it runs with rather than only the members the request or the project happened to
-/// carry, so a configuration that states no timeout runs to
-/// [`DEFAULT_BATCH_TIMEOUT_MINUTES`] and one that restricts nothing runs under
-/// [`DEFAULT_MAXIMUM_BUILDS_ALLOWED`]. Only members CodeBuild resolves a value for are
-/// filled: a member whose unset value is not a value the batch runs with — the batch's own
-/// service role, `combineArtifacts`, `batchReportMode`, the compute types and fleets a
-/// restriction may name — stays as stated.
+/// carry. Every member CodeBuild resolves a value for is resolved the way the PROJECT's own
+/// configuration resolves it ([`effective_project_build_batch_config`]), so a batch and the
+/// project it was started from report the same configuration.
 pub fn effective_build_batch_config(
     config: Option<crate::ops::types::ProjectBuildBatchConfig>,
 ) -> crate::ops::types::ProjectBuildBatchConfig {
-    let mut config = effective_project_build_batch_config(config.unwrap_or_default());
-    let mut restrictions = config.restrictions.take().unwrap_or_default();
-    restrictions.maximum_builds_allowed = Some(
-        restrictions
-            .maximum_builds_allowed
-            .unwrap_or(DEFAULT_MAXIMUM_BUILDS_ALLOWED),
-    );
-    config.restrictions = Some(restrictions);
-    config
+    effective_project_build_batch_config(config.unwrap_or_default())
 }
 
 /// `buildBatchConfig` as a build PROJECT stores it: the batch build options the project
@@ -4762,13 +4663,25 @@ pub fn effective_build_batch_config(
 /// that the batch build must be completed in", and a configuration that states none still
 /// has one ([`DEFAULT_BATCH_TIMEOUT_MINUTES`]): a client reading the project back to find
 /// the effective limit — the deadline its own wait logic is built on — must find the value
-/// a batch would run to rather than null. The fan-out RESTRICTIONS are not resolved here:
-/// `BatchRestrictions` describes what a batch build is allowed to do, which is settled per
-/// batch by [`effective_build_batch_config`] rather than stored on the project.
+/// a batch would run to rather than null. The fan-out RESTRICTIONS are resolved the same
+/// way: `BatchRestrictions$maximumBuildsAllowed` bounds how many builds a batch of this
+/// project may fan out into, and a configuration that restricts nothing is still held to
+/// [`DEFAULT_MAXIMUM_BUILDS_ALLOWED`], so the stored record states that ceiling rather than
+/// leaving a client to find the restriction block absent. Only members CodeBuild resolves a
+/// value for are filled: a member whose unset value is not a value a batch is held to — the
+/// batch's own service role, `combineArtifacts`, `batchReportMode`, and the compute types
+/// and fleets a restriction may name — stays as stated.
 pub fn effective_project_build_batch_config(
     mut config: crate::ops::types::ProjectBuildBatchConfig,
 ) -> crate::ops::types::ProjectBuildBatchConfig {
     config.timeout_in_mins = Some(config.timeout_in_mins.unwrap_or(DEFAULT_BATCH_TIMEOUT_MINUTES));
+    let mut restrictions = config.restrictions.take().unwrap_or_default();
+    restrictions.maximum_builds_allowed = Some(
+        restrictions
+            .maximum_builds_allowed
+            .unwrap_or(DEFAULT_MAXIMUM_BUILDS_ALLOWED),
+    );
+    config.restrictions = Some(restrictions);
     config
 }
 

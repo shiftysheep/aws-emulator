@@ -36,7 +36,7 @@ use super::approve_status_admission::expected_approval_refusal;
 // The sentence an `If-Match` the service issued for no current version of the record is
 // refused with belongs to the suite that owns that mapping, so this one asserts the same
 // text.
-use super::precondition_failure_is_one_mapping::ETAG_MISMATCH_MESSAGE;
+use super::precondition_failure_is_one_mapping::etag_mismatch_message;
 // The sentence AWS states a plan-tier incompatibility with is the suite that owns that
 // wording's, so this one asserts against the same expected text.
 use super::plan_tier_incompatibility_refusal::incompatible_with_tier;
@@ -290,7 +290,7 @@ async fn a_repeated_client_token_returns_the_original_subscription() {
 // If-Match
 // ---------------------------------------------------------------------------
 
-/// Every mutating operation refuses a stale `If-Match` with a 409 `ConflictException`
+/// Every mutating operation refuses a stale `If-Match` with a 400 `ValidationException`
 /// and leaves the subscription untouched, then accepts the current one.
 #[tokio::test]
 async fn if_match_is_enforced_by_every_mutating_operation() {
@@ -351,13 +351,13 @@ async fn if_match_is_enforced_by_every_mutating_operation() {
 
             let refused = call(&router, case.operation, body.clone(), Some(stale)).await;
             assert_eq!(
-                refused.status, 409,
-                "case {}/{stale:?}: a stale If-Match must be refused 409, got {} {:?}",
+                refused.status, 400,
+                "case {}/{stale:?}: a stale If-Match must be refused 400, got {} {:?}",
                 case.operation, refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ConflictException"),
+                Some("ValidationException"),
                 "case {}/{stale:?}: unexpected error code for {:?}",
                 case.operation,
                 refused.body
@@ -2863,9 +2863,9 @@ async fn disassociate_shares_the_arn_and_if_match_refusals() {
             "a stale If-Match",
             arn.clone(),
             "stale-etag".to_string(),
-            409,
-            "ConflictException",
-            ETAG_MISMATCH_MESSAGE.to_string(),
+            400,
+            "ValidationException",
+            etag_mismatch_message("stale-etag"),
         ),
     ];
 

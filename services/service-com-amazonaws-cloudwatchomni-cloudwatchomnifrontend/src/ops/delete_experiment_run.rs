@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteExperimentRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteExperimentRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteExperimentRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +147,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteExperimentRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteExperimentRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteExperimentRun"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteExperimentRunError::from(
+                DeleteExperimentRunErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the CloudWatchOmni store is unavailable".to_string(),
+                        error_code: None,
+                    },
+                ),
+            )
+        })?;
+
+        let mut store = state.lock();
+        // "Deleting a run that does not exist or was already deleted succeeds, but the
+        // experiment must exist": the experiment is the resource this call addresses a run
+        // inside, so an id the store holds no experiment under is the one miss it reports.
+        let Some(experiment) = store.experiments.get_mut(&input.experiment_id) else {
+            drop(store);
+            audit(ctx, &input, "refused_unknown_experiment");
+            return Err(DeleteExperimentRunErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::experiment_not_found_message(&input.experiment_id),
+                    resource_type: Some(crate::state::EXPERIMENT_RESOURCE_TYPE.to_string()),
+                    resource_id: Some(input.experiment_id.clone()),
+                    error_code: None,
+                },
+            )
+            .into());
+        };
+
+        if let Some(run) = experiment.runs.get(&input.run_id) {
+            // "Fails with a ConflictException (RUN_ACTIVE) while the run is RUNNING or
+            // STOPPING; stop or complete it first."
+            if run.is_active() {
+                drop(store);
+                audit(ctx, &input, "refused_run_active");
+                return Err(conflict(crate::state::RUN_ACTIVE, &input.run_id));
+            }
+            // "Also fails with RUN_REFERENCED for a live control run while its target run
+            // exists": the control is part of how that run is read, so it goes with it.
+            let referenced = run.summary.role == crate::state::RUN_ROLE_CONTROL
+                && run
+                    .detail
+                    .target_run_id
+                    .as_ref()
+                    .is_some_and(|target_run_id| experiment.runs.contains_key(target_run_id));
+            if referenced {
+                drop(store);
+                audit(ctx, &input, "refused_run_referenced");
+                return Err(conflict(crate::state::RUN_REFERENCED, &input.run_id));
+            }
+        }
+
+        // "Also deletes the run's stored results and cases, and the live control run of a
+        // target run": the cases are held with the run, so releasing the record releases
+        // them, and the live control run that exists only to be compared with this one goes
+        // with it.
+        let released = experiment.runs.remove(&input.run_id);
+        if released.is_some() {
+            // The live control run that exists only to be compared with this one goes with it,
+            // and its id is remembered as deleted for the same reason this one's is: the
+            // records it wrote to its own log stream are kept.
+            let control_runs: Vec<String> = experiment
+                .runs
+                .values()
+                .filter(|run| {
+                    run.summary.role == crate::state::RUN_ROLE_CONTROL
+                        && run.detail.target_run_id.as_deref() == Some(input.run_id.as_str())
+                })
+                .map(|run| run.summary.run_id.clone())
+                .collect();
+            for control_run_id in control_runs {
+                experiment.runs.remove(&control_run_id);
+                experiment.remember_deleted_run(&control_run_id);
+            }
+            // "Records in the experiment's results log group … are kept, so a deleted run's ID
+            // cannot be reused": the experiment remembers the id so a later report under it is
+            // refused rather than appended to a second run writing the same stream.
+            experiment.remember_deleted_run(&input.run_id);
+        }
+        drop(store);
+
+        // "Deleting a run that does not exist or was already deleted succeeds": both outcomes
+        // are the same empty success, and the audit record is what distinguishes them.
+        audit(
+            ctx,
+            &input,
+            if released.is_some() {
+                "deleted"
+            } else {
+                "already_absent"
+            },
+        );
+        Ok(DeleteExperimentRunOutput {})
     }
+}
+
+/// A refusal of a delete the run's own state blocks, naming the run it was made for.
+fn conflict(message: &str, run_id: &str) -> DeleteExperimentRunError {
+    DeleteExperimentRunErrorModeled::ConflictException(ConflictException {
+        message: message.to_string(),
+        conflict_type: None,
+        resource_id: Some(run_id.to_string()),
+        resource_type: Some(crate::state::EXPERIMENT_RUN_RESOURCE_TYPE.to_string()),
+        error_code: None,
+    })
+    .into()
+}
+
+/// Record this state change, or the refusal of one, the way this service's other state changes
+/// do: which access key id the request presented, what it asked for, and the outcome.
+fn audit(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    input: &DeleteExperimentRunInput,
+    outcome: &str,
+) {
+    ::tracing::info!(
+        operation = "DeleteExperimentRun",
+        access_key_id = %::emulator_server::extract_akid(&ctx.parts().headers),
+        experiment_id = %input.experiment_id,
+        run_id = %input.run_id,
+        outcome = %outcome,
+        "cloudwatchomni state change"
+    );
 }

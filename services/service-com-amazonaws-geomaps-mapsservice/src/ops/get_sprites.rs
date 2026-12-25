@@ -10,8 +10,9 @@
 //! atlas computed per request, and the PNG is drawn from those same
 //! rectangles, so the index always describes the sheet it is paired with. Both
 //! are served as STORED objects of the asset bucket, so both carry that
-//! bucket's object headers — see `crate::service::wire` — while each reports
-//! the media type of the document it is, which `FileName` is what selects.
+//! bucket's object headers — see `crate::service::wire` — and both are
+//! delivered under that bucket's stored media type, with each file's own format
+//! carried by its body.
 //!
 //! ## Shape of an operation
 //!
@@ -186,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        let sheet = {
+        let (sheet, delivered_as) = {
             let catalog = state.lock();
             let Some(sheet) = catalog.sprites.get(&(style, scheme, variant)) else {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
@@ -198,8 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // Read the record and release the catalog: scaling the stored
             // sheet, drawing it and encoding it read nothing further from
-            // state.
-            sheet.clone()
+            // state. The media type of the object store that holds the sheet
+            // is read in the same pass, because it is what either file is
+            // delivered under.
+            (sheet.clone(), catalog.asset_delivery.content_type.clone())
         };
 
         let layout = assets::layout_sprites(&sheet, file.pixel_ratio);
@@ -210,11 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetSpritesOutput {
             e_tag: Some(assets::etag(&body)),
-            // A sheet's two files are two different documents, so each reports
-            // its own media type — the PNG's for the sheet, JSON's for the
-            // index — and `FileName` is the only thing that chooses between
-            // them.
-            content_type: Some(file.kind.content_type().to_string()),
+            // A sheet's two files are two different documents, but both are
+            // objects of the asset bucket, so both are delivered under that
+            // bucket's stored media type; `FileName` chooses which document the
+            // body is, not what it is announced as.
+            content_type: Some(delivered_as),
             cache_control: Some(sheet.cache_control.clone()),
             blob: Some(body),
         })

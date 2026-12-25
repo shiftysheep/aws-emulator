@@ -33,7 +33,12 @@
 //!   error class and status;
 //! * an ARCHIVED project is refused `ValidationException`, and its stored record stays
 //!   READABLE ("You can read the archived project's stored configuration until Amazon Bedrock
-//!   purges the project").
+//!   purges the project");
+//! * last, the PROVIDER's permission: a write "requires applicable project, account, or
+//!   organization approval for a storage-capable trusted access program of the provider, with
+//!   no applicable revocation. Otherwise, the operation returns ConflictException", while a
+//!   DELETE needs none ("you do not need to participate in the program to delete the
+//!   configuration").
 //!
 //! Every refusal stores nothing, so the record a project held before one is the record it
 //! holds after.
@@ -60,6 +65,9 @@
 //! bucket and the key over the three answers their services can give: resources those
 //! services hold, resources they answer they hold none of, and no such service mounted to
 //! ask at all.
+//! [`a_write_needs_the_providers_approval_and_a_delete_does_not`] drives the approvals a scope
+//! can hold against the provider a write addresses — none, one for the other provider, one
+//! granted to another project, and one granted at a scope that reaches this project.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
@@ -90,18 +98,17 @@ const SCOPE_PROJECT: &str = "project";
 /// with. Spelled out here rather than read off the handler, so a re-wording of it fails this
 /// suite instead of following it; it carries no part of the request.
 const CONFIGURATION_REQUIRED: &str =
-    "You must provide a storage configuration when the storage destination is \
-     customer_managed.";
+    "storageConfiguration with s3BucketArn, kmsKeyArn, and s3BucketOwner is required when \
+     storageDestination is customer_managed.";
 
 /// The sentence an `amazon_managed` write carrying a `storageConfiguration` is refused with:
 /// the same rule's other half, worded as that sentence's own negative.
 const CONFIGURATION_NOT_SUPPORTED: &str =
-    "You must not provide a storage configuration when the storage destination is \
-     amazon_managed.";
+    "storageConfiguration must not be provided when storageDestination is amazon_managed.";
 
 /// The sentence a write naming the account's default project is refused with.
-const DEFAULT_PROJECT_SENTENCE: &str = "The default project is not supported. Use the \
-                                        account-level retention storage operations instead.";
+const DEFAULT_PROJECT_SENTENCE: &str = "The default project cannot carry a retention storage \
+                                        configuration; the account scope applies.";
 
 /// The sentence a write addressing an archived project is refused with — a put that would
 /// store a record and a delete that would remove one alike.
@@ -136,7 +143,10 @@ const BUCKET: &str = "retained-model-data";
 /// is not about what AWS KMS answers.
 const KEY_ID: &str = "11111111-2222-3333-4444-555555555555";
 
-/// `POST /projects`, answering the `(id, arn)` of the project it minted.
+/// `POST /projects`, answering the `(id, arn)` of the project it minted, with the provider
+/// approvals a retention storage WRITE to it needs already recorded
+/// ([`given_storage_approval`]) — every row below whose rule is about an admitted write
+/// addresses a project a storage-capable program of the provider has approved.
 async fn given_project(emu: &Emulator, name: &str) -> (String, String) {
     let reply = emu
         .call("POST", "/projects", Some(json!({ "name": name })))
@@ -146,7 +156,27 @@ async fn given_project(emu: &Emulator, name: &str) -> (String, String) {
         "case {name:?}: CreateProject must answer 200, got {} {:?}",
         reply.status, reply.body
     );
-    (reply.text("id"), reply.text("arn"))
+    let (id, arn) = (reply.text("id"), reply.text("arn"));
+    for model_provider in MODEL_PROVIDERS {
+        given_storage_approval(emu, &arn, model_provider);
+    }
+    (id, arn)
+}
+
+/// Record the approval a storage-capable trusted access program of `model_provider` grants the
+/// project `project_arn`, in the very store the handlers read.
+///
+/// An approval is the PROVIDER's to grant — no operation of this service creates one, and
+/// "enrollment is not required to save the configuration" — so a row whose rule is about an
+/// admitted write seeds it the way [`given_archived`] seeds the other state no request of the
+/// row itself produces.
+fn given_storage_approval(emu: &Emulator, project_arn: &str, model_provider: &str) {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    state.lock().retention_storage_approvals.insert((
+        bedrock::state::TrustedAccessEnrollmentScope::Project(project_arn.to_string()),
+        model_provider.to_string(),
+    ));
 }
 
 /// Move the project `project_arn` to `archived` in the very store the handlers read, so a row
@@ -1153,3 +1183,131 @@ async fn an_archived_project_stops_being_deleted_and_stays_readable() {
         "case the store: the refused delete removed nothing, expected 1 record, got {stored}"
     );
 }
+
+/// RULE: a WRITE needs an applicable approval for a storage-capable trusted access program of
+/// the provider it addresses — "otherwise, the operation returns ConflictException" — and a
+/// DELETE needs none ("you do not need to participate in the program to delete the
+/// configuration"); the refused write stores nothing.
+///
+/// The rows span the approvals a scope can hold against the provider a write addresses: no
+/// approval at all, an approval for the OTHER provider, an approval granted at the account
+/// scope (which reaches every project of it), an approval granted at the organization scope,
+/// and an approval granted to ANOTHER project.
+#[tokio::test]
+async fn a_write_needs_the_providers_approval_and_a_delete_does_not() {
+    let emu = emulator();
+    // These two projects are created WITHOUT the approvals `given_project` seeds, so each row
+    // decides for itself which approval applies.
+    let unapproved = emu
+        .call(
+            "POST",
+            "/projects",
+            Some(json!({ "name": "retention-storage-unapproved" })),
+        )
+        .await;
+    let (project_id, project_arn) = (unapproved.text("id"), unapproved.text("arn"));
+    let other = emu
+        .call(
+            "POST",
+            "/projects",
+            Some(json!({ "name": "retention-storage-other" })),
+        )
+        .await;
+    let other_arn = other.text("arn");
+    let sentence = format!(
+        "No applicable approval for a storage-capable trusted access program of {} applies to \
+         this project.",
+        MODEL_PROVIDERS[0]
+    );
+
+    // (case, the scope the approval is granted at, the provider it is granted for, whether the
+    // write of MODEL_PROVIDERS[0] to this project is then approved)
+    let rows: Vec<(&str, Option<bedrock::state::TrustedAccessEnrollmentScope>, &str, bool)> = vec![
+        ("no approval at all", None, MODEL_PROVIDERS[0], false),
+        (
+            "an approval for the other provider",
+            Some(bedrock::state::TrustedAccessEnrollmentScope::Project(
+                project_arn.clone(),
+            )),
+            MODEL_PROVIDERS[1],
+            false,
+        ),
+        (
+            "an approval granted to another project",
+            Some(bedrock::state::TrustedAccessEnrollmentScope::Project(
+                other_arn.clone(),
+            )),
+            MODEL_PROVIDERS[0],
+            false,
+        ),
+        (
+            "an approval granted at the organization scope",
+            Some(bedrock::state::TrustedAccessEnrollmentScope::Organization),
+            MODEL_PROVIDERS[0],
+            true,
+        ),
+    ];
+
+    for (case, scope, model_provider, approved) in rows {
+        if let Some(scope) = scope {
+            let state = bedrock::state::service_state(&*emu.engine)
+                .expect("the shared engine carries this service's store");
+            state
+                .lock()
+                .retention_storage_approvals
+                .insert((scope, model_provider.to_string()));
+        }
+
+        // A delete is served whatever the approvals say, and takes nothing away while the
+        // provider holds no record.
+        let deleted = delete_storage(&emu, &project_id, MODEL_PROVIDERS[0]).await;
+        assert_deleted(&format!("the delete under {case}"), &deleted);
+
+        let reply = put_storage(
+            &emu,
+            &project_id,
+            MODEL_PROVIDERS[0],
+            json!({ "storageDestination": AMAZON_MANAGED }),
+        )
+        .await;
+        if approved {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: an approved write is served, got {} {:?}",
+                reply.status, reply.body
+            );
+        } else {
+            assert_eq!(
+                (reply.status, reply.error.as_deref()),
+                (400, Some("ConflictException")),
+                "case {case:?}: expected 400 ConflictException, got {} {:?} {:?}",
+                reply.status,
+                reply.error,
+                reply.body
+            );
+            let message = reply.get("message");
+            assert_eq!(
+                message.as_str(),
+                Some(sentence.as_str()),
+                "case {case:?}: expected {sentence:?}, got {message:?}"
+            );
+            let read = get_storage(&emu, &project_id, MODEL_PROVIDERS[0]).await;
+            assert_eq!(
+                (read.status, read.error.as_deref()),
+                (404, Some("ResourceNotFoundException")),
+                "case {case:?}: a refused write stores nothing, so the read reports the \
+                 configuration absent, got {} {:?} {:?}",
+                read.status,
+                read.error,
+                read.body
+            );
+            let message = read.get("message");
+            assert_eq!(
+                message.as_str(),
+                Some(CONFIGURATION_NOT_FOUND_SENTENCE),
+                "case {case:?}: expected {CONFIGURATION_NOT_FOUND_SENTENCE:?}, got {message:?}"
+            );
+        }
+    }
+}
+

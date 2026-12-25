@@ -237,6 +237,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // reports is the recorded one plus what Amazon EKS last answered for that
                     // entry (`state::described_eks_configuration`).
                     let eks_configuration = batch::described_eks_configuration(&environment);
+                    // Read before the record is taken apart too: the detail the service
+                    // publishes beside the status this read reports
+                    // ([`batch::ComputeEnvironment::described_status_reason`]).
+                    let status_reason = environment.described_status_reason();
                     ComputeEnvironmentDetail {
                         compute_environment_name: environment.name,
                         compute_environment_arn: environment.arn,
@@ -252,7 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         r#type: Some(environment.ce_type),
                         state: Some(environment.state),
                         status: Some(environment.status),
-                        status_reason: environment.status_reason,
+                        // `statusReason` is the documented companion of `status` ("additional
+                        // details for the current status of the compute environment"), so it is
+                        // reported beside it: the reason the record carries, else the one the
+                        // service publishes for the status the environment is in
+                        // ([`batch::ComputeEnvironment::described_status_reason`]).
+                        status_reason,
                         // Always materialised: the modelled collections of the compute
                         // resources are reported present and EMPTY where the environment holds
                         // nothing in them — a Fargate environment's EC2-only lists, for one —

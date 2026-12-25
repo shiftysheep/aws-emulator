@@ -89,6 +89,9 @@ mod reactions;
 /// The refusal classes this service answers with the error type alone, carrying no
 /// `message` member at all.
 mod unworded_refusals;
+/// Whether an identity a request names is one the account holds, read from the IAM
+/// records of the same engine.
+mod identity_records;
 
 pub use approval_rule_content::*;
 pub use comment_anchors::*;
@@ -98,6 +101,7 @@ pub use encryption_key::*;
 pub use encryption_key_use::*;
 pub use enum_value_refusals::*;
 pub use file_refusals::*;
+pub use identity_records::*;
 pub use length_limits::*;
 pub use reactions::*;
 pub use triggers::*;
@@ -2871,6 +2875,22 @@ pub const MAX_APPROVAL_RULES_PER_PULL_REQUEST: usize = 30;
 pub const APPROVAL_RULE_NAME_REQUIRED_MESSAGE: &str =
     "An approval rule name is required, but was not specified.";
 
+/// `ApprovalRuleDoesNotExistException`'s message: the failure, naming the rule the
+/// request asked about, then the two things a caller gets wrong — the name, and the
+/// pull request the rule is read against — because a rule created on a pull request is
+/// addressed by BOTH, so a rule that exists on another pull request answers this same
+/// refusal.
+///
+/// Worded here once for every operation that addresses an approval rule by name on a
+/// pull request.
+pub fn approval_rule_does_not_exist_message(approval_rule_name: &str) -> String {
+    format!(
+        "No approval rule exists with the following name: {approval_rule_name}. Verify that you \
+         have provided the correct name, and that you have provided the ID of the pull request \
+         where this rule has been applied."
+    )
+}
+
 /// `ApprovalRuleNameAlreadyExistsException`'s message: a FIXED sentence with no
 /// variable part at all. The exception's own documentation states the rule it
 /// reports — "An approval rule with that name already exists. Approval rule names
@@ -4572,7 +4592,7 @@ pub fn keep_empty_folders<'a>(
 #[macro_export]
 macro_rules! trigger_refusal {
     ($modeled:ident, $problem:expr) => {{
-        let problem: $crate::state::TriggerProblem = $problem;
+        let problem: $crate::state::TriggerProblem<'_> = $problem;
         let message = Some(problem.message());
         match problem {
             $crate::state::TriggerProblem::TooManyTriggers => {
@@ -4616,6 +4636,7 @@ macro_rules! trigger_refusal {
                 )
             }
             $crate::state::TriggerProblem::EventsInvalid
+            | $crate::state::TriggerProblem::EventNotAllowed(_)
             | $crate::state::TriggerProblem::EventsAllCombined => {
                 $modeled::InvalidRepositoryTriggerEventsException(
                     $crate::ops::types::InvalidRepositoryTriggerEventsException { message },

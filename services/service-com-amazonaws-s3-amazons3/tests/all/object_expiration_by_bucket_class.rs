@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a READ of an object reports for the lifecycle-expiration member, by the CLASS of the
-//! bucket that holds it.
+//! What an operation that reports the lifecycle-expiration member answers for it, by the CLASS
+//! of the bucket that holds the object.
 //!
-//! `Expiration` is bound to the `x-amz-expiration` response header on every read of an object
-//! (`smithy_query(query="operation",operation="GetObject,HeadObject")` reports
-//! `Expiration: {httpHeader: "x-amz-expiration"}`), and what it carries is "the expiry-date and
-//! rule-id key-value pairs providing object expiration information" of the rule in force
-//! (`GetObjectOutput$Expiration`). A DIRECTORY bucket runs no such rule — "object expiration
+//! `Expiration` is bound to the `x-amz-expiration` response header on every read AND every write
+//! of an object (`smithy_query(query="operation",operation="GetObject,HeadObject,PutObject,CopyObject")`
+//! reports `Expiration: {httpHeader: "x-amz-expiration"}` on each), and what it carries is "the
+//! expiry-date and rule-id key-value pairs providing object expiration information" of the rule in
+//! force (`GetObjectOutput$Expiration`). A DIRECTORY bucket runs no such rule — "object expiration
 //! information is not returned in directory buckets" (the same member) — and the service says so
-//! on every read of such an object with the fixed token it states a member it does not implement
-//! by, rather than by leaving the header out: a lifecycle-aware reader can then tell a bucket
-//! class that reports no expiry from an object that no rule expires.
+//! with the fixed token it states a member it does not implement by, rather than by leaving the
+//! header out: a lifecycle-aware client can then tell a bucket class that reports no expiry from an
+//! object that no rule expires.
 //!
-//! RULE: a read of an object in a directory bucket reports that fixed token for the member, and a
-//! read of an object in a general purpose bucket reports what the bucket's own lifecycle
-//! configuration dates — nothing at all while no rule in effect expires the object. What the
-//! general purpose side computes from a configuration is pinned over a table of rules by
-//! [`super::bucket_lifecycle_configuration`]; what this suite pins is the bucket CLASS the answer
-//! is read by, over both reads of an object and against the WRITE, which reports no expiry for a
-//! directory bucket at all.
+//! RULE: an operation reporting the member for an object in a directory bucket reports that fixed
+//! token, and for an object in a general purpose bucket reports what the bucket's own lifecycle
+//! configuration dates — nothing at all while no rule in effect expires the object. The answer is
+//! the bucket CLASS's, not the calling operation's, so the write that stores the object reports it
+//! as the two reads do. What the general purpose side computes from a configuration is pinned over
+//! a table of rules by [`super::bucket_lifecycle_configuration`]; what this suite pins is the
+//! bucket CLASS the answer is read by, over the write and both reads of an object.
 //!
 //! The rows differ along what the rule generalises over: the class of the bucket, and — for a
 //! directory bucket — which zone it is placed in, so the answer is the class's and not one
@@ -72,7 +72,8 @@ fn reported(answer: &Answer) -> Option<String> {
 async fn a_read_reports_the_expiration_its_buckets_class_states() {
     let router = router();
 
-    // (the case, the class, the bucket's name, what a READ of its object must report).
+    // (the case, the class, the bucket's name, what an operation reporting the member for its
+    // object must answer).
     let rows: [(&str, Kind, &str, Option<&str>); 4] = [
         (
             "a directory bucket in one Availability Zone",
@@ -129,12 +130,12 @@ async fn a_read_reports_the_expiration_its_buckets_class_states() {
             written.status,
             text(&written)
         );
-        // The WRITE reports no expiry for either class here: a directory bucket dates none at
-        // all, and a general purpose bucket with no configuration has no rule to date one.
+        // The WRITE reports the same answer its bucket's class states: the member is about the
+        // bucket that holds the object, not about the call that asked.
         assert_eq!(
-            reported(&written),
-            None,
-            "case {case:?}: a write must report no expiration, got {:?}",
+            reported(&written).as_deref(),
+            expected,
+            "case {case:?}: a write must report {expected:?}, got {:?}",
             reported(&written)
         );
 

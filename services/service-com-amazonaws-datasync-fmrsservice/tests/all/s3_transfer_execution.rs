@@ -75,6 +75,21 @@ pub(crate) struct Aws {
 impl Aws {
     /// Stand up the router with the three services mounted on a fresh engine.
     pub(crate) fn new() -> Self {
+        Self::assembled(false)
+    }
+
+    /// The same three services with the owners of FILE SYSTEMS beside them — Amazon FSx and
+    /// Amazon EFS, and the Amazon EC2 whose subnets a file system is placed in — on that one
+    /// engine, for a suite that drives a transfer through a location whose data is the files
+    /// of a file system.
+    pub(crate) fn with_file_systems() -> Self {
+        Self::assembled(true)
+    }
+
+    /// The router every case is driven against: DataSync, the object store and IAM, and the
+    /// owners of file systems where `file_systems` asks for them — all on ONE engine, so
+    /// every resource a case names is one the service that owns it really holds.
+    fn assembled(file_systems: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -91,12 +106,27 @@ impl Aws {
                 Arc::clone(&engine),
             ),
         );
+        if file_systems {
+            router.register_service(
+                service_com_amazonaws_fsx_awssimbaapiservice_v20180301::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+            router.register_service(
+                service_com_amazonaws_efs_magnolioapiservice_v20150201::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+            router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+                Arc::clone(&engine),
+            ));
+        }
         Self { router }
     }
 
     /// A handle to this emulator for driving it through an AWS SDK client: the same
     /// in-process seam the handlers reach the object store and IAM through.
-    fn callback(&self) -> EmbeddedEmulator {
+    pub(crate) fn callback(&self) -> EmbeddedEmulator {
         EmbeddedEmulator::from_router(self.router.clone())
     }
 
@@ -202,7 +232,7 @@ impl Aws {
     }
 
     /// What `bucket` holds now, as (key, bytes) pairs in key order.
-    async fn bucket_contents(&self, bucket: &str) -> Vec<(String, Vec<u8>)> {
+    pub(crate) async fn bucket_contents(&self, bucket: &str) -> Vec<(String, Vec<u8>)> {
         let listed = self
             .s3()
             .list_objects_v2()

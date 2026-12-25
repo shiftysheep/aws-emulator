@@ -253,6 +253,18 @@ pub const MAX_RATE_INSTANCES_PER_RULE: usize = 4_096;
 /// replaces it: that header is the client's own claim about where it came from.
 pub const IN_PROCESS_CLIENT_IP: &str = "127.0.0.1";
 
+/// The HTTP version a request this emulator serves arrives under, which is what WAF
+/// reports about one it inspected (`HTTPRequest$HTTPVersion`: "the HTTP version specified
+/// in the … web request, for example, `HTTP/1.1`").
+///
+/// A version is a property of the INTERFACE a request arrived on rather than of anything in
+/// the request, and every request a protected resource's service hands to this evaluation
+/// came off one of this emulator's own HTTP interfaces: the front door, which hands a
+/// dispatched request over whole, and the core-owned listeners, whose planes read an
+/// HTTP/1.1 request line themselves. So this is the version the client sent the request
+/// with, for every request this evaluation sees.
+pub const SERVED_HTTP_VERSION: &str = "HTTP/1.1";
+
 /// The header a request that traversed a proxy reports its origin address in, and the
 /// header a `ForwardedIPConfig` names by default ("commonly, this is the
 /// X-Forwarded-For (XFF) header").
@@ -425,6 +437,9 @@ impl InspectedRequest {
 
     /// The request as `GetSampledRequests` reports it.
     ///
+    /// `country` is the country the request's origin address resolves to, which the
+    /// evaluation that saw the request reads ([`origin_country`]).
+    ///
     /// A sample is HELD in the store until the population rolls over, so what it holds
     /// is bounded in BYTES as well as in count: the headers are the ones the host
     /// service would have forwarded — "a maximum of 200 headers and at most 8 KB of
@@ -432,7 +447,7 @@ impl InspectedRequest {
     /// of those two it reaches first, and the reported URI is clamped to the same byte
     /// budget. Without the byte bound a request choosing its own header lengths would
     /// decide how much memory one stored sample costs.
-    fn sampled(&self) -> HTTPRequest {
+    fn sampled(&self, country: Option<&str>) -> HTTPRequest {
         let mut held = 0_usize;
         let mut headers: Vec<HTTPHeader> = Vec::new();
         for (name, value) in self.headers.iter().take(MAX_INSPECTED_HEADERS) {
@@ -448,12 +463,16 @@ impl InspectedRequest {
         HTTPRequest {
             client_ip: Some(self.client_ip.clone()),
             // `HTTPRequest$Country` is "the two-letter country code for the country
-            // that the request originated in", which needs a geolocation database
-            // this emulator holds none of; see this module's own docs.
-            country: None,
+            // that the request originated from", which is where the ORIGIN address
+            // resolves to ([`geo::origin_country`]); a sample of a request whose origin
+            // resolves to no country reports none, the member being one the shape leaves
+            // optional.
+            country: country.map(str::to_string),
             uri: Some(clamped(&self.request_uri(), HEADER_INSPECTION_LIMIT)),
             method: Some(clamped(&self.method, MAX_SAMPLED_METHOD_BYTES)),
-            http_version: None,
+            // The version the request arrived under, which is the one this emulator's own
+            // interfaces serve ([`SERVED_HTTP_VERSION`]).
+            http_version: Some(SERVED_HTTP_VERSION.to_string()),
             headers: Some(headers),
         }
     }
@@ -940,6 +959,32 @@ pub fn decide<Eng: Send + Sync + 'static>(
     )
 }
 
+/// [`decide`] for a plane that also states what IT knows about the request beside the
+/// request itself ([`ViewerContext`]): the id it gave the request, which resource of its
+/// own took it, the TLS fingerprints of the client's handshake and the scheme it dialled.
+///
+/// The same evaluation, for a resource put in front of a web ACL by `AssociateWebACL`:
+/// which resource took the request is the association's to say, and what the service that
+/// SERVED it knows about the request is that service's.
+pub fn decide_connection<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    resource_arn: &str,
+    request: &InspectedRequest,
+    context: &ViewerContext,
+) -> Option<EdgeDecision> {
+    let state: ::engine::ServiceState<ComAmazonawsWafv2Awswaf20190729State> =
+        crate::state::service_state(engine)?;
+    let web_acl_arn = {
+        let store = state.lock();
+        store
+            .web_acl_associations
+            .get(resource_arn)?
+            .web_acl_arn
+            .clone()
+    };
+    decided(engine, &web_acl_arn, Some(resource_arn), request, context)
+}
+
 /// What the service SERVING one request states about it, beside the request itself.
 ///
 /// Three things a web ACL reports or inspects are not properties of the HTTP request: WHICH
@@ -957,6 +1002,14 @@ pub fn decide<Eng: Send + Sync + 'static>(
 /// instruction for exactly that case.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ViewerContext {
+    /// The id the service that TOOK this request gave it, which a record of the request
+    /// reports as its `requestId` — for an Application Load Balancer, the trace identifier
+    /// that load balancer stamps on every request it serves, which is what joins the record
+    /// to the request its target saw.
+    ///
+    /// `None` for a plane that gives a request no id of its own, in which case the record
+    /// reports the id WAF itself gave the evaluation ([`crate::state::new_request_id`]).
+    pub request_id: Option<String>,
     /// The resource of the host service that took this request, as that service identifies
     /// it — a CloudFront distribution's id — which is what a log record reports as its
     /// `httpSourceId`. `None` for a plane that states none, in which case the record
@@ -1040,6 +1093,10 @@ fn decided<Eng: Send + Sync + 'static>(
         (entry, catalogue, logging)
     };
     let now = crate::state::now_millis();
+    // The id WAF itself gives this request: what a custom header's request-id placeholder
+    // resolves to, and what a record of the request reports where the service that took it
+    // gave it no id of its own ([`ViewerContext::request_id`]).
+    let request_id = crate::state::new_request_id();
 
     // The rate one aggregation INSTANCE is CHECKED at, answered from the store at the
     // moment the rule asks ([`checked_rate`]): the count the last check of that instance
@@ -1065,7 +1122,7 @@ fn decided<Eng: Send + Sync + 'static>(
         scope: entry.scope.clone(),
         region: enforcing_region(&entry),
         web_acl_id: entry.web_acl.id.clone(),
-        request_id: crate::state::new_request_id(),
+        request_id: request_id.clone(),
         now,
         checked_rate: &checked,
     };
@@ -1080,7 +1137,7 @@ fn decided<Eng: Send + Sync + 'static>(
         request,
     );
     if !recorded.samples.is_empty() {
-        let shown = stored_request.sampled();
+        let shown = stored_request.sampled(origin_country(&entry, &stored_request));
         for record in &mut recorded.samples {
             record.sample.request = shown.clone();
         }
@@ -1160,6 +1217,7 @@ fn decided<Eng: Send + Sync + 'static>(
         &decision,
         &recorded.non_terminating,
         &recorded.rule_groups,
+        &request_id,
         now,
     );
     Some(decision)
@@ -1296,7 +1354,7 @@ fn record_request(buckets: &mut Vec<RateBucket>, now: i64) {
 /// own, and the Region its endpoint is served from is the one `Scope` names for that
 /// scope: "to work with CloudFront, you must also specify the Region US East (N.
 /// Virginia)".
-fn enforcing_region(entry: &WebAclEntry) -> String {
+pub(super) fn enforcing_region(entry: &WebAclEntry) -> String {
     if entry.scope == crate::state::SCOPE_CLOUDFRONT {
         return CLOUDFRONT_SCOPE_REGION.to_string();
     }
@@ -1307,6 +1365,18 @@ fn enforcing_region(entry: &WebAclEntry) -> String {
         .nth(ARN_REGION_FIELD)
         .unwrap_or_default()
         .to_string()
+}
+
+/// The country the request `request`, decided by the web ACL `entry`, is reported as
+/// having ORIGINATED from: the two-letter ISO 3166-1 alpha-2 code its origin address
+/// resolves to, or `None` for an origin that resolves to no country.
+///
+/// The one resolution of an address's country this crate holds ([`geo::origin_country`]),
+/// read in the Region the deciding web ACL enforces in ([`enforcing_region`]) — so a
+/// sample of a request, the record logged about it and the country a `GeoMatchStatement`
+/// labels it with all state the same country.
+pub(super) fn origin_country(entry: &WebAclEntry, request: &InspectedRequest) -> Option<&'static str> {
+    geo::origin_country(request, &enforcing_region(entry))
 }
 
 /// The field of an ARN that carries its Region (`arn:<partition>:<service>:<region>:…`).
@@ -2295,7 +2365,9 @@ impl Evaluation<'_> {
             observed_at_millis: self.now,
             metric_name: visibility.metric_name.clone(),
             sample: SampledHTTPRequest {
-                request: self.request.sampled(),
+                request: self
+                    .request
+                    .sampled(geo::origin_country(self.request, &self.region)),
                 // `SampledHTTPRequest$Weight` is "a value that indicates how one
                 // result in the response relates proportionally to other results":
                 // every request this emulator evaluated is in the population, so each

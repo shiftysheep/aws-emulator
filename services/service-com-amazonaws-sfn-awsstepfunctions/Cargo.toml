@@ -246,6 +246,12 @@ service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # engine the test router builds, so the record a task writes is placed by Kinesis' own
 # handler and read back through that service's own shard reader.
 service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
+# The service a `Task` state's integration STARTS A BUILD in, through either integration
+# family, in `tests/all/codebuild_task_integration.rs`: mounted beside Step Functions and IAM
+# on the one engine the test router builds, so the build a task starts is stored by AWS
+# CodeBuild's own handler and read back through its own API, and a call it refuses is refused
+# for that service's own reasons.
+service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 
 [lints]
 workspace = true

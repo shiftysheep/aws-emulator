@@ -1298,6 +1298,12 @@ pub struct AutomatedReasoningPolicyTestCaseRecord {
     pub update_client_request_token: Option<String>,
 }
 
+/// `AutomatedReasoningPolicyTestRunStatus$NOT_STARTED` — the status a stored test carries in a
+/// listing of a build workflow's results when no test workflow has run it against that build
+/// workflow yet, so there is no run to report
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestRunStatus")`).
+pub const TEST_RUN_STATUS_NOT_STARTED: &str = "NOT_STARTED";
+
 /// `AutomatedReasoningPolicyTestRunStatus$SCHEDULED` — the status a test run that a test
 /// workflow has just accepted carries, before the clock owes it its completion
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestRunStatus")`).

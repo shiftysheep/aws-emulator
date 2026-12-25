@@ -1518,15 +1518,40 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         self.tags_of(&resource)
     }
 
-    /// The tags the resource a tagging call's `resourceARN` names carries, for WRITING.
-    pub fn resource_tags_mut(
+    /// The tags the resource a tag MUTATION's `resourceARN` names, for WRITING — or which
+    /// refusal the call owes instead.
+    ///
+    /// A tag mutation is a mutation of the resource it names, so a resource whose lifecycle
+    /// has reached a state that "rejects new inference requests and mutations" while its
+    /// "stored data remains readable" (`smithy_query(query="shape",shape="ProjectStatus")`)
+    /// has a tag set that stays READABLE and stops being writable. A project that has been
+    /// archived is the one such state this service's taggable families hold, and both tag
+    /// mutations are held to it alike — `TagResource` and `UntagResource` each model
+    /// `ValidationException` — which is why the question is asked here, over the resolved
+    /// resource, rather than in one operation's file. The READ of the same tags
+    /// ([`Self::resource_tags`]) asks it of nothing.
+    pub fn mutable_resource_tags(
         &mut self,
         resource_arn: &str,
         region: &str,
         now: SystemTime,
-    ) -> Option<&mut Vec<Tag>> {
-        let resource = self.tagged_resource(resource_arn, region, now)?;
+    ) -> Result<&mut Vec<Tag>, TagMutationRefusal> {
+        let Some(resource) = self.tagged_resource(resource_arn, region, now) else {
+            return Err(TagMutationRefusal::NoSuchResource);
+        };
+        if let TaggedResource::Project(arn) = &resource {
+            if self
+                .projects
+                .get(arn)
+                .is_some_and(|project| project.status == PROJECT_STATUS_ARCHIVED)
+            {
+                return Err(TagMutationRefusal::NotMutable(
+                    ARCHIVED_PROJECT_TAGS_NOT_MUTABLE,
+                ));
+            }
+        }
         self.tags_of_mut(&resource)
+            .ok_or(TagMutationRefusal::NoSuchResource)
     }
 
     /// The resource a resource-policy call's `resourceArn` names, or `None` when this

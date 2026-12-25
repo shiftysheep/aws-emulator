@@ -716,8 +716,16 @@ async fn a_schema_attribute_name_already_declared_is_refused_with_the_structured
 /// The one sentence the refusal of a domain ANOTHER user pool holds carries.
 const DOMAIN_OF_ANOTHER_POOL: &str = "Domain already associated with another user pool.";
 
-/// The one sentence the refusal of a domain the pool the request NAMES already
-/// has carries — the same name again, or a second domain of the same kind.
+/// The one sentence the refusal of a SECOND domain of a kind the pool the
+/// request NAMES already has one of carries, under a name that pool does not
+/// already hold. It reports the STATE OF THE POOL rather than a name that is
+/// taken, which is what distinguishes it from the two sentences a name already
+/// in use earns.
+const POOL_ALREADY_HAS_A_DOMAIN: &str = "User pool already has a domain configured.";
+
+/// The one sentence the refusal of a domain the ASKING pool already holds
+/// carries — the same name again. It reports that the NAME exists, and is
+/// answered ahead of the pool's own one-domain-per-kind refusal.
 const DOMAIN_ALREADY_EXISTS: &str = "Domain already exists.";
 
 #[tokio::test]
@@ -768,7 +776,7 @@ async fn a_taken_domain_is_refused_with_the_sentence_for_whose_configuration_it_
                 "the holding pool asking for a second prefix domain",
                 holder.as_str(),
                 second.as_str(),
-                DOMAIN_ALREADY_EXISTS,
+                POOL_ALREADY_HAS_A_DOMAIN,
             ),
         ];
 
@@ -838,6 +846,163 @@ async fn a_taken_domain_is_refused_with_the_sentence_for_whose_configuration_it_
             None,
             "case {domain_case:?}: the refused second prefix must be stored nowhere, got \
              {unclaimed}"
+        );
+    }
+}
+
+/// The `CustomDomainConfig` a custom-domain create carries: a Certificate
+/// Manager certificate ARN, the one member `CustomDomainConfigType` requires
+/// (`smithy_query(query="shape",shape="CustomDomainConfigType")`).
+fn custom_domain_config() -> Value {
+    json!({
+        "CertificateArn":
+            "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555"
+    })
+}
+
+/// A `CreateUserPoolDomain` request body for a domain of either kind: a prefix
+/// when `custom` is false, a custom domain (which carries the certificate
+/// configuration) when it is.
+fn domain_request(user_pool_id: &str, domain: &str, custom: bool) -> Value {
+    let mut body = Map::new();
+    body.insert("UserPoolId".to_string(), json!(user_pool_id));
+    body.insert("Domain".to_string(), json!(domain));
+    if custom {
+        body.insert("CustomDomainConfig".to_string(), custom_domain_config());
+    }
+    Value::Object(body)
+}
+
+#[tokio::test]
+async fn a_name_that_already_exists_is_refused_before_the_pools_own_domain_slot() {
+    let router = router();
+
+    // The rows differ along the KIND of domain the name is asked for as: a
+    // prefix domain (one label, as `CreateUserPoolDomain.Domain` states for a
+    // request carrying no `CustomDomainConfig`) and a custom domain (the
+    // fully-qualified name a request carrying one asks for). A pool holds one
+    // domain of each kind, so each kind is exercised on its own pair of pools.
+    let kinds: [(&str, bool, &str, &str); 2] = [
+        ("a prefix domain", false, "sim-login", "sim-login-two"),
+        (
+            "a custom domain",
+            true,
+            "auth.sim-example.com",
+            "login.sim-example.com",
+        ),
+    ];
+
+    for (kind_case, custom, taken, free) in kinds {
+        let holder = pool(&router, &format!("exists-holder-{taken}"), json!({})).await;
+        let claimant = pool(&router, &format!("exists-claimant-{taken}"), json!({})).await;
+        ok(
+            &router,
+            "CreateUserPoolDomain",
+            &domain_request(&holder, taken, custom),
+        )
+        .await;
+
+        // The rows differ along what the asking pool collides with: the NAME it
+        // asks for, already in use by itself or by another pool, and — for a
+        // name no pool holds — its own filled domain slot of that kind.
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "the holding pool asking for the same name again",
+                holder.as_str(),
+                taken,
+                DOMAIN_ALREADY_EXISTS,
+            ),
+            (
+                "another pool asking for that name",
+                claimant.as_str(),
+                taken,
+                DOMAIN_OF_ANOTHER_POOL,
+            ),
+            (
+                "the holding pool asking for a free name of the same kind",
+                holder.as_str(),
+                free,
+                POOL_ALREADY_HAS_A_DOMAIN,
+            ),
+        ];
+
+        for (row, asking_pool, asked_domain, expected) in rows {
+            let case = format!("{kind_case}: {row}");
+            let (status, payload) = call(
+                &router,
+                "CreateUserPoolDomain",
+                &domain_request(asking_pool, asked_domain, custom),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&payload)),
+                (400, "InvalidParameterException"),
+                "case {case:?}: expected a 400 InvalidParameterException, got {status} with \
+                 {payload}"
+            );
+            let message = error_message(&payload);
+            assert_eq!(
+                message, *expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            for (what, value) in [
+                ("the pool holding it", holder.as_str()),
+                ("the pool that asked", claimant.as_str()),
+                ("the domain", asked_domain),
+            ] {
+                assert!(
+                    !message.contains(value),
+                    "case {case:?}: the refusal must not name {what} ({value:?}), got {message:?}"
+                );
+            }
+        }
+
+        // The pool's slot for the OTHER kind of domain is free, so the name it
+        // asks for there is granted — and asking for that name again is refused
+        // as a name that exists, which is the same rule over the other kind.
+        let other_kind = if custom {
+            "sim-other-kind"
+        } else {
+            "other.sim-example.com"
+        };
+        ok(
+            &router,
+            "CreateUserPoolDomain",
+            &domain_request(&holder, other_kind, !custom),
+        )
+        .await;
+        let (status, payload) = call(
+            &router,
+            "CreateUserPoolDomain",
+            &domain_request(&holder, other_kind, !custom),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (400, "InvalidParameterException", DOMAIN_ALREADY_EXISTS),
+            "case {kind_case:?}: the name of the other kind asked for twice must be refused as a \
+             name that exists, got {status} with {payload}"
+        );
+
+        // Nothing a refusal answered was stored: the taken name still belongs to
+        // the pool that took it and the free name belongs to no pool.
+        let read = ok(
+            &router,
+            "DescribeUserPoolDomain",
+            &json!({ "Domain": taken }),
+        )
+        .await;
+        assert_eq!(
+            read["DomainDescription"]["UserPoolId"],
+            json!(holder),
+            "case {kind_case:?}: the stored domain must still belong to the pool that took it, \
+             got {read}"
+        );
+        let unclaimed = ok(&router, "DescribeUserPoolDomain", &json!({ "Domain": free })).await;
+        assert_eq!(
+            unclaimed["DomainDescription"].get("Domain"),
+            None,
+            "case {kind_case:?}: the refused name must be stored nowhere, got {unclaimed}"
         );
     }
 }

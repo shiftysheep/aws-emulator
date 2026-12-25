@@ -2,10 +2,10 @@
 
 //! @op RegisterSourceEndpoint
 //!
-//! Registers a source endpoint and REPORTS the record it stored: the endpoint is minted in
-//! the non-terminal `REGISTERING` state the clock settles into `REGISTERED`, disconnected
-//! from every destination endpoint, and everything the response carries about it is computed
-//! from that record ([`crate::state::ComAmazonawsMediaconnectMediaconnectState::source_endpoint_projection`]).
+//! Registers a source endpoint and REPORTS the record it stored: the endpoint is minted
+//! `REGISTERED` — the registration completes within this call, as AWS's own answer does —
+//! disconnected from every destination endpoint, and everything the response carries about it
+//! is computed from that record ([`crate::state::ComAmazonawsMediaconnectMediaconnectState::source_endpoint_projection`]).
 //!
 //! A `ClientToken` this store already minted an endpoint for answers with THAT endpoint
 //! rather than minting a second one, and a `Configuration` that names a router output the
@@ -334,15 +334,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_token: input.client_token.clone().filter(|t| !t.is_empty()),
                 created_at: now,
                 updated_at: now,
-                // A new endpoint is not registered yet: the call answers with it in the
-                // non-terminal `REGISTERING` state, which the clock settles into `REGISTERED`
-                // once `crate::state::TRANSITION_SPAN` has passed.
-                registration_state: crate::state::ENDPOINT_REGISTRATION_STATE_REGISTERING
+                // The registration completes within this call: AWS answers the endpoint
+                // "registered and ready to use", so the state this call reports is the state
+                // every later read of the record answers
+                // ([`crate::state::ENDPOINT_REGISTRATION_STATE_REGISTERED`]).
+                registration_state: crate::state::ENDPOINT_REGISTRATION_STATE_REGISTERED
                     .to_string(),
-                pending_registration: Some(crate::state::PendingStatus {
-                    status: crate::state::ENDPOINT_REGISTRATION_STATE_REGISTERED.to_string(),
-                    due_at: now + crate::state::TRANSITION_SPAN,
-                }),
                 // Nothing is connected to an endpoint that has just been registered, and no
                 // connection is in flight for it: only ConnectEndpoints records one.
                 connection_state: crate::state::ENDPOINT_CONNECTION_STATE_DISCONNECTED

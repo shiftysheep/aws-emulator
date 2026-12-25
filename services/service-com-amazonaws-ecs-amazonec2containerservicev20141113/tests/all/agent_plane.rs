@@ -56,7 +56,7 @@ const SECOND_CONTAINER: &str = "sidecar";
 
 /// The agent version this emulator publishes as the update target
 /// (`state::LATEST_CONTAINER_AGENT_VERSION`), and an older one an instance may report.
-const LATEST_AGENT_VERSION: &str = "1.89.3";
+const LATEST_AGENT_VERSION: &str = "1.108.3";
 const OLDER_AGENT_VERSION: &str = "1.70.0";
 
 /// The sentence a `containerInstance` whose id is of neither length a container-instance id has

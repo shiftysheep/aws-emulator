@@ -1,31 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which ECR Public calls depend on a Region, driven end to end over the wire.
+//! Which Region ECR Public serves, driven end to end over the wire.
 //!
-//! The rule under test has two halves. First, every operation of this service EXCEPT the
-//! one Region-scoped write is served whatever Region its request names: this emulator
-//! publishes one endpoint, a client points at it with whatever Region its own configuration
-//! carries, and AWS serves that surface from either published endpoint, so the Region in a
-//! request's SigV4 credential scope decides nothing for them. Second, the Region-scoped
-//! call — the write of the account-global registry catalog data — is performed in ONE
-//! Region (`state::API_REGION`), so a request whose credential scope names any other
-//! Region, INCLUDING the second Region this API publishes an endpoint in, is answered with
-//! the service-common `UnsupportedCommandException` (HTTP 400) naming the operation and
-//! the Region such a caller is directed to, before the record is touched.
+//! The rule under test has two halves. First, AWS performs every action of this API in ONE
+//! Region (`state::API_REGION`): a request whose SigV4 credential scope names any other
+//! Region — INCLUDING the second Region this API publishes an `api.ecr-public` endpoint in
+//! (`state::ENDPOINT_REGIONS`), which a caller reaches the surface at and is still refused
+//! — is answered with the service-common `UnsupportedCommandException` (HTTP 400) naming
+//! the operation the caller invoked and the Region such a caller is directed to. Second,
+//! that refusal comes BEFORE the registry, the repository, the upload or anything else the
+//! request names is resolved, so the body is the same whether or not what the request names
+//! exists, and nothing is created, read or changed by a call so refused.
 //!
 //! `UnsupportedCommandException` ("The action isn't supported in this Region", client,
 //! httpError 400) is declared service-wide rather than per operation —
 //! `smithy_query(query="digest")` reports it under `common_errors`, so the model allows any
-//! of the 23 operations to be refused for a Region and fixes which ones ARE nowhere; what
-//! the service does is what this suite pins.
+//! of the 23 operations to be refused for a Region and fixes which Regions serve which
+//! operation nowhere; what the service does is what this suite pins.
 //!
-//! The tables below span the class each half generalises over: EVERY implemented operation
+//! The tables below span the class the rule generalises over: EVERY implemented operation
 //! (a registry read and write, a repository create, read and delete, both policy legs, both
-//! catalog legs, the tag read, the push, and all three layer-upload legs) crossed with
-//! Regions from several partitions and every Region ECR Public publishes an endpoint in,
-//! each in three letter cases; and, for the Region-scoped write, every one of those Regions
-//! — the Region that performs it, the other published one, and Regions that publish no
-//! endpoint — crossed with the operation names the refusal's wording is built from.
+//! catalog legs, the tag read, the push, and all three layer-upload legs) crossed with the
+//! Region that performs them, the other Region this API publishes an endpoint in, and
+//! Regions from several further partitions that publish none, each in three letter cases;
+//! and, for the precedence half, a part upload whose own checks would answer three
+//! different ways in the Region that performs it.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{
@@ -52,7 +51,7 @@ pub(crate) fn region_spellings(region: &str) -> Vec<String> {
     vec![region.to_string(), region.to_uppercase(), capitalized]
 }
 
-/// Every Region a caller can reach this endpoint as: the Regions ECR Public publishes an
+/// Every Region a caller can sign for in these tables: the Regions ECR Public publishes an
 /// endpoint in, plus Regions that publish none.
 pub(crate) fn every_region() -> Vec<&'static str> {
     ENDPOINT_REGIONS
@@ -67,12 +66,23 @@ pub(crate) fn every_region_spelling() -> Vec<String> {
     every_region().into_iter().flat_map(region_spellings).collect()
 }
 
-/// The one operation whose Region is part of its contract.
+/// Every Region that does NOT perform this API's actions, in every letter case: the other
+/// Region an `api.ecr-public` endpoint is published in (reachable, still refused) and the
+/// Regions that publish none at all.
+pub(crate) fn refused_region_spellings() -> Vec<String> {
+    every_region()
+        .into_iter()
+        .filter(|region| !serves_region(region))
+        .flat_map(region_spellings)
+        .collect()
+}
+
+/// The account-global write, which the sibling catalog suites pin the Region of by name.
 pub(crate) const REGION_SCOPED_OPERATION: &str = "PutRegistryCatalogData";
 
-/// The refusal message a Region-scoped call is answered with: fixed wording whose variable
-/// parts are the operation the caller invoked and the Region this instance performs that
-/// call in.
+/// The refusal message a call signed for a Region that does not perform it is answered
+/// with: fixed wording whose variable parts are the operation the caller invoked and the
+/// Region this instance performs that call in.
 pub(crate) fn expected_refusal_message(operation: &str, serving_region: &str) -> String {
     format!("{operation} command is only supported in {serving_region}.")
 }
@@ -168,26 +178,23 @@ fn operations() -> Vec<(&'static str, Value)> {
 }
 
 #[tokio::test]
-async fn every_operation_but_the_region_scoped_write_is_served_whatever_region_it_names() {
+async fn every_operation_is_served_from_the_region_that_performs_this_api_s_actions() {
     let router = service();
 
     // "Served" is the claim under test, not "succeeds": a body naming a repository that
     // does not exist is refused by the operation's own checks, which is a DIFFERENT error
     // from the Region one. The Region field is compared without ASCII case, so a Region in
     // capitals is the same Region.
-    for region in every_region_spelling() {
+    for region in region_spellings(API_REGION) {
         let region = region.as_str();
         for (operation, body) in operations() {
-            if operation == REGION_SCOPED_OPERATION {
-                continue;
-            }
             let case = format!("{operation} signed for {region}");
             let (status, parsed) = call_signed_for(&router, operation, body, region).await;
             let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
             assert!(
                 !wire_type.contains("UnsupportedCommandException"),
-                "case {case:?}: an operation AWS serves from every published endpoint is \
-                 never refused for its Region, got {status} with {parsed}"
+                "case {case:?}: the Region that performs this API's actions refuses none of \
+                 them, got {status} with {parsed}"
             );
             assert!(
                 status == 200 || status == 400,
@@ -199,11 +206,79 @@ async fn every_operation_but_the_region_scoped_write_is_served_whatever_region_i
 }
 
 #[tokio::test]
-async fn the_region_scoped_call_is_served_only_from_the_region_that_performs_it() {
-    // The decision function the Region-scoped handler calls, over every Region a caller can
-    // sign for, in every letter case: the one Region the account-global action is performed
-    // in serves the write, and every other Region refuses it — publishing an ECR Public
-    // endpoint does not make a Region perform this call.
+async fn every_operation_is_refused_for_every_region_that_does_not_perform_it() {
+    let router = service();
+
+    // Every implemented operation, from every Region that does not perform this API's
+    // actions — the other Region an `api.ecr-public` endpoint is published in included — in
+    // every letter case: each one is refused with the service-common Region error naming
+    // ITSELF and the Region a caller is directed to.
+    //
+    // The bodies name a repository and an upload that exist nowhere, which is the point: an
+    // operation that consulted its own state first would answer the repository- or
+    // upload-level refusal instead, and a client would read "create the repository" where
+    // AWS says "you are calling the wrong Region".
+    for region in refused_region_spellings() {
+        let region = region.as_str();
+        for (operation, body) in operations() {
+            let case = format!("{operation} signed for {region}");
+            let (status, parsed) = call_signed_for(&router, operation, body, region).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the modelled Region refusal's 400, got {status} \
+                 with {parsed}"
+            );
+            let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
+            assert!(
+                wire_type.ends_with("UnsupportedCommandException"),
+                "case {case:?}: expected UnsupportedCommandException, got {wire_type:?} \
+                 with {parsed}"
+            );
+            let expected = expected_refusal_message(operation, API_REGION);
+            let message = parsed["message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    // Nothing the refused calls asked for happened: the create they carried made no
+    // repository, read back from the Region that performs every action.
+    let listed = ok(
+        &router,
+        "DescribeRepositories",
+        json!({}),
+        "after the refusals",
+    )
+    .await;
+    let names: Vec<String> = listed["repositories"]
+        .as_array()
+        .map(|repositories| {
+            repositories
+                .iter()
+                .map(|repository| {
+                    repository["repositoryName"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        names.is_empty(),
+        "case \"after the refusals\": a call refused for its Region creates nothing, got \
+         {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_decision_function_serves_only_the_region_that_performs_this_api_s_actions() {
+    // The decision function every handler's gate calls, over every Region a caller can
+    // sign for, in every letter case: the one Region these actions are performed in serves
+    // them, and every other Region refuses them — publishing an `api.ecr-public` endpoint
+    // does not make a Region perform them.
     for reached_as in every_region_spelling() {
         let reached_as = reached_as.as_str();
         let performs = reached_as.eq_ignore_ascii_case(API_REGION);
@@ -222,6 +297,8 @@ async fn the_region_scoped_call_is_served_only_from_the_region_that_performs_it(
             REGION_SCOPED_OPERATION,
             "GetRegistryCatalogData",
             "CreateRepository",
+            "UploadLayerPart",
+            "GetAuthorizationToken",
         ] {
             let case = format!("{case}, calling {operation}");
             let refusal = unsupported_for_region(reached_as, operation);
@@ -291,6 +368,8 @@ async fn a_request_that_names_no_region_has_nothing_to_be_refused_for() {
         ),
     ];
 
+    // The gate is asserted over two operations, because every operation of this service
+    // consults the same one: the account-global write and a layer-part upload.
     for (case, authorization, refused) in rows {
         let mut builder = http::Request::builder().method("POST").uri("/");
         if let Some(authorization) = authorization {
@@ -301,35 +380,47 @@ async fn a_request_that_names_no_region_has_nothing_to_be_refused_for() {
             .expect("a well-formed request")
             .into_parts()
             .0;
-        let refusal = service_com_amazonaws_ecrpublic_spencerfrontendservice::state::unsupported_in_region(
-            &parts,
-            REGION_SCOPED_OPERATION,
-        );
-        assert_eq!(
-            refusal.is_some(),
-            refused,
-            "case {case:?}: a request that names no Region has nothing to be refused for, \
-             and one naming any Region other than the one that performs the action is \
-             refused, got {refusal:?}"
-        );
+        for operation in [REGION_SCOPED_OPERATION, "UploadLayerPart"] {
+            let case = format!("{case}, calling {operation}");
+            let refusal = service_com_amazonaws_ecrpublic_spencerfrontendservice::state::unsupported_in_region(
+                &parts,
+                operation,
+            );
+            assert_eq!(
+                refusal.is_some(),
+                refused,
+                "case {case:?}: a request that names no Region has nothing to be refused \
+                 for, and one naming any Region other than the one that performs the action \
+                 is refused, got {refusal:?}"
+            );
+            if let Some(refusal) = refusal {
+                let expected = expected_refusal_message(operation, API_REGION);
+                assert_eq!(
+                    refusal.message.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected {expected:?}, got {:?}",
+                    refusal.message
+                );
+            }
+        }
     }
 }
 
 #[tokio::test]
-async fn a_repository_created_from_any_region_belongs_to_the_one_registry() {
+async fn a_repository_created_however_the_serving_region_is_spelled_belongs_to_the_one_registry() {
     let router = service();
-    let case = "repositories created from every Region a caller can sign for";
+    let case = "repositories created from every spelling of the Region that performs the create";
 
-    // A repository create is not Region-scoped under any deployment, so one signed for any
-    // Region creates a repository the single registry lists.
+    // A Region name is case-insensitive, so every spelling of the one Region that performs
+    // these actions creates a repository in the single registry this emulator serves.
     let mut expected_names: Vec<String> = Vec::new();
-    for region in every_region() {
-        let name = format!("made-in-{region}");
+    for (index, region) in region_spellings(API_REGION).into_iter().enumerate() {
+        let name = format!("made-in-spelling-{index}");
         let (status, created) = call_signed_for(
             &router,
             "CreateRepository",
             json!({"repositoryName": name}),
-            region,
+            &region,
         )
         .await;
         assert_eq!(
@@ -355,6 +446,231 @@ async fn a_repository_created_from_any_region_belongs_to_the_one_registry() {
     names.sort();
     assert_eq!(
         names, expected_names,
-        "case {case:?}: every repository created from any Region exists, got {names:?}"
+        "case {case:?}: every repository created from any spelling of that Region exists, \
+         got {names:?}"
     );
+}
+
+#[tokio::test]
+async fn a_refusal_for_the_region_precedes_the_registry_and_repository_answers() {
+    let router = service();
+    let repository = "gate-probe";
+    ok(
+        &router,
+        "CreateRepository",
+        json!({"repositoryName": repository}),
+        "a repository to upload into",
+    )
+    .await;
+    let opened = ok(
+        &router,
+        "InitiateLayerUpload",
+        json!({"repositoryName": repository}),
+        "an upload to append parts to",
+    )
+    .await;
+    let upload_id = opened["uploadId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an opened upload carries an uploadId, got {opened}"))
+        .to_string();
+
+    // What a part upload is answered from an unpublished Region, whatever the registry
+    // holds: the rows differ along exactly what the handler's own checks would answer in the
+    // Region that performs the action — an accepted part, a repository this registry does
+    // not hold, and a registry alias no registry owns. All three are refused for the Region
+    // instead, so the body never reveals whether the repository or the registry is there.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a part that would be accepted",
+            json!({
+                "repositoryName": repository,
+                "uploadId": upload_id,
+                "partFirstByte": 0,
+                "partLastByte": 0,
+                "layerPartBlob": aws_smithy_types::base64::encode([7u8]),
+            }),
+        ),
+        (
+            "a repository this registry does not hold",
+            json!({
+                "repositoryName": "gate-absent",
+                "uploadId": upload_id,
+                "partFirstByte": 0,
+                "partLastByte": 0,
+                "layerPartBlob": aws_smithy_types::base64::encode([7u8]),
+            }),
+        ),
+        (
+            "a registry alias no registry owns",
+            json!({
+                "registryId": "zz9unowned",
+                "repositoryName": repository,
+                "uploadId": upload_id,
+                "partFirstByte": 0,
+                "partLastByte": 0,
+                "layerPartBlob": aws_smithy_types::base64::encode([7u8]),
+            }),
+        ),
+    ];
+
+    for region in every_region()
+        .into_iter()
+        .filter(|region| !serves_region(region))
+    {
+        for (row, body) in &rows {
+            let case = format!("{row}, signed for {region}");
+            let (status, parsed) =
+                call_signed_for(&router, "UploadLayerPart", body.clone(), region).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the modelled Region refusal's 400, got {status} \
+                 with {parsed}"
+            );
+            let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
+            assert!(
+                wire_type.ends_with("UnsupportedCommandException"),
+                "case {case:?}: expected UnsupportedCommandException before any registry or \
+                 repository answer, got {wire_type:?} with {parsed}"
+            );
+            let expected = expected_refusal_message("UploadLayerPart", API_REGION);
+            let message = parsed["message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    // None of those calls appended anything: the upload still expects the layer's first
+    // byte, which is what the same part, from the Region that performs the action, reports.
+    let accepted = ok(
+        &router,
+        "UploadLayerPart",
+        json!({
+            "repositoryName": repository,
+            "uploadId": upload_id,
+            "partFirstByte": 0,
+            "partLastByte": 0,
+            "layerPartBlob": aws_smithy_types::base64::encode([7u8]),
+        }),
+        "the part the refused calls did not append",
+    )
+    .await;
+    assert_eq!(
+        accepted["lastByteReceived"],
+        json!(0),
+        "case \"the part the refused calls did not append\": the upload held no bytes \
+         before it, got {accepted}"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_for_the_region_precedes_the_model_s_own_input_validation() {
+    let router = service();
+    // A layer-upload request addresses an upload INSIDE the repository it names, which is
+    // resolved before the upload id's own form is stated, so the repository those rows name
+    // exists here: what each row is about is the constraint, not the repository.
+    ok(
+        &router,
+        "CreateRepository",
+        json!({"repositoryName": "gate-probe"}),
+        "a repository the upload rows address",
+    )
+    .await;
+
+    // A request that BOTH names a Region that does not perform the action and carries a
+    // value the model refuses: the Region refusal is what AWS answers, because the action
+    // is not performed there at all and the parameters of a call that is not performed are
+    // never read. The rows span the kinds of modelled refusal a request can carry — a
+    // `@pattern`, a `@length` bound, a `@range` bound and an absent required member — over
+    // several operations, so the rule is not pinned to one member or one constraint.
+    //
+    // (case, operation, a body the model refuses)
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "an uploadId outside its modelled pattern",
+            "UploadLayerPart",
+            json!({
+                "repositoryName": "gate-probe",
+                "uploadId": "not-an-upload-id",
+                "partFirstByte": 0,
+                "partLastByte": 0,
+                "layerPartBlob": aws_smithy_types::base64::encode([7u8]),
+            }),
+        ),
+        (
+            "an uploadId outside its modelled pattern on the completion",
+            "CompleteLayerUpload",
+            json!({
+                "repositoryName": "gate-probe",
+                "uploadId": "not-an-upload-id",
+                "layerDigests": [a_layer_digest()],
+            }),
+        ),
+        (
+            "a repositoryName outside the naming grammar",
+            "CreateRepository",
+            json!({"repositoryName": "Invalid_Name!!probe"}),
+        ),
+        (
+            "a repositoryName under the modelled length floor",
+            "DescribeImages",
+            json!({"repositoryName": "a"}),
+        ),
+        (
+            "a maxResults outside the modelled range",
+            "DescribeRepositories",
+            json!({"maxResults": 0}),
+        ),
+        (
+            "an absent required member",
+            "GetRepositoryPolicy",
+            json!({}),
+        ),
+    ];
+
+    for (row, operation, body) in &rows {
+        // From the Region that performs the action, the modelled refusal is what answers:
+        // that is the contrast the rule is about, and it is asserted in the same table so
+        // the two cannot drift apart.
+        let case = format!("{row}, signed for {API_REGION}");
+        let (status, parsed) =
+            call_signed_for(&router, operation, body.clone(), API_REGION).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the modelled refusal's 400, got {status} with {parsed}"
+        );
+        let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
+        assert!(
+            wire_type.ends_with("InvalidParameterException"),
+            "case {case:?}: expected InvalidParameterException, got {wire_type:?} with \
+             {parsed}"
+        );
+
+        for region in every_region()
+            .into_iter()
+            .filter(|region| !serves_region(region))
+        {
+            let case = format!("{row}, signed for {region}");
+            let (status, parsed) =
+                call_signed_for(&router, operation, body.clone(), region).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the modelled Region refusal's 400, got {status} \
+                 with {parsed}"
+            );
+            let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
+            assert!(
+                wire_type.ends_with("UnsupportedCommandException"),
+                "case {case:?}: expected UnsupportedCommandException ahead of the model's \
+                 own validation, got {wire_type:?} with {parsed}"
+            );
+            let expected = expected_refusal_message(operation, API_REGION);
+            let message = parsed["message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
 }

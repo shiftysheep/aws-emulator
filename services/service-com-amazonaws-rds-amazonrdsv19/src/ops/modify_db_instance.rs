@@ -1203,9 +1203,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 changed = true;
             }
         }
+        // `MaxAllocatedStorage` applies at once, whatever `ApplyImmediately` says: it bounds
+        // what Amazon RDS may grow the storage to rather than changing the volume the instance
+        // runs on, so there is nothing to apply in a maintenance window. A threshold that
+        // names no room above the storage the instance has turns autoscaling OFF, which the
+        // instance carries by holding no ceiling at all
+        // ([`crate::state::storage_autoscaling::stored_max_allocated_storage`]).
         if let Some(value) = input.max_allocated_storage {
             changed = true;
-            record.max_allocated_storage = Some(value);
+            record.max_allocated_storage =
+                crate::state::storage_autoscaling::stored_max_allocated_storage(
+                    input
+                        .allocated_storage
+                        .or(record.allocated_storage)
+                        .unwrap_or_default(),
+                    value,
+                );
         }
         if let Some(value) = input.preferred_backup_window {
             changed = true;

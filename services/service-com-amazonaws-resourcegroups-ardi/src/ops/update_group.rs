@@ -203,6 +203,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let key = store.lookup(&region, identifier).ok_or_else(not_found)?;
         let record = store.groups.get_mut(&key).ok_or_else(not_found)?;
+        // `Criticality`, `Owner` and `DisplayName` describe the APPLICATION group
+        // alone ([`crate::state::APPLICATION_GROUP_MEMBERS`]), so a group that is not
+        // one carries none of them: an update sending one against such a group is
+        // refused before the group is touched, and the group is left as it stands.
+        // Judged on the group's form, so it is judged after the group it addresses is
+        // resolved — a request naming no stored group is still a 404.
+        crate::state::check_application_group_attributes(
+            record.is_application_group(),
+            input.criticality,
+            input.owner.as_deref(),
+            input.display_name.as_deref(),
+        )
+        .map_err(|message| {
+            UpdateGroupError::from(UpdateGroupErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(message),
+                },
+            ))
+        })?;
         // Each attribute is optional and independent: a member the request carries
         // replaces the stored value (an empty `Description` clears it, which the
         // modelled 0..1024 length allows), and a member it omits leaves the stored

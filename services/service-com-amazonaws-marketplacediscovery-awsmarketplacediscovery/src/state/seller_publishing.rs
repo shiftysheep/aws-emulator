@@ -18,7 +18,10 @@
 //! properties of the stored resource, not of its position in a list every record repeats. A
 //! client that branches on `contentType` to render a `mailto:`, a `tel:` or an anchor, or on
 //! `resourceType` to file a support contact apart from usage instructions, therefore reads what
-//! the record holds.
+//! the record holds. `displayName` is stored the same way: the member is "[a]n optional
+//! human-readable label for the resource", so a resource its seller publishes under a label
+//! carries one and a resource it publishes bare carries NO `displayName` member, rather than a
+//! label this catalog made up to fill the member in.
 //!
 //! The same holds for an engagement: a seller that takes no engagement request through the
 //! marketplace publishes none, and the record's `sellerEngagements` — required, `@length ..100`
@@ -47,6 +50,10 @@ pub(crate) enum ResourceContent {
     Page(CatalogPageKind),
     /// Text the seller publishes for a client to render as it stands: an `OTHER` resource.
     Text(&'static str),
+    /// A sentence the seller publishes for a client to render, naming the mailbox THIS record
+    /// is answered on: an `OTHER` resource whose stored value carries a value of the record,
+    /// so two records of one seller state that seller's sentence about their own mailbox.
+    MailboxSentence(&'static str),
 }
 
 impl ResourceContent {
@@ -56,7 +63,7 @@ impl ResourceContent {
             Self::Mailbox => "EMAIL",
             Self::TelephoneLine => "PHONE_NUMBER",
             Self::Page(_) => "LINK",
-            Self::Text(_) => "OTHER",
+            Self::Text(_) | Self::MailboxSentence(_) => "OTHER",
         }
     }
 
@@ -68,6 +75,7 @@ impl ResourceContent {
             Self::TelephoneLine => contacts.support_phone.to_string(),
             Self::Page(kind) => catalog_page_path(kind, record),
             Self::Text(text) => text.to_string(),
+            Self::MailboxSentence(sentence) => format!("{sentence} {}", contacts.support_email),
         }
     }
 }
@@ -80,8 +88,15 @@ pub(crate) struct ResourceSeed {
     /// The content the resource carries, which decides its `contentType`.
     content: ResourceContent,
     /// `Resource$displayName`, "[a]n optional human-readable label for the resource": the
-    /// label the seller publishes it under.
-    display_name: &'static str,
+    /// label the seller publishes the resource under, and `None` for one it publishes WITHOUT
+    /// a label.
+    ///
+    /// The member is OPTIONAL, so whether a record reports it is a property of the stored
+    /// resource too: a seller that publishes a bare sentence — content a client renders as it
+    /// stands, which is its own heading — publishes no label for it, and the record then
+    /// carries NO `displayName` member rather than a label this catalog made up. An absent
+    /// member and a label are different cases to a typed client.
+    display_name: Option<&'static str>,
 }
 
 /// The contact details of ONE record, which a resource of its seller's that names a contact
@@ -99,17 +114,17 @@ const MAILBOX_AND_LINE: &[ResourceSeed] = &[
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::Mailbox,
-        display_name: "Support email",
+        display_name: Some("Support email"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::TelephoneLine,
-        display_name: "Support telephone",
+        display_name: Some("Support telephone"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_INSTRUCTIONS",
         content: ResourceContent::Page(CatalogPageKind::Documentation),
-        display_name: "Documentation",
+        display_name: Some("Documentation"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_INSTRUCTIONS",
@@ -120,7 +135,7 @@ const MAILBOX_AND_LINE: &[ResourceSeed] = &[
             "Subscribe, then follow the getting-started steps in the documentation this record \
              links.",
         ),
-        display_name: "Getting started",
+        display_name: Some("Getting started"),
     },
 ];
 
@@ -130,12 +145,42 @@ const SUPPORT_PORTAL: &[ResourceSeed] = &[
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::Page(CatalogPageKind::SupportPortal),
-        display_name: "Support portal",
+        display_name: Some("Support portal"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_INSTRUCTIONS",
         content: ResourceContent::Page(CatalogPageKind::Documentation),
-        display_name: "Documentation",
+        display_name: Some("Documentation"),
+    },
+];
+
+/// A seller that answers support in SEVERAL formats at once: the portal page it publishes for a
+/// record AND the sentence it states about the mailbox that record is answered on, beside its
+/// documentation.
+///
+/// `resourceType` and `contentType` are independent members of a `Resource`
+/// (`smithy_query(query="shape",shape="Resource")`), so nothing holds a seller to one format for
+/// its support information: a record of this seller reports support both as a page a client
+/// dereferences and as text it renders, and a client filtering on
+/// `resourceType == MANUFACTURER_SUPPORT` meets both. The sentence is published under no label
+/// of its own, so that resource carries no `displayName`.
+const SUPPORT_PAGE_AND_SENTENCE: &[ResourceSeed] = &[
+    ResourceSeed {
+        resource_type: "MANUFACTURER_INSTRUCTIONS",
+        content: ResourceContent::Page(CatalogPageKind::Documentation),
+        display_name: Some("Documentation"),
+    },
+    ResourceSeed {
+        resource_type: "MANUFACTURER_SUPPORT",
+        content: ResourceContent::Page(CatalogPageKind::SupportPortal),
+        display_name: Some("Support portal"),
+    },
+    ResourceSeed {
+        resource_type: "MANUFACTURER_SUPPORT",
+        content: ResourceContent::MailboxSentence(
+            "Questions about this product are answered by the seller's own support team, at:",
+        ),
+        display_name: None,
     },
 ];
 
@@ -145,17 +190,17 @@ const PORTAL_AND_MAILBOX: &[ResourceSeed] = &[
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::Page(CatalogPageKind::SupportPortal),
-        display_name: "Support portal",
+        display_name: Some("Support portal"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::Mailbox,
-        display_name: "Support email",
+        display_name: Some("Support email"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_INSTRUCTIONS",
         content: ResourceContent::Page(CatalogPageKind::Documentation),
-        display_name: "Documentation",
+        display_name: Some("Documentation"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_INSTRUCTIONS",
@@ -163,7 +208,7 @@ const PORTAL_AND_MAILBOX: &[ResourceSeed] = &[
             "Subscribe, then follow the getting-started steps in the documentation this record \
              links.",
         ),
-        display_name: "Getting started",
+        display_name: Some("Getting started"),
     },
 ];
 
@@ -173,7 +218,7 @@ const LINE_AND_HOURS: &[ResourceSeed] = &[
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::TelephoneLine,
-        display_name: "Support telephone",
+        display_name: Some("Support telephone"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
@@ -181,12 +226,14 @@ const LINE_AND_HOURS: &[ResourceSeed] = &[
             "The support line is answered between 09:00 and 18:00 in the buyer's own business \
              hours, every working day.",
         ),
-        display_name: "Support hours",
+        // Published under no label: the sentence is the support information itself, so this
+        // seller states nothing to head it with.
+        display_name: None,
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_INSTRUCTIONS",
         content: ResourceContent::Page(CatalogPageKind::Documentation),
-        display_name: "Documentation",
+        display_name: Some("Documentation"),
     },
 ];
 
@@ -198,17 +245,17 @@ const SUPPORT_CHANNELS_ONLY: &[ResourceSeed] = &[
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::Page(CatalogPageKind::SupportPortal),
-        display_name: "Support portal",
+        display_name: Some("Support portal"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::Mailbox,
-        display_name: "Support email",
+        display_name: Some("Support email"),
     },
     ResourceSeed {
         resource_type: "MANUFACTURER_SUPPORT",
         content: ResourceContent::TelephoneLine,
-        display_name: "Support telephone",
+        display_name: Some("Support telephone"),
     },
 ];
 
@@ -217,7 +264,7 @@ const SUPPORT_CHANNELS_ONLY: &[ResourceSeed] = &[
 const DOCUMENTATION_ONLY: &[ResourceSeed] = &[ResourceSeed {
     resource_type: "MANUFACTURER_INSTRUCTIONS",
     content: ResourceContent::Page(CatalogPageKind::Documentation),
-    display_name: "Documentation",
+    display_name: Some("Documentation"),
 }];
 
 /// One compliance document a seller publishes, and the country whose regime requires it.
@@ -355,10 +402,10 @@ const SELLER_PUBLISHING: &[SellerPublishing] = &[
         compliance_documents: &[],
     },
     // A second seller that takes no engagement request, publishing support through its portal
-    // and no promotional media of its own.
+    // and the sentence it states about its mailbox, and no promotional media of its own.
     SellerPublishing {
         seller_profile_id: "sp-borealis",
-        resources: SUPPORT_PORTAL,
+        resources: SUPPORT_PAGE_AND_SENTENCE,
         engagements: &[],
         promotional_media: false,
         compliance_documents: &[],
@@ -436,7 +483,8 @@ pub(crate) fn publishes_promotional_media(seller_profile_id: &str) -> bool {
 }
 
 /// The resources the record `record` carries: the ones its seller publishes, each with the
-/// `resourceType` it is and the `contentType` its content is in.
+/// `resourceType` it is, the `contentType` its content is in, and the `displayName` its seller
+/// published it under — none at all for one published without a label.
 ///
 /// `contacts` are this record's own support channels, so two records of one seller report that
 /// seller's channels at their own mailbox and line.
@@ -452,7 +500,9 @@ pub(crate) fn seller_resources(
             resource_type: seed.resource_type.to_string(),
             content_type: seed.content.content_type().to_string(),
             value: seed.content.stored(contacts, record),
-            display_name: Some(seed.display_name.to_string()),
+            // Only where the seller published a label: `Resource$displayName` is optional, and
+            // a resource published without one carries no member at all.
+            display_name: seed.display_name.map(str::to_string),
         })
         .collect()
 }
@@ -572,6 +622,45 @@ mod tests {
             sizes.len() > 1,
             "case setup: sellers must publish resource sets of differing length, got {sizes:?}"
         );
+    }
+
+    /// RULE: a resource reports the `displayName` its seller published it under, and NONE where
+    /// the seller published none — the member being optional — so the label is a property of
+    /// the stored resource rather than of the format its content is in.
+    ///
+    /// Rows: every resource every seller of the catalog publishes, which span both
+    /// classifications and all four content formats; the pairs below are the ones that decide
+    /// the rule, an `OTHER` resource published under a label and an `OTHER` resource published
+    /// without one.
+    #[test]
+    fn a_resource_is_labelled_only_where_its_seller_published_a_label() {
+        // Each (contentType, labelled?) pair the catalog's sellers publish.
+        let mut labelling: BTreeSet<(String, bool)> = BTreeSet::new();
+        for published in SELLER_PUBLISHING {
+            let seller = published.seller_profile_id;
+            for resource in seller_resources(seller, &contacts(), "l-0001-analytics") {
+                let case = format!("{seller} {} {}", resource.content_type, resource.value);
+                if let Some(label) = &resource.display_name {
+                    assert!(
+                        !label.trim().is_empty(),
+                        "case {case}: a resource its seller published under a label carries \
+                         that label, got {label:?}"
+                    );
+                }
+                labelling.insert((
+                    resource.content_type.clone(),
+                    resource.display_name.is_some(),
+                ));
+            }
+        }
+        for labelled in [true, false] {
+            assert!(
+                labelling.contains(&("OTHER".to_string(), labelled)),
+                "case (OTHER, labelled={labelled}): the label is published per resource, so the \
+                 catalog must hold a text resource published under a label and one published \
+                 without one, got {labelling:?}"
+            );
+        }
     }
 
     /// RULE: a record offers the engagements its own seller publishes, each at the page this

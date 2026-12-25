@@ -221,15 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied from — the start of the range it named, bounded below at the earliest
         // period the item applies in — `None` for a request that named no range at all.
         let (mut updated, bounded_start) = merge(&stored, &input)?;
-        // "The billing period range in which the custom line item request will be
-        // applied": the first period the generation this update leaves is in effect in,
-        // and so the period the answer describes the item as of. A request naming no
-        // range is applied from the period the call itself lands in ("If you don't
-        // provide a billing period, the current billing period is used", the fallback
-        // every period-scoped read of this service takes).
-        let applied_from = bounded_start
-            .clone()
-            .unwrap_or_else(crate::state::current_billing_period);
+        // The billing period the answer describes the item AS OF: the period the
+        // generation this update leaves is in effect FROM, read off the periods that
+        // generation itself holds ([`crate::state::CustomLineItemVersion::start_billing_period`],
+        // the very derivation `ListCustomLineItemVersions` reports that generation's
+        // start period by). A request that named a range leaves the generation applying
+        // over that range bounded to the item's own periods, and a request that named
+        // none leaves it applying over exactly the periods the generation in effect
+        // already holds — which is not the period the call lands in when an earlier
+        // bounded write narrowed the item out of it.
+        let applied_from = updated.current_version().start_billing_period();
         // One state method writes the item and keeps the generations a read of an
         // earlier billing period reports: the update takes over the billing period it is
         // applied from and every later one, so the generation it replaces is frozen
@@ -447,10 +448,12 @@ fn merge(
 /// [`crate::state::CustomLineItemRecord::association_size`]) — so the answer is what a
 /// later read of the same item sees.
 ///
-/// `AssociationSize` is counted for `billing_period`, the period this update is applied
-/// from: a resource is associated to the item only in the billing periods its
-/// association record covers, so the answer reports the resources in effect in the
-/// period the generation it just left takes effect in.
+/// `AssociationSize` is counted for `billing_period`, the period the generation this
+/// update leaves takes effect in: a resource is associated to the item only in the
+/// billing periods its association record covers, so the answer reports the resources in
+/// effect in the first period that generation applies in — the one period
+/// `ListCustomLineItemVersions` counts the member for on the same generation, so the two
+/// reads of one generation cannot report two different counts.
 fn render(
     item: &crate::state::CustomLineItemRecord,
     billing_period: &str,

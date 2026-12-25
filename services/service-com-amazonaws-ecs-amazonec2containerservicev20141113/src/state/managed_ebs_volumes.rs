@@ -385,6 +385,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // ([`AttachmentRecord::report_allocated_interface`]); the resource THIS
                 // attachment stands for is reported by its volume id.
                 allocated: None,
+                interface_allocation_taken: false,
                 interface_released: false,
             });
         }

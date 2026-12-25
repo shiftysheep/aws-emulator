@@ -5,17 +5,19 @@
 //! (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body,
 //! through the same `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **an account's invoice profile is answered while a stored configuration of this service
-//! LINKS it into the requester's
+//! RULE: **an account's invoice profile is answered for the account the request is SIGNED FOR,
+//! and for an account a stored configuration of this service
+//! LINKS into the requester's
 //! organization — an invoice unit's
 //! `InvoiceReceiver` or a retained rule's `LinkedAccounts` (`smithy_query(query="shape",
 //! shape="InvoiceUnitRule")`, `smithy_query(query="operation", operation="CreateInvoiceUnit")`)
 //! — because the operation is documented "This gets the invoice profile associated with a set
 //! of accounts. The accounts must be linked accounts under the requester management account
 //! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes
-//! the read to the requester's own organization AND to the accounts LINKED into it — whose
-//! MANAGEMENT account, the one the request is signed for, is no linked account of it. So an
-//! organization holding no configuration authorizes no account at all, and a batch naming any
+//! the read to the requester's own organization, which the account the request is signed for is
+//! inside whatever this service holds. So an
+//! organization holding no configuration authorizes no account BUT that one, and a batch naming
+//! any other
 //! id is refused WHOLE with the modelled
 //! `AccessDeniedException` (HTTP 403,
 //! `smithy_query(query="operation", operation="BatchGetInvoiceProfile")`), naming the requester
@@ -23,7 +25,7 @@
 //! all.**
 //!
 //! The rows span what the rule generalises over: the FORM of the account id asked about (the
-//! account the request is signed for, the smallest and largest values of `AccountIdString`
+//! smallest and largest values of `AccountIdString`
 //! (`@pattern ^\d{12}$`), a repeated digit, an ordinary mixed-digit id), the SHAPE of the batch
 //! it travels in (alone, repeated, several ids together, at the modelled `AccountIdList`
 //! maximum) and, for the second half, WHICH member of a configuration links it and whether that
@@ -55,13 +57,13 @@ fn account(index: usize) -> String {
     format!("{:012}", 300 + index)
 }
 
-/// The ids every row is driven over: the account the request is signed for, and ids spanning the
+/// The ids every row is driven over: ids spanning the
 /// modelled `AccountIdString` form (`@pattern ^\d{12}$`, `smithy_query(query="shape",
 /// shape="AccountIdString")`) — the smallest value that is not the caller's own, the largest, a
-/// repeated digit and an ordinary mixed-digit id.
+/// repeated digit and an ordinary mixed-digit id. The account the request is signed for is
+/// driven apart from them, being the one id no configuration has to name.
 fn subject_ids() -> Vec<(&'static str, String)> {
     vec![
-        ("the account the request is signed for", own_account()),
         ("the smallest other id", "000000000001".to_string()),
         ("the largest id", "999999999999".to_string()),
         ("a repeated digit", "111111111111".to_string()),
@@ -185,29 +187,40 @@ fn shapes(subject: &str) -> Vec<(&'static str, Vec<String>)> {
 }
 
 /// RULE, the bare half: an organization holding no stored configuration authorizes no account
-/// at all, the one the request is signed for included, and every batch is refused whole,
-/// naming the requester and the first id it carries.
+/// BUT the one the request is signed for, which it answers in every batch shape, and every batch
+/// naming another id is refused whole, naming the requester and the first such id it carries.
 #[tokio::test]
 async fn an_organization_with_no_stored_configuration_refuses_every_other_account_id() {
     let router = emulator();
     let own = own_account();
 
+    // The account the request is signed for is inside the organization this read is scoped to
+    // whatever the service holds, so a bare service answers it in every batch shape.
+    for (shape, requested) in shapes(&own) {
+        assert_reported(
+            &router,
+            &format!("no stored configuration, the account the request is signed for, {shape}"),
+            &requested,
+        )
+        .await;
+    }
+
     for (label, subject) in subject_ids() {
         for (shape, requested) in shapes(&subject) {
             let case = format!("no stored configuration, {label} ({subject}), {shape}");
-            // The account the request is signed for is the MANAGEMENT account of the
-            // organization this read is scoped to, which is no linked account of it, so it is
-            // refused with every other id.
+            // No configuration links this id, so the requester holds no access to it.
             assert_refused(&router, &case, &requested, &subject).await;
         }
     }
 
-    // A batch naming several of them is refused for the first id in request order, every id
-    // being one the requester may not read.
-    let every: Vec<String> = subject_ids().into_iter().map(|(_, id)| id).collect();
+    // A batch naming several of them is refused for the first id in request order the requester
+    // may not read, the account it signs with rescuing none of them.
+    let mut every: Vec<String> = vec![own.clone()];
+    every.extend(subject_ids().into_iter().map(|(_, id)| id));
     let first_refused = |batch: &[String]| {
         batch
-            .first()
+            .iter()
+            .find(|id| **id != own)
             .expect("a batch must name an id the requester may not read")
             .clone()
     };
@@ -236,11 +249,10 @@ async fn an_organization_with_no_stored_configuration_refuses_every_other_accoun
         Some(0),
         "case state after the refusals: no invoice unit may exist, got {units}"
     );
-    assert_refused(
+    assert_reported(
         &router,
         "no stored configuration, the signed-for id again",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
 }
@@ -260,23 +272,30 @@ enum LinkedBy {
 
 /// RULE, the write half: the first configuration linking an id is what turns the very same
 /// refused request into an answer, and deleting it takes that membership away again — for every
-/// id form, the one the request is signed for included, which earns its answer the same way.
+/// id form, while the account the request is signed for is answered before, during and after,
+/// needing no configuration at all.
 #[tokio::test]
 async fn a_stored_link_is_what_turns_the_same_request_into_an_answer() {
     for linked_by in [LinkedBy::InvoiceReceiver, LinkedBy::LinkedAccount] {
         for (label, subject) in subject_ids() {
             let router = emulator();
             let bystander = account(1);
+            let own = own_account();
             let case = format!("{linked_by:?}, {label} ({subject})");
 
-            // Before the write: nothing links the subject, so it is refused — the account the
-            // request is signed for among them, the identity admitting nothing of its own
-            // accord.
+            // Before the write: nothing links the subject, so it is refused — while the account
+            // the request is signed for is answered by that same bare service.
             assert_refused(
                 &router,
                 &format!("{case}, before the create"),
                 std::slice::from_ref(&subject),
                 &subject,
+            )
+            .await;
+            assert_reported(
+                &router,
+                &format!("{case}, the signed-for id before the create"),
+                std::slice::from_ref(&own),
             )
             .await;
 
@@ -340,8 +359,9 @@ async fn a_stored_link_is_what_turns_the_same_request_into_an_answer() {
             }
 
             // A delete takes the unit's accounts with it, so the subject is refused again: the
-            // stored link is what authorized it, and nothing the reads did — nor the identity
-            // the request is signed for.
+            // stored link is what authorized it, and nothing the reads did. The account the
+            // request is signed for is answered still, no configuration of this service deciding
+            // it.
             ok(
                 &router,
                 "DeleteInvoiceUnit",
@@ -356,6 +376,12 @@ async fn a_stored_link_is_what_turns_the_same_request_into_an_answer() {
                 &format!("{case}, after the delete"),
                 std::slice::from_ref(&subject),
                 &subject,
+            )
+            .await;
+            assert_reported(
+                &router,
+                &format!("{case}, the signed-for id after the delete"),
+                std::slice::from_ref(&own),
             )
             .await;
         }

@@ -120,6 +120,26 @@ pub mod declared_patterns;
 /// than any one operation's.
 pub mod served_request_id;
 
+/// The value half of a constraint refusal's clause: the bytes the caller submitted, however
+/// long they were — restored for every operation this service does not word its own input
+/// validation for, whose wrapper restores it itself.
+///
+/// It sits in front of EVERY modelled operation (read in [`Service::override_operation`]),
+/// because a clause quoting the value the request carried is a property of the constraint
+/// envelope rather than of any one operation.
+pub mod quoted_values;
+
+/// The refusal DOCUMENT the front end serving this service's business-metadata surface
+/// carries beside the body it answered with: a refusal of a business glossary, a glossary
+/// term, a metadata form type or an attachment states its sentence in the modelled `Message`
+/// and the whole answered document under the lowercase `message` that front end adds.
+///
+/// It sits in front of the operations that surface serves
+/// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`], read in [`Service::override_operation`]
+/// and again where a WRAPPED operation of it is served), because which front end answers for
+/// an operation is a property of the surface rather than of the error set its model declares.
+pub mod metadata_front_door;
+
 /// This service's request-DESERIALIZATION layer: how a value whose JSON class the modelled
 /// member it is bound to cannot be read from is refused — the protocol's own
 /// `SerializationException` rather than the constraint validator's `ValidationException`,
@@ -216,12 +236,24 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// above are; it is zero-sized, so this is a marker rather than a second set of
     /// operations.
     declared_patterns: ServedOperation<declared_patterns::DeclaredPatterns<Eng>>,
+    /// Answers a request one of whose constraint clauses would otherwise carry the framework's
+    /// own elision of the value it was sent ([`quoted_values`]). Held, not built per request, and
+    /// composed inside the shared request-id report exactly as the wrappers above are; it is
+    /// zero-sized, so this is a marker rather than a second set of operations.
+    quoted_values: ServedOperation<quoted_values::QuotedValues<Eng>>,
     /// Serves the operations this service answers in the REST/JSON MEDIA TYPE
     /// ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]) exactly as the generated routing table would,
     /// and reports the request id on the answer the same way [`Self::request_id`] does —
     /// with the response's media type additionally stated as that front end states it
     /// ([`with_stated_rest_json_media_type`]). Held for the same reason.
     rest_json_media_type: ServedTableOperation,
+    /// Serves the operations of the BUSINESS-METADATA surface
+    /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`]) exactly as the generated routing table
+    /// would, and reports the request id on the answer the same way [`Self::request_id`] does —
+    /// with the refusal DOCUMENT that surface's front end carries additionally put on the
+    /// answer ([`with_stated_front_door_document`]), which no handler can state because it is
+    /// handed no response. Held for the same reason.
+    metadata_front_door: ServedTableOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -235,8 +267,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             )),
             input_refusals: glue_input_validation_table::<Eng>(),
             declared_patterns: ServedOperation::header(declared_patterns::DeclaredPatterns::new()),
+            quoted_values: ServedOperation::header(quoted_values::QuotedValues::new()),
             request_id: ServedTableOperation::header(),
             rest_json_media_type: ServedTableOperation::new(with_stated_rest_json_media_type),
+            metadata_front_door: ServedTableOperation::new(with_stated_front_door_document),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
                 &engine,
             )),
@@ -345,6 +379,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         if let Some(wrapper) = self.input_refusals.get(key) {
             return Some(&**wrapper);
+        }
+        // A clause whose value half the framework's own walk ELIDED — an AWS constraint clause
+        // quotes the value the request carried, however long it was, and the wording seam is
+        // handed the violations with that value already gone ([`quoted_values`]). Read for every
+        // OTHER modelled operation: the operations above restore it inside their own wrapper, and
+        // which members can carry such a value is the model's own fact rather than one
+        // operation's. A request whose clauses already quote what was sent is not claimed, so it
+        // is answered exactly as it was before.
+        if quoted_values::refuses::<Eng>(key, self.entry.protocol(), req) {
+            return Some(&self.quoted_values as &dyn ErasedOperation);
+        }
+        // The operations served by the front end that carries the answered refusal DOCUMENT
+        // ([`metadata_front_door`]): the same service, through the same generated routing
+        // table, with the one member of the body that front end adds stated here rather than
+        // in the handler, which is handed no response to state it on. Read AFTER the layers
+        // above, so a refusal one of THEM answers — the front end's own, rendered before the
+        // request was passed on — keeps its own words.
+        if metadata_front_door::serves(key) {
+            return self
+                .entry
+                .routes(req)
+                .then_some(&self.metadata_front_door as &dyn ErasedOperation);
         }
         // The operations served by the front end that answers in the REST/JSON media type
         // ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]): the same service, through the same
@@ -466,6 +522,23 @@ fn with_stated_rest_json_media_type(
     )
 }
 
+/// A response of one of [`metadata_front_door::FRONT_DOOR_OPERATIONS`] as this service sends
+/// it: the request id reported exactly as on every other response of this service
+/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the refusal
+/// document the front end serving that surface carries
+/// ([`metadata_front_door::as_the_front_door_carries_it`]).
+///
+/// Nothing else about the response changes: the status, the headers and every other byte of
+/// the body stay as the renderer wrote them, and a success is answered untouched.
+fn with_stated_front_door_document(
+    resp: aws_smithy_runtime_api::http::Response,
+    request_id: &str,
+) -> aws_smithy_runtime_api::http::Response {
+    metadata_front_door::as_the_front_door_carries_it(
+        ::service_common::query_error_envelope::with_stated_request_id_header(resp, request_id),
+    )
+}
+
 /// `resp` with the media type the REST/JSON front end states, and nothing else changed: the
 /// one writer of that header, shared by the two reports above so they cannot state different
 /// media types.
@@ -505,8 +578,11 @@ fn in_rest_json_media_type(
 /// surfaces that answer one in Glue's own error class
 /// ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) — carries the clause there. Only the wrapper
 /// can do any of that: the refusal seam is handed the violations and neither the request nor
-/// the operation, so a clause stated through `override_refusal` carries the framework's own
-/// elision of a value past its echo ceiling and the shared renderer's own code.
+/// the operation, so a clause stated through `override_refusal` carries the shared renderer's
+/// own code and whatever value half the violations reached it with. The VALUE a clause of this
+/// path quotes is restored before the seam is asked, by the layer that holds the request
+/// ([`quoted_values`]), so no refusal of this service quotes the framework's own elision of a
+/// value past its echo ceiling.
 fn glue_constraint_refusal(refusal: &Refusal) -> Option<Refused> {
     ::service_common::validation_message::aws_validation_refusal_with(
         &as_glue_states_it(refusal),
@@ -1792,6 +1868,13 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::update_dev_endpoint::UpdateDevEndpoint<Eng>>(
         &mut refusals,
     );
+    // The batch read of an asset's iterable form items, for the same reason: the business
+    // catalog answers a value outside one of its own members' modelled constraints — the
+    // iterable form name past its maximum among them — in the operation's modelled error,
+    // carrying the validator's own clause.
+    register_input_validation::<
+        crate::ops::batch_get_iterable_forms::BatchGetIterableForms<Eng>,
+    >(&mut refusals);
     // The CATALOG RESOURCE operations, whose id is a catalog NAME and is therefore held to the
     // ceiling the catalog surface publishes for one rather than to the member's own modelled
     // length ([`catalog_name_bound_message`]): that sentence is reachable only from here,
@@ -1818,6 +1901,13 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::put_catalog_discovery::PutCatalogDiscovery<Eng>>(
         &mut refusals,
     );
+    // The business-metadata READS addressing a record by an IDENTIFIER, which answer a value
+    // outside that member's modelled length in their own modelled error
+    // ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) with the clause quoting no value at all
+    // ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]): neither is reachable from the refusal
+    // seam, which hands back a code and a lowercase message and nothing else.
+    register_input_validation::<crate::ops::get_asset_type::GetAssetType<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_form_type::GetFormType<Eng>>(&mut refusals);
     // The schema version DIFF, which words a value outside the set of the enumerated type its
     // own member targets ([`enum_value_message`]).
     register_input_validation::<crate::ops::get_schema_versions_diff::GetSchemaVersionsDiff<Eng>>(
@@ -2004,11 +2094,22 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
 /// echo for a collection is how many entries it held, which no caller sent. The LISTS that walk
 /// also offers are read where they are needed instead ([`submitted_lists_of`]), so this hands
 /// back only the echoed violations and the two walks stay one function pointer each.
+///
+/// One LEAF value is collected up to the ceiling this service states for the longest member its
+/// own model declares ([`quoted_values::MAX_QUOTED_VALUE`]) rather than up to the shared crate's
+/// own, so a clause about a value past a bound this model declares above that crate's ceiling
+/// still quotes the value whole. Every other bound on what a clause may quote stays the shared
+/// walk's.
 fn refusing_violations_of<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    ::service_common::validation::refusing_violations_with_mapped_echoes::<Op>(protocol, req).0
+    ::service_common::validation::refusing_violations_with_mapped_echoes_quoting_up_to::<Op>(
+        protocol,
+        req,
+        quoted_values::MAX_QUOTED_VALUE,
+    )
+    .0
 }
 
 /// The LISTS one operation's request carried, as the same kind of function
@@ -2102,9 +2203,18 @@ fn stated_then_served<'r>(
         // runs the whole framework sequence (deserialize, validate, handle, serialize)
         // plus its telemetry over the same bytes. Reached through the routing table
         // rather than through `override_operation`, which would route straight back
-        // here.
+        // here. What that operation answered is then carried as the front end serving its
+        // surface carries it ([`metadata_front_door`]) — the refusal THIS wrapper rendered
+        // above is the front end's own answer and is left in its own words, which is why the
+        // document is put on here rather than around the whole wrapper.
         match svc.definition().routing_table().get(operation) {
-            Some(served) => served.run(svc, req, ctx).await,
+            Some(served) => {
+                let answered = served.run(svc, req, ctx).await;
+                if metadata_front_door::serves(operation) {
+                    return metadata_front_door::as_the_front_door_carries_it(answered);
+                }
+                answered
+            }
             // Unreachable in practice: this wrapper is only reachable under the key
             // the generated table registered. Answer the framework's own
             // no-such-operation response rather than inventing one.
@@ -2283,11 +2393,14 @@ const JSON_ENVELOPE_OPERATIONS: [&str; 1] = ["PutDataCatalogExportConfiguration"
 /// value stay the shared renderer's ([`glue_constraint_refusal_of`]), so one constraint reads
 /// alike whichever of the two errors carries it, and an operation added to this set is added
 /// by one line here plus its line in [`glue_input_validation_table`].
-const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 8] = [
+const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 11] = [
+    "BatchGetIterableForms",
     "CreateDevEndpoint",
     "CreateSecurityConfiguration",
     "DeleteSecurityConfiguration",
+    "GetAssetType",
     "GetDataQualityResultV2",
+    "GetFormType",
     "GetSecurityConfiguration",
     "PutCatalogDiscovery",
     "TagResource",
@@ -2303,7 +2416,8 @@ const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 8] = [
 /// value is quoted by one surface's clause and withheld by another's — so it cannot be read off
 /// the model. Everything else about the clause is untouched
 /// ([`glue_constraint_refusal_of_withholding`]).
-const CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS: [&str; 1] = ["PutCatalogDiscovery"];
+const CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS: [&str; 3] =
+    ["GetAssetType", "GetFormType", "PutCatalogDiscovery"];
 
 /// The members whose refusal of a MODELLED CONSTRAINT the reading operation answers with the
 /// error CLASS alone: HTTP 400 `InvalidInputException` and no message at all, so the class is

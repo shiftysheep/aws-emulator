@@ -55,8 +55,8 @@ use crate::dynamodb_stream_event_source_delivery::results_until;
 use crate::event_source_mapping_pause_and_resume_delivery::set_enabled;
 use crate::event_source_mappings::{
     await_mapping_state, call, create_queue, create_running_function, forwarded_records_named,
-    forwarded_so_far, get_mapping, LOOK_AGAIN, MAPPINGS_URI, NO_RECORDS_PROCESSED,
-    RESULTS_QUEUE_URL, STATE_DISABLED, STATE_ENABLED,
+    forwarded_so_far, get_mapping, LOOK_AGAIN, MAPPINGS_URI, RESULTS_QUEUE_URL, STATE_DISABLED,
+    STATE_ENABLED,
 };
 use crate::msk_sasl_iam_event_source_mapping_delivery::{
     forwarding_handler, given_cluster, published_sasl_iam, Client, ClusterKind,
@@ -310,6 +310,61 @@ async fn await_committed(
             Instant::now() < deadline,
             "case {case:?}: the group {group:?} must report a committed offset of {wanted} for \
              every partition of {topic:?}, got {held:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// The consumer group one arm reads a topic as, which is what the committed position below is
+/// addressed by: the case it belongs to, the group, the topic and how many partitions it has.
+struct GroupPosition<'a> {
+    case: &'a str,
+    group: &'a str,
+    topic: &'a str,
+    partitions: i32,
+}
+
+/// Wait until the group has committed `wanted` for every partition of its topic, as
+/// [`await_committed`] does, answering every `LastProcessingResult` the mapping `uuid` names
+/// reported on the way.
+///
+/// The committed position is the FENCE: a batch's position is committed only once the
+/// invocation it was handed to has been answered, so a group that has committed every record of
+/// the log has nothing still on its way. The results are collected along it rather than waited
+/// for in turn, because `LastProcessingResult` reports the last processing ATTEMPT — the passes
+/// that found nothing left to read attempted no batch and leave the reading of the attempt
+/// before them where it is — so there is no later reading to wait for once the catch-up is
+/// committed.
+async fn results_while_committing(
+    router: &MultiServiceRouter,
+    client: &mut Client,
+    at: &GroupPosition<'_>,
+    uuid: &str,
+    wanted: i64,
+) -> Vec<String> {
+    let GroupPosition {
+        case,
+        group,
+        topic,
+        partitions,
+    } = *at;
+    let deadline = Instant::now() + BUDGET;
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let read = get_mapping(router, uuid).await;
+        if let Some(result) = read.string("LastProcessingResult") {
+            if seen.last() != Some(&result) {
+                seen.push(result);
+            }
+        }
+        let held = committed(client, case, group, topic, partitions).await;
+        if held.iter().all(|offset| *offset == Some(wanted)) {
+            return seen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the group {group:?} must report a committed offset of {wanted} for \
+             every partition of {topic:?}, got {held:?} while it reported {seen:?}"
         );
         tokio::time::sleep(LOOK_AGAIN).await;
     }
@@ -622,18 +677,23 @@ async fn pause_and_resume(row: &Row) {
     // ENABLED AGAIN: exactly the records produced during the pause are delivered, once each, and
     // the committed position moves past every record of the partition.
     set_enabled(&router, case, &uuid, true).await;
-    // The FENCE every reading of this arm is opened by: the resumed poller comes to report a pass
-    // that found nothing past the position it has committed ([`NO_RECORDS_PROCESSED`]), which is
-    // a pass that has read the whole log and handed nothing over — so by then every record the
-    // catch-up delivered has reached the sink, and nothing is still on its way. The results it
-    // reported on the road there are read with it, since a batch whose invocation never came back
-    // is handed over again ([`nothing_beside`]).
-    let results = results_until(
+    // The FENCE every reading of this arm is opened by: the resumed poller has COMMITTED every
+    // record the catch-up read — a batch's position is committed only once the invocation it
+    // was handed to has been answered — so by then everything it handed over has reached the
+    // sink and nothing is still on its way. The results it reported on the road there are read
+    // with it, since a batch whose invocation never came back is handed over again
+    // ([`nothing_beside`]).
+    let results = results_while_committing(
         &router,
-        case,
+        &mut client,
+        &GroupPosition {
+            case,
+            group: &group,
+            topic: &topic,
+            partitions: row.partitions,
+        },
         &uuid,
-        NO_RECORDS_PROCESSED,
-        Instant::now() + BUDGET,
+        total,
     )
     .await;
     attempts.extend(results);

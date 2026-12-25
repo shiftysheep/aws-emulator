@@ -117,10 +117,16 @@ pub fn wave_count(targets: &[DeploymentTargetSnapshot]) -> usize {
 /// is finished — which is the window a client reads as `createTime` to
 /// `completeTime`. How long exactly is not something CodeDeploy documents (it is
 /// however long the agent takes on each host), so the window is CHOSEN, as the
-/// span before a deployment starts is: one span for a deployment with a single
-/// wave, and [`MAX_RUN_SPANS`] for one that paces, which is also what bounds the
-/// window of a deployment over a large fleet ([`waves_finished_at`] spreads its
-/// waves evenly across it).
+/// span before a deployment starts is: the span this emulator gives the transition
+/// it owes every deployment ([`DEPLOYMENT_WAVE_MILLIS`], which is what a deployment
+/// taking its whole fleet at once runs for), plus [`WAVE_SPAN_MILLIS`] for each
+/// further wave, up to [`MAX_PACED_WAVE_SPANS`] of them.
+///
+/// The extra is a FRACTION of the span rather than another whole one because the
+/// outcome of a deployment is a transition the clock owes its caller: a client
+/// polls for it inside the window it allows such a transition, so a fleet cut into
+/// waves may not push that outcome out of reach of the caller watching for it,
+/// while a paced deployment still reports the longer window it was held open for.
 ///
 /// What the agent then STATES it spent on those hosts is reported on top of this
 /// window, and waited for by nothing
@@ -130,23 +136,28 @@ pub fn waves_complete_at_ms(starts_at_ms: i64, waves: usize) -> i64 {
     starts_at_ms.saturating_add(run_millis(waves))
 }
 
-/// How many spans a deployment pacing `waves` waves of targets is held open for:
-/// one per wave, up to [`MAX_RUN_SPANS`].
+/// How long a deployment pacing `waves` waves of targets is held open for: the
+/// deployment's own span, and a further [`WAVE_SPAN_MILLIS`] per wave after the
+/// first.
 fn run_millis(waves: usize) -> i64 {
-    let spans = i64::try_from(waves.clamp(1, MAX_RUN_SPANS)).unwrap_or(1);
-    DEPLOYMENT_WAVE_MILLIS.saturating_mul(spans)
+    let paced = waves.saturating_sub(1).min(MAX_PACED_WAVE_SPANS);
+    let paced = i64::try_from(paced).unwrap_or(0);
+    DEPLOYMENT_WAVE_MILLIS.saturating_add(WAVE_SPAN_MILLIS.saturating_mul(paced))
 }
 
-/// The most spans a deployment is held open for, whatever its fleet size.
+/// How much longer each wave after the first holds a deployment open.
+pub const WAVE_SPAN_MILLIS: i64 = 500;
+
+/// How many waves after the first lengthen the window, whatever the fleet size.
 ///
 /// THIS EMULATOR's own bound, not an AWS one: without it a deployment of a
-/// hundred hosts one at a time would be held open for a hundred spans, and
+/// hundred hosts one at a time would be held open for a hundred of those, and
 /// nothing a client of an emulator does needs to wait that out. What the bound
 /// changes is only HOW LONG each wave is out of service, never the order of the
 /// waves or how many targets are in one at an instant — the concurrency
 /// `minimumHealthyHosts` bounds is what a client observes, and it holds at every
 /// instant whatever the window.
-pub const MAX_RUN_SPANS: usize = 2;
+pub const MAX_PACED_WAVE_SPANS: usize = 2;
 
 /// How many waves of `deployment`'s targets are finished at `now_ms`: its waves
 /// spread evenly across the window it is held open for ([`run_millis`]), counted
@@ -443,10 +454,11 @@ mod tests {
                 counted, *waves,
                 "case {case:?}: expected {waves} wave(s), got {counted}"
             );
-            // The window the deployment is held open for: one span for a single
-            // wave, and the bounded window a paced deployment gets for more.
-            let spans = i64::try_from((*waves).clamp(1, MAX_RUN_SPANS)).unwrap();
-            let expected_end = 1_000 + spans * DEPLOYMENT_WAVE_MILLIS;
+            // The window the deployment is held open for: its own span, and the
+            // bounded extra a paced deployment gets for the waves after the first.
+            let paced = i64::try_from((*waves).saturating_sub(1).min(MAX_PACED_WAVE_SPANS))
+                .unwrap();
+            let expected_end = 1_000 + DEPLOYMENT_WAVE_MILLIS + paced * WAVE_SPAN_MILLIS;
             let end = waves_complete_at_ms(1_000, counted);
             assert_eq!(
                 end, expected_end,

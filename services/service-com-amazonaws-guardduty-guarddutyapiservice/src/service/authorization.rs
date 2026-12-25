@@ -100,8 +100,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
-use ::aws_smithy_types::body::SdkBody;
+use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
@@ -122,9 +121,6 @@ pub const ACTION_PREFIX: &str = "guardduty";
 /// (`smithy_query(query="shape",shape="AccessDeniedException")`).
 pub const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 const ACCESS_DENIED_STATUS: u16 = 403;
-
-/// The media type this restJson1 service renders an error in.
-const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The resource an action that addresses no single resource of this account in this Region
 /// is judged against, as IAM writes it for such a request: every resource of this service
@@ -463,9 +459,9 @@ fn not_authorized(
 /// shape goes through, so a refusal taken in the layer and one taken in a handler are
 /// indistinguishable on the wire.
 ///
-/// The hand-built fallback carries the same three things a client branches on — the status,
-/// the shape in `x-amzn-errortype` and the `__type` body — for the one case the serializer
-/// can fail: a value it cannot render.
+/// The hand-built fallback — for the one case the serializer can fail, a value it cannot
+/// render — is the one every pre-handler stage of this service shares
+/// ([`crate::scaffolded::refusal_fallback_response`]).
 #[must_use]
 pub fn refusal_response(
     protocol: &dyn ServerHttpProtocol,
@@ -479,23 +475,12 @@ pub fn refusal_response(
             ACCESS_DENIED_STATUS,
         )
         .unwrap_or_else(|_| {
-            let body = ::serde_json::json!({
-                "__type": ACCESS_DENIED_EXCEPTION,
-                "message": denial.message.clone().unwrap_or_default(),
-                "type": ACCESS_DENIED_EXCEPTION,
-            });
-            let mut response = RtResponse::new(
-                StatusCode::try_from(ACCESS_DENIED_STATUS)
-                    .expect("the status is a constant of this module"),
-                SdkBody::from(body.to_string()),
-            );
-            response
-                .headers_mut()
-                .insert("content-type", JSON_CONTENT_TYPE);
-            response
-                .headers_mut()
-                .insert("x-amzn-errortype", ACCESS_DENIED_EXCEPTION);
-            response
+            crate::scaffolded::refusal_fallback_response(
+                ACCESS_DENIED_EXCEPTION,
+                ACCESS_DENIED_EXCEPTION,
+                ACCESS_DENIED_STATUS,
+                &denial.message.clone().unwrap_or_default(),
+            )
         })
 }
 
@@ -540,7 +525,13 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 // await below would make this future non-`Send`.
                 return refusal_response(svc.definition().protocol(), &denial);
             }
-            match svc.definition().routing_table().get(Op::NAME) {
+            // Then the detector the REQUEST LINE addresses, which decides the refusal of a
+            // member the body does not carry (`super::detector_scope`): the boundary
+            // refuses that absence before any handler runs, and the service's answer is
+            // about the detector it was addressed to. It is reconsidered AFTER the
+            // decision above, so a caller IAM refuses still learns nothing about which
+            // detectors exist.
+            let served = match svc.definition().routing_table().get(Op::NAME) {
                 // The modelled walk — deserialize, validate, handle, serialize — runs
                 // behind the delegate exactly as it did before, so nothing of how this
                 // service refuses a bad request changes.
@@ -548,8 +539,15 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 // Unreachable in practice: this wrapper is only reachable under the key the
                 // generated table registered. Answer the framework's own no-such-operation
                 // response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
+                None => return svc.definition().routing_error_response(req),
+            };
+            super::detector_scope::reconsidered(
+                &*self.engine,
+                ctx,
+                req,
+                svc.definition().protocol(),
+                served,
+            )
         })
     }
 

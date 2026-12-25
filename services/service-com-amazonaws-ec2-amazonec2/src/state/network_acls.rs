@@ -16,7 +16,7 @@ use super::{
     ALL_IPV4_ADDRESSES, ALL_IP_PROTOCOLS, CidrProblem, ComAmazonawsEc2Amazonec2State,
     DEFAULT_NETWORK_ACL_DENY_RULE_NUMBER, MAX_ICMP_TYPE, MAX_PORT, MAX_PROTOCOL_NUMBER,
     RULE_ACTION_DENY, canonical_ipv4_cidr, canonical_ipv6_cidr, echoed_resource_id,
-    invalid_parameter_combination, invalid_parameter_value, missing_parameter,
+    invalid_parameter_value, missing_parameter, parameters_cannot_be_combined,
 };
 use crate::ops::types::{IcmpTypeCode, NetworkAclEntry, PortRange};
 use crate::scaffolded::Scaffolded;
@@ -26,6 +26,15 @@ use crate::scaffolded::Scaffolded;
 /// modelled `ResourceType` enum spells it
 /// (`smithy_query(query="shape",shape="ResourceType")`).
 pub const NETWORK_ACL_TAGGABLE_RESOURCE: &str = "network-acl";
+
+/// How a refusal about the IPv4 range a network ACL entry matches names the parameter that
+/// carried it: the wire name of `CreateNetworkAclEntryRequest$CidrBlock`.
+pub const CIDR_BLOCK_WIRE_PARAMETER: &str = "cidrBlock";
+
+/// How a refusal about the IPv6 range a network ACL entry matches names the parameter that
+/// carried it: the wire name of `CreateNetworkAclEntryRequest$Ipv6CidrBlock`, the counterpart
+/// of [`CIDR_BLOCK_WIRE_PARAMETER`].
+pub const IPV6_CIDR_BLOCK_WIRE_PARAMETER: &str = "ipv6CidrBlock";
 
 /// EC2's quota code for one network ACL too many, named the way every other per-resource EC2
 /// quota code is (EC2 API "Error codes": `NetworkAclLimitExceeded`).
@@ -406,9 +415,12 @@ pub fn validated_network_acl_entry<E>(
             ))
         }
         (Some(_), Some(_)) => {
-            return Err(invalid_parameter_combination(
-                "Only one of cidrBlock and ipv6CidrBlock may be specified: a network \
-                 ACL entry matches a range of one address family",
+            // The ONE sentence EC2 refuses a pair of parameters that cannot be given together
+            // with ([`parameters_cannot_be_combined`]), naming the two members as the wire
+            // spells them and in the order the recorded refusal of THIS pair names them.
+            return Err(parameters_cannot_be_combined(
+                CIDR_BLOCK_WIRE_PARAMETER,
+                IPV6_CIDR_BLOCK_WIRE_PARAMETER,
             ))
         }
         (Some(value), None) => (
@@ -426,9 +438,13 @@ pub fn validated_network_acl_entry<E>(
             None,
             Some(
                 canonical_ipv6_cidr(value).map_err(|_: CidrProblem| {
+                    // The sentence EC2 words a range it cannot read as an IPv6 block with:
+                    // the fixed `CIDR block ` and ` is malformed` around the block the
+                    // REQUEST sent, unquoted, and bounded the way every caller-chosen value
+                    // this crate quotes back is.
                     invalid_parameter_value(format!(
-                        "Value ({value}) for parameter ipv6CidrBlock is invalid. \
-                         This is not a valid CIDR block."
+                        "CIDR block {block} is malformed",
+                        block = echoed_resource_id(value),
                     ))
                 })?,
             ),

@@ -80,8 +80,8 @@ use ::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end::{
     WarehouseDatabase, WireSession,
 };
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
-    database_principals, join_planning, query_plan, redshift_sql, table_distribution, warehouse,
-    TempRelations, MAX_SCHEMAS_PER_DATABASE,
+    data_shares, database_principals, join_planning, query_plan, redshift_sql, table_distribution,
+    warehouse, TempRelations, MAX_SCHEMAS_PER_DATABASE,
 };
 use ::service_common::sql_wire_planes::catalog_views;
 use ::service_common::sql_wire_planes::session::{command_tag, Answer};
@@ -91,6 +91,7 @@ use ::service_common::sql_wire_planes::sql_engine::{
 use ::service_common::sql_wire_planes::{DialectReading, LoginRefusal, Refusal, SqlDialect};
 
 use database_principals::{PrincipalStatement, Principals};
+use data_shares::DataShareStatement;
 use redshift_sql::{SchemaSet, Translated};
 
 /// The view a Redshift client reads a table's columns out of, by the name a
@@ -695,6 +696,45 @@ impl ClusterSql {
                 &statement,
                 self.resolvable_users(&principals),
             )),
+            // A datashare is created, filled and granted on the PRODUCER's
+            // database, which is the database this endpoint serves: the shares
+            // belong to the warehouse ([`WarehouseDatabase::apply_data_share`]),
+            // so a session here changes exactly the shares a statement submitted
+            // through the Data API changes, and the control plane reports what
+            // either of them left.
+            Translated::DataShare(statement) => {
+                Reading::Answered(self.apply_data_share(&schemas, &statement))
+            }
+        }
+    }
+
+    /// One statement of the DATASHARING family, applied to the shares the
+    /// cluster's warehouse holds.
+    ///
+    /// The schemas the statement names are resolved against the database's own
+    /// catalogue first, because the objects a datashare carries are objects of
+    /// the producer's database; what the statement then does is the store's,
+    /// which both front ends of that database share
+    /// ([`WarehouseDatabase::apply_data_share`]).
+    fn apply_data_share(
+        &self,
+        schemas: &SchemaSet,
+        statement: &DataShareStatement,
+    ) -> DialectReading {
+        if let Err(message) = data_shares::resolve_schemas(statement, schemas) {
+            return DialectReading::Refused(EngineError::new(EngineErrorKind::DataError, message));
+        }
+        let Some(database) = self.database.as_ref() else {
+            return DialectReading::Refused(EngineError::new(
+                EngineErrorKind::Internal,
+                "this connection serves no database of the cluster, so its datashares cannot be \
+                 reached"
+                    .to_string(),
+            ));
+        };
+        match database.apply_data_share(statement) {
+            Ok(()) => DialectReading::Answered(answered(statement.verb())),
+            Err(error) => DialectReading::Refused(error),
         }
     }
 

@@ -137,12 +137,9 @@ impl Answer {
 }
 
 /// The four services, over ONE shared engine exactly as `router/src/lib.rs` mounts
-/// them. The engine is kept so a case can bring a span the clock owes forward on a stored
-/// record (`crate::iot_shadow_reserved_topic_push::account_the_job_rollout`) rather than
-/// waiting for the clock to pass it.
+/// them, so what one service writes is what the next one reads.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -155,7 +152,7 @@ impl Emulator {
         router.register_service(Iot::new(Arc::clone(&engine)));
         router.register_service(IotJobsData::new(Arc::clone(&engine)));
         router.register_service(IotData::new(Arc::clone(&engine)));
-        Self { router, engine }
+        Self { router }
     }
 
     /// Dispatch one request signed for `signing_name`.
@@ -253,6 +250,36 @@ impl Emulator {
 
     async fn describe_job(&self, job_id: &str) -> Answer {
         self.call(IOT, "GET", &format!("/jobs/{job_id}"), None).await
+    }
+
+    /// Read the job again until `member` of its `jobProcessDetails` reports `expected`, and
+    /// answer that read.
+    ///
+    /// A job's counters follow the fan-out that hands each target its execution, which the
+    /// create returns before carrying out, so the landing is waited for by looking at the
+    /// job again rather than by sleeping a fixed time. The deadline is generous on purpose,
+    /// and nothing here asserts how much of it was used.
+    async fn describe_job_once_counted(
+        &self,
+        case: &str,
+        job_id: &str,
+        member: &str,
+        expected: i64,
+    ) -> Answer {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let described = self.describe_job(job_id).await;
+            if described.number(&format!("/job/jobProcessDetails/{member}")) == Some(expected) {
+                return described;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "case {case:?}: expected jobProcessDetails.{member} == {expected} once the \
+                 rollout reached the targets, got {:?}",
+                described.body
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// `iot:DescribeJobExecution` — the work ONE device was handed under a job.
@@ -757,10 +784,12 @@ async fn a_jobs_progress_is_counted_from_the_executions_its_devices_report() {
             created.status, created.body
         );
 
-        // The job's counters report the rollout its ACCOUNTING has reached, so the
-        // accounting is brought forward rather than waited for.
-        crate::iot_shadow_reserved_topic_push::account_the_job_rollout(&emulator.engine, job_id);
-        let queued = emulator.describe_job(job_id).await;
+        // The job's counters report the targets its rollout has REACHED, as of the read:
+        // the fan-out that hands each target its execution proceeds after the create
+        // answered, so the one target is counted once it has got there.
+        let queued = emulator
+            .describe_job_once_counted(case, job_id, "numberOfQueuedThings", 1)
+            .await;
         assert_eq!(
             (
                 queued.text("/job/status"),
@@ -779,7 +808,6 @@ async fn a_jobs_progress_is_counted_from_the_executions_its_devices_report() {
             reported.status, reported.body
         );
 
-        crate::iot_shadow_reserved_topic_push::account_the_job_rollout(&emulator.engine, job_id);
         let after = emulator.describe_job(job_id).await;
         assert_eq!(
             after.text("/job/status"),

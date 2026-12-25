@@ -262,8 +262,9 @@ async fn create_persists_the_domain_and_describe_answers_from_the_store() {
         );
         assert_eq!(
             created.at(label, &format!("{status}/Created")),
-            &json!(true),
-            "case {label:?}: a freshly created domain is Created"
+            &json!(false),
+            "case {label:?}: a freshly created domain's creation is still in progress, so it \
+             is not Created yet"
         );
         assert_eq!(
             created.at(label, &format!("{status}/Deleted")),
@@ -308,11 +309,14 @@ async fn create_persists_the_domain_and_describe_answers_from_the_store() {
             "case {label:?}: describe must succeed, got {} {}",
             read.status, read.body
         );
+        // `Created` is left out: it is the creation STATUS, computed from the
+        // provisioning clock rather than stored, so the create and a later read
+        // are two points of the domain's life and need not report it alike. The
+        // member has its own suite (`domain_creation_status`).
         for member in [
             "DomainId",
             "DomainName",
             "ARN",
-            "Created",
             "Deleted",
             "Endpoint",
             "ElasticsearchVersion",

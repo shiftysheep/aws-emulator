@@ -596,11 +596,13 @@ async fn a_client_applications_own_property_is_due_of_the_create_that_authorizes
         let case = connection_type;
         let read = describe(&router, connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
-        for (key, service_managed) in [
-            ("UserManagedClientApplicationClientId", false),
-            ("UserManagedClientApplicationClientSecret", false),
-            ("USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET", false),
-            ("AWSManagedClientApplicationReference", true),
+        for (key, service_managed, required) in [
+            ("UserManagedClientApplicationClientId", false, false),
+            ("UserManagedClientApplicationClientSecret", false, false),
+            // The credential the CALLER's own client application is presented with is one the
+            // caller has to supply, which the catalog publishes beside the case it applies in.
+            ("USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET", false, true),
+            ("AWSManagedClientApplicationReference", true, false),
         ] {
             let descriptor = &oauth2[key];
             let conditions = descriptor["ConditionallyRequired"]
@@ -626,9 +628,9 @@ async fn a_client_applications_own_property_is_due_of_the_create_that_authorizes
             );
             assert_eq!(
                 descriptor["Required"].as_bool(),
-                Some(false),
-                "case {case}: {key} is conditional rather than required of every create, got \
-                 {descriptor}"
+                Some(required),
+                "case {case}: {key} is published with the requirement the catalog records for \
+                 it, got {descriptor}"
             );
         }
         // And a credential is published as a SECRET and as nothing else: where it may be held

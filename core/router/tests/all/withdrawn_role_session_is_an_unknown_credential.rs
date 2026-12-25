@@ -34,6 +34,11 @@
 //! principal alone. `sts:GetCallerIdentity`, for which "no permissions are required" (the STS
 //! model), is refused with the rest: needing no permission does not survive having no
 //! principal to report, because resolving the credential precedes every document.
+//!
+//! WHEN that refusal begins is the clock's: the account stops holding the role at the instant of
+//! the delete, while the credentials it had already issued keep resolving until that going
+//! reaches the services that resolve one, a propagation span later. Each row therefore waits for
+//! the refusal to arrive ([`crate::withdrawal_propagation`]) instead of reading it once.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -44,6 +49,7 @@ use aws_sigv4::sign::v4::SigningParams;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{form_encode, opt_element};
+use crate::withdrawal_propagation::refused_once_withdrawn;
 
 /// The Region every call below is signed for.
 const REGION: &str = "us-east-1";
@@ -621,6 +627,11 @@ async fn each_endpoint_serves(
 
 /// Every endpoint's answer to a request signed with `credential` must be its own
 /// unknown-credential refusal, at HTTP 403 and carrying no authorization denial.
+///
+/// The going of the principal reaches a credential already issued for it one propagation span
+/// after the delete, so each endpoint is re-read until it stops serving the credential
+/// ([`crate::withdrawal_propagation::refused_once_withdrawn`]) rather than once: what the rule
+/// is about is the refusal a caller that waits for it observes.
 async fn each_endpoint_refuses(
     router: &MultiServiceRouter,
     credential: &Presented,
@@ -628,7 +639,8 @@ async fn each_endpoint_refuses(
 ) {
     for endpoint in ENDPOINTS {
         let case = format!("{presenting}, {}", endpoint.case);
-        let (status, body) = presented_to(router, endpoint, credential).await;
+        let (status, body) =
+            refused_once_withdrawn(|| presented_to(router, endpoint, credential)).await;
         assert_eq!(
             status, 403,
             "case {case:?}: a credential that resolves to nothing is refused HTTP 403, got \

@@ -581,17 +581,18 @@ async fn publish_due_probes<Eng: Send + Sync + 'static>(
             .collect();
         (due, reported)
     };
-    // The probes of this round, made with no guard held and BOUNDED as a whole by
-    // [`PROBE_ROUND_BUDGET`], so neither the number of health checks an account holds nor an
-    // endpoint that answers slowly decides how long the write that drove this round takes. A
-    // DISABLED check is not probed at all — "Route 53 stops submitting requests to your
-    // application, server, or other resource" — so no request is sent for it.
-    let mut probes: HashMap<String, ProbeReport> = ::tokio::time::timeout(
-        PROBE_ROUND_BUDGET,
-        probe_round(transport, &ServedPlanes::of(engine), &due),
-    )
-    .await
-    .unwrap_or_default();
+    // The probes of this round, made with no guard held: no probe is STARTED once
+    // [`PROBE_ROUND_BUDGET`] is spent, so neither the number of health checks an account holds
+    // nor an endpoint that answers slowly decides how long the write that drove this round
+    // takes. A DISABLED check is not probed at all — "Route 53 stops submitting requests to
+    // your application, server, or other resource" — so no request is sent for it.
+    //
+    // The round answers one entry per check it ATTEMPTED, so a check the budget did not reach
+    // is told from one whose probe observed nothing: the first is left out of this round
+    // altogether (its due instant does not move, so the next round probes it), and the second
+    // is folded in as the observation it is.
+    let mut probes: HashMap<String, Option<ProbeReport>> =
+        probe_round(transport, &ServedPlanes::of(engine), &due).await;
     let alarm_names: Vec<String> = due
         .iter()
         .filter_map(|(_, config)| config.alarm_identifier.as_ref())
@@ -600,8 +601,14 @@ async fn publish_due_probes<Eng: Send + Sync + 'static>(
     let alarm_states = alarm_states(engine, &alarm_names);
     let assessed: Vec<(String, Observation)> = due
         .into_iter()
+        .filter(|(id, _)| probes.contains_key(id))
         .map(|(id, config)| {
-            let observation = observe(&config, probes.get(&id), &reported, &alarm_states);
+            let observation = observe(
+                &config,
+                probes.get(&id).and_then(Option::as_ref),
+                &reported,
+                &alarm_states,
+            );
             (id, observation)
         })
         .collect();
@@ -618,7 +625,7 @@ async fn publish_due_probes<Eng: Send + Sync + 'static>(
                 continue;
             };
             let disabled = check.config.disabled == Some(true);
-            let probe = probes.remove(&id);
+            let probe = probes.remove(&id).flatten();
             let probed_nothing = disabled
                 || !ENDPOINT_HEALTH_CHECK_TYPES.contains(&check.config.r#type.as_str());
             let Some(evaluation) = check.evaluation.as_mut() else {
@@ -638,9 +645,8 @@ async fn publish_due_probes<Eng: Send + Sync + 'static>(
             let stamp = evaluation.advance(interval);
             // What this round's probe observed is what the checkers report for it
             // ([`StoredHealthCheck::reported_status`]). A check nothing probes has
-            // nothing to report; one whose probe this round did not get to keeps
-            // the observation its checkers last made, rather than losing it to a
-            // round that ran out of budget.
+            // nothing to report; a check this round made no probe of is not here at
+            // all, so what its checkers last reported stands.
             if let Some(report) = probe {
                 check.last_probe = Some(report);
             } else if probed_nothing {
@@ -663,11 +669,17 @@ async fn publish_due_probes<Eng: Send + Sync + 'static>(
 
 /// Probe the endpoints of the due checks in `due`, answering what each probe observed.
 ///
-/// Called under the round budget its caller holds it to, so the work one round makes is
-/// bounded whatever the account holds. A disabled check is not probed ("Route 53 stops
-/// submitting requests to your application, server, or other resource"), and a type with no
-/// endpoint has nothing to probe. `served` is the register of this emulator's own data planes,
-/// which is where the address a probed endpoint is reached at is read from.
+/// One entry per check this round ATTEMPTED: `Some(report)` for an endpoint that was probed,
+/// `None` for a check there was nothing to probe for — a disabled one ("Route 53 stops
+/// submitting requests to your application, server, or other resource") and a type with no
+/// endpoint. A check the round did not reach is ABSENT, which is how the caller tells "this
+/// round assessed nothing for it" from "this round observed nothing about it": the first keeps
+/// its due instant and is probed by the next round, and the second is an observation.
+///
+/// The round is bounded as a whole by [`PROBE_ROUND_BUDGET`] — the checks are walked in due
+/// order ([`due_checks`]), so the ones a round runs out of budget for are the earliest due in
+/// the next one and none can be starved — and no probe is STARTED once that budget is spent,
+/// so the round holds its caller for the budget plus at most the one probe already in flight.
 ///
 /// Call it with no store guard held: each probe awaits an answer from whichever service of
 /// this emulator serves the endpoint.
@@ -675,35 +687,52 @@ async fn probe_round(
     transport: &EmbeddedEmulator,
     served: &ServedPlanes,
     due: &[(String, HealthCheckConfig)],
-) -> HashMap<String, ProbeReport> {
-    let mut probes: HashMap<String, ProbeReport> = HashMap::new();
+) -> HashMap<String, Option<ProbeReport>> {
+    let deadline = Instant::now() + PROBE_ROUND_BUDGET;
+    let mut probes: HashMap<String, Option<ProbeReport>> = HashMap::new();
     for (id, config) in due {
         if config.disabled == Some(true) {
+            probes.insert(id.clone(), None);
             continue;
         }
-        if let Some(report) = endpoint_probe::probe(transport, served, config).await {
-            probes.insert(id.clone(), report);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            // The budget is spent: every check from here on keeps the observation its
+            // checkers last made and its own due instant, so the next round probes it.
+            break;
         }
+        // The probe itself is bounded by the probe's OWN timeout rather than by what is left
+        // of the round, so an endpoint that never answers is still OBSERVED — as the
+        // connection nothing made — instead of leaving the check unassessed round after
+        // round. One round therefore holds its caller for the budget plus at most one probe.
+        probes.insert(
+            id.clone(),
+            endpoint_probe::probe(transport, served, config).await,
+        );
     }
     probes
 }
 
-/// The longest ONE round of probing may take in total, whatever its endpoints do and however
+/// The longest one round of probing may START work for, whatever its endpoints do and however
 /// many of them a round has due at once.
 ///
 /// One probe's own bound ([`endpoint_probe`]'s timeout), applied to the whole round: so a
-/// write that drives a round, and the checker clock's own wake-up, are held for no longer
+/// write that drives a round, and the checker clock's own wake-up, are held for little more
 /// than a single probe can take, rather than for a span that grows with the number of health
-/// checks an account holds. A check a round ran out of budget for keeps the observation its
+/// checks an account holds. A check a round started no probe for keeps the observation its
 /// checkers last made and is probed by the next round, whose due instant has not moved.
 const PROBE_ROUND_BUDGET: Duration = Duration::from_secs(5);
 
-/// The health checks whose next probe is due at `now`, in store order.
+/// The health checks whose next probe is due at `now`, EARLIEST DUE FIRST.
+///
+/// The order is what keeps one round's budget from starving a check: a check a round ran out
+/// of budget for keeps its due instant, so it stands earliest in the next round's order and is
+/// probed before the checks that round already observed.
 fn due_checks(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     now: Instant,
 ) -> Vec<&StoredHealthCheck> {
-    store
+    let mut due: Vec<&StoredHealthCheck> = store
         .health_checks
         .values()
         .filter(|check| {
@@ -712,7 +741,14 @@ fn due_checks(
                 .as_ref()
                 .is_some_and(|evaluation| evaluation.is_due(now))
         })
-        .collect()
+        .collect();
+    due.sort_by_key(|check| {
+        check
+            .evaluation
+            .as_ref()
+            .map(|evaluation| evaluation.next_probe_at)
+    });
+    due
 }
 
 /// The current state of each named CloudWatch alarm, read from CloudWatch's own

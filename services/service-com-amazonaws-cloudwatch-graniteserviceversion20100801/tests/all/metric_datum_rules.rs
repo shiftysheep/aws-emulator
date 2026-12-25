@@ -14,11 +14,12 @@
 //! 2. **A value outside an enumerated type is refused as the parameter-value fault the
 //!    operation models**, naming the member path it arrived on and the whole value set the type
 //!    declares (`PutMetricData` models `InvalidParameterValueException`).
-//! 3. **A strictly validated entity that is missing an identifying attribute is told WHICH
-//!    one**: `Entity$KeyAttributes` is what an entity is identified by, and
+//! 3. **A strictly validated entity is refused as its TYPE states the identity it wants**:
+//!    `Entity$KeyAttributes` is what an entity is identified by, and
 //!    `PutMetricDataInput$StrictEntityValidation` enumerates `MissingRequiredFields` as the
-//!    failure for a key attribute its type needs — so the refusal names the attribute and the
-//!    type, both read off the request, which is what a caller repairs the publish from.
+//!    failure for a key attribute its type needs — so a type identified by a single attribute
+//!    names that attribute and a type identified by several reports the attribute set as a
+//!    whole, with the type read off the request in both.
 //!
 //! Every refusal is asserted with the member path of the datum it is about, so the rows differ
 //! along WHERE the offending datum sits: the first of a batch, a later one, and one that rode
@@ -462,8 +463,8 @@ async fn a_refused_value_is_quoted_the_way_the_service_prints_a_double() {
     }
 }
 
-/// One row of the entity table: the attributes an entity is submitted with, and the
-/// identifying attribute its type needs that they leave out.
+/// One row of the entity table: the attributes an entity is submitted with, and what the
+/// refusal of that entity says.
 ///
 /// A row rather than a tuple so the table states what each column is.
 struct EntityRow {
@@ -471,39 +472,66 @@ struct EntityRow {
     case: &'static str,
     /// The `KeyAttributes` the entity is submitted with.
     attributes: Value,
-    /// The attribute the refusal has to name and the type it is required for, or `None` for
-    /// an entity this service can hold.
-    missing: Option<(&'static str, &'static str)>,
+    /// The whole message the refusal has to carry, or `None` for an entity this service can
+    /// hold.
+    refused_with: Option<&'static str>,
 }
 
 #[tokio::test]
-async fn a_strict_entity_names_the_key_attribute_it_is_missing() {
+async fn a_strict_entity_is_refused_as_its_type_states_the_identity_it_wants() {
     let router = build_router();
 
-    // The rows differ along which attribute its type is identified by is absent, and which
-    // type that is: the attributes are `Entity$KeyAttributes`' own ("There are five allowed
-    // attributes (key names): Type, ResourceType, Identifier, Name, and Environment"). The
-    // accepted rows carry the attributes their type needs.
+    // The rows differ along which attribute its type is identified by is absent, how many of
+    // them are, and which type that is: the attributes are `Entity$KeyAttributes`' own ("There
+    // are five allowed attributes (key names): Type, ResourceType, Identifier, Name, and
+    // Environment"). A type identified by ONE attribute names it; a type identified by SEVERAL
+    // reports the set, whether one of them or all of them are absent. The accepted rows carry
+    // the attributes their type needs.
     let rows: Vec<EntityRow> = vec![
         EntityRow {
             case: "a service identified by no name",
             attributes: json!({"Type": "Service", "Environment": "probe"}),
-            missing: Some(("Name", "Service")),
+            refused_with: Some(
+                "MissingRequiredFields: Missing required key attribute Name for entity of type \
+                 Service",
+            ),
         },
         EntityRow {
             case: "a resource identified by no identifier",
             attributes: json!({"Type": "Resource", "ResourceType": "AWS::EC2::Instance"}),
-            missing: Some(("Identifier", "Resource")),
+            refused_with: Some(
+                "MissingRequiredFields: Missing required key attributes for entity of type \
+                 Resource",
+            ),
         },
         EntityRow {
             case: "a resource that names no resource type",
             attributes: json!({"Type": "Resource", "Identifier": "i-1234567890abcdef0"}),
-            missing: Some(("ResourceType", "Resource")),
+            refused_with: Some(
+                "MissingRequiredFields: Missing required key attributes for entity of type \
+                 Resource",
+            ),
+        },
+        EntityRow {
+            case: "a resource identified by neither of the two",
+            attributes: json!({"Type": "Resource", "Environment": "probe"}),
+            refused_with: Some(
+                "MissingRequiredFields: Missing required key attributes for entity of type \
+                 Resource",
+            ),
+        },
+        EntityRow {
+            case: "a remote service identified by no name",
+            attributes: json!({"Type": "RemoteService", "Environment": "probe"}),
+            refused_with: Some(
+                "MissingRequiredFields: Missing required key attribute Name for entity of type \
+                 RemoteService",
+            ),
         },
         EntityRow {
             case: "a service that is identified by its name",
             attributes: json!({"Type": "Service", "Name": "checkout"}),
-            missing: None,
+            refused_with: None,
         },
         EntityRow {
             case: "a resource identified by both of its attributes",
@@ -512,11 +540,11 @@ async fn a_strict_entity_names_the_key_attribute_it_is_missing() {
                 "ResourceType": "AWS::EC2::Instance",
                 "Identifier": "i-1234567890abcdef0",
             }),
-            missing: None,
+            refused_with: None,
         },
     ];
 
-    for (index, EntityRow { case, attributes, missing }) in rows.into_iter().enumerate() {
+    for (index, EntityRow { case, attributes, refused_with }) in rows.into_iter().enumerate() {
         let metric = format!("Entities{index}");
         let request = json!({
             "Namespace": NAMESPACE,
@@ -527,7 +555,7 @@ async fn a_strict_entity_names_the_key_attribute_it_is_missing() {
             }],
         });
         let (status, body) = call(&router, "PutMetricData", &request).await;
-        let Some((attribute, entity_type)) = missing else {
+        let Some(expected) = refused_with else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the publish to be accepted, got {status} with {body}"
@@ -547,10 +575,6 @@ async fn a_strict_entity_names_the_key_attribute_it_is_missing() {
             error_code(&body),
             PARAMETER_VALUE,
             "case {case:?}: expected the parameter-value fault, got {body}"
-        );
-        let expected = format!(
-            "MissingRequiredFields: Missing required key attribute {attribute} for entity of \
-             type {entity_type}"
         );
         let actual = error_message(&body);
         assert_eq!(

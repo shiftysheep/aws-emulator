@@ -462,6 +462,17 @@ async fn one_client_is_one_actor_whatever_form_its_credentials_take() {
                  by, got {detail}",
                 case.case
             );
+            // And where the client it recognises IS: `EventActorSummary$Country` is "the
+            // country of the client IP address of the event actor", which is the country
+            // that address resolves to — the two-letter code of the published location of
+            // the Region this web ACL enforces in, US West (Oregon).
+            assert_eq!(
+                detail["Summary"]["Country"].as_str(),
+                Some("US"),
+                "case {:?}: expected the actor to report the country of its client \
+                 address, got {detail}",
+                case.case
+            );
             assert!(
                 detail["Events"]
                     .as_array()

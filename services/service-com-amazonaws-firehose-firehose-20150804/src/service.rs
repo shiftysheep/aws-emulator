@@ -1228,6 +1228,22 @@ pub const CLOUDWATCH_LOG_GROUP_NAME_REQUIRED_MESSAGE: &str =
 pub const CLOUDWATCH_LOG_STREAM_NAME_REQUIRED_MESSAGE: &str =
     "CloudWatch Log Stream Name is required if CloudWatch Logging is enabled";
 
+/// A destination configuration that indexes into an Amazon OpenSearch Service domain while
+/// ADDRESSING none: it names neither the domain's ARN nor the endpoint to communicate with
+/// its cluster ("Specify either this `ClusterEndpoint` or the `DomainARN` field" —
+/// `AmazonopensearchserviceDestinationConfiguration$ClusterEndpoint`, and the same sentence
+/// on the Elasticsearch shape).
+///
+/// Wholly fixed text: the sentence states the choice the configuration has to make and the
+/// one case in which only one of the two addresses the domain, naming nothing the request
+/// carried — the fault is that neither member is there, so there is no value to quote. One
+/// sentence for both destination kinds, because they are the same offering under its old and
+/// its current name and the service words the requirement in the legacy vocabulary for both
+/// (`crate::state::destination_requirements`).
+pub const SEARCH_DOMAIN_ADDRESS_REQUIRED_MESSAGE: &str =
+    "Provide either the Elasticsearch cluster endpoint or domain arn. Must specify cluster \
+     endpoint for cross account Elasticsearch cluster.";
+
 /// A member a configuration left out that the feature it turned on cannot be built without:
 /// the member, spelled as the model declares it.
 ///

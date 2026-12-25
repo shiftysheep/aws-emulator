@@ -57,12 +57,16 @@
 //! [`constraint_clauses`], the layer that states the two things about a constraint-refusal
 //! clause the framework's walk alone cannot: the value the request carried quoted in full,
 //! and the one requirement this service applies that the model declares no `@pattern` for.
-//! Both need the REQUEST, which the refusal seam below is not handed. And it is where the
+//! Both need the REQUEST, which the refusal seam below is not handed. What a clause states
+//! at a COLLECTION member needs neither — the requirement set its ELEMENT shape carries is a
+//! property of the model — so that reading lives in [`element_constraint_sets`], beside the
+//! clause the refusal seam builds around it. And it is where the
 //! finished document is held to the one resolution this service reports an instant at
 //! ([`reported_instants`]), which belongs to the response rather than to any one operation.
 
 pub mod authorization;
 pub mod constraint_clauses;
+pub mod element_constraint_sets;
 pub mod environment_plane;
 pub mod query_error_envelope;
 pub mod reported_instants;
@@ -134,6 +138,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // it is the prefix itself. The claim is narrowed to an environment
             // this service HOLDS, so a request addressed to another service's
             // host is not claimed here.
+            //
+            // WHAT THE CLAIM REACHES, and what it does not. The address is the
+            // only selector, exactly as it is for the environment AWS publishes:
+            // an Elastic Beanstalk environment's endpoint is a web server its
+            // operator put on the public internet, which answers any client with
+            // no AWS credential of any kind — so there is no credential on this
+            // path to examine, and demanding one would make the one address this
+            // service tells a caller to use unreachable. What such a request
+            // reaches is the DEPLOYED APPLICATION and nothing else
+            // ([`environment_plane::serve`], which runs the deployment the store
+            // holds for the addressed environment and answers what the
+            // application answered): no stored control-plane record, no
+            // credential, no other environment's address, and no modelled
+            // operation of this service — every one of those stays behind the
+            // routing key above and the signature the front door verifies for it.
             _ => environment_plane::claims_parts(&*self.engine, parts),
         }
     }
@@ -259,8 +278,8 @@ const CONSTRAINT_MARKER: &str = "failed to satisfy constraint: ";
 ///
 /// `N` counts the MEMBERS that failed, not the values: several bad elements of
 /// one list are one violation of that list member, reported with the offending
-/// elements bracketed and the element requirement nested, which is the form AWS
-/// answers a list-of-enum member with
+/// elements bracketed and the element shape's requirement set nested, which is the
+/// form AWS answers a list-of-enum member with
 /// (`Value '[<bad>]' at 'attributeNames' failed to satisfy constraint: Member must
 /// satisfy constraint: [Member must satisfy enum value set: [...]]`).
 ///
@@ -313,17 +332,25 @@ fn as_this_service_states_it(
 ///
 /// A violation whose path ends at a collection ELEMENT (`<member>.<index>.member`)
 /// is attributed to the collection member itself, so two bad elements of one list
-/// collapse into a single clause listing both values.
+/// collapse into a single clause listing both values — and so do two constraints
+/// ONE element broke, because the requirement such a clause nests is the element
+/// shape's whole set ([`element_constraint_sets::stated_element_set`]) rather than
+/// the one constraint that failed: a member whose elements are at fault is one
+/// validation error, whatever its elements broke.
 fn violation_clauses(violations: &[smithy_server_runtime::Violation]) -> Vec<String> {
     /// One collection member's violations: where its clause belongs in the
-    /// output, which member and requirement identify the group, and the elements
-    /// that failed. The slot lives on the group, so the clause can only ever be
-    /// written where the group was opened.
+    /// output, which member and requirement identify the group, the ELEMENTS that
+    /// failed and the paths they were reported at. The slot lives on the group, so
+    /// the clause can only ever be written where the group was opened.
     struct Collapsed {
         slot: usize,
         member: String,
         requirement: String,
         values: Vec<String>,
+        /// The element paths already quoted, so one element breaking two of its
+        /// shape's constraints is quoted ONCE: the clause lists the offending
+        /// elements, not the constraints they broke.
+        positions: Vec<String>,
     }
 
     let mut collapsed: Vec<Collapsed> = Vec::new();
@@ -333,13 +360,16 @@ fn violation_clauses(violations: &[smithy_server_runtime::Violation]) -> Vec<Str
             clauses.push(violation.message());
             continue;
         };
-        let requirement = requirement_of(violation);
+        let requirement = nested_requirement(member, violation);
         let value = violation.value.clone().unwrap_or_else(|| "null".to_string());
         if let Some(group) = collapsed
             .iter_mut()
             .find(|group| group.member == member && group.requirement == requirement)
         {
-            group.values.push(value);
+            if !group.positions.contains(&violation.path) {
+                group.positions.push(violation.path.clone());
+                group.values.push(value);
+            }
             continue;
         }
         collapsed.push(Collapsed {
@@ -349,19 +379,32 @@ fn violation_clauses(violations: &[smithy_server_runtime::Violation]) -> Vec<Str
             member: member.to_string(),
             requirement,
             values: vec![value],
+            positions: vec![violation.path.clone()],
         });
         clauses.push(String::new());
     }
     for group in collapsed {
         clauses[group.slot] = format!(
-            "Value '[{}]' at '{}' failed to satisfy constraint: \
-             Member must satisfy constraint: [{}]",
+            "Value '[{}]' at '{}' failed to satisfy constraint: {}",
             group.values.join(", "),
             group.member,
             group.requirement
         );
     }
     clauses
+}
+
+/// The requirement a clause stated at the collection member `member` nests: every
+/// requirement that member's ELEMENT shape carries, read off the model
+/// ([`element_constraint_sets::stated_element_set`]).
+///
+/// A member the model declares no element constraint set for falls back to the one
+/// requirement this element broke, bracketed the same way: a clause with less in it
+/// than AWS states, never one stating a requirement no shape of this model carries.
+fn nested_requirement(member: &str, violation: &smithy_server_runtime::Violation) -> String {
+    element_constraint_sets::stated_element_set(member).unwrap_or_else(|| {
+        ::service_common::validation_message::element_set_requirement(&[requirement_of(violation)])
+    })
 }
 
 /// The requirement the framework states for `violation` — the text after the LAST

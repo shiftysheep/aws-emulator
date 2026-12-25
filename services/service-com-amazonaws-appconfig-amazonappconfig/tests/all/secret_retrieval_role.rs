@@ -44,7 +44,7 @@ use crate::secret_sourced_configuration::secrets;
 /// The name of the SESSION AppConfig opens on the retrieval role, which is the principal Secrets
 /// Manager names in a refusal of a call made under it; see
 /// `state::source_retrieval::RETRIEVAL_SESSION_NAME`.
-const SESSION_NAME: &str = "AppConfigRetrieval";
+const SESSION_NAME: &str = "AwsAppConfig-ConfigurationRetriever";
 
 /// The IAM action a read of a secret's value performs, as IAM publishes it ("Actions defined by
 /// AWS Secrets Manager", IAM Service Authorization Reference).

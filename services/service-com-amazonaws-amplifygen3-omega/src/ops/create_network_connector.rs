@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateNetworkConnector
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateNetworkConnector`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateNetworkConnector::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints the connector's ARN and persists it in
+//! [`crate::state::ComAmazonawsAmplifygen3OmegaState::network_connectors`], so
+//! `GetNetworkConnector` and the tagging surface see what this call created. The connector
+//! is reported `CREATING` until the span putting it in place has passed and `ACTIVE` from
+//! then on ([`crate::state::network_connectors`]); nothing sleeps on that span.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +160,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateNetworkConnector` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateNetworkConnectorErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateNetworkConnector"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // Every modeled constraint on this input — `NetworkConnectorName`'s length and
+        // pattern, each list's length, every subnet and security group id's own pattern,
+        // the role ARN's pattern — is already refused by the boundary validator before
+        // this handler runs, and the name's pattern is the very charset the connector's
+        // ARN segment takes, so reaching here means the name is one an ARN can carry.
+        let region = crate::state::request_region(ctx.parts());
+        let created_at = crate::state::now();
+        let mut store = state.lock();
+
+        // A connector is addressed by its name, so a second connector cannot take a name
+        // that is already in use.
+        if store
+            .network_connectors
+            .contains_key(&input.network_connector_name)
+        {
+            return Err(conflict(crate::state::network_connector_exists_message(
+                &input.network_connector_name,
+            )));
+        }
+        // The store is bounded: past the ceiling no further connector is created.
+        if store.network_connectors.len() >= crate::state::MAX_NETWORK_CONNECTORS {
+            return Err(quota_exceeded(
+                crate::state::too_many_network_connectors_message(),
+            ));
+        }
+
+        let connector = crate::state::NetworkConnector::created(
+            input.network_connector_name.clone(),
+            crate::state::network_connector_arn(&region, &input.network_connector_name),
+            input.subnet_ids,
+            input.security_group_ids,
+            input.network_connector_role_arn,
+            crate::state::stored_tags(input.tags.as_ref()),
+            created_at,
+        );
+        // The status this call answers is the one the connector reports at the instant it
+        // was created, read off the record it just stored rather than stated twice.
+        let status = connector.reported_status(created_at);
+        store
+            .network_connectors
+            .insert(input.network_connector_name, connector);
+
+        Ok(CreateNetworkConnectorOutput { status })
     }
+}
+
+/// The 409 for a name a network connector already holds.
+fn conflict(message: String) -> CreateNetworkConnectorError {
+    CreateNetworkConnectorErrorModeled::ConflictException(ConflictException { message }).into()
+}
+
+/// The 402 for a create the store's own ceiling stops.
+fn quota_exceeded(message: String) -> CreateNetworkConnectorError {
+    CreateNetworkConnectorErrorModeled::ServiceQuotaExceededException(
+        ServiceQuotaExceededException {
+            message,
+            quota_code: None,
+            service_code: None,
+        },
+    )
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> CreateNetworkConnectorError {
+    CreateNetworkConnectorErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

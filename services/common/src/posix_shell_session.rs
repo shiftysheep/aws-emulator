@@ -508,6 +508,10 @@ pub struct ShellSession {
     /// How many commands of this program named something NOTHING resolved — see
     /// [`Self::unresolved_commands`].
     unresolved_commands: usize,
+    /// The command NAME of the FIRST command of the program itself that nothing resolved —
+    /// see [`Self::unresolved_program`]. `None` while that command named something this
+    /// environment provides.
+    unresolved_program: Option<String>,
     /// How many bytes of memory the environment this session runs in gives the program
     /// ([`SessionConfig::memory`]), once the environment the session STARTS with is in place:
     /// those variables are the environment the program is given rather than something it
@@ -799,6 +803,7 @@ impl ShellSession {
             positional: Vec::new(),
             arithmetic_depth: 0,
             unresolved_commands: 0,
+            unresolved_program: None,
             memory_limit: None,
             memory_killed: false,
             ended_for_time: false,
@@ -1186,6 +1191,22 @@ impl ShellSession {
     #[must_use]
     pub fn unresolved_commands(&self) -> usize {
         self.unresolved_commands
+    }
+
+    /// The command NAME the program THIS session was given opens with, where nothing resolved a
+    /// program for it — and `None` where that command named something this environment provides.
+    ///
+    /// It answers for the FIRST command of the program and for nothing else: not for a later
+    /// command of the same text, and not for the commands inside a program one of them ran (a
+    /// nested shell, a script of the tree, a command substitution) or inside a function it
+    /// defined, each of which is a program whose own command search ended with nothing and which
+    /// reported that itself, the way a shell does. That is the difference a caller whose API
+    /// decides between "the environment could not run what you sent" and "what you sent ran and
+    /// answered" is deciding on: what the request named is the program its text opens with, and a
+    /// request naming none means nothing of it ran at all.
+    #[must_use]
+    pub fn unresolved_program(&self) -> Option<&str> {
+        self.unresolved_program.as_deref()
     }
 
     /// The lines this session's `echo` commands wrote, in the order they wrote them. Empty
@@ -2862,7 +2883,48 @@ impl ShellSession {
         if let Some(status) = self.performed_tree_program(name, arguments, redirections) {
             return status;
         }
+        // ... and a command naming a utility of this environment by its full PATH, which is the
+        // same program a search of its name would have found
+        // ([`Self::performed_standard_path_program`]).
+        if let Some(status) = self.performed_standard_path_program(name, arguments, redirections) {
+            return status;
+        }
         self.command_not_found(name, redirections)
+    }
+
+    /// Perform the utility this environment provides for a command naming a program by its full
+    /// PATH under one of the directories such utilities are installed in
+    /// ([`STANDARD_PROGRAM_DIRECTORIES`]) — `None` for a path under any other directory, and for
+    /// one whose name this session provides no program for.
+    ///
+    /// The shell's command search resolves a name carrying no slash against the directories of
+    /// `PATH`, which are those; a command that names the same utility by its full path names the
+    /// SAME program, so `/bin/sh -c PROGRAM` is the nested shell `sh -c PROGRAM` is and
+    /// `/usr/bin/printf` is `printf` — which is how a caller that wants shell semantics for text
+    /// of its own, or that writes a program's absolute path because it does not rely on a search
+    /// path, writes it.
+    ///
+    /// A FILE the tree really holds at that path is resolved first
+    /// ([`Self::performed_tree_program`]), so an environment that installed a program of its own
+    /// there keeps it; a path whose name nothing provides either way is a command nothing
+    /// resolved, reported as the path it was written with ([`Self::command_not_found`]).
+    fn performed_standard_path_program(
+        &mut self,
+        name: &str,
+        arguments: &[String],
+        redirections: &Redirections,
+    ) -> Option<i32> {
+        let (directory, program) = name.rsplit_once('/')?;
+        if !STANDARD_PROGRAM_DIRECTORIES.contains(&directory) {
+            return None;
+        }
+        // Only a name this session really provides a program for: a path whose name nothing
+        // provides is a command of its own, reported as the path it was written with.
+        self.resolved_command(program)?;
+        // The FUNCTIONS the program defined are not installed in a directory, so a path names
+        // the utility of that name rather than a function spelled the same
+        // ([`Self::run_named_command`]).
+        Some(self.run_named_command(program, arguments, redirections))
     }
 
     /// Perform the PROGRAM the tree this session works over holds for the command `name`, as
@@ -2967,6 +3029,17 @@ impl ShellSession {
     /// environment does not have from one that ran and wrote nothing.
     fn command_not_found(&mut self, name: &str, redirections: &Redirections) -> i32 {
         self.unresolved_commands = self.unresolved_commands.saturating_add(1);
+        // The FIRST one the program itself named, for a caller that has to tell a request this
+        // environment could not run from one that ran ([`Self::unresolved_program`]): a later
+        // command of the same program, one inside a program one of them ran, and one inside a
+        // function are each that program's own.
+        if self.unresolved_program.is_none()
+            && self.performed_commands() <= 1
+            && self.nesting_depth() == 0
+            && self.function_depth == 0
+        {
+            self.unresolved_program = Some(name.to_string());
+        }
         let _ = self.write_stderr(
             &format!("{SHELL_NAME}: {name}: {COMMAND_NOT_FOUND}\n"),
             redirections,
@@ -4062,6 +4135,12 @@ mod trap_tests;
 /// ([`ShellSession::redirect_session_streams`]) — their own file, for the same reason.
 #[cfg(test)]
 mod session_stream_tests;
+
+/// The tests of the one rule about a command naming a utility of the environment by its full
+/// PATH ([`ShellSession::performed_standard_path_program`]) — their own file, for the reason
+/// the ones above have theirs.
+#[cfg(test)]
+mod program_path_tests;
 
 /// The UTILITIES this session performs itself ([`BUILT_IN_COMMANDS`], [`VOLUME_COMMANDS`] and
 /// the text filters), each over this session's own streams and its own tree — moved out of

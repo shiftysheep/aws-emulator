@@ -19,18 +19,22 @@
 //!   Amazon SES ARN addressing something that is not an identity
 //!   ([`email_identity_named`]) — so the write is refused with
 //!   [`FOREIGN_EMAIL_IDENTITY_MESSAGE`];
-//! * sending through an identity is an Amazon SES operation, so what decides whether
-//!   Amazon Cognito MAY send through it is the identity's own SENDING-AUTHORIZATION
-//!   POLICY set, read for the service principal this service sends as
+//! * "a VERIFIED email address or an address from a VERIFIED domain": an identity
+//!   Amazon SES reports as verified FOR SENDING is one the account has proven it
+//!   holds, so Amazon Cognito sends through it with nothing further asked of it — a
+//!   sending-authorization policy is what an identity the account does NOT own would
+//!   need, and this one is the account's own;
+//! * an identity Amazon SES has not verified for sending delivers nothing, and which
+//!   refusal that owes is the identity's own SENDING-AUTHORIZATION POLICY set's
+//!   answer, read for the service principal this service sends as
 //!   ([`COGNITO_IDP_EMAIL_SERVICE_PRINCIPAL`]) and for the pool the send is made FOR
-//!   ([`sending_context`]): a set that grants that principal no send withholds it,
-//!   and so does an account that holds no such identity, since an identity nobody
-//!   holds carries no grant either — as does a document whose grant hinges on a
-//!   condition this send carries no value for, since what the policy set has to
-//!   establish is that the identity PERMITS the send;
-//! * an identity that DOES authorize Amazon Cognito still sends nothing until Amazon
-//!   SES has verified it, so one Amazon SES reports as not verified for sending is
-//!   refused with the sentence Amazon SES's own refusal is surfaced in
+//!   ([`sending_context`]): a set that grants that principal no send — an empty set,
+//!   a document whose grant hinges on a condition this send carries no value for, a
+//!   document that denies — reports the identity as one Amazon Cognito may not use
+//!   ([`EMAIL_IDENTITY_NOT_ALLOWED_MESSAGE`]), and so does an account that holds no
+//!   such identity, since an identity nobody holds carries neither a verification nor
+//!   a grant; a set that DOES grant the send leaves Amazon SES's own refusal to send
+//!   from an unverified identity as the answer
 //!   ([`unverified_email_identity_message`]).
 //!
 //! Amazon SES is reached the way the framework documents a handler reaching another
@@ -93,21 +97,24 @@ const SES_ENDPOINT_PREFIX: &str = "email";
 /// through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmailSender {
-    /// Nothing Amazon SES said refuses the write: the identity authorizes this
-    /// service and is verified for sending — or no Amazon SES answered at all, which
-    /// establishes nothing (the module docs).
+    /// Nothing Amazon SES said refuses the write: the identity is verified for
+    /// sending — or no Amazon SES answered at all, which establishes nothing (the
+    /// module docs).
     Usable,
     /// The value names no email identity of the caller's account:
     /// [`FOREIGN_EMAIL_IDENTITY_MESSAGE`].
     ForeignArn,
-    /// The account's identity grants this service no send through it:
+    /// Amazon SES has not verified the identity for sending and nothing of the
+    /// account's grants this service a send through it — a policy set that withholds
+    /// it, or an account that holds no such identity:
     /// [`EMAIL_IDENTITY_NOT_ALLOWED_MESSAGE`] on a user-pool write,
     /// [`NOTIFY_SENDING_AUTHORIZATION_MESSAGE`] on a risk-configuration write.
     WithholdsSending,
-    /// The identity authorizes this service and Amazon SES has not verified it for
-    /// sending, carrying the identity the write named — so the refusal states the
-    /// value the request carried ([`unverified_email_identity_message`]) rather than
-    /// reading it back off the request.
+    /// Amazon SES has not verified the identity for sending, and its policy set does
+    /// grant this service the send, carrying the identity the write named — so the
+    /// refusal states the value the request carried
+    /// ([`unverified_email_identity_message`]) rather than reading it back off the
+    /// request.
     Unverified { identity_arn: String },
 }
 
@@ -115,9 +122,9 @@ pub enum EmailSender {
 /// account is refused with. Fixed text, naming neither the value nor the account.
 pub const FOREIGN_EMAIL_IDENTITY_MESSAGE: &str = "Email arn does not belong to your account.";
 
-/// The sentence a USER-POOL write is refused with when the identity it names grants
-/// this service no send through it. Fixed text: the defect is the same one for every
-/// such identity.
+/// The sentence a USER-POOL write is refused with when the identity it names is one
+/// this service may not send through at all. Fixed text: the defect is the same one
+/// for every such identity.
 pub const EMAIL_IDENTITY_NOT_ALLOWED_MESSAGE: &str = "Cognito is not allowed to use your email identity";
 
 /// The sentence a RISK-CONFIGURATION write is refused with for that same verdict,
@@ -186,9 +193,10 @@ pub async fn email_sender_verdict(
                 .as_service_error()
                 .is_some_and(::aws_sdk_sesv2::operation::get_email_identity_policies::GetEmailIdentityPoliciesError::is_not_found_exception)
             {
-                // The account holds no such identity, so no sending-authorization
-                // policy of it grants this service anything: the same verdict as an
-                // identity whose policies withhold the send.
+                // The account holds no such identity at all, so there is nothing for
+                // Amazon SES to have verified and no policy of it to grant this
+                // service anything: an identity nobody holds is one this service may
+                // not use.
                 return EmailSender::WithholdsSending;
             }
             // Visible to an operator: an answer nothing can be read from establishes
@@ -205,18 +213,31 @@ pub async fn email_sender_verdict(
             return EmailSender::Usable;
         }
     };
+    // "The ARN of a VERIFIED email address or an address from a VERIFIED domain in
+    // Amazon SES" (`EmailConfigurationType.SourceArn` in this service's model): an
+    // identity Amazon SES reports as VERIFIED FOR SENDING is one this account has
+    // proven it holds, so Amazon Cognito sends through it with nothing further asked
+    // of it — a sending-authorization policy is what an identity the account does NOT
+    // own would need, and this one is the account's own.
+    let sendable = sends_mail(&client, identity, source_arn).await;
+    if sendable == Some(true) {
+        return EmailSender::Usable;
+    }
+    // An identity Amazon SES has not verified for sending could never deliver, and
+    // which refusal that owes is the identity's own policy set's answer: a set that
+    // grants this service's sender no send reports the identity as one Amazon Cognito
+    // may not use at all, while a set that does grant it leaves Amazon SES's own
+    // refusal to send from an unverified identity as the answer.
     if withholds_sending(policies.policies(), source_arn, user_pool_arn) {
         return EmailSender::WithholdsSending;
     }
-    // "The ARN of a VERIFIED email address or an address from a VERIFIED domain in
-    // Amazon SES" (`EmailConfigurationType.SourceArn` in this service's model): an
-    // identity Amazon SES has not verified for sending could never deliver. An answer
-    // Amazon SES did not give establishes nothing, so it refuses nothing.
-    if sends_mail(&client, identity, source_arn).await == Some(false) {
+    if sendable == Some(false) {
         return EmailSender::Unverified {
             identity_arn: source_arn.to_string(),
         };
     }
+    // Amazon SES stated nothing about the identity's verification, which establishes
+    // nothing either way, and its policy set admits the send.
     EmailSender::Usable
 }
 

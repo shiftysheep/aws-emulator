@@ -12,6 +12,11 @@
 //! to report and nothing for the clock to settle: the removal is complete when the
 //! call returns 204.
 //!
+//! A project's own record — its existence included — is the project OWNER's to change, so the
+//! caller's DESIGNATION in the project is asked on top of the IAM decision taken in front of
+//! this service (`crate::state::ComAmazonawsDatazoneDatazoneState::project_mutation_denied`):
+//! a caller the project holds no owner designation for is denied and nothing is removed.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -147,7 +152,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         use crate::state::now_ms;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -155,6 +159,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the DataZone store is unavailable".to_string(),
             })
         })?;
+        // WHICH principal is asking, resolved from the credential the request presented
+        // before this service's store is locked: the lookup takes the locks of the stores
+        // that own the answer (the token service's sessions and the account's IAM records).
+        let principal_arn = crate::state::caller_principal_arn(&*self.engine, ctx);
         let mut store = state.lock();
         store.settle_clock(now_ms());
 
@@ -162,6 +170,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller holds none on an identifier this store serves no domain for, and the
         // request is denied before any resource lookup rather than reported as a miss.
         if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DeleteProjectErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The second authorization layer, which IAM's decision in front of the service does
+        // not answer: a project's own record — its existence included — is the project
+        // OWNER's to change, so a caller the project holds no owner designation for is denied
+        // before anything is removed. A project this domain does not hold is reported below
+        // as this operation's own miss rather than as a denial.
+        if store.project_mutation_denied(&input.domain_identifier, &input.identifier, &principal_arn)
+        {
             return Err(DeleteProjectErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: crate::state::not_permitted_message(Self::NAME),

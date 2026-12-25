@@ -997,6 +997,38 @@ impl StoredApplication {
         });
     }
 
+    /// Put the application in `transient` now and owe it `settled` one
+    /// [`TRANSITION_SPAN`] from now, so a caller acting straight after the call still
+    /// observes the transition — carrying forward the discovery result the application
+    /// is going to report and the sentence explaining it.
+    ///
+    /// The counterpart of [`StoredDbms::transition`] for the application itself, and the
+    /// ONE place a control call that moves an application's own `ApplicationStatus`
+    /// WITHOUT re-running its discovery files that move. Such a call changes nothing
+    /// about the discovery, so the result the application is going to report
+    /// ([`Self::owed_discovery_status`]) and the sentence that result explains itself
+    /// with ([`Self::owed_status_message`]) are both read off the change this one
+    /// supersedes and go forward unchanged; the move itself is filed through
+    /// [`Self::file_pending`], like every other control call's work. A call that DOES
+    /// re-run the discovery computes the result and its explanation itself and files the
+    /// change directly, because neither of them is carried.
+    pub fn transition(&mut self, now: SystemTime, transient: &str, settled: &str) {
+        // Read what the change this one supersedes owed BEFORE filing the new one over
+        // it: a control call made while work was still under way takes over the delivery
+        // of that work's discovery result rather than discarding it.
+        let discovery_status = self.owed_discovery_status().to_string();
+        let status_message = self.owed_status_message();
+        self.status = transient.to_string();
+        self.file_pending(
+            now,
+            PendingChange::Status {
+                status: settled.to_string(),
+                discovery_status,
+                status_message,
+            },
+        );
+    }
+
     /// The credentials this application holds after an update that adds or updates
     /// `add_or_update` and removes `remove` — what
     /// `UpdateApplicationSettings$CredentialsToAddOrUpdate` and `CredentialsToRemove`

@@ -361,10 +361,13 @@ async fn a_scaling_mode_outside_the_enum_is_refused_and_stores_nothing() {
         );
     }
     // Each value the enum DOES declare is accepted, so the refusal is about the set and
-    // not about the member.
+    // not about the member. The pool each row is created under is named in LOWER case: a
+    // pool name carries no upper-case letter (`crate::state::invalid_pool_name`), and what
+    // this case is about is the mode rather than the name.
     for mode in SCALING_MODES {
+        let name = format!("pool-{}", mode.to_lowercase());
         let reply = ses
-            .create_pool(json!({"PoolName": format!("pool-{mode}"), "ScalingMode": mode}))
+            .create_pool(json!({"PoolName": name, "ScalingMode": mode}))
             .await;
         assert_eq!(
             reply.status, 200,

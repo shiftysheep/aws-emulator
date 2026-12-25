@@ -15,14 +15,17 @@
 //! job was pointed at, not of the order the request happened to list its options in:
 //! two jobs identical but for their media may identify different languages.
 //!
-//! No audio is decoded here (the service transcribes nothing, see
-//! [`super::jobs`]), so the determination is made from what the stored object itself
-//! EVIDENCES about its language, in the order the evidence is authoritative:
+//! No audio is decoded for the last two of these (the words a job transcribes are read
+//! from the samples themselves, see [`super::jobs`]), so the determination is made from
+//! what the media EVIDENCES about its language, in the order the evidence is
+//! authoritative:
 //!
-//! 1. the language the stored object declares — the `Content-Language` the object
-//!    store holds for it, which is where stored content states "the natural language
+//! 1. the language its SPEECH is spoken in ([`spoken_language_tag`]) — the recording's own
+//!    content, which is what a language is identified IN;
+//! 2. failing that, the language the stored object declares — the `Content-Language` the
+//!    object store holds for it, which is where stored content states "the natural language
 //!    of the intended audience";
-//! 2. failing that, the language tag the object's own address carries
+//! 3. failing that, the language tag the object's own address carries
 //!    ([`address_language_tag`]) — the same kind of evidence the format of a stored
 //!    media object is read from in this service
 //!    ([`super::media_format_of`]: "nothing here opens that file, and the one thing
@@ -36,6 +39,42 @@
 
 use super::*;
 use crate::ops::types::LANGUAGE_CODE_VALUES;
+
+/// The language the SPEECH of a media object is spoken in, as a tag
+/// [`narrowed_identified_language`] can narrow — `None` for speech that declares none,
+/// and for media carrying no speech this service could read.
+///
+/// This is the evidence read from the AUDIO itself: each utterance recovered from the
+/// samples names the language it is spoken in
+/// ([`::service_common::spoken_audio::SpokenUtterance::language`]), so what the recording
+/// says is what it is identified as. The language of the media is the one MOST of its
+/// speech is spoken in — a recording holding one utterance in another language is still a
+/// recording of the language it is mostly in — and the earliest of those on a tie, since
+/// identification answers one language per media file ("use this parameter if your media
+/// file contains only one language", model doc for
+/// `StartTranscriptionJobRequest$IdentifyLanguage`).
+pub fn spoken_language_tag(speech: &[SpokenUtterance]) -> Option<String> {
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for utterance in speech {
+        let Some(tag) = utterance
+            .language
+            .as_deref()
+            .map(|tag| tag.trim().to_ascii_lowercase())
+            .filter(|tag| is_language_tag(tag))
+        else {
+            continue;
+        };
+        match counted.iter_mut().find(|(known, _)| *known == tag) {
+            Some((_, count)) => *count += 1,
+            None => counted.push((tag, 1)),
+        }
+    }
+    counted
+        .into_iter()
+        .enumerate()
+        .max_by_key(|(index, (_, count))| (*count, ::std::cmp::Reverse(*index)))
+        .map(|(_, (tag, _))| tag)
+}
 
 /// The language a stored media object declares for itself, as a tag
 /// [`narrowed_identified_language`] can narrow — `None` for a declaration naming no
@@ -236,9 +275,61 @@ mod tests {
         }
     }
 
+    /// RULE: the language a recording evidences is the one its SPEECH is spoken in — the
+    /// language most of its utterances name — and speech that names none evidences
+    /// nothing.
+    ///
+    /// The rows differ along what the rule generalises over: how many utterances the
+    /// recording holds, whether they agree, whether the tag is a whole code or a bare
+    /// subtag, and whether the speech names a language at all.
     #[test]
-    fn a_declared_language_is_read_from_the_stored_declaration() {
-        let cases: &[(Option<&str>, Option<&str>)] = &[
+    fn the_speech_evidences_the_language_it_is_spoken_in() {
+        /// One utterance spoken in `language`.
+        fn utterance(language: Option<&str>) -> SpokenUtterance {
+            SpokenUtterance {
+                start_ms: 0,
+                language: language.map(str::to_string),
+                voice: None,
+                words: vec![SpokenWord {
+                    text: "word".to_string(),
+                    start_ms: 0,
+                    end_ms: 300,
+                }],
+            }
+        }
+        /// One row: the case, the language each utterance of the recording names, and the
+        /// tag the recording evidences.
+        type Row<'a> = (&'a str, &'a [Option<&'a str>], Option<&'a str>);
+        let rows: &[Row<'_>] = &[
+            ("one utterance of a whole code", &[Some("de-DE")], Some("de-de")),
+            (
+                "several utterances agreeing",
+                &[Some("ja-JP"), Some("ja-JP")],
+                Some("ja-jp"),
+            ),
+            (
+                "a recording mostly in one language",
+                &[Some("es-US"), Some("es-US"), Some("en-US")],
+                Some("es-us"),
+            ),
+            ("a bare subtag", &[Some("fr")], Some("fr")),
+            ("a tag naming no modelled language", &[Some("klingon")], None),
+            ("speech naming no language", &[None, None], None),
+            ("no speech at all", &[], None),
+        ];
+        for (case, languages, expected) in rows {
+            let speech: Vec<SpokenUtterance> = languages.iter().map(|l| utterance(*l)).collect();
+            let actual = spoken_language_tag(&speech);
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_declared_language_is_read_from_the_stored_declaration() {        let cases: &[(Option<&str>, Option<&str>)] = &[
             (Some("fr-FR"), Some("fr-fr")),
             (Some("ja"), Some("ja")),
             (Some(" de-DE , en-US "), Some("de-de")),

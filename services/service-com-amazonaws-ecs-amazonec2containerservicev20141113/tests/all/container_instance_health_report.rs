@@ -123,9 +123,16 @@ async fn each_optional_field_is_answered_only_where_the_request_names_it() {
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("case {case:?}: expected the host back, got {body}"));
+        // The tags member is serialized either way, as the real service's own container
+        // instances carry it: a caller that did not name `TAGS` is told NONE — an empty list —
+        // rather than nothing ([`crate::container_agent_update`] is that rule's own suite).
         assert_eq!(
-            host["tags"].is_null(),
-            !row.tags,
+            host["tags"],
+            if row.tags {
+                json!([{ "key": "Role", "value": "container-host" }])
+            } else {
+                json!([])
+            },
             "case {case:?}: expected the tags {}, got {host}",
             if row.tags { "reported" } else { "left out" }
         );

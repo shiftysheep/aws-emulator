@@ -12,13 +12,21 @@
 //! (`engine.listeners()`, which owns the socket, the bind interface, the port range, the
 //! TLS and the connection caps), and the address that socket is dialable on is what the
 //! cache's `Endpoint` / `ConfigurationEndpoint` / `PrimaryEndpoint` leads to. A client dials
-//! exactly what it was told, and what answers there is the RESP server
-//! [`resp_wire`] serves out of the keyspace [`keyspace`] holds.
+//! exactly what it was told, and what answers there is the server of the wire THAT cache's
+//! clients speak: the RESP server [`resp_wire`] serves out of the keyspace [`keyspace`] holds,
+//! or the Memcached text protocol [`memcached_wire`] serves out of the items
+//! [`memcached_items`] holds.
 //!
 //! Which socket a cache gets:
 //!
 //! * a CACHE CLUSTER running Valkey / Redis OSS gets one per cluster, which is its node's
 //!   endpoint and its configuration endpoint;
+//! * a MEMCACHED cache cluster gets one per NODE, each over the items that node alone holds —
+//!   which is what a Memcached cluster is: several servers that replicate nothing, so a key
+//!   stored on one is answered by that one — and one more for its CONFIGURATION endpoint, "a
+//!   Memcached cluster endpoint which can be used by an application to connect to any node in
+//!   the cluster", which answers out of the node it is published at and lists every node of the
+//!   cluster to an auto-discovery client;
 //! * a REPLICATION GROUP's members each get their own, over ONE keyspace — which is what
 //!   replication is: the group's primary endpoint is the socket of the member currently
 //!   holding the primary role, its reader endpoint one of the replicas', and a session on a
@@ -29,10 +37,6 @@
 //!   cache and the caches of one account are told apart by their own pairs and a client dialling
 //!   either reaches the role it was published for.
 //!
-//! A Memcached cache gets none: its clients speak the Memcached text protocol, not RESP, so
-//! this emulator has nothing to answer them with and keeps the name ElastiCache's own zone
-//! would give it rather than publishing a port that would answer the wrong protocol.
-//!
 //! The socket's life is the cache's: the handle lives on the store under the cache's own
 //! key, and dropping it (the delete) closes the port and severs every connection on it.
 //!
@@ -41,7 +45,7 @@
 //! which a client dialling exactly what it was told is refused at. Which pair that is follows how
 //! many endpoints the cache has to tell apart:
 //!
-//! * a CACHE CLUSTER is served by ONE socket serving its one node, and a SERVERLESS CACHE by one
+//! * a CACHE CLUSTER is served by ONE socket per node it holds, and a SERVERLESS CACHE by one
 //!   per published role, so each of those endpoints carries the pair ITS OWN SOCKET answers at: the
 //!   port the core assigned it — which is the port this cache's engine really listens on, as
 //!   `Endpoint$Port` ("the port number that the cache engine is listening on") names — at the
@@ -95,6 +99,8 @@ pub mod admitted_plane;
 pub mod commands;
 pub mod iam_authentication;
 pub mod keyspace;
+pub mod memcached_items;
+pub mod memcached_wire;
 pub mod node_admission;
 pub mod resp_frame;
 pub mod resp_wire;
@@ -140,6 +146,46 @@ pub struct ServedEndpoint {
 /// socket.
 pub type SharedKeyspace = Arc<Mutex<Keyspace>>;
 
+/// WHICH wire a cache's socket answers, and the DATA it serves: the protocol its clients speak.
+///
+/// A cache endpoint is an address a client DIALS, and what answers there has to be the
+/// protocol that client speaks — so the engine a cache runs decides the server its socket is
+/// given, and a cache is never served a wire its clients cannot read. Each wire carries its
+/// own data: a keyspace the RESP server reads, the items a Memcached node holds.
+#[derive(Debug, Clone)]
+pub enum CacheWire {
+    /// The RESP server [`resp_wire`] serves: the wire a Valkey or Redis OSS client speaks,
+    /// over the keyspace named — the data this socket serves, and `None` for a cache that
+    /// starts empty.
+    Resp(Option<SharedKeyspace>),
+    /// The Memcached text protocol [`memcached_wire`] serves, auto-discovery included, over
+    /// the items named — the items of the node this socket is being opened for, or a fresh
+    /// store (`None`) for a node that has none yet.
+    Memcached(Option<memcached_wire::SharedItems>),
+}
+
+/// The server ONE cache socket answers with: the wire [`CacheWire`] chose.
+///
+/// One concrete handler rather than a boxed trait object, because the core's listener and the
+/// register of in-process planes each take a handler of a KNOWN type — so both ends of one
+/// cache's address are the same server over the same data.
+enum CacheServer {
+    Resp(resp_wire::RespWire),
+    Memcached(memcached_wire::MemcachedWire),
+}
+
+impl ::emulator_server::NativeHandler for CacheServer {
+    fn serve(
+        &self,
+        conn: ::emulator_server::ListenerConn,
+    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ()> + Send>> {
+        match self {
+            Self::Resp(served) => served.serve(conn),
+            Self::Memcached(served) => served.serve(conn),
+        }
+    }
+}
+
 /// The slow log of ONE node, shared by every session on that node's socket.
 ///
 /// Per SOCKET rather than per keyspace: the members of a replication group read and write
@@ -183,6 +229,20 @@ pub fn lock_scripts(scripts: &SharedScripts) -> std::sync::MutexGuard<'_, script
 pub enum CacheIdentity {
     /// A standalone cache cluster: the socket is its node's endpoint.
     CacheCluster { cache_cluster_id: String },
+    /// ONE NODE of a standalone cache cluster whose nodes are each served by a socket of
+    /// their own: a Memcached cluster, whose nodes replicate nothing, so each of them holds
+    /// its own items behind its own endpoint ([`memcached_wire`]).
+    CacheClusterNode {
+        cache_cluster_id: String,
+        cache_node_id: String,
+    },
+    /// The CONFIGURATION endpoint of such a cluster: "a Memcached cluster endpoint which can
+    /// be used by an application to connect to any node in the cluster".
+    ///
+    /// An endpoint of the CLUSTER rather than of a node, so it is published at an address of
+    /// its own — and what answers there is one of the cluster's nodes, over that node's own
+    /// items, which is what AWS's own configuration endpoint resolves to.
+    CacheClusterConfiguration { cache_cluster_id: String },
     /// One member cluster of a replication group.
     ReplicationGroupMember {
         replication_group_id: String,
@@ -207,6 +267,9 @@ pub struct CacheDataPlane {
     endpoint: ServedEndpoint,
     /// The cache's data. Shared with every session on the socket.
     keyspace: SharedKeyspace,
+    /// The items a MEMCACHED node's socket serves, shared with every session on it; `None`
+    /// for a socket serving the RESP wire, whose data is the keyspace above.
+    items: Option<memcached_wire::SharedItems>,
     /// The socket itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
     /// The record that makes the published address one an IN-PROCESS client of this
@@ -239,6 +302,13 @@ impl CacheDataPlane {
     /// itself (a snapshot of it, a restore into it).
     pub fn keyspace(&self) -> &SharedKeyspace {
         &self.keyspace
+    }
+
+    /// The items a Memcached node's socket serves, for the caller that gives a SECOND socket
+    /// of the same node's data — the cluster's configuration endpoint, which answers out of
+    /// the node it is published at ([`serve_memcached_nodes`]).
+    pub fn items(&self) -> Option<&memcached_wire::SharedItems> {
+        self.items.as_ref()
     }
 }
 
@@ -386,6 +456,13 @@ pub fn empty_keyspace() -> SharedKeyspace {
 fn data_plane_key(identity: &CacheIdentity) -> String {
     match identity {
         CacheIdentity::CacheCluster { cache_cluster_id } => format!("cluster:{cache_cluster_id}"),
+        CacheIdentity::CacheClusterNode {
+            cache_cluster_id,
+            cache_node_id,
+        } => format!("cluster-node:{cache_cluster_id}:{cache_node_id}"),
+        CacheIdentity::CacheClusterConfiguration { cache_cluster_id } => {
+            format!("cluster-configuration:{cache_cluster_id}")
+        }
         CacheIdentity::ReplicationGroupMember {
             replication_group_id,
             cache_cluster_id,
@@ -472,7 +549,11 @@ pub fn cache_facts(
     identity: &CacheIdentity,
 ) -> CacheFacts {
     match identity {
-        CacheIdentity::CacheCluster { cache_cluster_id } => {
+        CacheIdentity::CacheCluster { cache_cluster_id }
+        | CacheIdentity::CacheClusterConfiguration { cache_cluster_id }
+        | CacheIdentity::CacheClusterNode {
+            cache_cluster_id, ..
+        } => {
             let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
                 return CacheFacts::default();
             };
@@ -834,7 +915,11 @@ pub fn cache_parameters(
     identity: &CacheIdentity,
 ) -> Vec<(String, String)> {
     let (group_name, node_type) = match identity {
-        CacheIdentity::CacheCluster { cache_cluster_id } => {
+        CacheIdentity::CacheCluster { cache_cluster_id }
+        | CacheIdentity::CacheClusterConfiguration { cache_cluster_id }
+        | CacheIdentity::CacheClusterNode {
+            cache_cluster_id, ..
+        } => {
             let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
                 return Vec::new();
             };
@@ -1023,6 +1108,12 @@ fn group_member<'store>(
 /// its own ([`own_node_address`]), because the port no longer tells one endpoint of the account
 /// from another, and a client reaches it through the register recorded below.
 ///
+/// `wire` is the PROTOCOL the socket answers and the DATA it serves: the RESP server
+/// [`resp_wire`] serves over a keyspace, and the Memcached text protocol [`memcached_wire`]
+/// serves over one node's items. A member of a replication group is handed the GROUP's
+/// keyspace, which is what makes a replica answer what the primary wrote, and every other
+/// cache gets data of its own.
+///
 /// `None` for a cache this emulator serves at a socket whose PORT is the one it publishes — a
 /// serverless cache's role, which no request configures a port for — which publishes the pair that
 /// socket ANSWERS at: the port the core assigned it, at the address the core says it is dialable
@@ -1032,13 +1123,20 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
     identity: CacheIdentity,
     tls: bool,
-    keyspace: Option<SharedKeyspace>,
     in_vpc: bool,
     engine_port: Option<i32>,
+    wire: CacheWire,
 ) -> Option<CacheDataPlane> {
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let listeners = shared.listeners();
-    let keyspace = keyspace.unwrap_or_else(|| Arc::new(Mutex::new(Keyspace::default())));
+    let keyspace = match &wire {
+        CacheWire::Resp(keyspace) => keyspace.clone(),
+        CacheWire::Memcached(_) => None,
+    }
+    .unwrap_or_else(|| Arc::new(Mutex::new(Keyspace::default())));
+    // The items the socket serves, for a socket serving the Memcached wire: held beside the
+    // handle, so a SECOND socket of the same node's data can be opened over them.
+    let mut memcached: Option<memcached_wire::SharedItems> = None;
     // ONE RESP server per cache, served at BOTH ends of its address: the socket the core
     // accepts a client's connections on, and the connections an IN-PROCESS client of this
     // emulator opens to the address the control plane publishes
@@ -1075,7 +1173,23 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
         // or deactivated later is the record the next `AUTH` is judged against.
         credentials: iam_authentication::account_credentials(engine),
     };
-    let served = Arc::new(resp_wire::RespWire::new(socket.clone()));
+    let served = Arc::new(match &wire {
+        CacheWire::Resp(_) => CacheServer::Resp(resp_wire::RespWire::new(socket.clone())),
+        // ONE Memcached server per NODE, over the items that node alone holds: the nodes of a
+        // Memcached cluster replicate nothing, so a key stored on one is held by that one.
+        CacheWire::Memcached(items) => {
+            let items = items.clone().unwrap_or_default();
+            memcached = Some(Arc::clone(&items));
+            CacheServer::Memcached(memcached_wire::MemcachedWire::new(
+                memcached_wire::MemcachedSocket {
+                    state: state.clone(),
+                    identity: identity.clone(),
+                    items,
+                    gate: socket.gate(),
+                },
+            ))
+        }
+    });
     // The handshake an in-process connection meets at byte 0: a cache with in-transit
     // encryption is terminated by the CORE on its socket, so the core's own server runs the
     // handshake on the pipe too; a cache served in the clear negotiates nothing.
@@ -1164,12 +1278,13 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
             // connection no inbound rule of them admits is never ESTABLISHED: the gate sits in
             // front of the plane, so such a client's connection attempt fails with nothing
             // served ([`admitted_plane`]).
-            let plane = admitted_plane::admitting(plane, socket);
+            let plane = admitted_plane::admitting(plane, socket.gate());
             planes.opening(authorities, SIGNING_NAME, &plane)
         });
     Some(CacheDataPlane {
         endpoint,
         keyspace,
+        items: memcached,
         _listener: listener,
         _dialable: dialable,
     })
@@ -1204,7 +1319,105 @@ fn in_vpc_authorities(
         CacheIdentity::CacheCluster { cache_cluster_id } => {
             super::vpc_cache_node_names::cluster_authorities(&store, cache_cluster_id, port)
         }
+        CacheIdentity::CacheClusterNode {
+            cache_cluster_id,
+            cache_node_id,
+        } => super::vpc_cache_node_names::cluster_node_authorities(
+            &store,
+            cache_cluster_id,
+            cache_node_id,
+            port,
+        ),
+        CacheIdentity::CacheClusterConfiguration { cache_cluster_id } => {
+            super::vpc_cache_node_names::cluster_configuration_authorities(
+                &store,
+                cache_cluster_id,
+                port,
+            )
+        }
         _ => Vec::new(),
+    }
+}
+
+/// The cluster the Memcached node `identity` names belongs to, as it is NOW: the facts every
+/// command on that node's socket is judged by ([`memcached_wire`]).
+///
+/// Read out of the store on each command rather than captured when the socket was opened, so
+/// a node added to the cluster, one taken out of it, a parameter changed or the cluster's
+/// deletion is what the next command is answered against.
+pub fn memcached_facts(
+    store: &super::ComAmazonawsElasticacheAmazonelasticachev9State,
+    identity: &CacheIdentity,
+) -> memcached_wire::MemcachedFacts {
+    let (CacheIdentity::CacheCluster { cache_cluster_id }
+    | CacheIdentity::CacheClusterConfiguration { cache_cluster_id }
+    | CacheIdentity::CacheClusterNode {
+        cache_cluster_id, ..
+    }) = identity
+    else {
+        return memcached_wire::MemcachedFacts::default();
+    };
+    let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
+        return memcached_wire::MemcachedFacts::default();
+    };
+    // The names the account's VPC resolves for this cluster's nodes are what a client INSIDE
+    // that VPC was handed; a cluster in no VPC of the account has no such name, and the host
+    // it reports for a node is the address that node is published at.
+    let named_in_vpc = cluster.cache_subnet_group_name.is_some();
+    memcached_wire::MemcachedFacts {
+        exists: true,
+        engine_version: super::patch_release(&cluster.engine, &cluster.engine_version).to_string(),
+        limits: Some(memcached_limits(
+            store,
+            &cluster.cache_parameter_group_name,
+            cluster.cache_node_type.as_deref(),
+        )),
+        nodes: cluster
+            .nodes
+            .iter()
+            .map(|node| memcached_wire::MemcachedNode {
+                host: match named_in_vpc {
+                    true => super::vpc_cache_node_names::cluster_node_host(
+                        cluster,
+                        &node.cache_node_id,
+                    ),
+                    false => node.endpoint_address.clone(),
+                },
+                address: node.endpoint_address.clone(),
+                port: node.endpoint_port,
+            })
+            .collect(),
+        config_version: cluster.config_version,
+    }
+}
+
+/// What ONE node of a Memcached cluster running under the parameter group `group_name` on
+/// `node_type` may hold: the values `DescribeCacheParameters` reports for that group, so the
+/// data plane is held to the parameters the control plane published for it.
+///
+/// `max_item_size` is "the size, in bytes, of the largest item that can be stored in the
+/// cache" and `max_cache_memory` the node type's own capacity in mebibytes. Both are held to
+/// this emulator's own ceilings ([`keyspace::MAX_KEYSPACE_BYTES`],
+/// [`keyspace::MAX_VALUE_BYTES`]), which is what keeps one cache from exhausting the host —
+/// so a parameter value is honoured only as far as it is under them, and a group that
+/// publishes neither leaves the node on the ceilings themselves.
+fn memcached_limits(
+    store: &super::ComAmazonawsElasticacheAmazonelasticachev9State,
+    group_name: &str,
+    node_type: Option<&str>,
+) -> memcached_items::ItemLimits {
+    let max_item_bytes = parameter_value(store, group_name, node_type, "max_item_size")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(keyspace::MAX_VALUE_BYTES)
+        .min(keyspace::MAX_VALUE_BYTES);
+    let max_bytes = parameter_value(store, group_name, node_type, "max_cache_memory")
+        .and_then(|value| value.parse::<usize>().ok())
+        .and_then(|mebibytes| mebibytes.checked_mul(1024 * 1024))
+        .unwrap_or(keyspace::MAX_KEYSPACE_BYTES)
+        .min(keyspace::MAX_KEYSPACE_BYTES);
+    memcached_items::ItemLimits {
+        max_item_bytes: max_item_bytes.min(max_bytes),
+        max_bytes,
     }
 }
 
@@ -1268,10 +1481,9 @@ fn publishes_an_address_of_its_own(bound: ::std::net::IpAddr) -> bool {
 
 /// Whether this emulator serves a data plane for a cache running `engine`.
 ///
-/// Valkey and Redis OSS speak RESP, which is the wire [`resp_wire`] serves. Memcached
-/// speaks its own text protocol, which this emulator has nothing to answer with, so a
-/// Memcached cache gets no socket and keeps the name ElastiCache's own zone would carry
-/// rather than publishing a port that would answer the wrong protocol.
+/// Valkey and Redis OSS speak RESP, which is the wire [`resp_wire`] serves. Memcached speaks
+/// its own text protocol, which [`memcached_wire`] serves — so a Memcached cache gets a
+/// socket of its own too, one per NODE, and what answers there is the wire its clients speak.
 pub fn engine_speaks_resp(engine: &str) -> bool {
     matches!(
         engine.to_ascii_lowercase().as_str(),
@@ -1279,13 +1491,47 @@ pub fn engine_speaks_resp(engine: &str) -> bool {
     )
 }
 
+/// Whether a cache running `engine` speaks the Memcached text protocol, which is the other
+/// wire this emulator serves ([`memcached_wire`]).
+pub fn engine_speaks_memcached(engine: &str) -> bool {
+    engine.to_ascii_lowercase() == super::ENGINE_MEMCACHED
+}
+
+/// Which WIRE a cache running `engine` is served, as the name of its protocol: `None` for an
+/// engine this emulator has no server for at all, which is a cache it opens no socket for.
+pub fn engine_protocol(engine: &str) -> Option<CacheProtocol> {
+    if engine_speaks_resp(engine) {
+        return Some(CacheProtocol::Resp);
+    }
+    engine_speaks_memcached(engine).then_some(CacheProtocol::Memcached)
+}
+
+/// The protocol a cache's socket answers, without the data that socket serves: what
+/// [`engine_protocol`] reads off a cache's engine, and what decides which [`CacheWire`] its
+/// sockets are opened with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheProtocol {
+    /// See [`CacheWire::Resp`].
+    Resp,
+    /// See [`CacheWire::Memcached`].
+    Memcached,
+}
+
 /// Open the socket a STANDALONE cache cluster is served on and publish its address on the
 /// cluster's record, so the endpoint `DescribeCacheClusters` reports is one a client can
 /// reach.
 ///
-/// Called by the create once the record is stored. Does nothing for a cluster that already
-/// has a socket, for a Memcached cluster, or on an engine that vends no listeners — in
-/// which case the cluster keeps the name ElastiCache's own zone would carry.
+/// A cluster whose clients speak RESP is ONE node on one socket. A MEMCACHED cluster is as
+/// many nodes as it holds, each on a socket of its own over its own items, because the nodes
+/// of such a cluster replicate nothing — and its configuration endpoint, "a Memcached cluster
+/// endpoint which can be used by an application to connect to any node in the cluster", is
+/// published at the address of the first of them, which is what a client dialling it reaches.
+///
+/// Called by the create once the record is stored, and by every operation that changes which
+/// nodes a cluster holds, so a node added later is served too. A node that already has a
+/// socket keeps it. Does nothing on an engine that vends no listeners, or for a cache engine
+/// this emulator serves no wire for — in which case the cluster keeps an address of this
+/// emulator's own that no socket answers at.
 pub async fn serve_cache_cluster<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
@@ -1310,22 +1556,28 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
     let identity = CacheIdentity::CacheCluster {
         cache_cluster_id: cache_cluster_id.to_string(),
     };
-    let (tls, in_vpc, engine_port) = {
+    let (protocol, tls, in_vpc, engine_port) = {
         let store = state.lock();
         let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
             return;
         };
-        if !engine_speaks_resp(&cluster.engine)
-            || store.cache_data_planes.get(&identity).is_some()
-        {
+        let Some(protocol) = engine_protocol(&cluster.engine) else {
             return;
-        }
+        };
         (
+            protocol,
             cluster.transit_encryption_enabled.unwrap_or(false),
             cluster.cache_subnet_group_name.is_some(),
             cluster.engine_port,
         )
     };
+    if protocol == CacheProtocol::Memcached {
+        serve_memcached_nodes(engine, state, cache_cluster_id, tls, in_vpc, engine_port).await;
+        return;
+    }
+    if state.lock().cache_data_planes.get(&identity).is_some() {
+        return;
+    }
     // The cluster's endpoints carry the port its ENGINE accepts connections on — the `Port` the
     // create configured — at an ADDRESS of this cache's own, because that port is a property of
     // the cache and not of this process's sockets ([`open_cache_data_plane`], which records the
@@ -1337,9 +1589,9 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
         state,
         identity.clone(),
         tls,
-        keyspace,
         in_vpc,
         Some(engine_port),
+        CacheWire::Resp(keyspace),
     )
     .await
     else {
@@ -1348,6 +1600,135 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
     let mut store = state.lock();
     if let Some(cluster) = store.cache_clusters.get_mut(cache_cluster_id) {
         cluster.publish_served_endpoint(plane.endpoint());
+    }
+    store.cache_data_planes.insert(&identity, plane);
+}
+
+/// Open the socket EVERY node of a Memcached cluster is served on — one per node, over the
+/// items that node alone holds — and publish each node's own address on its record, beside the
+/// socket the cluster's CONFIGURATION endpoint is served on.
+///
+/// The nodes of a Memcached cluster replicate nothing: each is its own server with its own
+/// data, which is why each gets a socket and an address of its own, and why a key stored on
+/// one is answered by that one alone. The cluster's configuration endpoint is "a Memcached
+/// cluster endpoint which can be used by an application to connect to any node in the
+/// cluster", so it is an endpoint of the CLUSTER: it is given an address of its own — no
+/// endpoint of the account shares one — and what answers there is one of the cluster's nodes,
+/// over that node's own items, which is what AWS's own configuration endpoint resolves to. A
+/// client dialling it reaches a node of this cluster and reads the whole node list off it with
+/// the auto-discovery command ([`memcached_wire`]).
+///
+/// A node that already has a socket keeps it, so a cluster that has grown is served by
+/// opening sockets for the nodes it gained.
+async fn serve_memcached_nodes<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
+    cache_cluster_id: &str,
+    tls: bool,
+    in_vpc: bool,
+    engine_port: i32,
+) {
+    let node_ids: Vec<String> = {
+        let store = state.lock();
+        let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
+            return;
+        };
+        cluster.node_ids()
+    };
+    for cache_node_id in node_ids {
+        let identity = CacheIdentity::CacheClusterNode {
+            cache_cluster_id: cache_cluster_id.to_string(),
+            cache_node_id: cache_node_id.clone(),
+        };
+        if state.lock().cache_data_planes.get(&identity).is_some() {
+            continue;
+        }
+        let Some(plane) = open_cache_data_plane(
+            engine,
+            state,
+            identity.clone(),
+            tls,
+            in_vpc,
+            Some(engine_port),
+            CacheWire::Memcached(None),
+        )
+        .await
+        else {
+            return;
+        };
+        let mut store = state.lock();
+        if let Some(cluster) = store.cache_clusters.get_mut(cache_cluster_id) {
+            cluster.publish_served_node_endpoint(&cache_node_id, plane.endpoint());
+        }
+        store.cache_data_planes.insert(&identity, plane);
+    }
+    serve_memcached_configuration_endpoint(
+        engine,
+        state,
+        cache_cluster_id,
+        tls,
+        in_vpc,
+        engine_port,
+    )
+    .await;
+}
+
+/// Open the socket a Memcached cluster's CONFIGURATION endpoint is served on, over the items
+/// of the node it is published at, and publish its address as the cluster's
+/// `ConfigurationEndpoint`; see [`serve_memcached_nodes`].
+async fn serve_memcached_configuration_endpoint<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
+    cache_cluster_id: &str,
+    tls: bool,
+    in_vpc: bool,
+    engine_port: i32,
+) {
+    let identity = CacheIdentity::CacheClusterConfiguration {
+        cache_cluster_id: cache_cluster_id.to_string(),
+    };
+    // The node the configuration endpoint answers out of: the first of the cluster's own, so
+    // the endpoint leads to a node that really holds items rather than to a store no node has.
+    let items = {
+        let store = state.lock();
+        if store.cache_data_planes.get(&identity).is_some() {
+            return;
+        }
+        let Some(cache_node_id) = store
+            .cache_clusters
+            .get(cache_cluster_id)
+            .and_then(|cluster| cluster.nodes.first())
+            .map(|node| node.cache_node_id.clone())
+        else {
+            return;
+        };
+        store
+            .cache_data_planes
+            .get(&CacheIdentity::CacheClusterNode {
+                cache_cluster_id: cache_cluster_id.to_string(),
+                cache_node_id,
+            })
+            .and_then(|plane| plane.items().cloned())
+    };
+    let Some(items) = items else {
+        return;
+    };
+    let Some(plane) = open_cache_data_plane(
+        engine,
+        state,
+        identity.clone(),
+        tls,
+        in_vpc,
+        Some(engine_port),
+        CacheWire::Memcached(Some(items)),
+    )
+    .await
+    else {
+        return;
+    };
+    let mut store = state.lock();
+    if let Some(cluster) = store.cache_clusters.get_mut(cache_cluster_id) {
+        cluster.publish_served_configuration_endpoint(plane.endpoint());
     }
     store.cache_data_planes.insert(&identity, plane);
 }
@@ -1489,9 +1870,9 @@ async fn serve_group_members<Eng: Send + Sync + 'static>(
             state,
             identity.clone(),
             tls,
-            keyspace,
             in_vpc,
             Some(engine_port),
+            CacheWire::Resp(keyspace),
         )
         .await
         else {
@@ -1585,9 +1966,9 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
                 state,
                 writer.clone(),
                 true,
-                restored,
                 true,
                 None,
+                CacheWire::Resp(restored),
             )
             .await
             else {
@@ -1604,9 +1985,9 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
             state,
             reader.clone(),
             true,
-            Some(keyspace),
             true,
             None,
+            CacheWire::Resp(Some(keyspace)),
         )
         .await
         else {
@@ -1636,8 +2017,9 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Close the socket a cache cluster was served on — the delete, which takes the port and
-/// every connection on it with the handle.
+/// Close the socket — or, for a Memcached cluster, every one of its nodes' sockets — a cache
+/// cluster was served on: the delete, which takes the ports and every connection on them with
+/// the handles.
 pub fn close_cache_cluster_data_plane(
     store: &mut super::ComAmazonawsElasticacheAmazonelasticachev9State,
     cache_cluster_id: &str,
@@ -1653,6 +2035,33 @@ pub fn close_cache_cluster_data_plane(
         },
     };
     store.cache_data_planes.remove(&identity);
+    // A Memcached cluster is served by one socket per NODE ([`serve_memcached_nodes`]), and
+    // every one of them goes with the cluster: a port left open would keep answering for a
+    // cache nothing holds.
+    let node_ids: Vec<String> = store
+        .cache_clusters
+        .get(cache_cluster_id)
+        .map(|cluster| {
+            cluster
+                .nodes
+                .iter()
+                .map(|node| node.cache_node_id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for cache_node_id in node_ids {
+        store
+            .cache_data_planes
+            .remove(&CacheIdentity::CacheClusterNode {
+                cache_cluster_id: cache_cluster_id.to_string(),
+                cache_node_id,
+            });
+    }
+    store
+        .cache_data_planes
+        .remove(&CacheIdentity::CacheClusterConfiguration {
+            cache_cluster_id: cache_cluster_id.to_string(),
+        });
 }
 
 /// The keyspace the member cluster `cache_cluster_id` of the replication group

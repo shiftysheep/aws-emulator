@@ -282,6 +282,18 @@ pub(super) fn onward_request(
                 .to_string(),
         }));
     };
+    // The BACKEND'S OWN IDENTITY, asked before anything is carried to it: an endpoint reached
+    // over TLS is reached only where the certificate it presents NAMES the host that was
+    // dialled ([`backend_certificate`]), so an address no certificate at that endpoint covers
+    // reaches no backend at all and the integration is one this stage cannot perform — the
+    // same answer an address nothing answers at earns, rather than a backend's own response
+    // taken off an endpoint whose identity was never established.
+    if let Some(reason) = unnamed_by_the_endpoint_certificate(&addressed, integration) {
+        return Some(PassedThrough::Unserved(UnservedIntegration {
+            refusal: API_CONFIGURATION_ERROR,
+            reason,
+        }));
+    }
     // The PAYLOAD the integration request carries was rendered and converted above, before
     // the mappings it may override; what is left is to send it.
     let declares_media_type = carried == HttpEndpoint::Mapped && !payload.is_empty();

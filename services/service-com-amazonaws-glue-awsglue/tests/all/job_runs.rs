@@ -1139,9 +1139,9 @@ async fn an_unknown_job_or_run_is_not_found() {
 }
 
 /// A start `StartJobRun` cannot serve is refused with the error the model names for it,
-/// and records no run. The rows differ along which part of the request is at fault: the
-/// timeout bound, the two ways of naming capacity, the execution class the job's command
-/// and version do not admit, and a retry of a run that does not exist.
+/// and records no run. The rows differ along which part of the request is at fault: the two
+/// ways of naming capacity, the execution class the job's command and version do not admit,
+/// and a retry of a run that does not exist.
 #[tokio::test]
 async fn an_unservable_start_is_refused_with_the_modeled_error() {
     let (router, engine) = emulator_with_engine();
@@ -1159,12 +1159,6 @@ async fn an_unservable_start_is_refused_with_the_modeled_error() {
     .await;
 
     let cases: Vec<(&str, Value, &str)> = vec![
-        (
-            // "Jobs must have timeout values less than 7 days or 10080 minutes."
-            "a timeout past the documented maximum",
-            json!({ "JobName": "refusals", "Timeout": MAX_TIMEOUT_MINUTES + 1 }),
-            "InvalidInputException",
-        ),
         (
             // "Do not set MaxCapacity if using WorkerType and NumberOfWorkers."
             "a capacity named twice",
@@ -1236,19 +1230,31 @@ async fn an_unservable_start_is_refused_with_the_modeled_error() {
         "case timeout 0: the refusal must name a modeled error, got {answer}"
     );
 
-    // Each documented bound of the timeout, and the job's own capacity form, is served.
-    for timeout in [1, 60, MAX_TIMEOUT_MINUTES] {
+    // Each documented bound of the timeout, and the job's own capacity form, is served — and a
+    // timeout ABOVE the documented ceiling is served as well, held at that ceiling: "any
+    // existing Glue jobs that had a timeout value greater than 7 days will be defaulted to 7
+    // days. For instance if you have specified a timeout of 20 days for a batch job, it will
+    // be stopped on the 7th day" (`StartJobRun$Timeout`).
+    //
+    // (the timeout the start asks for, the timeout the run is bounded by)
+    for (asked, held) in [
+        (1, 1),
+        (60, 60),
+        (MAX_TIMEOUT_MINUTES, MAX_TIMEOUT_MINUTES),
+        (MAX_TIMEOUT_MINUTES + 1, MAX_TIMEOUT_MINUTES),
+        (MAX_TIMEOUT_MINUTES * 3, MAX_TIMEOUT_MINUTES),
+    ] {
         let run_id = start_run(
             &router,
-            &json!({ "JobName": "refusals", "Timeout": timeout }),
+            &json!({ "JobName": "refusals", "Timeout": asked }),
         )
         .await;
         set_due_instant(&engine, "refusals", far_future());
         let run = get_run(&router, "refusals", &run_id).await;
         assert_eq!(
             run.get("Timeout").and_then(Value::as_i64),
-            Some(i64::from(timeout)),
-            "case timeout {timeout}: a timeout within the documented bounds round-trips, got {run}"
+            Some(i64::from(held)),
+            "case timeout {asked}: the run must be bounded by {held} minutes, got {run}"
         );
         // The slot this run holds is freed once the RUN has finished, so the next row's
         // start is admitted: the run is read back until it has come to rest.

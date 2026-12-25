@@ -731,22 +731,64 @@ fn unix_secs(at: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-/// The instant `at`, as a timestamp this service REPORTS: a whole number of seconds since
-/// the epoch.
+/// Milliseconds since the Unix epoch at `at`, clamped at the epoch for an earlier instant —
+/// the reading every instant this service stamps is taken at ([`stamped_instant`]).
+fn unix_millis(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// The instant `at`, as a timestamp this service REPORTS: epoch seconds at the resolution
+/// of a millisecond.
 ///
 /// Every timestamp of this service is a `GenericTimestamp`, which the awsJson protocol
-/// renders as epoch seconds, and the recorded answers carry each of them — a budget's
-/// `CreatedAt` and `LastUpdatedTime`, its `HealthStatus$LastUpdatedTime` — as a whole-second
-/// value, the same form the `TimePeriod` bounds beside them take. A host clock reads finer
-/// than that, so the sub-second part of the reading is dropped here rather than rendered
-/// into the answer as a fraction no AWS answer carries.
+/// renders as epoch seconds. The instants this service STAMPS on a record — a budget's
+/// `CreatedAt` and `LastUpdatedTime`, its `HealthStatus$LastUpdatedTime`, a budget action
+/// event's `Timestamp` — are the service's own record of WHEN it wrote, so they have to
+/// ORDER the writes they mark: `LastUpdatedTime` is "the last time that you updated this
+/// budget" (`Budget$LastUpdatedTime`), so a caller that updates a budget and reads it back
+/// must see an instant past the one the previous write left, however quickly the two calls
+/// followed each other. A reading rounded down to the whole second cannot say that — two
+/// writes inside one second report one instant — so the millisecond the clock read is kept,
+/// which is the finest resolution the wire form carries.
 ///
 /// The ONE home for that reading, so every instant this service STAMPS on a record
 /// ([`stamp_service_owned`], [`record_action_event`]) takes the same form. A clock reading
 /// the service only COMPARES against — whether a deletion has fallen due, which periods have
-/// begun — is not stamped on anything, so it is read as the instant it is.
+/// begun — is not stamped on anything, so it is read as the instant it is, and a `TimePeriod`
+/// bound is a calendar instant of the caller's or a documented default rather than a reading
+/// of this clock, so it stays the whole second it names.
 pub(crate) fn stamped_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from_secs(unix_secs(at))
+    ::aws_smithy_types::DateTime::from_millis(unix_millis(at))
+}
+
+/// `at` as the number of milliseconds since the epoch it names — the reading
+/// [`stamped_instant`] takes, read back off a stamp a record already carries.
+fn stamped_millis(at: &::aws_smithy_types::DateTime) -> i64 {
+    at.secs()
+        .saturating_mul(1_000)
+        .saturating_add(i64::from(at.subsec_nanos() / 1_000_000))
+}
+
+/// The instant a write at `at` stamps on a budget, where `held` is the `LastUpdatedTime`
+/// that budget already carries (`None` for a budget this write establishes).
+///
+/// The clock's own reading ([`stamped_instant`]) — except where that reading does not fall
+/// PAST the instant the record already carries, which is what `LastUpdatedTime` has to report
+/// ("the last time that you updated this budget", so two writes of one budget are two
+/// instants): a caller that reads a budget, writes it and reads it back has to see the write,
+/// and the two calls can land inside one reading of the clock. The later write is then stamped
+/// at the next instant the reported form can express, so the ORDER of the writes is what a
+/// read reports rather than the resolution of the host's clock.
+fn write_instant(at: SystemTime, held: Option<&::aws_smithy_types::DateTime>) -> ::aws_smithy_types::DateTime {
+    let stamped = stamped_instant(at);
+    match held {
+        Some(held) if instant(&stamped) <= instant(held) => {
+            ::aws_smithy_types::DateTime::from_millis(stamped_millis(held).saturating_add(1))
+        }
+        _ => stamped,
+    }
 }
 
 /// The wire form a budget timestamp is rendered in and read back from, so the calendar
@@ -1071,7 +1113,8 @@ pub(crate) fn stamped_time_period(budget: &Budget, at: SystemTime) -> TimePeriod
 /// than recomputing it:
 ///
 /// * `LastUpdatedTime` — "the last time that you updated this budget", so a value the
-///   caller sent is replaced by the time of this write.
+///   caller sent is replaced by the time of this write, which is an instant past the one
+///   the budget already carried ([`write_instant`]).
 /// * `CreatedAt` — the instant the budget CAME INTO BEING. `previous` carries the budget
 ///   this write replaces, if any: a write that edits a budget keeps the creation instant
 ///   that budget already carried, since editing a budget does not create one, and only a
@@ -1092,7 +1135,11 @@ pub(crate) fn stamped_time_period(budget: &Budget, at: SystemTime) -> TimePeriod
 /// * `BudgetLimit` — the documented default of a utilization or coverage budget whose
 ///   request carried none (see [`apply_percentage_limit_default`]).
 pub fn stamp_service_owned(budget: &mut Budget, at: SystemTime, previous: Option<&Budget>) {
-    let stamped = stamped_instant(at);
+    let stamped = write_instant(
+        at,
+        previous
+            .and_then(|held| held.last_updated_time.as_ref()),
+    );
     budget.last_updated_time = Some(stamped);
     budget.created_at = previous
         .and_then(|held| held.created_at)

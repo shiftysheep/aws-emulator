@@ -8,11 +8,14 @@
 //! read of that policy reports and no customer-encrypted member, in the same deterministic
 //! order and a page at a time: `maxResults` rows (that member's modelled ceiling when the
 //! request names none), with a `nextToken` only while rows are left, the pages of a walk
-//! covering every policy exactly once. An engine this account does not hold is the modelled
-//! 404 rather than an empty page, a `nextToken` this service did not issue is the modelled
-//! 400, `targetResourceScope` narrows the listing to the policies whose own statement names
-//! that resource, and the listing reports only what the writes persisted — a create the
-//! service refused leaves it unchanged.**
+//! covering every policy exactly once. An id that holds no row — an engine holding no
+//! policy, one whose policies are gone, one the scope filter keeps nothing of, one this
+//! account holds no engine for at all — is answered with the modelled EMPTY PAGE rather
+//! than a refusal, because this metadata-only projection reports the rows held for the id
+//! it is asked about instead of resolving the engine that id names; a `nextToken` this
+//! service did not issue is the modelled 400, `targetResourceScope` narrows the listing to
+//! the policies whose own statement names that resource, and the listing reports only what
+//! the writes persisted — a create the service refused leaves it unchanged.**
 //!
 //! Why it matters: a client discovers an engine's inventory through the summary listing
 //! precisely when it must not touch the customer's key, so a listing that cannot be made, or
@@ -692,10 +695,10 @@ async fn a_refused_create_leaves_the_summary_listing_unchanged() {
     );
 }
 
-/// RULE: a summary listing answers only for an engine this account HOLDS, and only for a
-/// `nextToken` this service issued.
+/// RULE: a summary listing answers only for a `nextToken` this service issued — the fault
+/// of the REQUEST, which precedes the rows it would page over.
 #[tokio::test]
-async fn a_summary_listing_refuses_an_absent_engine_and_a_foreign_token() {
+async fn a_summary_listing_refuses_a_foreign_token() {
     let router = router();
     let engine_id = create_engine(&router, "Refusing_engine").await;
     create_policy(
@@ -706,33 +709,6 @@ async fn a_summary_listing_refuses_an_absent_engine_and_a_foreign_token() {
     )
     .await;
 
-    // `ResourceId` is 12..59 characters matching `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$`, so
-    // every id below is inside the modelled constraints and the refusal is the handler's.
-    for (case, absent) in [
-        (
-            "an id no policy engine of this account holds",
-            "absent-0123456789",
-        ),
-        ("another well-formed id", "Engine_none-0123456789"),
-    ] {
-        let refused = list_summaries(&router, absent, &[]).await;
-        assert_eq!(
-            (
-                refused.status,
-                error_code(&refused.body).as_str(),
-                text(&refused.body, "message")
-            ),
-            (
-                404,
-                "ResourceNotFoundException",
-                format!("Policy engine with ID {absent} not found")
-            ),
-            "case {case:?}: expected the modelled 404 naming the engine, got {} ({})",
-            refused.status,
-            refused.body
-        );
-    }
-
     for (case, token) in [
         ("a token this service never issued", "not-a-token"),
         ("a token that is not even hex", "zzzz"),
@@ -742,6 +718,245 @@ async fn a_summary_listing_refuses_an_absent_engine_and_a_foreign_token() {
             (refused.status, error_code(&refused.body).as_str()),
             (400, "ValidationException"),
             "case {case:?}: expected the modelled 400 for a foreign token, got {} ({})",
+            refused.status,
+            refused.body
+        );
+        // The token is a fault of the REQUEST, so it is stated whatever the id the page
+        // would be of holds — including an id this account holds no engine for.
+        let refused = list_summaries(
+            &router,
+            "absent-0123456789",
+            &[("nextToken", token.to_string())],
+        )
+        .await;
+        assert_eq!(
+            (refused.status, error_code(&refused.body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 for a foreign token on an id holding no \
+             row, got {} ({})",
+            refused.status,
+            refused.body
+        );
+    }
+}
+
+/// One row of the empty-page table: the id the listing is asked about, how it comes to hold
+/// no summary row, and the query the request carries.
+struct EmptyRow {
+    case: &'static str,
+    subject: Subject,
+    query: Vec<(&'static str, String)>,
+}
+
+/// How the id a row asks about comes to hold no summary row.
+enum Subject {
+    /// An engine this account holds that holds no policy at all.
+    EngineHoldingNoPolicy,
+    /// An engine holding one policy, asked about with a scope no statement of it names.
+    ScopeKeepsNothing,
+    /// An engine whose only policy was deleted and whose removal the clock has made due.
+    PoliciesGone,
+    /// An engine this account held and has deleted, so nothing resolves it any more.
+    EngineDeleted,
+    /// A well-formed `ResourceId` no policy engine of this account was ever minted under.
+    NeverMinted(&'static str),
+}
+
+/// Bring `subject` about and answer the `policyEngineId` the listing is then asked about.
+///
+/// `ResourceId` is 12..59 characters matching `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$`
+/// (`smithy_query(query="operation", operation="ListPolicySummaries")`), so every id named
+/// here is inside the modelled constraints and the answer is the handler's.
+async fn subject_id(router: &MultiServiceRouter, case: &str, subject: &Subject) -> String {
+    match subject {
+        Subject::EngineHoldingNoPolicy => create_engine(router, "Holds_nothing").await,
+        Subject::ScopeKeepsNothing => {
+            let engine_id = create_engine(router, "Holds_one").await;
+            create_policy(
+                router,
+                &engine_id,
+                "TheOnlyOne",
+                &cedar_definition("invokeTool", None),
+            )
+            .await;
+            engine_id
+        }
+        Subject::PoliciesGone => {
+            let engine_id = create_engine(router, "Emptied_engine").await;
+            let policy_id = create_policy(
+                router,
+                &engine_id,
+                "OnItsWayOut",
+                &cedar_definition("invokeTool", None),
+            )
+            .await;
+            let accepted = send(
+                router,
+                "DELETE",
+                &format!("/policy-engines/{engine_id}/policies/{policy_id}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                accepted.status, 202,
+                "case {case:?}: expected HTTP 202 from DeletePolicy, got {} ({})",
+                accepted.status, accepted.body
+            );
+            // The removal the delete ACCEPTED comes due on the clock, so the row is gone
+            // from the listing when that instant passes: the test waits for the CONDITION.
+            poll_until(case, "the deleted policy to leave the listing", || async {
+                let listed = list_summaries(router, &engine_id, &[]).await;
+                (
+                    page_ids(&listed.body).is_empty(),
+                    format!("{} ({})", listed.status, listed.body),
+                )
+            })
+            .await;
+            engine_id
+        }
+        Subject::EngineDeleted => {
+            let engine_id = create_engine(router, "Retired_engine").await;
+            let accepted = send(router, "DELETE", &format!("/policy-engines/{engine_id}"), None).await;
+            assert_eq!(
+                accepted.status, 202,
+                "case {case:?}: expected HTTP 202 from DeletePolicyEngine, got {} ({})",
+                accepted.status, accepted.body
+            );
+            // The engine's own removal is owed by the clock too: once it has passed,
+            // `GetPolicyEngine` — which RESOLVES the engine — refuses the id, which is the
+            // state this row asks the summary listing about.
+            poll_until(case, "the deleted engine to stop resolving", || async {
+                let read = send(router, "GET", &format!("/policy-engines/{engine_id}"), None).await;
+                (read.status == 404, format!("{} ({})", read.status, read.body))
+            })
+            .await;
+            engine_id
+        }
+        Subject::NeverMinted(id) => (*id).to_string(),
+    }
+}
+
+/// RULE: the metadata-only summary listing reports the rows held FOR the id its path names
+/// rather than resolving the engine that id names, so an id holding no row is answered with
+/// the modelled empty page — HTTP 200, the `@required` `policies` member as an empty array,
+/// and no `nextToken`.
+///
+/// The rows differ along what the rule generalises over: how the id comes to hold no row (an
+/// engine holding nothing, an engine whose policies are gone, an engine this account has
+/// deleted, an id never minted at all), whether the scope filter is what keeps nothing, and
+/// the page size asked for.
+#[tokio::test]
+async fn a_summary_listing_answers_an_empty_page_for_an_id_that_holds_no_row() {
+    // A scope inside `BedrockAgentcoreResourceArn`'s modelled length (20..1011) that no
+    // statement written by this test names.
+    let unnamed_scope =
+        format!("arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:gateway/unnamed-0123456789");
+
+    let rows = vec![
+        EmptyRow {
+            case: "an engine this account holds that holds no policy",
+            subject: Subject::EngineHoldingNoPolicy,
+            query: Vec::new(),
+        },
+        EmptyRow {
+            case: "an engine holding a policy, with a scope no statement of it names",
+            subject: Subject::ScopeKeepsNothing,
+            query: vec![("targetResourceScope", unnamed_scope)],
+        },
+        EmptyRow {
+            case: "an engine whose only policy has been deleted",
+            subject: Subject::PoliciesGone,
+            query: Vec::new(),
+        },
+        EmptyRow {
+            case: "an engine this account held and has deleted",
+            subject: Subject::EngineDeleted,
+            query: Vec::new(),
+        },
+        EmptyRow {
+            case: "an id no policy engine of this account was minted under",
+            subject: Subject::NeverMinted("absent-0123456789"),
+            query: Vec::new(),
+        },
+        EmptyRow {
+            case: "another well-formed id of no engine, with the smallest page size the model \
+                   admits",
+            subject: Subject::NeverMinted("Engine_none-0123456789"),
+            query: vec![("maxResults", "1".to_string())],
+        },
+        EmptyRow {
+            case: "an id of no engine, with the largest page size the model admits",
+            subject: Subject::NeverMinted("Nothing_here-0123456789"),
+            query: vec![("maxResults", "100".to_string())],
+        },
+    ];
+
+    for EmptyRow {
+        case,
+        subject,
+        query,
+    } in rows
+    {
+        let router = router();
+        let engine_id = subject_id(&router, case, &subject).await;
+        let listed = list_summaries(&router, &engine_id, &query).await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case:?}: expected HTTP 200 from ListPolicySummaries, got {} ({})",
+            listed.status, listed.body
+        );
+        assert_eq!(
+            listed.body.get("policies").and_then(Value::as_array),
+            Some(&Vec::new()),
+            "case {case:?}: expected the required policies member as an empty array, got {}",
+            listed.body
+        );
+        assert!(
+            listed.body.get("nextToken").is_none(),
+            "case {case:?}: the last page of a listing reports no nextToken, got {}",
+            listed.body
+        );
+    }
+}
+
+/// RULE boundary: the reads that ADDRESS a resource still resolve it, so an id this account
+/// holds no engine for is refused by each of them with the modelled 404 — the empty page is
+/// the metadata-only LISTING's answer, not this plane's answer to every read.
+#[tokio::test]
+async fn the_reads_that_address_a_resource_still_refuse_an_id_of_no_engine() {
+    let router = router();
+    // The id is inside `ResourceId`'s modelled constraints, so each refusal is the
+    // handler's rather than the boundary walk's.
+    let absent = "absent-0123456789";
+    let policy_id = "Policy_none-0123456789";
+
+    for (case, uri, message) in [
+        (
+            "the engine's own read",
+            format!("/policy-engines/{absent}"),
+            format!("Policy engine with ID {absent} not found"),
+        ),
+        (
+            "the full listing, which reads the policies themselves",
+            format!("/policy-engines/{absent}/policies"),
+            format!("Policy engine with ID {absent} not found"),
+        ),
+        (
+            "the metadata-only read of ONE policy of it",
+            format!("/policy-engines/{absent}/policy-summaries/{policy_id}"),
+            format!("Policy with ID {policy_id} not found"),
+        ),
+    ] {
+        let refused = send(&router, "GET", &uri, None).await;
+        assert_eq!(
+            (
+                refused.status,
+                error_code(&refused.body).as_str(),
+                text(&refused.body, "message")
+            ),
+            (404, "ResourceNotFoundException", message.clone()),
+            "case {case:?}: expected the modelled 404 naming the resource the route resolves, \
+             got {} ({})",
             refused.status,
             refused.body
         );

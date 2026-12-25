@@ -269,10 +269,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Ascending by profile id, which is the order the index stores them in, so
             // the `NextToken` cursor resumes exactly where the page stopped. Only the
             // ids walk through the cursor; a profile a page skipped costs nothing.
+            //
+            // This read is the one of the service that DOCUMENTS a default page size — "The
+            // default is 20 if this parameter is not included in the request" — so it is this
+            // request that supplies it when the caller named none
+            // (`crate::state::DEFAULT_PAGE_SIZE`).
+            let max_results = input.max_results.or_else(|| {
+                i32::try_from(crate::state::DEFAULT_PAGE_SIZE).ok()
+            });
             let (ids, next_token) = crate::state::paginate(
                 matched.into_iter().map(|profile_id| (profile_id.clone(), profile_id)),
                 resume.as_deref(),
-                input.max_results,
+                max_results,
             );
             // The cursor the page stopped at travels back as a token this store can
             // recognise when it is handed the next call.

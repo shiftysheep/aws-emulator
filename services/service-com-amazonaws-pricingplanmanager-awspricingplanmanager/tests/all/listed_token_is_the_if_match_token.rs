@@ -46,7 +46,7 @@ use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::state::{
     FIRST_REVISION, FREE_PLAN_TIER,
 };
 
-use super::precondition_failure_is_one_mapping::ETAG_MISMATCH_MESSAGE;
+use super::precondition_failure_is_one_mapping::etag_mismatch_message;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, key_value_store, move_change_instants,
     poll_until_active, web_acl,
@@ -355,23 +355,23 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
         )
         .await;
         assert_eq!(
-            stale.status, 409,
-            "case {label}: the token the write consumed must be refused 409, got {} {:?}",
+            stale.status, 400,
+            "case {label}: the token the write consumed must be refused 400, got {} {:?}",
             stale.status, stale.body
         );
         assert_eq!(
             stale.error_code.as_deref(),
-            Some("ConflictException"),
-            "case {label}: an outdated entity tag is the conflict the caller re-reads on, got \
+            Some("ValidationException"),
+            "case {label}: an outdated entity tag is the value the caller corrects, got \
              {:?}",
             stale.error_code
         );
         // The whole sentence, not a substring. The wording is the one
-        // `subscription_refusal_surface` pins for this refusal class, and the subscription
-        // whose current version the request lost to is what it names.
+        // `subscription_refusal_surface` pins for this refusal class, and the tag it
+        // rejected is what it quotes.
         assert_eq!(
             stale.message(label),
-            ETAG_MISMATCH_MESSAGE,
+            etag_mismatch_message(&listed_token),
             "case {label}: the refusal must state the version rule for the tag it was given \
              {listed_token:?}, got {:?}",
             stale.body
@@ -379,7 +379,7 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
         assert_eq!(
             stale.opt_string("resourceId").as_deref(),
             Some(arn.as_str()),
-            "case {label}: the conflict must name the subscription to re-read, got {:?}",
+            "case {label}: the refusal must name the subscription to re-read, got {:?}",
             stale.body
         );
 

@@ -374,6 +374,147 @@ fn a_resource_names_the_call_its_action_does() {
     }
 }
 
+/// RULE: a Lambda function reference whose ARN leaves its REGION or its ACCOUNT field
+/// EMPTY states neither of its own — it is the PARTIAL form of a function reference written
+/// with the fields the ARN form carries in front of it, which that member's own pattern
+/// writes as optional groups — so the function it names is the one of that name where the
+/// caller itself is, and a `Task` state's `Resource` of that shape is completed with the
+/// execution's own Region and account before the invocation is authorized and made. Every
+/// other `Resource` is answered exactly as the definition wrote it.
+///
+/// The rows span what the rule generalises over: WHICH field the ARN leaves empty (the
+/// Region, the account, both, neither), whether the function is named at a qualifier, and
+/// the `Resource` forms that are no function ARN at all — an integration of this service's
+/// own namespace, an activity, another service's resource, and text that is no ARN.
+#[test]
+fn a_function_arn_missing_its_region_or_account_names_the_callers_own() {
+    const REGION: &str = "eu-west-1";
+    const ACCOUNT: &str = "000000000000";
+    // (case, the `Resource` as the definition wrote it, the function the task invokes)
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "an ARN with every field filled in, which names the function itself",
+            "arn:aws:lambda:us-west-2:123456789012:function:f",
+            "arn:aws:lambda:us-west-2:123456789012:function:f",
+        ),
+        (
+            "an ARN with no Region",
+            "arn:aws:lambda::123456789012:function:f",
+            "arn:aws:lambda:eu-west-1:123456789012:function:f",
+        ),
+        (
+            "an ARN with no account",
+            "arn:aws:lambda:us-west-2::function:f",
+            "arn:aws:lambda:us-west-2:000000000000:function:f",
+        ),
+        (
+            "an ARN with neither",
+            "arn:aws:lambda:::function:f",
+            "arn:aws:lambda:eu-west-1:000000000000:function:f",
+        ),
+        (
+            "an ARN with no Region, naming the function at an alias",
+            "arn:aws:lambda::123456789012:function:f:live",
+            "arn:aws:lambda:eu-west-1:123456789012:function:f:live",
+        ),
+        (
+            "an ARN of another partition with no Region",
+            "arn:aws-us-gov::123456789012:function:f",
+            "arn:aws-us-gov::123456789012:function:f",
+        ),
+        (
+            "an integration of this service's own namespace, which names no function",
+            "arn:aws:states:::lambda:invoke",
+            "arn:aws:states:::lambda:invoke",
+        ),
+        (
+            "an activity of this service, whose work is a worker's",
+            "arn:aws:states::000000000000:activity:worker",
+            "arn:aws:states::000000000000:activity:worker",
+        ),
+        (
+            "another service's resource with no Region",
+            "arn:aws:dynamodb::000000000000:table/t",
+            "arn:aws:dynamodb::000000000000:table/t",
+        ),
+        ("text that is no ARN at all", "putItem", "putItem"),
+    ];
+
+    for (case, resource, expected) in rows {
+        let completed = function_in_region(resource, REGION, ACCOUNT);
+        assert_eq!(
+            completed, *expected,
+            "case {case:?}: expected the task to invoke {expected}, got {completed}"
+        );
+    }
+}
+
+/// And the ARN the access request over such a reference is formed on is that same function:
+/// a reference the invoked operation's own `FunctionName` pattern does not admit at all
+/// names NO function, so the call is that operation's own to refuse rather than withheld
+/// here over a "resource" no account holds such a thing as.
+///
+/// The rows span the same dimension from the other side: the ARN forms the member admits
+/// (complete, and Region-less, which it writes as an optional group) and those it does not
+/// (an empty account, an empty partition, an ARN of another service, and one naming no
+/// function at all).
+#[test]
+fn an_access_request_over_a_function_is_over_the_function_it_names() {
+    const REGION: &str = "eu-west-1";
+    // (case, the `FunctionName` the request carries, the resource it names)
+    let rows: &[(&str, &str, Option<&str>)] = &[
+        (
+            "a complete function ARN",
+            "arn:aws:lambda:us-west-2:123456789012:function:f",
+            Some("arn:aws:lambda:us-west-2:123456789012:function:f"),
+        ),
+        (
+            "a function ARN with no Region, which the member's pattern admits",
+            "arn:aws:lambda::123456789012:function:f",
+            Some("arn:aws:lambda:eu-west-1:123456789012:function:f"),
+        ),
+        (
+            "the documented partial ARN, which names no Region either",
+            "123456789012:function:f",
+            Some("arn:aws:lambda:eu-west-1:000000000000:function:f"),
+        ),
+        (
+            "a bare function name",
+            "f",
+            Some("arn:aws:lambda:eu-west-1:000000000000:function:f"),
+        ),
+        (
+            "an ARN with no account, which the pattern does not admit",
+            "arn:aws:lambda:us-west-2::function:f",
+            None,
+        ),
+        (
+            "an ARN with no partition, which it does not admit either",
+            "arn::lambda:us-west-2:123456789012:function:f",
+            None,
+        ),
+        (
+            "an ARN of another service",
+            "arn:aws:dynamodb:us-west-2:123456789012:table/t",
+            None,
+        ),
+        (
+            "an ARN naming no function of that service",
+            "arn:aws:lambda:us-west-2:123456789012:function:",
+            None,
+        ),
+    ];
+
+    for (case, named, expected) in rows {
+        let asked = TargetNaming::FunctionName.arn_of(named, REGION);
+        assert_eq!(
+            asked.as_deref(),
+            *expected,
+            "case {case:?}: expected the access request over {expected:?}, got {asked:?}"
+        );
+    }
+}
+
 /// Each family names a service the way the SDK that serves it does, and the two names
 /// differ in NOTHING but that spelling: the AWS SDK's own name for a service and the
 /// token its `Resource` names the service by are the same letters, and the EXCEPTION
@@ -888,7 +1029,7 @@ fn a_call_from_a_chain_at_the_depth_ceiling_is_not_made() {
             unassumable: None,
         };
         let answer = dispatcher.perform(&call, &::serde_json::json!({}), None);
-        let Err(failed) = answer else {
+        let (Err(failed), _answered_text) = &answer else {
             panic!("case {case:?}: expected no call to be made, got {answer:?}")
         };
         assert_eq!(
@@ -944,7 +1085,7 @@ fn a_call_that_cannot_be_handed_over_is_not_reported_as_a_timeout() {
 
     let answer = dispatcher.perform(&call, &::serde_json::json!({}), None);
 
-    let Err(failed) = answer else {
+    let (Err(failed), _answered_text) = &answer else {
         panic!("case \"a call with nowhere to go\": expected no call to be made, got {answer:?}")
     };
     assert_eq!(
@@ -991,7 +1132,7 @@ fn a_call_that_does_not_answer_inside_its_bound_times_the_task_out() {
     let answer = dispatcher.perform(&call, &::serde_json::json!({}), Some(within));
     let waited = began.elapsed();
 
-    let Err(failed) = answer else {
+    let (Err(failed), _answered_text) = &answer else {
         panic!("case \"a call that never answers\": expected a failure, got {answer:?}")
     };
     assert_eq!(

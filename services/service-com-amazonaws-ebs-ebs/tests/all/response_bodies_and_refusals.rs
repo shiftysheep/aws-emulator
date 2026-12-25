@@ -1103,7 +1103,7 @@ pub(crate) fn min_value_requirement(min: i64) -> String {
 }
 
 /// The requirement a number above a member's `@range` maximum failed.
-fn max_value_requirement(max: i64) -> String {
+pub(crate) fn max_value_requirement(max: i64) -> String {
     format!("Member must have value less than or equal to {max}")
 }
 

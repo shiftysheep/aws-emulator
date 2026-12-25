@@ -291,8 +291,8 @@ impl Dataset {
             status: Some(self.status.clone()),
             message: self.message.clone(),
             number_of_documents: self.number_of_documents,
-            creation_time: Some(::aws_smithy_types::DateTime::from(self.creation_time)),
-            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            creation_time: Some(reported_instant(self.creation_time)),
+            end_time: self.end_time.map(reported_instant),
         }
     }
 }

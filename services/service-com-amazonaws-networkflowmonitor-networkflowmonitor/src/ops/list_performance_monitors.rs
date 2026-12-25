@@ -161,21 +161,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
-        // `nextToken` is this listing's own opaque cursor, recognised by the
-        // authenticator this store issued it under: a token of any other shape —
-        // including one another listing of this service minted, and one a caller
-        // composed to look like a cursor of this listing — was never issued here, so
-        // it is refused rather than served as a page. That decision is the codec's own
-        // ([`crate::state::resume_at`]), one rule for every listing; this handler
-        // names its page tag and words the refusal in its own modelled variant.
-        let token_key = state.page_token_key;
-        let after = crate::state::resume_at(
-            &token_key,
-            crate::state::PERFORMANCE_MONITORS_PAGE_TAG,
-            input.next_token.as_deref(),
-        )
-        .map_err(ListPerformanceMonitorsErrorModeled::ValidationException)?;
-
         // The two query filters. Each value is checked against its own enum
         // (`MonitorStatus`, `PerformanceMonitorType`) by the boundary validator, so
         // an unmodelled one never reaches here; a modelled value no monitor holds
@@ -183,6 +168,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // both asks for the monitors that satisfy both.
         let wanted_status = input.monitor_status.as_deref();
         let wanted_type = input.monitor_type.as_deref();
+
+        // The sequence this request walks: the performance monitors under the filters
+        // it named ([`crate::state::page_scope`]). A cursor names a position in THAT
+        // sequence, so it is sealed under it — a request filtering differently walks
+        // another sequence, in which this position names nothing, and the cursor it
+        // hands back is one that walk never issued.
+        let scope = crate::state::page_scope(
+            crate::state::PERFORMANCE_MONITORS_PAGE_TAG,
+            &[
+                ("monitorStatus", wanted_status),
+                ("monitorType", wanted_type),
+            ],
+        );
+
+        // `nextToken` is this walk's own opaque cursor, recognised by the
+        // authenticator this store issued it under: a token of any other shape —
+        // including one another listing of this service minted, one this listing
+        // minted under other filters, and one a caller composed to look like a cursor
+        // — was never issued here, so it is refused rather than served as a page. That
+        // decision is the codec's own ([`crate::state::resume_at`]), one rule for
+        // every listing; this handler names its own sequence and words the refusal in
+        // its own modelled variant.
+        let token_key = state.page_token_key;
+        let after = crate::state::resume_at(&token_key, &scope, input.next_token.as_deref())
+            .map_err(ListPerformanceMonitorsErrorModeled::ValidationException)?;
+
         let matching = state.performance_monitors.iter().filter(|(_, monitor)| {
             wanted_status.is_none_or(|status| monitor.monitor_status.as_wire() == status)
                 && wanted_type.is_none_or(|monitor_type| monitor.monitor_type == monitor_type)
@@ -191,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (page, next_token) = crate::state::page(
             matching,
             &token_key,
-            crate::state::PERFORMANCE_MONITORS_PAGE_TAG,
+            &scope,
             after.as_deref(),
             input.max_results,
         );

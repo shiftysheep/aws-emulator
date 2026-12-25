@@ -7,11 +7,9 @@
 //! refused create is answered 400 in the modelled error class the fault it SETTLED belongs to,
 //! with that fault's own sentence — a value the service cannot READ is a value this service
 //! cannot take, so it is reported as `ValidationException` in its own requirement; a create
-//! asking for a router of its own under a `promptRouterName` another LIVE router of the
-//! account and region holds submits a name it cannot have, so it too is
-//! `ValidationException`, in the sentence naming that name; a create RE-SUBMITTING the router
-//! that holds the name asks for a resource that exists, so it is `ConflictException` in the
-//! already-exists sentence naming the name asked for and the id of the router holding it; and
+//! under a `promptRouterName` another LIVE router of the account and region holds collides
+//! with a router that already exists, so it is `ConflictException` in the already-exists
+//! sentence naming the name asked for and the id of the router holding it; and
 //! a `tags`
 //! list longer than one resource may hold is the tag quota rather
 //! than a value, so it is reported as `TooManyTagsException` in this service's one sentence
@@ -51,9 +49,7 @@ use serde_json::{json, Value};
 
 // The sentence Amazon Bedrock answers for a name another prompt router already holds is read
 // from the suite that owns that wording rather than restated here.
-use crate::prompt_router_name_collision_is_a_conflict::{
-    already_exists, name_already_taken, RESUBMITTED_ROUTER_CLASS, TAKEN_NAME_CLASS,
-};
+use crate::prompt_router_name_collision_is_a_conflict::{already_exists, COLLISION_CLASS};
 use crate::support::{emulator, label, Emulator};
 // The tag quota and the sentence a request list past it earns are read from the suite that
 // owns them, so every suite asserting that refusal asserts the one bound and the one sentence.
@@ -82,6 +78,11 @@ const UNREADABLE_QUALITY: f64 = 2.5;
 /// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="models")`).
 const EMPTY_MODELS_MESSAGE: &str = "At least one model must be specified in models";
 
+/// The class a value this service cannot take is refused under: "Input validation failed.
+/// Check your request parameters and retry the request."
+/// (`smithy_query(query="operation",operation="CreatePromptRouter")`, `@httpError 400`).
+const VALUE_FAULT_CLASS: &str = "ValidationException";
+
 /// The sentence a `responseQualityDifference` the service cannot read is refused in, naming
 /// the step the accepted values are multiples of.
 fn quality_step_message() -> String {
@@ -100,25 +101,22 @@ enum Fault {
     EmptyModels,
     /// The create's own `tags` list is longer than one resource may hold.
     TagQuota,
-    /// Every value is readable, the name is one another live router holds, and every other
-    /// member is that router's: the create re-submits the router that exists.
-    ResubmittedRouter,
-    /// Every value is readable and the name is one another live router holds, but the create
-    /// asks for a router of its own under it.
-    TakenName,
+    /// Every value is readable and the name is one another live router of the account and
+    /// region holds, so the create collides with that router.
+    HeldName,
 }
 
 impl Fault {
     /// The modelled error class this fault is settled in: the tag quota is the bound
     /// `TooManyTagsException` itself documents, a value this service cannot take — a criteria
-    /// it cannot read, a missing target model, a name another router of the account and region
-    /// holds — is the validation class, and a create re-submitting the router that holds the
-    /// name is the resource-state conflict with that router.
+    /// it cannot read, a missing target model — is the validation class, and a name another
+    /// router of the account and region holds is the resource-state conflict with that
+    /// router.
     fn class(self) -> &'static str {
         match self {
             Fault::TagQuota => "TooManyTagsException",
-            Fault::ResubmittedRouter => RESUBMITTED_ROUTER_CLASS,
-            Fault::TakenName | Fault::QualityStep | Fault::EmptyModels => TAKEN_NAME_CLASS,
+            Fault::HeldName => COLLISION_CLASS,
+            Fault::QualityStep | Fault::EmptyModels => VALUE_FAULT_CLASS,
         }
     }
 }
@@ -238,12 +236,12 @@ async fn each_refused_create_is_answered_in_the_class_and_sentence_its_fault_bel
             reported: Fault::TagQuota,
         },
         Row {
-            case: "a name another live router holds, re-submitting that router",
+            case: "a name another live router holds, carrying that router's own members",
             held_name: true,
             quality_difference: READABLE_QUALITY,
             carries_a_model: true,
             tags: None,
-            reported: Fault::ResubmittedRouter,
+            reported: Fault::HeldName,
         },
         Row {
             case: "a held name beside a value the step does not admit",
@@ -271,14 +269,14 @@ async fn each_refused_create_is_answered_in_the_class_and_sentence_its_fault_bel
         },
         Row {
             // The row that bounds the quota refusal: a list exactly AT the bound is one a
-            // resource may carry, so what is left is the name — and since the holder carries
-            // no tags, the create asks for a router of its own under it.
+            // resource may carry, so what is left is the name — and a create under a name a
+            // live router holds collides with that router.
             case: "a held name beside a tags list exactly at the bound",
             held_name: true,
             quality_difference: READABLE_QUALITY,
             carries_a_model: true,
             tags: Some(MAX_TAGS),
-            reported: Fault::TakenName,
+            reported: Fault::HeldName,
         },
     ];
 
@@ -339,8 +337,7 @@ async fn each_refused_create_is_answered_in_the_class_and_sentence_its_fault_bel
             Fault::QualityStep => quality_step_message(),
             Fault::EmptyModels => EMPTY_MODELS_MESSAGE.to_string(),
             Fault::TagQuota => request_list_sentence(),
-            Fault::ResubmittedRouter => already_exists(&name, &held_arn),
-            Fault::TakenName => name_already_taken(&name),
+            Fault::HeldName => already_exists(&name, &held_arn),
         };
         let stated = reply
             .body

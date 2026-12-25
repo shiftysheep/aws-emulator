@@ -15,8 +15,9 @@
 //! Nothing here names a wire shape or a Smithy type: a service crate projects a
 //! [`JobExecutionRecord`] onto the shapes ITS model declares (`JobExecution`,
 //! `JobExecutionSummary`, `JobExecutionState`, …). What lives here is the record, the
-//! lookups every reader needs, the quotas that bound the store and the one transition
-//! the CLOCK owes an execution ([`JobExecutionRecord::time_out_if_due`]).
+//! lookups every reader needs, the quotas that bound the store and the transitions the
+//! CLOCK owes an execution ([`JobExecutionRecord::time_out_if_due`], and the fan-out
+//! reaching a target that [`JobExecutionRecord::progress_counted_at`] records).
 //!
 //! Every caller-driven store is BOUNDED: see the quota constants below,
 //! [`JobExecutionStore::try_insert_execution`] (which refuses past a quota and evicts
@@ -223,6 +224,22 @@ pub fn step_timeout_refusal(minutes: i64) -> String {
 /// (`UpdateJobExecution$stepTimeoutInMinutes`,
 /// `StartNextPendingJobExecution$stepTimeoutInMinutes`).
 const STEP_TIMEOUT_MEMBER: &str = "stepTimeoutInMinutes";
+
+/// How long the service's own fan-out of a JOB takes to reach one of its targets, in
+/// seconds.
+///
+/// Creating a job, re-targeting it and cancelling it each hand the service work to carry
+/// out per target, and the call that asks for it returns before that work has reached any
+/// device: what the job's own aggregate reports a target as doing follows the fan-out and
+/// not the call. The figure is the emulator's own — neither IoT model states a timing —
+/// and is the span the emulator's other owed transitions use, short enough that a caller
+/// polling the job sees the rollout land and long enough that one reading straight back
+/// still sees the job before it.
+///
+/// Nothing sleeps for it: an execution records the instant its current status reaches the
+/// job's counters ([`JobExecutionRecord::progress_counted_at`]) and every reader weighs
+/// that instant against its own clock.
+pub const ROLLOUT_SPAN_SECONDS: i64 = 3;
 
 /// The `versionNumber` a freshly created execution carries: "Job execution versions
 /// are incremented each time they are updated by a device"
@@ -693,6 +710,23 @@ pub struct JobExecutionRecord {
     /// No response carries it: it is a note about work the clock owes, not a modelled
     /// member.
     pub rollout_settlement_due: bool,
+    /// The instant, in epoch seconds, from which this execution counts towards its JOB's
+    /// progress counters (`Job$jobProcessDetails`, "the number of things" in each
+    /// `JobExecutionStatus`).
+    ///
+    /// A status the SERVICE's own fan-out puts the execution in — the admission that
+    /// queues it for a target, the further attempt a retry criterion queues, and the
+    /// sweep that withdraws the still-pending executions of a cancelled job — is work
+    /// the call that schedules it returns before doing, so it reaches those counters
+    /// [`ROLLOUT_SPAN_SECONDS`] later ([`Self::defer_progress_count`]). A status a
+    /// DEVICE reported is known at the instant the report arrived and counts from then
+    /// ([`Self::count_progress_at`]).
+    ///
+    /// It gates the JOB's aggregate only: the record itself is readable throughout, so
+    /// the device's own readers report the execution they hold whatever this says. No
+    /// response carries it — it is when the fan-out reaches a counter, not a modelled
+    /// member.
+    pub progress_counted_at: i64,
 }
 
 impl JobExecutionRecord {
@@ -700,6 +734,11 @@ impl JobExecutionRecord {
     /// started, at [`FIRST_VERSION_NUMBER`] and [`FIRST_EXECUTION_NUMBER`]. A caller
     /// that knows better overwrites the public fields (`execution_number` for a
     /// re-targeted job, the timers for a job that configures one).
+    ///
+    /// Queueing the execution is the service's own fan-out of the job to that target, so
+    /// the record counts towards the job's progress counters once the fan-out has reached
+    /// it and not at the call that asked for it
+    /// ([`Self::progress_counted_at`]).
     pub fn queued(
         job_id: String,
         thing_name: String,
@@ -730,6 +769,7 @@ impl JobExecutionRecord {
             enqueue_sequence: 0,
             retry_attempt: 0,
             rollout_settlement_due: false,
+            progress_counted_at: now.saturating_add(ROLLOUT_SPAN_SECONDS),
         }
     }
 
@@ -778,6 +818,10 @@ impl JobExecutionRecord {
             enqueue_sequence: 0,
             retry_attempt: self.retry_attempt.saturating_add(1),
             rollout_settlement_due: false,
+            // Handing the device the work again is fan-out of the job's own, so the
+            // attempt counts towards the job's counters once it has reached that device
+            // ([`Self::progress_counted_at`]).
+            progress_counted_at: now.saturating_add(ROLLOUT_SPAN_SECONDS),
         }
     }
 
@@ -797,6 +841,34 @@ impl JobExecutionRecord {
     /// statuses `StartNextPendingJobExecution` documents as pending.
     pub fn is_pending(&self) -> bool {
         !self.is_terminal()
+    }
+
+    /// Whether the status this execution holds has reached its job's progress counters as
+    /// of `now` — see [`Self::progress_counted_at`].
+    #[must_use]
+    pub fn counts_towards_job_progress(&self, now: i64) -> bool {
+        self.progress_counted_at <= now
+    }
+
+    /// Record that the service's own fan-out carries the status this execution now holds
+    /// to its job's counters [`ROLLOUT_SPAN_SECONDS`] after `now`.
+    ///
+    /// Nothing sleeps for it: the instant is recorded and a reader of the job weighs it
+    /// against its own clock, so the counters a caller reads are the ones the fan-out had
+    /// got to when it read them.
+    pub fn defer_progress_count(&mut self, now: i64) {
+        self.progress_counted_at = now.saturating_add(ROLLOUT_SPAN_SECONDS);
+    }
+
+    /// Record that the status this execution now holds is accounted for at `now` — what a
+    /// DEVICE's own report of it is, the service having learnt it when the report
+    /// arrived.
+    ///
+    /// It never pushes the instant OUT: a report that arrives while the fan-out of an
+    /// earlier status is still owed settles the execution at the earlier of the two,
+    /// because the device plainly holds the work by then.
+    pub fn count_progress_at(&mut self, now: i64) {
+        self.progress_counted_at = self.progress_counted_at.min(now);
     }
 
     /// Seconds left before the soonest armed timer would move this execution to
@@ -862,6 +934,10 @@ impl JobExecutionRecord {
                 self.step_timeout_expires_at = None;
                 self.execution_timeout_expires_at = None;
                 self.expired_without_device_report = true;
+                // The deadline is a timer on work the device already holds, so the status
+                // it reaches is accounted for at that deadline rather than fanned out
+                // afterwards ([`Self::progress_counted_at`]).
+                self.count_progress_at(deadline);
                 if self.is_command_execution() {
                     self.command_status_reason = Some(CommandStatusReason::no_device_response());
                 } else {
@@ -939,6 +1015,11 @@ impl JobExecutionRecord {
     /// read before the cancel is told its copy is stale. The one write that leaves it
     /// alone is the service's own timer materialising a transition the clock already made
     /// due ([`Self::time_out_if_due`]), which no caller asked for.
+    ///
+    /// The cancellation is accounted for at `now`: it is the one execution the caller
+    /// named ([`Self::progress_counted_at`]). A cancel of the whole JOB is a fan-out over
+    /// every target instead, and the sweep that performs it records that
+    /// ([`JobExecutionStore::cancel_job_executions`]).
     pub fn cancel(&mut self, force: bool, now: i64) {
         self.status = STATUS_CANCELED.to_string();
         self.last_updated_at = now;
@@ -946,6 +1027,7 @@ impl JobExecutionRecord {
         self.step_timeout_expires_at = None;
         self.execution_timeout_expires_at = None;
         self.version_number = self.version_number.saturating_add(1);
+        self.count_progress_at(now);
     }
 
     /// Move the execution to `IN_PROGRESS` at `now`, recording the start and arming
@@ -1404,6 +1486,11 @@ impl JobExecutionStore {
     /// otherwise only job executions with status QUEUED are canceled". An execution
     /// that has already finished is left exactly as it stands — it is terminal, and a
     /// cancel of the job moves nothing that is no longer running.
+    ///
+    /// Withdrawing the work from every device the job reached is a FAN-OUT, like the
+    /// admission that queued it: the cancel settles the job's own status while the call
+    /// still holds the request, and each target is credited to the job's counters once
+    /// the fan-out has reached it ([`JobExecutionRecord::progress_counted_at`]).
     pub fn cancel_job_executions(&mut self, job_id: &str, force: bool, now: i64) -> usize {
         let mut canceled = 0usize;
         for record in self.things.values_mut().flatten() {
@@ -1414,6 +1501,7 @@ impl JobExecutionStore {
                 || (force && record.status == STATUS_IN_PROGRESS);
             if reached {
                 record.cancel(force, now);
+                record.defer_progress_count(now);
                 canceled += 1;
             }
         }

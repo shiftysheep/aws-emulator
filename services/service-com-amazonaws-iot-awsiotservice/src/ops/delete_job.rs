@@ -215,9 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second,
         // as `crate::state::job_store` documents.
-        let now = ::service_common::iot_job_executions::now_epoch_seconds();
         let mut registry = jobs.lock();
         let mut pending = executions.lock();
+        // The instant the job's own progress is read at: how far its rollout has reached
+        // its targets is counted as of now (`crate::state::job_progress`).
+        let now = ::service_common::iot_job_executions::now_epoch_seconds();
         // `force`: "When true, you can delete a job which is IN_PROGRESS. Otherwise,
         // you can only delete a job which is in a terminal state ("COMPLETED" or
         // "CANCELED") or an exception will occur" — and

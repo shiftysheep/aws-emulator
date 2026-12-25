@@ -22,13 +22,21 @@
 //! The rows span what the rule generalises over rather than the one recorded case: which bus
 //! the rule lives on (the account's default one and a custom one), how the dead-letter
 //! queue's own grant is written (unconditioned, and scoped by `aws:SourceArn` to the
-//! invoking rule, which is the form AWS's own dead-letter guidance writes), and the rule's
+//! invoking rule, which is the form AWS's own dead-letter guidance writes), the retry
+//! allowance the target carries (none at all, so the target's defaults apply, and a
+//! `RetryPolicy` that allows no retry at all), and the rule's
 //! state history before the publication (enabled throughout, and disabled then enabled
 //! again, where nothing of the disabled window may be parked). The answer's own text comes
 //! from this crate's shared test harness ([`crate::target_dispatch`]), where it is stated
 //! from that suite's own literals rather than read from the implementation, so a wrong
 //! sentence in the implementation cannot make a row pass and the two copies of one sentence
 //! cannot drift.
+//!
+//! Beside the class and the answer, each row reads the WHOLE attribute set of the parked
+//! copy: a send no document in force over the queue ever admitted is not retried, so the
+//! letter carries exactly the four stamps that say which delivery failed and why, and no
+//! retry accounting — whatever retry allowance the target carries, since there was never an
+//! attempt to repeat.
 //!
 //! The harness (the router with EventBridge, Amazon SQS and the services a target lives in on
 //! one engine) is `tests/all/target_dispatch.rs`'s.
@@ -122,13 +130,31 @@ fn grant_document(queue_arn: &str, rule_arn: Option<&str>) -> String {
 }
 
 /// One row: the case, the bus the rule lives on (`None` for the account's default one), how
-/// the dead-letter queue's grant is written, and how many events the row publishes while the
-/// rule is DISABLED before enabling it again.
+/// the dead-letter queue's grant is written, the `MaximumRetryAttempts` the target's
+/// `RetryPolicy` allows (`None` for a target carrying no `RetryPolicy` at all), and how many
+/// events the row publishes while the rule is DISABLED before enabling it again.
 struct Row {
     case: &'static str,
     bus: Option<&'static str>,
     grant: Grant,
+    retry_attempts: Option<i64>,
     published_while_disabled: usize,
+}
+
+/// The `MaximumEventAgeInSeconds` a row stating a `RetryPolicy` writes beside its allowance:
+/// the least that member takes, which is 60 (`smithy_query(query="shape",
+/// shape="RetryPolicy")` — "the maximum amount of time, in seconds, to continue to make retry
+/// attempts", `range` 60 to 86400).
+const MAXIMUM_EVENT_AGE_IN_SECONDS: i64 = 60;
+
+/// Every message attribute name `message` carries, in ascending order.
+fn attribute_names(message: &Value) -> Vec<String> {
+    let mut names: Vec<String> = message["MessageAttributes"]
+        .as_object()
+        .map(|attributes| attributes.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
 }
 
 /// Publish one matching event onto the row's bus, which must be accepted whole.
@@ -174,18 +200,28 @@ async fn a_queue_target_with_no_document_is_dead_lettered_as_an_undisclosed_queu
             case: "the account's default bus, an unconditioned dead-letter grant",
             bus: None,
             grant: Grant::Unconditional,
+            retry_attempts: None,
+            published_while_disabled: 0,
+        },
+        Row {
+            case: "the account's default bus, a target allowing no retry at all",
+            bus: None,
+            grant: Grant::Unconditional,
+            retry_attempts: Some(0),
             published_while_disabled: 0,
         },
         Row {
             case: "a custom bus, a dead-letter grant scoped to the invoking rule",
             bus: Some("no-policy-target.bus"),
             grant: Grant::ScopedToTheRule,
+            retry_attempts: None,
             published_while_disabled: 0,
         },
         Row {
             case: "a custom bus, two events swallowed by a disabled window, then enabled",
             bus: Some("no-policy-target-resumed.bus"),
             grant: Grant::ScopedToTheRule,
+            retry_attempts: Some(0),
             published_while_disabled: 2,
         },
     ];
@@ -228,13 +264,20 @@ async fn a_queue_target_with_no_document_is_dead_lettered_as_an_undisclosed_queu
         )
         .await;
 
+        let mut target = json!({
+            "Id": "bare",
+            "Arn": &target_arn,
+            "DeadLetterConfig": { "Arn": &dead_letter_arn },
+        });
+        if let Some(attempts) = row.retry_attempts {
+            target["RetryPolicy"] = json!({
+                "MaximumRetryAttempts": attempts,
+                "MaximumEventAgeInSeconds": MAXIMUM_EVENT_AGE_IN_SECONDS,
+            });
+        }
         let mut put_targets = json!({
             "Rule": &rule,
-            "Targets": [{
-                "Id": "bare",
-                "Arn": &target_arn,
-                "DeadLetterConfig": { "Arn": &dead_letter_arn },
-            }],
+            "Targets": [target],
         });
         if let Some(bus) = row.bus {
             put_targets["EventBusName"] = json!(bus);
@@ -318,6 +361,23 @@ async fn a_queue_target_with_no_document_is_dead_lettered_as_an_undisclosed_queu
                 named_target, target_arn,
                 "case {case:?}: expected {TARGET_ARN_ATTRIBUTE} to name the refused target, \
                  got {named_target:?}"
+            );
+            // Those four are the WHOLE set: a send the documents in force over the queue
+            // never admitted is not attempted again, so there is no retry accounting to
+            // stamp beside them, whatever allowance the target's own `RetryPolicy` states.
+            let mut stamped = [
+                ERROR_CODE_ATTRIBUTE,
+                ERROR_MESSAGE_ATTRIBUTE,
+                RULE_ARN_ATTRIBUTE,
+                TARGET_ARN_ATTRIBUTE,
+            ]
+            .map(str::to_string);
+            stamped.sort();
+            assert_eq!(
+                attribute_names(message),
+                stamped.to_vec(),
+                "case {case:?}: expected exactly the four stamps on an unretried refusal, got \
+                 {message:?}"
             );
             ids.push(id);
         }

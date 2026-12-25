@@ -348,6 +348,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refuse(message.to_string()));
         }
 
+        // "Applies to clusters that use the instance fleet configuration. When multiple
+        // Amazon EC2 subnet IDs are specified, Amazon EMR evaluates them and launches
+        // instances in the optimal subnet." (JobFlowInstancesConfig$Ec2SubnetIds doc.) A
+        // cluster described in either of the other two capacity forms is launched into the one
+        // subnet its configuration names, so a launch of that kind naming several is refused
+        // ([`crate::state::instance_group_subnet_refusal`]) before any record is minted.
+        if let Some(message) = crate::state::instance_group_subnet_refusal(&input.instances) {
+            return Err(refuse(message.to_string()));
+        }
+
         // The security groups a launch names for a node ROLE are the groups every instance of
         // that role is launched behind ([`crate::state::NodeSecurityGroups`]), and a node is a
         // member of at most so many ([`crate::state::MAX_SECURITY_GROUPS_PER_NODE`]) — so a
@@ -869,9 +879,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // phase runs them (`crate::state::run_due_bootstrap_actions`): a launch has
             // answered for none of them yet.
             bootstrap_runs: Vec::new(),
-            // The placement groups the launch really creates: an entry asking for the
-            // NONE strategy asks for no placement group at all.
-            placement_groups: crate::state::created_placement_groups(
+            // The placement group configurations the launch carried, each with the strategy
+            // its role is really placed under where the entry named none: the cluster is
+            // described with the configuration it RUNS under, and an entry asking for the
+            // NONE strategy is kept as the request's opt-out from placement — it creates no
+            // placement group and joins its role to none.
+            placement_groups: crate::state::effective_placement_group_configs(
                 input.placement_group_configs.take().unwrap_or_default(),
             ),
             kerberos_attributes: input.kerberos_attributes,
@@ -951,8 +964,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clusters
             .get(&id)
             .map(|cluster| {
-                cluster
-                    .placement_groups
+                crate::state::created_placement_groups(&cluster.placement_groups)
                     .iter()
                     .map(|config| config.instance_role.clone())
                     .collect()

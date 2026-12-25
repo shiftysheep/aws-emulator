@@ -21,8 +21,9 @@
 //! [`ComAmazonawsSqsAmazonsqsState::queues_in`] — so a call signed for one region resolves
 //! nothing another region holds, and the region the queue lives in is the one its ARN
 //! carries ([`queue_arn`]). An ARN a request supplies is read the same way
-//! ([`parse_queue_arn`]): one naming another region names no queue here, which is why
-//! neither a dead-letter target nor a message movement task can span two regions.
+//! ([`parse_queue_arn`]): one naming another region names no queue here, and one naming no
+//! region at all is read in the region the call addressed — which is why neither a
+//! dead-letter target nor a message movement task can span two regions.
 //!
 //! The record is the stored half; the wire half (the `Attributes` map
 //! `GetQueueAttributes` returns) is PROJECTED from it by
@@ -212,6 +213,8 @@ pub mod unresolved_credential;
 /// The wording of every parameter-level and attribute-level refusal this service answers,
 /// and the checks that raise them.
 mod refusals;
+mod message_move_tasks;
+pub use message_move_tasks::*;
 pub use refusals::*;
 pub use message_arrivals::*;
 pub use message_attributes::*;
@@ -2520,16 +2523,16 @@ impl Queue {
     ///
     /// The statement is added to whatever the queue's policy already carries, so a
     /// policy a caller uploaded keeps every statement it had and a second grant does not
-    /// displace the first.
+    /// displace the first. `label` becomes that statement's `Sid` exactly as the request
+    /// wrote it — the member publishes a documented form and carries no constraint, so a
+    /// label outside that form is stored rather than refused
+    /// ([`MAX_PERMISSION_LABEL_LENGTH`]) and `RemovePermission` matches it byte for byte.
     pub fn granted_policy(
         &self,
         label: &str,
         account_numbers: &[String],
         actions: &[String],
     ) -> Result<String, PermissionRefusal> {
-        if let Some(reason) = permission_label_refusal(label) {
-            return Err(PermissionRefusal::Parameter(reason));
-        }
         if let Some(reason) = principals_refusal(account_numbers) {
             return Err(reason);
         }
@@ -2538,9 +2541,8 @@ impl Queue {
         }
         let labels = self.permission_labels();
         if labels.iter().any(|existing| existing == label) {
-            return Err(PermissionRefusal::Parameter(invalid_parameter_message(
+            return Err(PermissionRefusal::Parameter(permission_label_message(
                 label,
-                PERMISSION_LABEL_PARAMETER,
                 LABEL_ALREADY_EXISTS,
             )));
         }
@@ -2974,6 +2976,13 @@ impl ComAmazonawsSqsAmazonsqsState {
     /// Each moved message is stamped with the ARN of the queue it was moved out of
     /// ([`StoredMessage::dead_letter_source_arn`]), which a receive on the dead-letter
     /// queue reports under `DeadLetterQueueSourceArn`.
+    ///
+    /// A queue whose own `RedrivePolicy` names ITSELF is its own dead-letter queue, and the
+    /// move is made there too: the message leaves the queue and arrives in it again, stamped
+    /// with that queue's ARN and with the arriving queue's own delivery count starting afresh
+    /// — which is the only signal a consumer of such a queue has that the message it is being
+    /// handed was dead-lettered, since the queue it was dead-lettered to is the one it was
+    /// already in.
     pub fn dead_letter_due(
         &mut self,
         region: &str,
@@ -2989,9 +2998,8 @@ impl ComAmazonawsSqsAmazonsqsState {
             return 0;
         };
         let target_key = queue_key(region, &target_name);
-        // A queue that drives its messages to itself, or to a queue this store does not
-        // hold, has nowhere to move them to.
-        if target_key == source_key || !self.queues.contains_key(&target_key) {
+        // A queue this store does not hold is nowhere to move a message to.
+        if !self.queues.contains_key(&target_key) {
             return 0;
         }
         let Some(source) = self.queues.get(&source_key) else {
@@ -3101,645 +3109,6 @@ impl ComAmazonawsSqsAmazonsqsState {
             }
         }
         count
-    }
-
-    /// The message movement task that is still running for the queue called
-    /// `source_queue_name` in `region` at `now`, if any: "Only one active message movement
-    /// task is supported per queue at any given time" (`StartMessageMoveTask`) — and the
-    /// queue a task is per is one region's queue, so two regions' same-named queues each
-    /// have an allowance of their own.
-    pub fn active_message_move_task(
-        &self,
-        region: &str,
-        source_queue_name: &str,
-        now: SystemTime,
-    ) -> Option<&MessageMoveTask> {
-        self.message_move_tasks.iter().find(|task| {
-            task.region == region
-                && task.source_queue_name == source_queue_name
-                && task.status(now) == MESSAGE_MOVE_RUNNING
-        })
-    }
-
-    /// The message movement task the handle a start call returned names, if `region` holds
-    /// its record: a task moves one region's messages between that region's queues, so a
-    /// handle minted in another region names no task here.
-    pub fn message_move_task(&self, region: &str, task_handle: &str) -> Option<&MessageMoveTask> {
-        self.message_move_tasks
-            .iter()
-            .find(|task| task.region == region && task.task_handle == task_handle)
-    }
-
-    /// Stop the message movement task called `task_handle` at `now`, and answer how many
-    /// of its messages it had moved by then.
-    ///
-    /// "Cancelling a message movement task does not revert the messages that have already
-    /// been moved. It can only stop the messages that have not been moved yet"
-    /// (`CancelMessageMoveTask`): a task takes a message out of its source queue only when
-    /// its own schedule has reached that message ([`Self::advance_message_move_tasks`]), so
-    /// the messages it has not moved are still the source queue's own and stopping the task
-    /// is simply recording that it moves nothing more. The cancellation instant is kept on
-    /// the task record, which is what every later reader projects its status and its
-    /// progress from.
-    ///
-    /// `None` when no task answers to the handle.
-    pub fn cancel_message_move_task(
-        &mut self,
-        region: &str,
-        task_handle: &str,
-        now: SystemTime,
-    ) -> Option<u64> {
-        let task = self
-            .message_move_tasks
-            .iter_mut()
-            .find(|task| task.region == region && task.task_handle == task_handle)?;
-        task.cancelled_at = Some(now);
-        Some(task.messages_moved())
-    }
-
-    /// Carry every message movement task still in progress as far as `now` has made it
-    /// due, moving the messages each task's schedule has reached out of its source queue
-    /// and into its destination queue, and completing a task whose source queue holds no
-    /// more messages.
-    ///
-    /// `StartMessageMoveTask` "starts an ASYNCHRONOUS task": the movement is work the task
-    /// owes over time rather than work its start call does, so what has been moved is a
-    /// function of the task record and the clock. Every reader applies what was already
-    /// due — the same way [`Queue::materialise_due`] applies a lapsed visibility timeout —
-    /// so no reader can see a task that is further on than the messages are.
-    ///
-    /// What a task may take is what its source queue can hand out at `now`: a message in
-    /// flight with a consumer is not the queue's to give away, and a delayed one has never
-    /// been delivered at all, so each is left and taken by a later turn once the clock
-    /// makes it available. That is also why a task is COMPLETED only once the source queue
-    /// holds nothing more: a `COMPLETED` status is the client's only statement that the
-    /// drain finished, so it is reported over a source queue that really is empty.
-    ///
-    /// Handing messages to the destination queue is bounded like every other path that adds
-    /// messages to a queue ([`Queue::batch_rejection`]): what the destination cannot take
-    /// stays in the source queue and the task keeps owing it, so no message a client was
-    /// told had been accepted is lost.
-    pub fn advance_message_move_tasks(&mut self, now: SystemTime) {
-        let in_progress: Vec<String> = self
-            .message_move_tasks
-            .iter()
-            .filter(|task| task.in_progress())
-            .map(|task| task.task_handle.clone())
-            .collect();
-        for handle in in_progress {
-            self.advance_message_move_task(&handle, now);
-        }
-    }
-
-    /// [`Self::advance_message_move_tasks`] for the one task `task_handle` names.
-    fn advance_message_move_task(&mut self, task_handle: &str, now: SystemTime) {
-        let Some(task) = self
-            .message_move_tasks
-            .iter()
-            .find(|task| task.task_handle == task_handle)
-        else {
-            return;
-        };
-        // Nothing is owed before the task's first delivery slot: a consumer polling the
-        // destination queue the moment the start call answered sees none of the messages
-        // yet, and the task is still running.
-        let Some(allowance) = task.deliverable_by(now) else {
-            return;
-        };
-        let region = task.region.clone();
-        let source_key = queue_key(&region, &task.source_queue_name);
-        let destination_key = queue_key(&region, &task.destination_queue_name);
-        // A task with nowhere to move messages to — a queue of the pair deleted since the
-        // start — has nothing left to do, so it is finished rather than left running for
-        // ever against a source it cannot drain. A task's source and destination are never
-        // the same queue (`StartMessageMoveTask` refuses that pair), so that arm only
-        // guards a record whose queues have gone.
-        if source_key == destination_key
-            || !self.queues.contains_key(&source_key)
-            || !self.queues.contains_key(&destination_key)
-        {
-            self.complete_message_move_task(task_handle, now);
-            return;
-        }
-
-        // The messages the source queue can hand out, oldest first, as far as this turn's
-        // allowance and what the destination queue may hold reach.
-        let store_bytes = self.retained_message_bytes();
-        let available: Vec<(String, usize)> = self
-            .queues
-            .get(&source_key)
-            .map(|source| {
-                source
-                    .messages
-                    .iter()
-                    .filter(|message| message.visibility(now) == Visibility::Visible)
-                    .take(usize::try_from(allowance).unwrap_or(usize::MAX))
-                    .map(|message| (message.message_id.clone(), message.retained_bytes()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut moving: BTreeSet<String> = BTreeSet::new();
-        if let Some(destination) = self.queues.get(&destination_key) {
-            let mut bytes = 0usize;
-            for (message_id, message_bytes) in &available {
-                let total = bytes.saturating_add(*message_bytes);
-                // The bytes leave the source queue as they reach the destination, so the
-                // store-wide budget is judged on what the move would leave behind.
-                if destination
-                    .batch_rejection(
-                        moving.len().saturating_add(1),
-                        total,
-                        store_bytes.saturating_sub(total),
-                    )
-                    .is_none()
-                {
-                    bytes = total;
-                    moving.insert(message_id.clone());
-                }
-            }
-        }
-
-        let mut taken: Vec<StoredMessage> = Vec::with_capacity(moving.len());
-        if let Some(source) = self.queues.get_mut(&source_key) {
-            let mut staying: VecDeque<StoredMessage> = VecDeque::new();
-            for message in std::mem::take(&mut source.messages) {
-                if moving.contains(&message.message_id) {
-                    // The receipt handles the source queue minted for it go with the
-                    // message leaving that queue: a handle is only ever valid for the queue
-                    // that minted it.
-                    source.handles.retain(|_, id| *id != message.message_id);
-                    taken.push(message);
-                } else {
-                    staying.push_back(message);
-                }
-            }
-            source.messages = staying;
-        }
-        let moved = u64::try_from(taken.len()).unwrap_or(u64::MAX);
-        if let Some(destination) = self.queues.get_mut(&destination_key) {
-            let groups: Vec<String> = taken
-                .iter()
-                .map(|message| message.group().to_string())
-                .collect();
-            for message in taken {
-                destination.messages.push_back(StoredMessage {
-                    // The message is deliverable from the move: the destination queue has
-                    // it, and a consumer of that queue can take it.
-                    available_at: now,
-                    invisible_until: None,
-                    // It is available from the move, so a hold the source queue's own
-                    // delivery took is no part of when it became available here.
-                    visible_again_at: None,
-                    // Retention in the destination runs from the move, which is when that
-                    // queue enqueued it, and so does the per-queue delivery count its own
-                    // `RedrivePolicy` bounds: the deliveries the source queue made were
-                    // not deliveries of this one. Neither re-SENDS it — `SentTimestamp` is
-                    // the instant its sender was answered, whichever queue holds it now.
-                    retention_from: now,
-                    // The destination queue took the message in at the move, so the age of
-                    // the oldest message it holds is counted from there.
-                    arrived_at: now,
-                    queue_receive_count: 0,
-                    // A task moves the message it is handed: what it already recorded
-                    // about an earlier redrive travels with it, so a message driven back
-                    // out of a dead-letter queue still names the queue it was
-                    // dead-lettered from.
-                    ..message
-                });
-            }
-            // The groups the moved messages are in are groups this queue now holds a message
-            // in, which is what gives each of them a reading of its own.
-            for group in groups {
-                destination.note_message_group(&group, now);
-            }
-        }
-        let drained = self
-            .queues
-            .get(&source_key)
-            .is_some_and(|source| source.messages.is_empty());
-        if let Some(task) = self
-            .message_move_tasks
-            .iter_mut()
-            .find(|task| task.task_handle == task_handle)
-        {
-            task.moved_count = task.moved_count.saturating_add(moved);
-            if drained {
-                task.completed_at = Some(now);
-            }
-        }
-    }
-
-    /// Record that the task `task_handle` names finished at `now`, whatever it still had
-    /// to move: a task that cannot reach its source or its destination queue any more.
-    fn complete_message_move_task(&mut self, task_handle: &str, now: SystemTime) {
-        if let Some(task) = self
-            .message_move_tasks
-            .iter_mut()
-            .find(|task| task.task_handle == task_handle)
-        {
-            task.completed_at = Some(now);
-        }
-    }
-
-    /// Record a started message movement task, keeping at most
-    /// [`MAX_MESSAGE_MOVE_TASKS_PER_QUEUE`] records per source queue and
-    /// [`MAX_MESSAGE_MOVE_TASKS`] in all.
-    ///
-    /// Beyond either bound the OLDEST record is dropped, not refused:
-    /// `ListMessageMoveTasks` reports "the most recent message movement tasks (up to 10)
-    /// under a specific source queue", so nothing a caller can still list is lost, and a
-    /// caller looping on `StartMessageMoveTask` cannot grow this store without end.
-    ///
-    /// The per-queue bound is counted on the task's region and
-    /// [`MessageMoveTask::source_queue_name`] — the queue the start call RESOLVED, never a
-    /// string the request supplied — so every request naming one queue shares one
-    /// allowance. The store-wide bound is the backstop for the names of queues that no
-    /// longer exist, and for the regions a caller can invent by signing for them, neither
-    /// of which a per-queue count can limit.
-    pub fn record_message_move_task(&mut self, task: MessageMoveTask) {
-        let source = queue_key(&task.region, &task.source_queue_name);
-        self.message_move_tasks.push(task);
-        while self
-            .message_move_tasks
-            .iter()
-            .filter(|recorded| recorded.is_of(&source))
-            .count()
-            > MAX_MESSAGE_MOVE_TASKS_PER_QUEUE
-        {
-            let Some(oldest) = self
-                .message_move_tasks
-                .iter()
-                .position(|recorded| recorded.is_of(&source))
-            else {
-                break;
-            };
-            self.message_move_tasks.remove(oldest);
-        }
-        while self.message_move_tasks.len() > MAX_MESSAGE_MOVE_TASKS {
-            self.message_move_tasks.remove(0);
-        }
-    }
-
-    /// The message movement tasks to report for the queue called `source_queue_name` in
-    /// `region`: "the most recent message movement tasks (up to 10) under a specific source
-    /// queue" (`ListMessageMoveTasks`), most recent FIRST and at most `max_results` of
-    /// them.
-    ///
-    /// Every member is PROJECTED from the task record and `now`, the way
-    /// [`Queue::reported_attributes`] projects a queue's reported attributes: the status
-    /// and the moved count are functions of the record and the clock, the to-move count
-    /// is the size the task was started over, and each ARN is the one the queue record
-    /// itself reports, so two readers cannot disagree about a task and nothing stores a
-    /// progress value it would have to keep up to date.
-    ///
-    /// A member the entry populates only in a stated condition is populated in THAT
-    /// condition and absent otherwise, so a reader can tell the condition from the reply:
-    /// `TaskHandle` "is only populated for tasks that are in RUNNING status",
-    /// `DestinationArn` is "the ARN of the destination queue IF IT HAS BEEN SPECIFIED in
-    /// the StartMessageMoveTask request" and is NULL when the request specified none,
-    /// `MaxNumberOfMessagesPerSecond` likewise carries only a rate the request fixed, and
-    /// `FailureReason` is "only included if the task status is FAILED" — which no task this
-    /// store records reaches, because a task here keeps moving what its source queue can
-    /// give until there is nothing left, so a status it never reaches owes no reason.
-    pub fn reported_message_move_tasks(
-        &self,
-        region: &str,
-        source_queue_name: &str,
-        now: SystemTime,
-        max_results: usize,
-    ) -> Vec<ListMessageMoveTasksResultEntry> {
-        // `message_move_tasks` is append-ordered, so reversing it is start-time order,
-        // newest first.
-        self.message_move_tasks
-            .iter()
-            .rev()
-            .filter(|task| task.region == region && task.source_queue_name == source_queue_name)
-            .take(max_results)
-            .map(|task| {
-                let status = task.status(now);
-                ListMessageMoveTasksResultEntry {
-                    task_handle: (status == MESSAGE_MOVE_RUNNING)
-                        .then(|| task.task_handle.clone()),
-                    status: Some(status.to_string()),
-                    source_arn: Some(self.reported_queue_arn(region, &task.source_queue_name)),
-                    destination_arn: task.destination_specified.then(|| {
-                        self.reported_queue_arn(region, &task.destination_queue_name)
-                    }),
-                    max_number_of_messages_per_second: task.max_number_of_messages_per_second,
-                    approximate_number_of_messages_moved: count_as_i64(task.messages_moved()),
-                    approximate_number_of_messages_to_move: Some(count_as_i64(
-                        task.messages_to_move(),
-                    )),
-                    failure_reason: None,
-                    started_timestamp: epoch_millis_number(task.started_at),
-                }
-            })
-            .collect()
-    }
-
-    /// The ARN to report for the queue called `name` in `region`: the one the queue record
-    /// carries, or the ARN that name resolves to in `region` when no queue answers to it
-    /// any more — a task record outlives the queues it names.
-    fn reported_queue_arn(&self, region: &str, name: &str) -> String {
-        self.queue(region, name)
-            .map(|queue| queue.arn.clone())
-            .unwrap_or_else(|| queue_arn(region, name))
-    }
-}
-
-/// A message count as the `long` a response carries it in. Every count here is bounded by
-/// the messages one queue may hold, so the saturation is unreachable.
-fn count_as_i64(count: u64) -> i64 {
-    i64::try_from(count).unwrap_or(i64::MAX)
-}
-
-// ---------------------------------------------------------------------------
-// Message movement tasks
-// ---------------------------------------------------------------------------
-
-/// The largest message movement rate `StartMessageMoveTask` accepts: "The maximum value
-/// for messages per second is 500"
-/// (`StartMessageMoveTaskRequest$MaxNumberOfMessagesPerSecond`).
-pub const MAX_MESSAGES_PER_SECOND: i32 = 500;
-
-/// The smallest message movement rate it accepts: a rate below one would move no message
-/// at all, so one is the lowest rate a task can be started at.
-pub const MIN_MESSAGES_PER_SECOND: i32 = 1;
-
-/// The parameter that rate is supplied for, as the request carries it.
-pub const MESSAGES_PER_SECOND_PARAMETER: &str = "MaxNumberOfMessagesPerSecond";
-
-/// How a refusal states that the rate a message movement task was asked to move messages
-/// at is outside the range the parameter takes.
-///
-/// It states the RANGE and not the value supplied: the bounds are what the caller has to
-/// fix the request against, and both ends of the range are refused with the one sentence.
-pub fn message_move_rate_out_of_range_message() -> String {
-    invalid_parameter_message_without_value(
-        MESSAGES_PER_SECOND_PARAMETER,
-        &format!(
-            "You must enter a number that's between {MIN_MESSAGES_PER_SECOND} and \
-             {MAX_MESSAGES_PER_SECOND}."
-        ),
-    )
-}
-
-/// How long after the start call a message movement task may move its first message.
-///
-/// `StartMessageMoveTask` "starts an asynchronous task": it answers with a task handle
-/// before the task has moved anything, so this emulator owes the first move a short span
-/// after the call rather than at it — a consumer polling the destination queue straight
-/// away still sees the task running and none of its messages yet.
-pub const MESSAGE_MOVE_TASK_START_DELAY: Duration = Duration::from_millis(500);
-
-/// How many message movement task records one source queue keeps, and the most
-/// `ListMessageMoveTasks` reports for it: "Gets the most recent message movement tasks
-/// (up to 10) under a specific source queue" / "The upper limit is 10"
-/// (`ListMessageMoveTasksRequest$MaxResults`).
-pub const MAX_MESSAGE_MOVE_TASKS_PER_QUEUE: usize = 10;
-
-/// How many message movement tasks `ListMessageMoveTasks` reports when the request names
-/// no `MaxResults`: "The default is 1, which provides the most recent message movement
-/// task" (`ListMessageMoveTasksRequest$MaxResults`).
-pub const DEFAULT_MESSAGE_MOVE_TASK_RESULTS: usize = 1;
-
-/// How many message movement task records the whole store holds. The per-queue bound
-/// alone would still scale with the number of queue NAMES that have ever existed, which
-/// a caller creating and deleting queues can grow; this bounds them all together.
-pub const MAX_MESSAGE_MOVE_TASKS: usize = MAX_QUEUES * MAX_MESSAGE_MOVE_TASKS_PER_QUEUE;
-
-/// Nanoseconds in one second, so a rate in messages per second becomes a span per
-/// message without a floating-point division.
-const NANOS_PER_SECOND: u128 = 1_000_000_000;
-
-/// A message movement task's status while it still has messages to deliver. The status
-/// set is the member's own: "Possible values are: RUNNING, COMPLETED, CANCELLING,
-/// CANCELLED, and FAILED" (`ListMessageMoveTasksResultEntry$Status`).
-pub const MESSAGE_MOVE_RUNNING: &str = "RUNNING";
-
-/// A message movement task's status once every message it took has been delivered.
-pub const MESSAGE_MOVE_COMPLETED: &str = "COMPLETED";
-
-/// A message movement task's status while its cancellation is being applied.
-pub const MESSAGE_MOVE_CANCELLING: &str = "CANCELLING";
-
-/// A message movement task's status once its cancellation has been applied.
-pub const MESSAGE_MOVE_CANCELLED: &str = "CANCELLED";
-
-/// How long a cancelled task reports [`MESSAGE_MOVE_CANCELLING`] before it reports
-/// [`MESSAGE_MOVE_CANCELLED`].
-///
-/// `CancelMessageMoveTask` answers while the task is still winding down — the status set
-/// has a distinct `CANCELLING` state before `CANCELLED`
-/// (`ListMessageMoveTasksResultEntry$Status`) — so a caller listing the task straight
-/// after the cancel call sees it cancelling and only later sees it cancelled. The span
-/// itself is this emulator's choice, not a documented duration.
-pub const MESSAGE_MOVE_CANCELLATION_SPAN: Duration = Duration::from_millis(500);
-
-/// The `TaskHandle` a started message movement task is reported under: "An identifier
-/// associated with a message movement task", as the one opaque encoded token the service
-/// hands out ([`encoded_opaque_token`]), carrying the task's own identity — the token this
-/// service minted for it and the source queue it moves messages out of.
-///
-/// `CancelMessageMoveTask` takes that handle back verbatim, so the value a caller holds is
-/// what resolves the task; nothing is read out of its text.
-pub fn message_move_task_handle(task_id: &str, source_arn: &str) -> String {
-    encoded_opaque_token(
-        &::serde_json::json!({
-            TASK_HANDLE_TASK_ID: task_id,
-            TASK_HANDLE_SOURCE_ARN: source_arn,
-        })
-        .to_string(),
-    )
-}
-
-/// The fields the document inside a task handle carries: the task's own identity and the
-/// source queue it moves messages out of. Named once, so what mints a handle
-/// ([`message_move_task_handle`]) and what reads one ([`is_message_move_task_handle`])
-/// cannot spell them differently.
-const TASK_HANDLE_TASK_ID: &str = "taskId";
-const TASK_HANDLE_SOURCE_ARN: &str = "sourceArn";
-
-/// Whether `task_handle` is a value of the FORM a message movement task handle has
-/// ([`message_move_task_handle`]): the encoded document naming a task — a `taskId` of the
-/// form this service mints an identifier in, and a `sourceArn` naming a queue of THIS
-/// account, which is the only kind of queue a task this service started takes messages from
-/// ([`queue_key_from_arn`], the one reading of what a queue ARN of this account is). The
-/// region that ARN names is not part of the question: a handle is read in the region the
-/// call addressed, and one naming another region's queue names a task that region holds and
-/// this one does not.
-///
-/// This is the line between a value that NAMES a task and one that is no handle at all,
-/// which is what decides which refusal a reader of a handle answers: a value this service
-/// cannot read as naming a task is a value the parameter does not accept, while one it can
-/// read names a task — and a named task no record answers to is a task that does not exist.
-/// Whether a task is RECORDED under the handle is a separate question, asked of the store
-/// ([`ComAmazonawsSqsAmazonsqsState::message_move_task`]).
-pub fn is_message_move_task_handle(task_handle: &str) -> bool {
-    let Some(decoded) = decoded_opaque_token(task_handle) else {
-        return false;
-    };
-    let Ok(named) = ::serde_json::from_str::<::serde_json::Value>(&decoded) else {
-        return false;
-    };
-    let task_id = named
-        .get(TASK_HANDLE_TASK_ID)
-        .and_then(::serde_json::Value::as_str);
-    let source_arn = named
-        .get(TASK_HANDLE_SOURCE_ARN)
-        .and_then(::serde_json::Value::as_str);
-    task_id.is_some_and(is_minted_identifier)
-        && source_arn.is_some_and(|arn| queue_key_from_arn(arn).is_some())
-}
-
-/// One message movement task `StartMessageMoveTask` started.
-///
-/// The record holds only what the start call RESOLVED — the queues it found, the rate and
-/// the depth it sized the move over — and nothing a request supplied verbatim: each queue
-/// is held as the `QueueName` its ARN resolved to, which is the identity every reader and
-/// every bound keys on, and the ARNs a reader reports are projected from those queue
-/// records rather than stored a second time.
-///
-/// A task's PROGRESS is the moving itself: the messages it has taken out of its source
-/// queue, counted in [`moved_count`](Self::moved_count) as
-/// [`ComAmazonawsSqsAmazonsqsState::advance_message_move_tasks`] takes them, and the
-/// instant it ran out of messages to take, in [`completed_at`](Self::completed_at). So a
-/// status is never a function of a timer alone: `COMPLETED` is reported over a drain that
-/// really happened, and every reader of the record agrees about it.
-#[derive(Debug, Clone)]
-pub struct MessageMoveTask {
-    /// The opaque handle the start call returned, which `CancelMessageMoveTask` names.
-    pub task_handle: String,
-    /// The region the start call addressed, which is the region both its queues live in: a
-    /// task moves messages between two queues of one region, so every reader resolves a
-    /// task in the region it was started in and nowhere else.
-    pub region: String,
-    /// The name of the dead-letter queue the messages are taken from.
-    pub source_queue_name: String,
-    /// The name of the queue they are being delivered to.
-    pub destination_queue_name: String,
-    /// Whether the start call SPECIFIED that destination, rather than leaving the field
-    /// blank for the messages to be "redriven back to their respective original source
-    /// queues": a reader reports `DestinationArn` only for a task whose request named one.
-    pub destination_specified: bool,
-    /// The message movement rate the caller fixed, or `None` when it left the rate to
-    /// the service ("the system will optimize the rate based on the queue message
-    /// backlog size").
-    pub max_number_of_messages_per_second: Option<i32>,
-    /// When the start call accepted the task.
-    pub started_at: SystemTime,
-    /// How many messages the source queue held when this task was started, which is what
-    /// `ApproximateNumberOfMessagesToMove` reports: "this number is obtained at the time of
-    /// starting the message movement task", so it stays as it was sized.
-    pub sized_count: u64,
-    /// How many messages this task has moved to the destination queue so far, which is what
-    /// `ApproximateNumberOfMessagesMoved` reports: "the approximate number of messages
-    /// already moved to the destination queue".
-    pub moved_count: u64,
-    /// When this task ran out of messages to move, if it has: from that instant it reports
-    /// `COMPLETED`, and a completed task moves nothing more.
-    pub completed_at: Option<SystemTime>,
-    /// When `CancelMessageMoveTask` stopped the task, if it was cancelled: from that
-    /// instant the task moves nothing more, so its progress stops there too.
-    pub cancelled_at: Option<SystemTime>,
-}
-
-impl MessageMoveTask {
-    /// Whether this task's source queue is the one `key` identifies — the `(region, name)`
-    /// pair the store holds a queue under — which is what the per-queue bound counts on.
-    fn is_of(&self, key: &(String, String)) -> bool {
-        self.region == key.0 && self.source_queue_name == key.1
-    }
-
-    /// Whether this task still has moving to do: one neither cancelled nor finished.
-    fn in_progress(&self) -> bool {
-        self.cancelled_at.is_none() && self.completed_at.is_none()
-    }
-
-    /// When this task's `index`-th message may be moved: the start delay, then one message
-    /// per rate slot. With no rate fixed, every message may be moved at the end of the
-    /// start delay ("the system will optimize the rate").
-    pub fn delivery_instant(&self, index: u64) -> SystemTime {
-        let first = self
-            .started_at
-            .checked_add(MESSAGE_MOVE_TASK_START_DELAY)
-            .unwrap_or(self.started_at);
-        let Some(rate) = self.rate() else {
-            return first;
-        };
-        let nanos =
-            u64::try_from(u128::from(index) * NANOS_PER_SECOND / u128::from(rate))
-                .unwrap_or(u64::MAX);
-        first
-            .checked_add(Duration::from_nanos(nanos))
-            .unwrap_or(first)
-    }
-
-    /// How many messages BEYOND the ones it has already moved this task may move at `now`,
-    /// `None` while its first delivery slot is still ahead and `Some(u64::MAX)` for a task
-    /// whose rate the service optimizes, which is bounded only by what its source queue can
-    /// hand out.
-    ///
-    /// A fixed rate is "the number of messages to be moved per second", so the slot of the
-    /// `index`-th message is `index / rate` after the first: the number of slots `now` has
-    /// reached, less what the task has moved, is what this turn may take.
-    fn deliverable_by(&self, now: SystemTime) -> Option<u64> {
-        let first = self.delivery_instant(0);
-        let elapsed = now.duration_since(first).ok()?;
-        let Some(rate) = self.rate() else {
-            return Some(u64::MAX);
-        };
-        let slots = u64::try_from(elapsed.as_nanos() * u128::from(rate) / NANOS_PER_SECOND)
-            .unwrap_or(u64::MAX)
-            .saturating_add(1);
-        Some(slots.saturating_sub(self.moved_count))
-    }
-
-    /// The fixed message movement rate of this task, or `None` when the request left the
-    /// rate to the service. A rate of zero or less would move nothing, so it is no rate.
-    fn rate(&self) -> Option<u64> {
-        self.max_number_of_messages_per_second
-            .and_then(|rate| u64::try_from(rate).ok())
-            .filter(|rate| *rate > 0)
-    }
-
-    /// How many messages this task has moved to the destination queue.
-    pub fn messages_moved(&self) -> u64 {
-        self.moved_count
-    }
-
-    /// How many messages this task is moving, which is "obtained at the time of starting
-    /// the message movement task" (the `ApproximateNumberOfMessagesToMove` member's own
-    /// documentation): the depth the source queue had when the task was started, so it
-    /// does not fall as the task moves them and a finished task still reports the size it
-    /// was started over.
-    pub fn messages_to_move(&self) -> u64 {
-        self.sized_count
-    }
-
-    /// This task's status at `now`: it runs until it has moved everything its source queue
-    /// had to give, and is completed from that instant on. A cancelled task is cancelling
-    /// for [`MESSAGE_MOVE_CANCELLATION_SPAN`] after the cancel call and cancelled from then
-    /// on, whatever it had still to move.
-    pub fn status(&self, now: SystemTime) -> &'static str {
-        if let Some(cancelled_at) = self.cancelled_at {
-            let settled = cancelled_at
-                .checked_add(MESSAGE_MOVE_CANCELLATION_SPAN)
-                .unwrap_or(cancelled_at);
-            return if now >= settled {
-                MESSAGE_MOVE_CANCELLED
-            } else {
-                MESSAGE_MOVE_CANCELLING
-            };
-        }
-        if self
-            .completed_at
-            .is_some_and(|completed_at| now >= completed_at)
-        {
-            MESSAGE_MOVE_COMPLETED
-        } else {
-            MESSAGE_MOVE_RUNNING
-        }
     }
 }
 
@@ -3914,22 +3283,28 @@ pub enum QueueArn<'a> {
 
 /// Classify the ARN a request supplied, as the region the request addressed sees it.
 ///
-/// A queue ARN is `arn:<partition>:sqs:<region>:<accountId>:<QueueName>`, and a queue
-/// name "can have up to 80 characters" (`CreateQueueRequest$QueueName`), so a value with
-/// another segment count, an empty segment or a longer last segment names no queue in any
-/// account. The service and account segments are what single out this account's queues,
-/// and the REGION segment is what says which namespace they are in: a queue belongs to the
-/// region its create addressed, so an ARN naming another region names a queue no call
-/// served here can resolve — which is what keeps a dead-letter link and a message movement
-/// task inside one region.
+/// Two questions in this order, because they are two different faults: is the value WRITTEN
+/// as a queue ARN at all ([`queue_arn_fields`]), and — if it is — which queue does it name?
+/// A value that is not written as one names no resource of any endpoint, so it is a fault in
+/// that parameter's VALUE ([`QueueArn::Malformed`], answered with [`arn_format_message`]);
+/// one that IS written as one names a resource, so whether that resource is here is decided
+/// by RESOLUTION and a miss is a resource that does not exist.
+///
+/// The account segment is what singles out this account's queues, and the REGION segment is
+/// what says which namespace they are in: a queue belongs to the region its create
+/// addressed, so an ARN naming another region names a queue no call served here can resolve
+/// — which is what keeps a dead-letter link and a message movement task inside one region.
+/// An ARN carrying NO region ("arn:<partition>:sqs::<account-id>:<QueueName>") names no
+/// region of its own, so it is read in the region the call addressed, like every other
+/// request-borne reference.
 pub fn parse_queue_arn<'a>(arn: &'a str, region: &str) -> QueueArn<'a> {
-    let Some((service, named_region, account, name)) = queue_arn_fields(arn) else {
+    let Some((named_region, account, name)) = queue_arn_fields(arn) else {
         return QueueArn::Malformed;
     };
-    if service != ARN_SERVICE || account != ::engine::emulator_account_id() {
+    if account != ::engine::emulator_account_id() {
         return QueueArn::Elsewhere;
     }
-    if named_region != region {
+    if arn_names_another_region(named_region, region) {
         return QueueArn::OfAnotherRegion {
             region: named_region,
             name,
@@ -3938,30 +3313,55 @@ pub fn parse_queue_arn<'a>(arn: &'a str, region: &str) -> QueueArn<'a> {
     QueueArn::OfThisRegion(name)
 }
 
-/// The `(service, region, account, resource)` fields of `arn` when it has the SHAPE of a
-/// queue ARN, and `None` when it has not.
+/// The `(region, account, resource)` fields of `arn` when it is WRITTEN as an Amazon SQS
+/// queue ARN, and `None` when it is not.
 ///
-/// A queue ARN is `arn:<partition>:sqs:<region>:<accountId>:<QueueName>`, and a queue name
-/// "can have up to 80 characters" (`CreateQueueRequest$QueueName`), so a value with another
-/// segment count, an empty segment or a longer last segment names no queue in any account.
-/// The one place those segments are read, so every reader of a queue ARN agrees on what
-/// one is.
-fn queue_arn_fields(arn: &str) -> Option<(&str, &str, &str, &str)> {
-    let segments: Vec<&str> = arn.split(':').collect();
-    let [prefix, partition, service, region, account, name] = segments[..] else {
-        return None;
-    };
-    if prefix != "arn"
-        || partition.is_empty()
-        || service.is_empty()
-        || region.is_empty()
-        || account.is_empty()
-        || name.is_empty()
-        || name.chars().count() > MAX_QUEUE_NAME_LENGTH
-    {
-        return None;
-    }
-    Some((service, region, account, name))
+/// A queue ARN is `arn:<partition>:sqs:<region>:<account-id>:<QueueName>`, so being written
+/// as one is a statement about that LAYOUT: the `arn` prefix, the six fields it has, and
+/// this service's own ARN namespace in the service field ([`ARN_SERVICE`]) — the parameters
+/// this is read for take the ARN of an Amazon SQS queue, so a value naming another service's
+/// resource is not one. The resource field is everything after the fifth colon, because the
+/// layout ends there.
+///
+/// What those fields SAY is not part of the layout: whose queue a value names, where it
+/// lives, and whether a queue could be there at all under the name it carries (one of a form
+/// no queue's name has, [`queue_name_refusal`], or no name at all) are things a value
+/// written as a queue ARN says — and a value saying something no queue answers to names a
+/// resource that does not exist rather than being written wrongly ([`parse_queue_arn`]).
+/// That is why the partition, region and account fields are read as they stand and may be
+/// empty: a field carrying nothing names nothing of its own, leaving the namespace of
+/// whoever reads the ARN.
+///
+/// The one place those segments are read, so every reader of a queue ARN agrees on what one
+/// is.
+fn queue_arn_fields(arn: &str) -> Option<(&str, &str, &str)> {
+    let mut fields = arn.splitn(ARN_FIELDS, ':');
+    let prefix = fields.next()?;
+    // The partition is one of the fields the layout has, and says nothing about which queue
+    // is named: it is read to be there, not for what it carries.
+    fields.next()?;
+    let service = fields.next()?;
+    let region = fields.next()?;
+    let account = fields.next()?;
+    let resource = fields.next()?;
+    (prefix == ARN_PREFIX && service == ARN_SERVICE).then_some((region, account, resource))
+}
+
+/// The first field of every ARN.
+const ARN_PREFIX: &str = "arn";
+
+/// How many colon-separated fields an ARN's layout has — `arn`, partition, service, region,
+/// account id and resource id — the last of which runs to the end of the value, colons and
+/// all.
+const ARN_FIELDS: usize = 6;
+
+/// Whether the region field of a queue ARN names a region OTHER than `region`.
+///
+/// An ARN carrying no region names no region of its own, so it names the region of the call
+/// that reads it rather than another one: the one reading of an empty region field, shared
+/// by every reader that scopes a queue ARN to a region.
+fn arn_names_another_region(named_region: &str, region: &str) -> bool {
+    !named_region.is_empty() && named_region != region
 }
 
 /// The key the store holds the queue a queue ARN of this account names under — the
@@ -3969,11 +3369,25 @@ fn queue_arn_fields(arn: &str) -> Option<(&str, &str, &str, &str)> {
 ///
 /// For a reader holding only an ARN and no request of its own (another service resolving a
 /// queue a configuration names): an ARN names the region its queue lives in, so it is
-/// resolved THERE rather than in some caller's region.
+/// resolved THERE rather than in some caller's region — and one carrying no region names no
+/// region for such a reader to resolve it in, so it resolves to no key at all. A reader
+/// serving a REQUEST reads it in that request's own region instead
+/// ([`parse_queue_arn`]).
 pub fn queue_key_from_arn(arn: &str) -> Option<(String, String)> {
-    let (service, region, account, name) = queue_arn_fields(arn)?;
-    (service == ARN_SERVICE && account == ::engine::emulator_account_id())
+    let (region, account, name) = queue_arn_fields(arn)?;
+    (!region.is_empty() && account == ::engine::emulator_account_id())
         .then(|| queue_key(region, name))
+}
+
+/// Whether `arn` is WRITTEN as an Amazon SQS queue ARN ([`queue_arn_fields`]) — whoever
+/// owns the queue it names and wherever it lives.
+///
+/// The line between a value that is a fault in the PARAMETER it was supplied for and one
+/// that names a resource, for a reader that only has to tell those two apart (a queue ARN
+/// carried inside another value, rather than one a request supplied for a parameter of its
+/// own).
+pub fn is_queue_arn(arn: &str) -> bool {
+    queue_arn_fields(arn).is_some()
 }
 
 /// The `QueueName` a queue ARN of this account addresses in `region`, or `None` for any

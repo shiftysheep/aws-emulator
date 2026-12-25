@@ -38,6 +38,13 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as agentcore;
 
+// The Stripe Privy authorization private key in the key format that vendor issues one in,
+// which a create and an update both hold that member's value to: the suite that pins that
+// rule owns the fixture (`super::payment_credential_key_material`).
+use crate::payment_credential_key_material::{
+    PRIVY_AUTHORIZATION_PRIVATE_KEY, PRIVY_AUTHORIZATION_PRIVATE_KEY_PREFIXED,
+};
+
 /// The Region the rows are signed for unless one names another.
 const REGION: &str = "us-east-1";
 
@@ -551,7 +558,7 @@ fn rows() -> Vec<Row> {
                 "cdp-api-key-2",
                 Keeping::external(
                     "caller/cdp/api-key",
-                    "ZXh0ZXJuYWwtYXBpLWtleQ==",
+                    &cdp_api_key_secret(b'f', ISSUED_KEY_BYTES),
                     "apiKeySecret",
                     true,
                     false,
@@ -574,7 +581,7 @@ fn rows() -> Vec<Row> {
                 "cdp-api-key-3",
                 Keeping::external(
                     "caller/handover/api-key",
-                    "Y2FsbGVyLWFwaS1rZXk=",
+                    &cdp_api_key_secret(b'g', ISSUED_KEY_BYTES),
                     "apiKeySecret",
                     true,
                     false,
@@ -608,9 +615,12 @@ fn rows() -> Vec<Row> {
                 "privy-authorization-4",
                 Keeping::managed("cHJpdnktYXBwLXNlY3JldA==", true),
                 // `DefaultStripePrivyAuthorizationPrivateKeyType`'s pattern
-                // admits a `wallet-auth:` prefix (`smithy_query(query="shape",
-                // shape="StripePrivyConfigurationInput")`).
-                Keeping::managed("wallet-auth:cHJpdmF0ZS1rZXk=", false),
+                // admits a `wallet-auth:` prefix in front of the key the vendor
+                // issues (`smithy_query(query="shape",
+                // shape="StripePrivyConfigurationInput")`), and that key is held
+                // to the format that vendor issues it in
+                // (`tests/all/payment_credential_key_material.rs`).
+                Keeping::managed(PRIVY_AUTHORIZATION_PRIVATE_KEY_PREFIXED.as_str(), false),
             ),
         },
         Row {
@@ -628,13 +638,13 @@ fn rows() -> Vec<Row> {
                     true,
                     false,
                 ),
-                Keeping::managed("cHJpdnktcHJpdmF0ZS1rZXk=", false),
+                Keeping::managed(PRIVY_AUTHORIZATION_PRIVATE_KEY, false),
             ),
             after: Configuration::coinbase(
                 "cdp-api-key-5",
                 Keeping::external(
                     "caller/cdp/switched",
-                    "c3dpdGNoZWQtYXBpLWtleQ==",
+                    &cdp_api_key_secret(b'h', ISSUED_KEY_BYTES),
                     "key",
                     false,
                     false,
@@ -659,7 +669,7 @@ fn rows() -> Vec<Row> {
                 ),
                 Keeping::external(
                     "caller/first/key",
-                    "Zmlyc3QtcHJpdmF0ZS1rZXk=",
+                    PRIVY_AUTHORIZATION_PRIVATE_KEY,
                     "privateKey",
                     false,
                     false,
@@ -677,7 +687,7 @@ fn rows() -> Vec<Row> {
                 ),
                 Keeping::external(
                     "caller/second/key",
-                    "c2Vjb25kLXByaXZhdGUta2V5",
+                    PRIVY_AUTHORIZATION_PRIVATE_KEY,
                     "authorizationPrivateKey",
                     true,
                     false,

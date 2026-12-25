@@ -45,6 +45,8 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+mod refusal_wording;
+
 /// Every INPUT shape of this service, as the generated schema statics.
 ///
 /// What they are read for: a constraint broken by the ELEMENTS of a collection member is
@@ -162,15 +164,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // expression (`service_common::validation::unanchored`) — the check itself still
         // applies the model's expression as written.
         //
-        // A member the request left out carries no value to leave out, and keeps the
-        // framework's own clause for an absent one (`Value null at '<member>' …`): the rule
-        // is about a value that was sent, and an absent member sent none.
+        // A member the request left out carries no value to leave out either, so its clause
+        // states none: `Value at '<member>' failed to satisfy constraint: Member must not be
+        // null`, where the framework writes the word `null` in the place a value would go —
+        // which a reader taking what follows `Value ` as the offending value reads as a value
+        // the caller never sent.
         //
-        // The value is dropped for every CLASS rather than for a set of members, which is why
-        // the decision is read off the violation.
+        // The value is dropped for every CLASS and every member, which is why the decision is
+        // not keyed to a member path.
         // One value this matters about beyond the wording: `ClientToken` is the caller's own
         // identifier for its request, and a refusal that echoed it would put it in an error
         // body.
+        //
+        // Two ORDERS are this service's as well, and are decided on the violations before the
+        // envelope is rendered ([`refusal_wording::as_this_service_states`]): the clauses of
+        // one member run its `@pattern` first, and an enumerated type's value set is listed in
+        // the order the front door's own table over those values is walked rather than in the
+        // order the generated schema presents them in.
         //
         // A constraint broken by the ELEMENTS of a collection is stated at that MEMBER, with
         // every requirement the element shape declares nested inside
@@ -191,11 +201,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // so neither the envelope, the member paths, the requirements nor the error code can
         // drift from the other services answering this wording.
         ::service_common::validation_message::aws_validation_refusal_over_collections_quoting_withholding_violations(
-            refusal,
+            &refusal_wording::as_this_service_states(refusal),
             INPUT_SCHEMAS,
             ::service_common::validation::unanchored,
             |_| None,
-            |violation| violation.value.is_some(),
+            |_| true,
             |path| {
                 ::service_common::validation_message::map_value_set_clause(
                     path,

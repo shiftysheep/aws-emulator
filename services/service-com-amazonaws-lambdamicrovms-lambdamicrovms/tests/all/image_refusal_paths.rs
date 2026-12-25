@@ -239,10 +239,11 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
     // image held until a delete took it, one in this service's own `major.minor` form it
     // never held, one whose generation is written with a leading zero, and one whose
     // components are run out to the published maximum length of `imageVersion`
-    // (`NonBlankString`, `@length(1..2048)`). Every row is a label in the `major.minor` form
-    // a version is NAMED in, which is what these calls resolve an address by; a label in no
-    // such form is the version-addressed calls' own bad request, which `version_label_form`
-    // owns.
+    // (`NonBlankString`, `@length(1..2048)`) while still naming a generation this service
+    // holds (its leading zeros carry no value). Every row is a label in the `major.minor`
+    // form a version is NAMED in, which is what these calls resolve an address by; a label
+    // naming a generation past the count this service holds is the version-addressed calls'
+    // own bad request, which `version_label_constraints` owns.
     let versions: [(&str, String); 4] = [
         (
             "a version a delete has taken",
@@ -255,7 +256,7 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
         ),
         (
             "a version at the published maximum length",
-            format!("9.{}", "9".repeat(2046)),
+            format!("9.{}9", "0".repeat(2045)),
         ),
     ];
     let identifiers = [

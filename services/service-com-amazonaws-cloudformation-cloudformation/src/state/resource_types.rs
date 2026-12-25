@@ -104,6 +104,7 @@ use super::provisioner::client_vpn::{
     EC2_CLIENT_VPN_AUTHORIZATION_RULE, EC2_CLIENT_VPN_ENDPOINT,
 };
 use super::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION;
+use super::provisioner::ec2_instance_connect_endpoints::EC2_INSTANCE_CONNECT_ENDPOINT;
 use super::provisioner::neptune_relational::{
     NEPTUNE_DB_CLUSTER, NEPTUNE_DB_CLUSTER_PARAMETER_GROUP, NEPTUNE_DB_PARAMETER_GROUP,
     NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
@@ -112,6 +113,11 @@ use super::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CE
 use super::provisioner::fis_target_account_configurations::FIS_TARGET_ACCOUNT_CONFIGURATION;
 use super::provisioner::inspectorv2_resources::{
     INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION, INSPECTORV2_FILTER,
+};
+use super::provisioner::imagebuilder_resources::{
+    IMAGEBUILDER_COMPONENT, IMAGEBUILDER_CONTAINER_RECIPE,
+    IMAGEBUILDER_DISTRIBUTION_CONFIGURATION, IMAGEBUILDER_IMAGE_PIPELINE,
+    IMAGEBUILDER_INFRASTRUCTURE_CONFIGURATION,
 };
 use super::provisioner::appstream_resources::{
     APPSTREAM_FLEET, APPSTREAM_IMAGE_BUILDER, APPSTREAM_STACK,
@@ -144,6 +150,10 @@ use super::provisioner::service_catalog_constraints::{
 };
 use super::provisioner::service_catalog_service_actions::{
     SERVICECATALOG_SERVICE_ACTION, SERVICECATALOG_SERVICE_ACTION_ASSOCIATION,
+};
+use super::provisioner::service_catalog_tag_options::{
+    SERVICECATALOG_PORTFOLIO_PRINCIPAL_ASSOCIATION, SERVICECATALOG_TAG_OPTION,
+    SERVICECATALOG_TAG_OPTION_ASSOCIATION,
 };
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
 use super::provisioning::sagemaker_ai_entities::{
@@ -908,6 +918,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     EC2_IPAM_POOL,
     EC2_IPAM_SCOPE,
     "AWS::EC2::Instance",
+    // The EC2 INSTANCE CONNECT ENDPOINT a stack declares, created in Amazon EC2 itself
+    // (`super::provisioner::ec2_instance_connect_endpoints`) through its own
+    // `CreateInstanceConnectEndpoint`.
+    EC2_INSTANCE_CONNECT_ENDPOINT,
     "AWS::EC2::InternetGateway",
     "AWS::EC2::KeyPair",
     "AWS::EC2::LaunchTemplate",
@@ -1144,6 +1158,23 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // template spells.
     INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION,
     INSPECTORV2_FILTER,
+    // EC2 Image Builder. The COMPONENT a recipe installs, the CONTAINER RECIPE that describes
+    // the image, the INFRASTRUCTURE CONFIGURATION the build runs on, the DISTRIBUTION
+    // CONFIGURATION the output is published through and the IMAGE PIPELINE that ties them
+    // together are each created in the owning service
+    // (`super::provisioner::imagebuilder_resources`) by its own `CreateComponent`,
+    // `CreateContainerRecipe`, `CreateInfrastructureConfiguration`,
+    // `CreateDistributionConfiguration` and `CreateImagePipeline`. The namespace is spelled as
+    // the resource reference publishes it (`ImageBuilder`) rather than as that model's own
+    // `cloudFormationName` (`Imagebuilder`), because the type is what a template spells. The
+    // namespace's other published types have no entry yet — a catalogued type with no
+    // provisioner deploys as declared-only, which would report a stack resource nothing
+    // created.
+    IMAGEBUILDER_COMPONENT,
+    IMAGEBUILDER_CONTAINER_RECIPE,
+    IMAGEBUILDER_DISTRIBUTION_CONFIGURATION,
+    IMAGEBUILDER_IMAGE_PIPELINE,
+    IMAGEBUILDER_INFRASTRUCTURE_CONFIGURATION,
     // AWS IoT
     "AWS::IoT::Authorizer",
     "AWS::IoT::Certificate",
@@ -1705,17 +1736,24 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // other are each created in that service (`super::provisioner::service_catalog`), the five
     // CONSTRAINT types beside them in `super::provisioner::service_catalog_constraints`, and
     // the self-service action and its binding to a product version in
-    // `super::provisioner::service_catalog_service_actions`.
+    // `super::provisioner::service_catalog_service_actions`. The TAG OPTION, the binding of one
+    // to a portfolio or a product, and the access a portfolio grants a principal are each
+    // applied in that service too (`super::provisioner::service_catalog_tag_options`), through
+    // its own `CreateTagOption`, `AssociateTagOptionWithResource` and
+    // `AssociatePrincipalWithPortfolio`.
     SERVICECATALOG_CLOUDFORMATION_PRODUCT,
     SERVICECATALOG_LAUNCH_NOTIFICATION_CONSTRAINT,
     SERVICECATALOG_LAUNCH_ROLE_CONSTRAINT,
     SERVICECATALOG_LAUNCH_TEMPLATE_CONSTRAINT,
     SERVICECATALOG_PORTFOLIO,
+    SERVICECATALOG_PORTFOLIO_PRINCIPAL_ASSOCIATION,
     SERVICECATALOG_PORTFOLIO_PRODUCT_ASSOCIATION,
     SERVICECATALOG_RESOURCE_UPDATE_CONSTRAINT,
     SERVICECATALOG_SERVICE_ACTION,
     SERVICECATALOG_SERVICE_ACTION_ASSOCIATION,
     SERVICECATALOG_STACK_SET_CONSTRAINT,
+    SERVICECATALOG_TAG_OPTION,
+    SERVICECATALOG_TAG_OPTION_ASSOCIATION,
     // AWS Service Catalog AppRegistry
     "AWS::ServiceCatalogAppRegistry::Application",
     "AWS::ServiceCatalogAppRegistry::AttributeGroup",

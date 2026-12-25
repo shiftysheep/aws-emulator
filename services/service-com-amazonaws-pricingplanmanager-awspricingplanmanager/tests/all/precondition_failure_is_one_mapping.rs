@@ -10,11 +10,11 @@
 //! modelled class each is answered with does not depend on which operation asked —
 //! an ARN the store does not hold is HTTP 404 `ResourceNotFoundException` with
 //! `Subscription not found: <arn>. Verify the ARN is correct and the subscription exists
-//! in your account.`, and a tag that is not the record's current version is HTTP 409
-//! `ConflictException` — the trigger that class documents for itself,
-//! `smithy_query(query="shape", shape="ConflictException")` — with `The ETag value in the
-//! If-Match header does not match the current version of the subscription. Retrieve the
-//! latest version and retry.` and the subscription named in its `@required` `resourceId`.
+//! in your account.`, and a tag that is not the record's current version is a value the
+//! caller has to correct in its own request, so it is HTTP 400 `ValidationException`
+//! (`smithy_query(query="shape", shape="ValidationException")`) with
+//! `Invalid or outdated ETag '<the rejected tag>': retrieve current ETag and retry.` and
+//! the subscription named in `resourceId`.
 //!
 //! The rows are the six mutating operations that resolve an ARN under `If-Match`, so the
 //! single mapping is driven through each of them, on both of its arms, and past it: a
@@ -106,12 +106,12 @@ fn not_found_message(arn: &str) -> String {
 
 /// The sentence the mapping states for a tag that is not the record's current version.
 ///
-/// Nothing in it varies with the rejected tag: the modelled conflict's own documentation
-/// states the condition and the remedy, and the subscription whose current version the
-/// request lost to travels in `resourceId`.
-pub(crate) const ETAG_MISMATCH_MESSAGE: &str =
-    "The ETag value in the If-Match header does not match the current version of the \
-     subscription. Retrieve the latest version and retry.";
+/// The one part of it that varies is the REJECTED tag, quoted back from the request, so a
+/// caller holding several tags can tell which one was refused; the subscription whose
+/// current version has to be re-read travels in `resourceId`.
+pub(crate) fn etag_mismatch_message(rejected: &str) -> String {
+    format!("Invalid or outdated ETag '{rejected}': retrieve current ETag and retry.")
+}
 
 /// Call `operation` against `arn` under `if_match`, with whatever else it requires.
 async fn call_against(
@@ -203,9 +203,9 @@ async fn an_absent_subscription_is_the_not_found_class_for_every_mutator() {
 }
 
 /// Arm two, through every operation: a tag that is not the record's current version is
-/// the conflict class, naming the subscription that has to be re-read.
+/// the business-rule class, quoting the rejected tag and naming the subscription.
 #[tokio::test]
-async fn a_tag_the_service_did_not_issue_is_the_conflict_class_for_every_mutator() {
+async fn a_tag_the_service_did_not_issue_is_the_validation_class_for_every_mutator() {
     // Values this service never issued for a record whose tag is a small decimal revision.
     let long_tag = "f".repeat(64);
     let stale_tags = ["", "0", "9999", "not-a-revision", long_tag.as_str()];
@@ -222,27 +222,27 @@ async fn a_tag_the_service_did_not_issue_is_the_conflict_class_for_every_mutator
 
             let refused = call_against(&router, operation, &arn, stale).await;
             assert_eq!(
-                refused.status, 409,
-                "case {case}: a tag that is not the current version must be refused 409, got \
+                refused.status, 400,
+                "case {case}: a tag that is not the current version must be refused 400, got \
                  {} {:?}",
                 refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ConflictException"),
+                Some("ValidationException"),
                 "case {case}: unexpected error code for {:?}",
                 refused.body
             );
             assert_eq!(
                 refused.message(&case),
-                ETAG_MISMATCH_MESSAGE,
+                etag_mismatch_message(stale),
                 "case {case}: unexpected message for {:?}",
                 refused.body
             );
             assert_eq!(
                 refused.body.get("resourceId").and_then(Value::as_str),
                 Some(arn.as_str()),
-                "case {case}: the conflict must name the subscription to re-read, got {:?}",
+                "case {case}: the refusal must name the subscription to re-read, got {:?}",
                 refused.body
             );
         }
@@ -280,7 +280,8 @@ async fn the_current_tag_is_answered_by_the_operation_not_by_the_mapping() {
                 "case {case}: a stored subscription must not be reported absent"
             );
             assert_ne!(
-                message, ETAG_MISMATCH_MESSAGE,
+                message,
+                etag_mismatch_message(&current),
                 "case {case}: the record's current tag must not be reported stale"
             );
         }

@@ -39,14 +39,20 @@
 //!    `ConflictException` naming both versions, and every refusal leaves the store
 //!    exactly as it was;
 //! 7. a request the MODEL's own rules refuse is answered with the constraint report AWS
-//!    states for this endpoint: every clause names the member's POSITION ALONE — the value
-//!    the request carried there appears nowhere in it, and neither does the `null` the
-//!    framework writes for a member that was absent — the clauses are ordered by member
-//!    path and counted by the envelope, and a member reached through the VARIANT of a
-//!    union is named at the position the request wrote it under. A create that names no
-//!    supported provider is the service's OWN `ValidationException`, whose sentence is
-//!    carried by the capital-`M` `Message` the shape declares rather than by the lowercase
-//!    `message` the constraint report travels under.
+//!    states for this endpoint: a clause about a member of the operation's own input shape
+//!    names that member's POSITION ALONE — the value the request carried there appears
+//!    nowhere in it — while a clause about a member NESTED inside the body that input
+//!    carried quotes the value that member held, and a member the request carried no value
+//!    at is named by position at whatever depth, without the `null` the framework writes
+//!    there. The clauses are ordered by member path and counted by the envelope, and a
+//!    member reached through the VARIANT of a union is named at the position the request
+//!    wrote it under. A create that names no supported provider is the service's OWN
+//!    `ValidationException`, whose sentence is carried by the capital-`M` `Message` the shape
+//!    declares rather than by the lowercase `message` the constraint report travels under.
+//!    A LIST or MAP member held to its own `@length` is the one clause that quotes its value
+//!    at EVERY depth, the collection the request carried; that half of the rule is driven
+//!    through the same wire path beside the layer that states it
+//!    (`src/service/quoted_collections.rs`).
 //!
 //! The sentences and the `ResourceType` values asserted below are written out rather
 //! than read from the service's constants, so a change to either is a failure here.
@@ -1415,8 +1421,11 @@ fn reported(body: &Value) -> String {
     member(body, "message")
 }
 
-/// Every clause of this endpoint's constraint report names the member's POSITION and never
-/// the value the request carried there, whatever the rule that was broken.
+/// Every clause of this endpoint's constraint report about a member of the OPERATION'S OWN
+/// input shape names that member's POSITION and never the value the request carried there,
+/// whatever the rule that was broken. (The one clause that quotes its value at every depth is
+/// the one about a collection member held to its own `@length`, driven beside the layer that
+/// states it, `src/service/quoted_collections.rs`.)
 ///
 /// The rows span the classes a clause can be about — a value above a declared maximum, below
 /// a declared minimum, outside an enumerated type's value set, and longer than a declared
@@ -1426,7 +1435,7 @@ fn reported(body: &Value) -> String {
 /// `smithy_query(query="operation",operation="ListConnectors,ListResourcesByConnector,\
 /// GetConnectorTelemetrySetup,CreateConnector")`.
 #[tokio::test]
-async fn every_constraint_clause_states_the_member_position_alone() {
+async fn every_constraint_clause_for_an_input_member_states_the_position_alone() {
     let emulator = emulator();
     let over_long_name = "a".repeat(257);
     let rows: Vec<(&str, &str, Value, String)> = vec![
@@ -1489,6 +1498,166 @@ async fn every_constraint_clause_states_the_member_position_alone() {
             "1 validation error detected: Value at 'name' failed to satisfy constraint: \
              Member must have length less than or equal to 256"
                 .to_string(),
+        ),
+    ];
+    for (case, uri, body, expected) in rows {
+        let (status, response) = call(&emulator, HOME_REGION, uri, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {response:?}"
+        );
+        assert_eq!(
+            reported(&response),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reported(&response)
+        );
+    }
+}
+
+/// The value sets the enumerated members of a telemetry rule declare, written out so a change
+/// to the model is a failure here. In the model's own order:
+/// `smithy_query(query="shape",shape="ResourceType,TelemetryType,TelemetrySourceType,\
+/// DestinationType")`.
+const RESOURCE_TYPE_VALUES: &[&str] = &[
+    "AWS::EC2::Instance",
+    "AWS::EC2::VPC",
+    "AWS::Lambda::Function",
+    "AWS::CloudTrail",
+    "AWS::EKS::Cluster",
+    "AWS::WAFv2::WebACL",
+    "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    "AWS::Route53Resolver::ResolverEndpoint",
+    "AWS::BedrockAgentCore::Runtime",
+    "AWS::BedrockAgentCore::Browser",
+    "AWS::BedrockAgentCore::CodeInterpreter",
+    "AWS::BedrockAgentCore::Gateway",
+    "AWS::BedrockAgentCore::Memory",
+    "AWS::BedrockAgentCore::WorkloadIdentity",
+    "AWS::BedrockAgentCore::PaymentManager",
+    "AWS::SecurityHub::Hub",
+    "AWS::CloudFront::Distribution",
+    "AWS::SecurityHub::HubV2",
+    "AWS::CloudWatch::OTelEnrichment",
+    "AWS::MSK::Cluster",
+    "AWS::S3::Bucket",
+    "AWS::Bedrock::KnowledgeBase",
+    "AWS::XRay::TransactionSearchConfig",
+    "AWS::CloudWatchOmni",
+    "AWS::NetworkFirewall::Firewall",
+    "AWS::Config::ConfigurationRecorder",
+];
+
+/// The value set of `TelemetryType`, the one member a rule body must carry.
+const TELEMETRY_TYPE_VALUES: &[&str] = &["Logs", "Metrics", "Traces", "Insights"];
+
+/// The value set of `DestinationType`, carried under the rule's destination configuration.
+const DESTINATION_TYPE_VALUES: &[&str] = &["cloud-watch-logs"];
+
+/// The clause this endpoint states for a value outside `values`, written at `path` with the
+/// value the request carried quoted into it.
+fn enum_clause(path: &str, submitted: &str, values: &[&str]) -> String {
+    format!(
+        "1 validation error detected: Value '{submitted}' at '{path}' failed to satisfy \
+         constraint: Member must satisfy enum value set: [{}]",
+        values.join(", ")
+    )
+}
+
+/// A clause about a member NESTED inside the body the request carried quotes the value that
+/// member held: `Value '<value>' at '<member path>'`, so a body carrying several members of
+/// one enumerated type says WHICH of them was refused.
+///
+/// The rows span what the rule generalises over: which member of the rule document was
+/// refused and which enumerated type it targets, how deep the member sits (a member of the
+/// rule, and one below the destination configuration it carries), the class of the
+/// requirement broken (an enum value set and a declared maximum), the submitted value, and
+/// the operation that took the request — a create and an update, which store the same body.
+/// The value sets and the bound are the model's:
+/// `smithy_query(query="shape",shape="TelemetryRule,TelemetryDestinationConfiguration")`.
+#[tokio::test]
+async fn a_clause_about_a_nested_member_quotes_the_value_it_carried() {
+    let emulator = emulator();
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a resource type no value of the enum names",
+            "/CreateTelemetryRule",
+            json!({
+                "RuleName": "nested-resource-type",
+                "Rule": { "TelemetryType": "Logs", "ResourceType": "AWS::TotallyBogus::NotAResource" },
+            }),
+            enum_clause(
+                "rule.resourceType",
+                "AWS::TotallyBogus::NotAResource",
+                RESOURCE_TYPE_VALUES,
+            ),
+        ),
+        (
+            "the enum's own value in the wrong case",
+            "/CreateTelemetryRule",
+            json!({
+                "RuleName": "nested-resource-type-case",
+                "Rule": { "TelemetryType": "Logs", "ResourceType": "aws::ec2::vpc" },
+            }),
+            enum_clause("rule.resourceType", "aws::ec2::vpc", RESOURCE_TYPE_VALUES),
+        ),
+        (
+            "a telemetry type no value of the enum names",
+            "/CreateTelemetryRule",
+            json!({
+                "RuleName": "nested-telemetry-type",
+                "Rule": { "TelemetryType": "Dashboards" },
+            }),
+            enum_clause("rule.telemetryType", "Dashboards", TELEMETRY_TYPE_VALUES),
+        ),
+        (
+            "a destination type no value of the enum names",
+            "/CreateTelemetryRule",
+            json!({
+                "RuleName": "nested-destination-type",
+                "Rule": {
+                    "TelemetryType": "Logs",
+                    "DestinationConfiguration": { "DestinationType": "s3" },
+                },
+            }),
+            enum_clause(
+                "rule.destinationConfiguration.destinationType",
+                "s3",
+                DESTINATION_TYPE_VALUES,
+            ),
+        ),
+        (
+            "a retention above the maximum the destination configuration declares",
+            "/CreateTelemetryRule",
+            json!({
+                "RuleName": "nested-retention",
+                "Rule": {
+                    "TelemetryType": "Logs",
+                    "DestinationConfiguration": { "RetentionInDays": 3654 },
+                },
+            }),
+            "1 validation error detected: Value '3654' at \
+             'rule.destinationConfiguration.retentionInDays' failed to satisfy constraint: \
+             Member must have value less than or equal to 3653"
+                .to_string(),
+        ),
+        (
+            "an update carrying a resource type no value of the enum names",
+            "/UpdateTelemetryRule",
+            json!({
+                "RuleIdentifier": "nested-resource-type",
+                "Rule": { "TelemetryType": "Logs", "ResourceType": "AWS::TotallyBogus::NotAResource" },
+            }),
+            enum_clause(
+                "rule.resourceType",
+                "AWS::TotallyBogus::NotAResource",
+                RESOURCE_TYPE_VALUES,
+            ),
         ),
     ];
     for (case, uri, body, expected) in rows {

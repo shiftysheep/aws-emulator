@@ -386,6 +386,10 @@ pub const ACTION_LOOP: &str = "aws:loop";
 /// an `aws:executeAutomation` a runbook declares is walked as any other action is.
 pub const ACTION_EXECUTE_AUTOMATION: &str = "aws:executeAutomation";
 
+/// The fixed text the unit a TARGET MAP names is known by begins with, before the map's
+/// 1-based place in the submitted list ([`target_map_unit_name`]).
+pub const TARGET_MAP_UNIT_PREFIX: &str = "Target_";
+
 /// The actions whose work a HOST run performs rather than the walk: the walk resolves the
 /// step's inputs and parks at it ([`Walked::Pending`]), and [`actions`] runs it.
 ///
@@ -903,6 +907,12 @@ impl StepExecutionRecord {
     ///
     /// A start that binds no parameter through its fan-out has nothing to bind, so such a
     /// step carries no resolved input; the fan-out itself is what the step reports either way.
+    ///
+    /// `step_execution_id` is the id of the child execution this step invokes: the step IS
+    /// that invocation, so "the id of a step execution in progress" (`StepExecution$StepExecutionId`)
+    /// is the "unique ID of a newly scheduled automation execution" the invocation started —
+    /// which is how a client reading the parent's steps follows one of them to the run it
+    /// began. RECORDED BEHAVIOUR.
     pub fn fan_out(fanned: &FanOutUnit, step_execution_id: String) -> Self {
         let inputs: BTreeMap<String, String> = fanned
             .bindings
@@ -1161,8 +1171,10 @@ impl StepExecutionRecord {
 pub struct FanOutUnit {
     /// What this unit is known by: the parent's own step execution for it carries this as
     /// its step name and the child it starts reports it as "the target of the execution"
-    /// (`AutomationExecution$Target`) — the target's own value where the start resolved
-    /// targets, and the values the map binds, in its own key order, where it mapped them.
+    /// (`AutomationExecution$Target`) — the target's own VALUE where the start resolved
+    /// targets, which is the one value that unit runs for, and the unit's own POSITION in
+    /// the fan-out ([`target_map_unit_name`]) where a target map bound several parameters at
+    /// once and so left no single value to name it by.
     pub name: String,
     /// The runbook parameters this unit binds, and the values it binds them to.
     pub bindings: BTreeMap<String, Vec<String>>,
@@ -1191,21 +1203,33 @@ pub fn fan_out_units(
                 .unwrap_or_default(),
         })
         .collect();
-    for map in target_maps {
+    for (position, map) in target_maps.iter().enumerate() {
         let bindings: BTreeMap<String, Vec<String>> = map
             .iter()
             .map(|(parameter, values)| (parameter.clone(), values.clone()))
             .collect();
         units.push(FanOutUnit {
-            name: bindings
-                .values()
-                .flat_map(|values| values.iter().cloned())
-                .collect::<Vec<String>>()
-                .join(","),
+            name: target_map_unit_name(position),
             bindings,
         });
     }
     units
+}
+
+/// What the unit ONE target map names is known by: the fixed text [`TARGET_MAP_UNIT_PREFIX`]
+/// and `position` read as a 1-based index into the list the start submitted.
+///
+/// A map binds SEVERAL parameters to values of their own, so — unlike a target, which is one
+/// value bound to one parameter — it leaves no value of its own to be known by: what
+/// identifies it is its place in "a key-value mapping of document parameters to target
+/// resources" (`StartAutomationExecutionRequest$TargetMaps`), which is the order the start
+/// submitted the maps in and the order the fan-out runs them in. The map's own keys and
+/// values are no part of that identity: they are what the CHILD runs with, and a read of the
+/// child reports them as its own "key-value map of execution parameters"
+/// (`AutomationExecution$Parameters`) — so a parent's step identity neither carries the
+/// request's payload nor changes when that payload does. RECORDED BEHAVIOUR.
+pub fn target_map_unit_name(position: usize) -> String {
+    format!("{TARGET_MAP_UNIT_PREFIX}{}", position.saturating_add(1))
 }
 
 /// One automation execution as this store holds it: the start as Systems Manager received

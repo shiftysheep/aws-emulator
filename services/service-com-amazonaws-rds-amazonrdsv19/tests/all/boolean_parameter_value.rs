@@ -363,11 +363,15 @@ async fn a_refused_boolean_value_leaves_the_parameter_at_the_engine_default() {
                 )
             });
         // The default is the one the parameter's record carries FOR this family: a record
-        // the engine moved between releases reads as that family's release has it.
+        // the engine moved between releases reads as that family's release has it — and no
+        // `ParameterValue` at all for a record that publishes no default, which is how the
+        // published list writes "the engine pins no value for this".
         let published = published_spec_for_family(family, spec);
-        let value = text(&reported, "ParameterValue");
+        let value = optional_text(&reported, "ParameterValue");
+        let published_default =
+            (!published.default_value.is_empty()).then(|| published.default_value.to_string());
         assert_eq!(
-            value, published.default_value,
+            value, published_default,
             "case {case:?}: expected {} to still report the engine's own default, got \
              {reported}",
             spec.name

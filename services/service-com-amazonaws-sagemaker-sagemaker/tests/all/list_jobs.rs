@@ -105,6 +105,9 @@ fn job(name: &str, category: &str, status: &str, created: u64, modified: u64) ->
         secondary_status: "Starting".to_string(),
         creation_time: at(created),
         last_modified_time: at(modified),
+        // No `StopJob` asked this fixture to stop, so the clock owes it no move: the rows
+        // below pin the statuses a listing filters and sorts over, not the stop's schedule.
+        stop_requested_at: None,
     }
 }
 

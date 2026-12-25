@@ -32,8 +32,9 @@
 //! inventory is ONE resource of the organization ([`super::inventory_scope`]), served to one
 //! management scope, and a client reading a refusal of any of them matches the same clause.
 
+use aws_smithy_schema_server::ProtocolError;
 use service_common::audited_operation::AuditedTable;
-use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
+use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Refused, Service};
 use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -126,6 +127,24 @@ impl ErasedOperation for StatedInventory {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
+        // A UNION position of this surface that the request filled with no member at all is
+        // refused here, off the body as sent ([`super::invalid_members`]): the reader of a
+        // union reports the SHAPE it was reading rather than the position a caller has to
+        // fix, and by the time the request is an input there is no longer anything to read
+        // the position out of. The refusal carries this surface's own report and the code
+        // every input refusal of this service answers with; everything else is the wrapped
+        // operation's.
+        if let Some(message) = super::invalid_members::invalid_members_refusal(self.name, req) {
+            let refused = svc.definition().refusal_response(
+                ProtocolError::Invalid(Vec::new()),
+                Some(Refused {
+                    code: super::VALIDATION_EXCEPTION.to_string(),
+                    message,
+                }),
+                req,
+            );
+            return Box::pin(async move { refused });
+        }
         Box::pin(::service_common::restated_refusal::serving(
             self.name,
             self.operation.run(svc, req, ctx),

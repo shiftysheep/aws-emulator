@@ -93,15 +93,16 @@ async fn given_upload(router: &MultiServiceRouter, case: &str, name: &str) -> St
 /// now holds, and the upload's bytes end up being exactly the concatenation of the parts.
 ///
 /// The rows differ along how the same layer is cut up — one part, many equal parts, parts
-/// of unequal sizes, a single-byte part, a part of tens of kilobytes — which is what the
-/// rule generalises over: the part boundaries a client picks are not part of the content.
+/// of unequal sizes, the smallest part ECR admits, a part of tens of kilobytes — which is
+/// what the rule generalises over: the part boundaries a client picks are not part of the
+/// content.
 #[tokio::test]
 async fn consecutive_parts_concatenate_into_the_upload() {
     let cases: Vec<(&str, &str, Vec<usize>)> = vec![
-        ("one single-byte part", "single-byte", vec![1]),
+        ("one two-byte part, the smallest ECR admits", "two-byte", vec![2]),
         ("one part carrying the whole layer", "one-part", vec![4096]),
         ("three equal parts", "equal-parts", vec![1024, 1024, 1024]),
-        ("parts of unequal sizes", "uneven-parts", vec![7, 1, 4095, 13]),
+        ("parts of unequal sizes", "uneven-parts", vec![7, 2, 4095, 13]),
         ("many small parts", "many-parts", vec![3; 32]),
         ("a part of tens of kilobytes", "big-part", vec![65_536, 17]),
     ];
@@ -267,8 +268,10 @@ async fn a_part_that_is_not_consecutive_is_refused() {
 /// modelled `InvalidLayerPartException` and nothing is kept.
 ///
 /// The rows differ along how range and payload disagree: a range longer than the blob, a
-/// range shorter than it, an empty blob under a one-byte range, and a range that ends
-/// before it begins.
+/// range shorter than it, an empty blob under a two-byte range, and a range of many bytes
+/// more than the blob. A request whose first byte is not BEFORE its last declares no part
+/// at all and is refused as an invalid parameter instead — see
+/// `layer_upload_parameter_refusals.rs`.
 #[tokio::test]
 async fn a_part_whose_range_does_not_describe_its_blob_is_refused() {
     let (router, engine) = emulator_with_engine();
@@ -278,9 +281,9 @@ async fn a_part_whose_range_does_not_describe_its_blob_is_refused() {
     let cases: Vec<(&str, i64, i64, usize)> = vec![
         ("a range longer than the blob", 0, 9, 5),
         ("a range shorter than the blob", 0, 3, 10),
-        ("an empty blob under a one-byte range", 0, 0, 0),
+        ("an empty blob under a two-byte range", 0, 1, 0),
         ("a two-byte range carrying three bytes", 0, 1, 3),
-        ("a range that ends before it begins", 5, 4, 0),
+        ("a range of many bytes more than the blob", 0, 999, 10),
     ];
 
     for (case, first, last, size) in cases {
@@ -447,9 +450,10 @@ async fn the_part_past_the_upload_byte_cap_is_refused() {
     let repository_name = "capped";
     let upload_id = given_upload(&router, "the upload byte cap", repository_name).await;
 
-    // One byte short of the cap, so the next wire call is the one that fills it. The
-    // capacity is reserved up front so appending the last byte reallocates nothing.
-    let seeded = state::MAX_LAYER_UPLOAD_BYTES - 1;
+    // Two bytes short of the cap, so the next wire call is the one that fills it — the
+    // smallest part ECR admits spans two bytes. The capacity is reserved up front so
+    // appending those bytes reallocates nothing.
+    let seeded = state::MAX_LAYER_UPLOAD_BYTES - 2;
     {
         let store = state::service_state(&*engine).expect("the ecr store");
         let mut store = store.lock();
@@ -466,12 +470,12 @@ async fn the_part_past_the_upload_byte_cap_is_refused() {
         &router,
         "the part that fills the cap",
         "UploadLayerPart",
-        &part_request(repository_name, &upload_id, seeded, seeded, &[0xab]),
+        &part_request(repository_name, &upload_id, seeded, seeded + 1, &[0xab, 0xcd]),
     )
     .await;
     assert_eq!(
         last["lastByteReceived"].as_i64(),
-        Some(seeded),
+        Some(seeded + 1),
         "the part that fills the cap is accepted, got {:?}",
         last
     );
@@ -484,7 +488,13 @@ async fn the_part_past_the_upload_byte_cap_is_refused() {
     let over = call(
         &router,
         "UploadLayerPart",
-        &part_request(repository_name, &upload_id, seeded + 1, seeded + 1, &[0xcd]),
+        &part_request(
+            repository_name,
+            &upload_id,
+            seeded + 2,
+            seeded + 3,
+            &[0xcd, 0xef],
+        ),
     )
     .await;
     assert_eq!(

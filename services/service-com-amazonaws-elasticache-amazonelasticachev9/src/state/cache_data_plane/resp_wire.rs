@@ -34,7 +34,7 @@ use ::emulator_server::{ListenerConn, NativeHandler};
 use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::access_control::AccessRules;
-use super::node_admission::{self, CacheNetwork};
+use super::node_admission::{CacheNetwork, NodeGate};
 use super::resp_frame::{encoded, next_command, FrameError, Reply};
 use super::slot_routing;
 use super::slow_log::{SlowLogEntry, UNKNOWN_CLIENT_ADDRESS};
@@ -115,16 +115,18 @@ impl CacheSocket {
     /// A cache in no VPC of the account, and one whose guarding groups cannot be read at all,
     /// are behind no such filter and keep answering every client.
     pub(super) fn admits(&self, from: Option<SocketAddr>) -> bool {
-        let Some(network) = self.network.as_ref() else {
-            return true;
-        };
-        // This service's guard is taken and RELEASED before the account's network is asked:
-        // no two store guards are ever held at once ([`node_admission`]).
-        let placement = node_admission::node_placement(&self.state.lock(), &self.identity);
-        let Some(placement) = placement else {
-            return true;
-        };
-        network.admits(&placement, from)
+        self.gate().admits(from)
+    }
+
+    /// The gate the cache's own security groups are, as this socket's cache is guarded by
+    /// them — the ONE reading of that question ([`NodeGate`]), which the register that
+    /// establishes an in-process connection to the published address asks too.
+    pub(super) fn gate(&self) -> NodeGate {
+        NodeGate::new(
+            self.state.clone(),
+            self.identity.clone(),
+            self.network.clone(),
+        )
     }
 
     /// The cache as it is now: what the session's next command is judged against.

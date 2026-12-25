@@ -670,3 +670,121 @@ fn a_name_under_a_zone_of_the_account_is_answered_by_recursing_for_it() {
         );
     }
 }
+
+/// One service's OWN ZONE of published resource names: the hosts under it the service really
+/// publishes, and every OTHER host under it, which it states does not exist.
+///
+/// The stand-in for a service that publishes the endpoint names of its own resources — the
+/// register's `Nonexistent` answer is how such a service says that a name of a zone AWS
+/// publishes its endpoints in carries no resource of its own.
+struct OwnedEndpointZone {
+    /// The zone's own suffix, which every name it covers ends with.
+    zone: &'static str,
+    /// The hosts under it this service publishes an address for.
+    published: Vec<&'static str>,
+    /// The address those hosts stand for.
+    address: ::std::net::IpAddr,
+}
+
+impl ::service_common::published_resource_names::PublishedResourceNames for OwnedEndpointZone {
+    fn published_name_answer(
+        &self,
+        name: &str,
+    ) -> Option<::service_common::published_resource_names::PublishedNameAnswer> {
+        use ::service_common::published_resource_names::{PublishedNameAnswer, ZoneAuthority};
+
+        let asked = name.trim().trim_end_matches('.').to_ascii_lowercase();
+        // A name of no zone of this service's own is one it says nothing about.
+        asked.strip_suffix(self.zone).filter(|label| !label.is_empty())?;
+        if self.published.iter().any(|published| *published == asked) {
+            return Some(PublishedNameAnswer::Addresses(vec![self.address]));
+        }
+        Some(PublishedNameAnswer::Nonexistent(ZoneAuthority {
+            zone: self.zone.trim_start_matches('.').to_string(),
+            start_of_authority: format!(
+                "localhost. {}",
+                ::service_common::dns_record_wire::ZONE_SOA_RDATA_TAIL
+            ),
+            ttl: ::service_common::dns_record_wire::ZONE_SOA_TTL,
+        }))
+    }
+}
+
+/// RULE: a host of AWS's own endpoint naming resolves to the address this emulator serves its
+/// endpoints at — UNLESS the service that holds the authority for the name publishes nothing
+/// under it, which is a name that does not exist and resolves to nothing at all.
+///
+/// The rows span what the reading generalises over: a host the owning service publishes an
+/// address for, a host under the same zone it publishes nothing under, a host of the same shape
+/// in a zone no service of this emulator covers, the service endpoint host the zone itself is,
+/// and the spellings a resolver hands a name in (the root dot, another case).
+#[test]
+fn an_endpoint_host_its_own_service_publishes_nothing_under_resolves_to_nothing() {
+    let engine = ::engine::InMemoryEngine::new();
+    let published = ::service_common::published_resource_names::PublishedResourceNameRegister::of(
+        &engine,
+    )
+    .expect("the engine vends the register");
+    published.registering(
+        "execute-api",
+        ::std::sync::Arc::new(OwnedEndpointZone {
+            zone: ".execute-api.us-west-2.amazonaws.com",
+            published: vec!["public1234.execute-api.us-west-2.amazonaws.com"],
+            address: "127.0.0.1".parse().expect("a test address"),
+        }),
+    );
+    let served = AuthoritativeDnsPlane::of(&engine).expect("the engine vends the register");
+    // The address this emulator serves every service endpoint at, which is what a host of AWS's
+    // own naming resolves to when no service of its own says otherwise.
+    let endpoint = &["127.0.0.1"];
+    let rows: &[(&str, &str, &[&str])] = &[
+        (
+            "a host the owning service publishes an address for",
+            "public1234.execute-api.us-west-2.amazonaws.com",
+            endpoint,
+        ),
+        (
+            "a host the owning service publishes nothing under",
+            "private123.execute-api.us-west-2.amazonaws.com",
+            &[],
+        ),
+        (
+            "the same host spelled with the root and in capitals",
+            "PRIVATE123.EXECUTE-API.US-WEST-2.AMAZONAWS.COM.",
+            &[],
+        ),
+        (
+            "a host of the same shape in a zone no service here covers",
+            "private123.execute-api.eu-west-3.amazonaws.com",
+            endpoint,
+        ),
+        (
+            "the service endpoint host the zone itself is",
+            "execute-api.us-west-2.amazonaws.com",
+            endpoint,
+        ),
+        (
+            "another service's endpoint host",
+            "apigateway.us-west-2.amazonaws.com",
+            endpoint,
+        ),
+    ];
+    for (case, host, expected) in rows {
+        let expected = parsed(expected);
+        let resolved = addresses_of(None, Some(&served), host);
+        assert_eq!(
+            resolved, expected,
+            "case {case:?}: expected {host:?} to resolve to {expected:?}, got {resolved:?}"
+        );
+        // With NO register handed to the lookup there is no authority to read, so the blanket
+        // answer every host of AWS's endpoint naming carries stands: the absence is the owning
+        // service's statement, not this resolver's own reading of the name.
+        let unregistered = addresses_of(None, None, host);
+        assert_eq!(
+            unregistered,
+            parsed(endpoint),
+            "case {case:?}: expected {host:?} to resolve to the endpoint address with no \
+             register recorded, got {unregistered:?}"
+        );
+    }
+}

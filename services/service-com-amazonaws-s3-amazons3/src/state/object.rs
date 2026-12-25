@@ -690,6 +690,19 @@ impl ObjectEventHold {
         }
     }
 
+    /// The instant an ENABLED hold protects the version to, counted from `at`: a hold "specifies
+    /// how long the object remains protected after the event hold is released"
+    /// (`ObjectLockRetention$EventHoldDuration`), and it has not been released while it is
+    /// enabled, so the span is counted forward from the instant the hold is looked at — which is
+    /// what makes the date a reader reports FOLLOW the clock while the hold is on, and what
+    /// FIXES it at the release instant plus the duration once a call releases the hold.
+    ///
+    /// `None` for a hold that is not enabled, one naming no duration, and a span whose end
+    /// leaves the range this platform can hold: none of the three names an instant.
+    pub fn protects_until(self, at: SystemTime) -> Option<SystemTime> {
+        self.duration.filter(|_| self.held)?.ends_at(at)
+    }
+
     /// Whether this hold bars a retention running to `retain_until`, judged at `at`: an
     /// enabled hold runs for its duration from the moment it is placed, so the retention
     /// around it has to reach at least that far — see
@@ -697,24 +710,13 @@ impl ObjectEventHold {
     ///
     /// A hold that is not enabled, and one naming no duration, puts no floor under the date.
     pub fn bars_retain_until(self, retain_until: SystemTime, at: SystemTime) -> bool {
-        if !self.held {
-            return false;
-        }
-        let Some(period) = self.duration else {
+        let Some(period) = self.duration.filter(|_| self.held) else {
             return false;
         };
-        let Some(seconds) = period.seconds() else {
+        match period.ends_at(at) {
+            Some(floor) => retain_until < floor,
             // A duration whose span cannot be measured at all puts its floor past every
             // instant this platform can hold, which no date reaches.
-            return true;
-        };
-        let Ok(seconds) = u64::try_from(seconds) else {
-            // A count of zero or fewer names no span forward of `at`, so the floor is `at`
-            // itself, which a date in the future already clears.
-            return false;
-        };
-        match at.checked_add(std::time::Duration::from_secs(seconds)) {
-            Some(floor) => retain_until < floor,
             None => true,
         }
     }
@@ -750,6 +752,34 @@ pub const EVENT_HOLD_ON_REQUIRES_ONE_DURATION_MESSAGE: &str =
 pub const RETAIN_UNTIL_DATE_UNDER_EVENT_HOLD_FLOOR_MESSAGE: &str =
     "The retain until date must be equal to or later than the current time plus the event \
      hold duration.";
+
+/// How a count of DAYS names its unit in the sentence that reports that unit's published
+/// maximum ([`event_hold_duration_above_maximum_message`]) — the unit of
+/// `EventHoldDuration$Days`, "the number of days for the event hold duration".
+const DAYS_UNIT_NAME: &str = "days";
+
+/// The other unit a duration is stated in — `EventHoldDuration$Years`, "the number of years
+/// for the event hold duration".
+const YEARS_UNIT_NAME: &str = "years";
+
+/// The `<Message>` S3 refuses an event hold duration LONGER than its unit allows with: fixed
+/// text apart from the maximum, which is the one that unit publishes
+/// ([`DefaultRetentionPeriod::published_maximum`]) named in that unit
+/// ([`DefaultRetentionPeriod::unit_name`]).
+///
+/// An event hold duration is "the number of days" or "the number of years for the event hold
+/// duration" and "the minimum value is 1 and the maximum value is 36,500" / "the maximum value
+/// is 100" (`EventHoldDuration$Days` / `$Years`), so a count past the maximum for the unit the
+/// request named is a value the service cannot use rather than a document that does not
+/// validate: the member is one the schema declares, carrying an integer, and only the figure
+/// inside it is out of range.
+pub fn event_hold_duration_above_maximum_message(duration: EventHoldPeriod) -> String {
+    format!(
+        "Event hold duration must be at most {} {}.",
+        duration.published_maximum(),
+        duration.unit_name()
+    )
+}
 
 
 /// The IAM action that LIFTING a governance-mode retention is authorized under: "to
@@ -910,6 +940,9 @@ pub enum ObjectLockRequestRejection {
     /// runs for, so one naming no hold describes nothing the service can place — a parameter
     /// that is not valid for the request, which the caller's own `InvalidRequest` reports.
     EventHoldDurationWithoutStatus,
+    /// An event hold duration longer than the unit it is stated in allows — see
+    /// [`event_hold_duration_above_maximum_message`], which names that unit's own maximum.
+    EventHoldDurationAboveMaximum(EventHoldPeriod),
     /// A `x-amz-object-lock-retain-until-date` that does not reach the end of the event hold
     /// beside it — see [`RETAIN_UNTIL_DATE_UNDER_EVENT_HOLD_FLOOR_MESSAGE`].
     RetainUntilDateUnderEventHoldFloor,
@@ -1003,7 +1036,16 @@ pub fn requested_object_lock(
             })
         }
         // Half a pair, named by the half that is ABSENT — the field the caller has to add.
-        (Some(_), None) => return Err(ObjectLockRequestRejection::RetainUntilDateMissing),
+        // Except where the write names an ENABLED EVENT HOLD: that hold states "how long the
+        // object remains protected" (`ObjectLockRetention$EventHoldDuration`), so the period
+        // it runs in ends where the hold does and the caller owes no date of their own.
+        (Some(mode), None) => match event_hold.and_then(|hold| hold.protects_until(now)) {
+            Some(retain_until) => Some(ObjectRetention {
+                mode: mode.to_string(),
+                retain_until,
+            }),
+            None => return Err(ObjectLockRequestRejection::RetainUntilDateMissing),
+        },
         (None, Some(_)) => return Err(ObjectLockRequestRejection::ModeMissing),
     };
     Ok(RequestedObjectLock {
@@ -1063,6 +1105,14 @@ pub fn requested_event_hold(
             return Err(ObjectLockRequestRejection::EventHoldOnWithoutOneDuration)
         }
     };
+    // A count past the maximum its own unit publishes names a span the service will not hold a
+    // version for, so it is refused rather than recorded — and the version keeps whatever hold
+    // it carried, because this is judged before anything is written.
+    if duration.exceeds_published_maximum() {
+        return Err(ObjectLockRequestRejection::EventHoldDurationAboveMaximum(
+            duration,
+        ));
+    }
     Ok(Some(ObjectEventHold {
         held: true,
         duration: Some(duration),
@@ -1137,10 +1187,50 @@ impl DefaultRetentionPeriod {
     /// object written into it can be locked for — the write path never has to drop a lock it
     /// cannot compute.
     pub fn is_within_published_bounds(self) -> bool {
+        self.is_positive() && !self.exceeds_published_maximum()
+    }
+
+    /// The largest count this period's own UNIT may state: "the maximum value is 36,500" for a
+    /// count of days and "the maximum value is 100" for a count of years
+    /// (`EventHoldDuration$Days` / `$Years`, the same ceiling a default retention period runs
+    /// to — [`MAX_DEFAULT_RETENTION_DAYS`] and [`MAX_DEFAULT_RETENTION_YEARS`]).
+    pub fn published_maximum(self) -> i32 {
         match self {
-            Self::Days(days) => (1..=MAX_DEFAULT_RETENTION_DAYS).contains(&days),
-            Self::Years(years) => (1..=MAX_DEFAULT_RETENTION_YEARS).contains(&years),
+            Self::Days(_) => MAX_DEFAULT_RETENTION_DAYS,
+            Self::Years(_) => MAX_DEFAULT_RETENTION_YEARS,
         }
+    }
+
+    /// Whether the count states a period LONGER than [`Self::published_maximum`] allows — the
+    /// upper half of [`Self::is_within_published_bounds`], split out because a count past the
+    /// maximum has a sentence of its own ([`event_hold_duration_above_maximum_message`]).
+    pub fn exceeds_published_maximum(self) -> bool {
+        self.count() > self.published_maximum()
+    }
+
+    /// The UNIT this period's count is stated in, as a sentence reporting that unit's own
+    /// published maximum names it.
+    pub fn unit_name(self) -> &'static str {
+        match self {
+            Self::Days(_) => DAYS_UNIT_NAME,
+            Self::Years(_) => YEARS_UNIT_NAME,
+        }
+    }
+
+    /// The instant this period reaches when it is counted FORWARD from `at` — `None` when
+    /// that instant leaves the range this platform can hold.
+    ///
+    /// Counted from `at` at the resolution S3 records an instant at ([`recorded_instant`]), so
+    /// a date derived from a period is one the service could have reported, the way the date a
+    /// bucket's default retention locks a new version to is derived
+    /// ([`BucketDefaultRetention::retention_at`]). A count of zero or fewer names no span
+    /// forward of `at`, so such a period ends where it starts.
+    pub fn ends_at(self, at: SystemTime) -> Option<SystemTime> {
+        let at = recorded_instant(at)?;
+        let Ok(seconds) = u64::try_from(self.seconds()?) else {
+            return Some(at);
+        };
+        at.checked_add(std::time::Duration::from_secs(seconds))
     }
 
     /// Whether the COUNT the period is stated in is a positive one: a period runs FORWARD
@@ -1719,14 +1809,16 @@ impl Object {
     /// reports nothing rather than [`LEGAL_HOLD_OFF_STATUS`].
     ///
     /// ONE place, so `GetObject` and `HeadObject` report one version's lock identically.
-    pub fn reported_object_lock(&self) -> ReportedObjectLock {
+    /// `at` is the instant the lock is read at, which the date an event hold derives is
+    /// measured from ([`Self::reported_retain_until`]).
+    pub fn reported_object_lock(&self, at: SystemTime) -> ReportedObjectLock {
         let event_hold = self.event_hold;
         ReportedObjectLock {
             mode: self
                 .retention
                 .as_ref()
                 .map(|retention| retention.mode.clone()),
-            retain_until: self.retention.as_ref().map(|retention| retention.retain_until),
+            retain_until: self.reported_retain_until(at),
             legal_hold_status: self.legal_hold.map(|held| {
                 if held {
                     LEGAL_HOLD_ON_STATUS.to_string()
@@ -1742,6 +1834,40 @@ impl Object {
             event_hold_duration_days: event_hold.and_then(ObjectEventHold::reported_days),
             event_hold_duration_years: event_hold.and_then(ObjectEventHold::reported_years),
         }
+    }
+
+    /// The instant the Object Lock retention on this version runs to, as every reader of it
+    /// reports it at `at` — `None` for a version carrying no retention.
+    ///
+    /// The date the retention itself names, or the end of the EVENT HOLD on the version when
+    /// that reaches further: the hold states "how long the object remains protected after the
+    /// event hold is released" (`ObjectLockRetention$EventHoldDuration`) and is not released
+    /// while it is enabled, so the protection it gives is measured from the instant it is
+    /// looked at ([`ObjectEventHold::protects_until`]) — which is why the date reported for a
+    /// held version follows the clock, and why a call that releases the hold fixes it at the
+    /// release instant plus that duration.
+    ///
+    /// ONE place, so the retention subresource and the `x-amz-object-lock-retain-until-date`
+    /// of a read cannot report two different dates for one version, and so what the lock is
+    /// ENFORCED to ([`Self::retention_in_force_at`]) is the date the readers report.
+    pub fn reported_retain_until(&self, at: SystemTime) -> Option<SystemTime> {
+        let retain_until = self.retention.as_ref()?.retain_until;
+        Some(match self.event_hold.and_then(|hold| hold.protects_until(at)) {
+            Some(held_until) if held_until > retain_until => held_until,
+            _ => retain_until,
+        })
+    }
+
+    /// The retention PROTECTING this version at `at`, or `None` where none does: the one the
+    /// version carries while the period it runs to ([`Self::reported_retain_until`]) has not
+    /// gone by, since a retention "will expire" at that date
+    /// (`ObjectLockRetention$RetainUntilDate`) and an expired one restricts nothing.
+    ///
+    /// The judgement every call a retention can bar is made through, so the date a version is
+    /// protected to is the one its readers report.
+    pub fn retention_in_force_at(&self, at: SystemTime) -> Option<&ObjectRetention> {
+        let retention = self.retention.as_ref()?;
+        (at < self.reported_retain_until(at)?).then_some(retention)
     }
 
     /// Whether this object's bytes are ARCHIVED at `instant` — in a storage class that

@@ -29,9 +29,12 @@
 //! view … but they can't edit or delete", so rewriting its document is refused
 //! with the modelled `InvalidOperationException`
 //! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::resource_set_mutation_refusal`])
-//! and nothing is written. Creating a resource set out of scope is NOT that rule
-//! — the model's sentence is about an existing set — so a create stays a 200
-//! whatever status the new set is then reported with.
+//! and nothing is written. A CREATE answers to that same scope before it mints
+//! anything: `AdminScope$RegionScope` defines the Regions the administrator "can
+//! perform actions in", so a set in a Region it does not cover is refused with
+//! the same modelled `InvalidOperationException`
+//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::resource_set_creation_refusal`])
+//! rather than minted as a set its own creator may neither edit nor delete.
 //!
 //! ## Shape of an operation
 //!
@@ -317,6 +320,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // CREATE: mint the identifiers and the ARN.
             None => {
+                // Minting a resource set is the administrator's to do only in a
+                // Region the administrative scope in force covers — the Regions
+                // it "can perform actions in"
+                // ([`crate::state::ComAmazonawsFmsAwsfms20180101State::resource_set_creation_refusal`])
+                // — so a set outside it is refused before the token is judged
+                // and before anything is written: storing it would mint, in one
+                // call, exactly the set the same scope reports
+                // `OUT_OF_ADMIN_SCOPE` and so forbids its creator to edit or
+                // delete.
+                if let Some(refusal) = store.resource_set_creation_refusal(&region, now) {
+                    return Err(
+                        PutResourceSetErrorModeled::InvalidOperationException(refusal).into(),
+                    );
+                }
                 // "Update tokens are not allowed when creating a resource set" —
                 // `ResourceSet$UpdateToken`'s own documentation.
                 if requested_token.is_some() {

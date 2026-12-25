@@ -128,6 +128,11 @@ pub mod model_catalog;
 /// model it does not support.
 pub mod model_surface;
 
+/// What a `modelId` the service reads itself has to be SPELLED like — the form of the
+/// member `CountTokens` binds — and the sentence a value outside it earns.
+mod model_identifier;
+pub use model_identifier::*;
+
 /// The vector a text-embedding model answers, and the request and response envelope each
 /// provider publishes for it.
 pub mod embedding;
@@ -186,6 +191,8 @@ pub use invoke_validation::*;
 /// Applying the guardrail an invoke request NAMED, over the body that request carries — the
 /// other guardrail one invocation can be made under, beside the account-enforced one.
 pub mod invoke_guardrail;
+mod async_invoke_reference;
+pub use async_invoke_reference::*;
 
 // Re-exported so every caller reaches the stop-reason stage where it reached the
 // per-family vocabulary before: the per-family table MOVED into its own module,
@@ -496,6 +503,23 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
         }
     }
 
+    /// Whether `model_id` names its model by ARN — a `foundation-model`,
+    /// `inference-profile` or application-inference-profile ARN, or the ARN of any
+    /// other account-scoped inference resource — rather than by the model id
+    /// itself.
+    ///
+    /// An ARN names a RESOURCE, and a resource is reached by the action that serves
+    /// it: the surfaces that invoke a model serve either spelling, while the one
+    /// that counts an input's tokens serves the model id alone
+    /// ([`Self::resolve_model_for_count_tokens`]).
+    fn names_model_by_arn(&self, model_id: &str) -> bool {
+        match interpret_model_id(model_id) {
+            ModelIdentifier::BaseModel { named_by_arn, .. } => named_by_arn,
+            ModelIdentifier::ApplicationInferenceProfile { .. }
+            | ModelIdentifier::AccountResource => true,
+        }
+    }
+
     /// Resolve a `modelId` for a call that COUNTS the tokens of an input for the
     /// model it names, without invoking it.
     ///
@@ -505,7 +529,7 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     /// TOKENIZER's of the model it is counting for, so the operation is served
     /// only where the identifier names a foundation model whose tokenizer Amazon
     /// Bedrock runs, and every other resolvable identifier is refused with
-    /// [`COUNT_TOKENS_UNSUPPORTED_MESSAGE`] (`ValidationException`, 400). Two
+    /// [`COUNT_TOKENS_UNSUPPORTED_MESSAGE`] (`ValidationException`, 400). Three
     /// things make an identifier one of those:
     ///
     /// * the FOUNDATION MODEL itself has to be named, since this operation's
@@ -516,10 +540,16 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     ///   `ConversationalModelId`) — an identifier that names the model through an
     ///   inference profile names a routing resource, which has no tokenizer of its
     ///   own;
+    /// * it has to name that model by its MODEL ID and not by an ARN: an ARN names
+    ///   a resource of an account, and the recorded corpus shows the count served
+    ///   for a model id and refused for the very same model's
+    ///   `foundation-model` ARN, so the ARN spelling the member's documentation
+    ///   mentions is one the inference surfaces serve and this one does not
+    ///   ([`Self::names_model_by_arn`]);
     /// * the model named has to be one whose tokenizer is published for counting
     ///   ([`ModelEntry::supports_count_tokens`]).
     ///
-    /// The refusal is the model-capability one in both cases: the request named
+    /// The refusal is the model-capability one in every case: the request named
     /// something the service counts no tokens for, which is what that sentence
     /// says, and it is NOT the identifier-resolution refusal, since the identifier
     /// is a perfectly good one for an inference call.
@@ -528,8 +558,9 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
         model_id: &str,
     ) -> Result<&ModelEntry, ModelRejection> {
         let named_through_profile = self.names_inference_profile(model_id);
+        let named_by_arn = self.names_model_by_arn(model_id);
         let entry = self.resolve_model_for_inference(model_id)?;
-        if named_through_profile || !entry.supports_count_tokens {
+        if named_through_profile || named_by_arn || !entry.supports_count_tokens {
             return Err(ModelRejection::Invalid(
                 COUNT_TOKENS_UNSUPPORTED_MESSAGE.to_string(),
             ));
@@ -1325,163 +1356,6 @@ pub const ASYNC_INVOKE_FAILURE_MESSAGE: &str =
 pub const ASYNC_INVOKE_UNSUPPORTED_MESSAGE: &str =
     "The provided model doesn't support async inference.";
 
-/// The service's message for an invocation ARN it cannot read as naming one of
-/// its asynchronous invocations.
-pub const INVALID_ASYNC_INVOKE_ARN_MESSAGE: &str = "The provided Async Invoke arn is not valid";
-
-/// The service's message for a readable resource ARN that names a region other
-/// than the one the request was made in: each region serves its own
-/// invocations, so an ARN of another region names nothing this endpoint can
-/// report on.
-pub const FOREIGN_REGION_RESOURCE_ARN_MESSAGE: &str =
-    "The provided ARN is invalid for the service region";
-
-/// The service's message for an invocation ARN that is readable, is this
-/// account's and this region's, and names no invocation this service holds.
-///
-/// The placeholder is part of the service's own fixed text, not a slot for the
-/// requested ARN: the recorded refusal carries the template UNFILLED (the
-/// behavioural check `bedrock-runtime.cross-account-async-invoke-not-visible`
-/// asserts the message verbatim, braces included), and a client reads the ARN it
-/// asked about from its own request.
-pub const ASYNC_INVOKE_NOT_FOUND_MESSAGE: &str = "jobArn: {} is not found.";
-
-/// The service's message for a resource ARN whose account field is not the
-/// caller's own: the ARN is readable, so the refusal is an authorization one
-/// (`AccessDeniedException`, HTTP 403) and not an input one.
-pub const CROSS_ACCOUNT_RESOURCE_ARN_MESSAGE: &str =
-    "The provided resource ARN is from a different account.";
-
-/// The longest resource ARN a caller may name, in characters: the `@length`
-/// maximum every ARN shape of this model carries
-/// (`smithy_query(query="shape",shape="InvocationArn")`). A value past it is not
-/// a readable reference.
-pub const MAX_RESOURCE_ARN_LENGTH: usize = 2048;
-
-/// Why a resource ARN cannot be resolved for the caller that named it.
-///
-/// The variants are the ORDER the resolution runs in, which is what decides
-/// which refusal a caller sees when more than one holds: an ARN is read as this
-/// service's resource, placed in a region, attributed to the owner it was issued
-/// to, and only then looked up. Each variant carries the status and code its
-/// refusal is answered with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArnRejection {
-    /// Not readable as an ARN of this service's resource, and so naming no
-    /// invocation whoever owns it: `ValidationException`, HTTP 400.
-    Unreadable,
-    /// Readable, but naming another region: `ValidationException`, HTTP 400.
-    ForeignRegion,
-    /// Readable and in region, but not issued to this caller — the ARN names
-    /// another account, or carries an id this account's service could not have
-    /// minted: `AccessDeniedException`, HTTP 403.
-    ForeignAccount,
-}
-
-impl ArnRejection {
-    /// The service's own sentence for this rejection.
-    #[must_use]
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::Unreadable => INVALID_ASYNC_INVOKE_ARN_MESSAGE,
-            Self::ForeignRegion => FOREIGN_REGION_RESOURCE_ARN_MESSAGE,
-            Self::ForeignAccount => CROSS_ACCOUNT_RESOURCE_ARN_MESSAGE,
-        }
-    }
-}
-
-/// Resolve `value` as an invocation ARN this endpoint may report on, for a
-/// request served in `region`.
-///
-/// `Ok(())` says the ARN is one this endpoint owns the records for — whether or
-/// not a record exists, which is the CALLER's next question and this service's
-/// store's answer. The rungs are tried in the order [`ArnRejection`] documents,
-/// so a reference that is wrong in more than one way is reported on the first
-/// rule it breaks, and an ARN is never attributed to an account before it has
-/// been read as this service's.
-///
-/// Reading the reference and attributing it are DIFFERENT questions, and the
-/// refusals differ with them: whether the value is an async-invoke ARN of this
-/// region at all is a fault in the request, while who that ARN was issued to is
-/// an authorization answer. So an ARN this endpoint can read but that was issued
-/// to another owner is refused as an authorization failure rather than as a bad
-/// reference, and the id's own form is part of that attribution rather than a
-/// constraint of its own.
-pub fn resolve_invocation_arn(value: &str, region: &str) -> Result<(), ArnRejection> {
-    if value.chars().count() > MAX_RESOURCE_ARN_LENGTH {
-        return Err(ArnRejection::Unreadable);
-    }
-    let arn = ::service_common::arn::parse(value).ok_or(ArnRejection::Unreadable)?;
-    // The resource this operation reads is an async invocation of THIS service,
-    // so an ARN of another service, or of another of this service's resources,
-    // is not a reference it can read. `resource_id_of_type` is the shared reader
-    // of a `<type>/<id>` (or `<type>:<id>`) resource field.
-    let invocation_id = (arn.vendor == BEDROCK_ARN_VENDOR)
-        .then(|| ::service_common::arn::resource_id_of_type(value, ASYNC_INVOKE_ARN_RESOURCE_TYPE))
-        .flatten()
-        .ok_or(ArnRejection::Unreadable)?;
-    // An ARN whose resource field names its type and nothing after it addresses no
-    // invocation at all, so there is nothing to attribute to an owner.
-    if invocation_id.is_empty() {
-        return Err(ArnRejection::Unreadable);
-    }
-    if arn.region != region {
-        return Err(ArnRejection::ForeignRegion);
-    }
-    // WHO the reference was ISSUED TO. An async-invoke ARN is not a name a caller
-    // chooses: the service mints it for the account that submitted the invocation,
-    // so both fields that record the minting answer the ownership question — the
-    // account the ARN names, and whether the id it carries is one this account's
-    // service could have issued ([`is_minted_invocation_id`]). A reference failing
-    // either was issued to somebody else, which is an authorization refusal and
-    // not a fault in the request's syntax; a reference failing neither is this
-    // account's, whether or not a record for it is still held.
-    //
-    // The id's form belongs on THIS rung and not on the 400 one above, because that
-    // is where the recorded refusal puts it: the recording this rule comes from
-    // (`bedrock-runtime-async-invoke-lifecycle-and-errors#task#5`) asks about an
-    // in-region ARN whose `async-invoke/` id is twice the width the modelled
-    // `InvocationArn` `@pattern` admits — a constraint violation, had the service
-    // read it as one — and it is answered 403 `AccessDeniedException` with the
-    // cross-account sentence, not with a pattern violation. So ownership is decided
-    // before the id is read as a constrained value at all.
-    if arn.account != ::engine::emulator_account_id()
-        || !is_minted_invocation_id(invocation_id)
-    {
-        return Err(ArnRejection::ForeignAccount);
-    }
-    Ok(())
-}
-
-/// Whether `id` is an invocation id of the form this service mints: the twelve
-/// lowercase alphanumerics the modelled `InvocationArn` `@pattern` admits after
-/// `async-invoke/` (`smithy_query(query="shape",shape="InvocationArn")`), which
-/// is what [`ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState::mint_invocation_id`]
-/// produces.
-fn is_minted_invocation_id(id: &str) -> bool {
-    id.len() == INVOCATION_ID_LENGTH
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-}
-
-/// How many characters an invocation id carries.
-const INVOCATION_ID_LENGTH: usize = 12;
-
-/// The ARN vendor (service namespace) field every resource of this service
-/// carries.
-///
-/// The family's one statement of it
-/// (`service_common::bedrock::ARN_NAMESPACE`): every Bedrock-family model
-/// publishes the same `aws.api#service$arnNamespace`, so an ARN any of them
-/// addresses carries that one value — which is the control plane's namespace and
-/// not this data plane's endpoint prefix.
-const BEDROCK_ARN_VENDOR: &str = ::service_common::bedrock::ARN_NAMESPACE;
-
-/// The resource type an invocation ARN addresses
-/// (`smithy_query(query="shape",shape="InvocationArn")`).
-const ASYNC_INVOKE_ARN_RESOURCE_TYPE: &str = "async-invoke";
-
 /// The service's ONE message for a guardrail-enabled request whose INPUT it cannot
 /// read as the input of such a request — the reference that names the guardrail, or
 /// the body the guardrail is to be applied over.
@@ -1724,7 +1598,7 @@ pub const EMPTY_CHECK_CONFIG_MESSAGE: &str = "At least one check type must be co
 /// order for keeps the order it arrived in — the model's — because inventing one
 /// would change a message this service does not own. The paths are the
 /// framework's own member paths, whose collection step is `<n>.member`.
-const SERVICE_VALUE_ORDERS: [(&str, &str, &[&str]); 4] = [
+const SERVICE_VALUE_ORDERS: [(&str, &str, &[&str]); 5] = [
     (
         "checks.contentFilter.categories",
         "member.category",
@@ -1737,6 +1611,11 @@ const SERVICE_VALUE_ORDERS: [(&str, &str, &[&str]); 4] = [
     ),
     ("messages", "member.role", &MESSAGE_ROLE_ORDER),
     ("trace", "trace", &TRACE_MODE_ORDER),
+    (
+        "statusEquals",
+        "statusEquals",
+        &ASYNC_INVOKE_STATUS_ORDER,
+    ),
 ];
 
 /// The order this service quotes the value set of the member at `path` in, when

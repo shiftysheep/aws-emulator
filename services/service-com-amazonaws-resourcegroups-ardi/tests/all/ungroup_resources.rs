@@ -525,9 +525,8 @@ async fn unsupported_groups_and_invalid_requests_are_refused_as_bad_request() {
     let emulator = Emulator::new();
     let members: Vec<String> = RESOURCES[..2].iter().map(|a| (*a).to_string()).collect();
     group_with_members(&emulator, "served", &members).await;
-    // Groups that hold no static membership: each kind of query-populated group,
-    // one configured with a type no static-membership operation serves, and one
-    // created with no configuration at all.
+    // Groups that hold no static membership: each kind of query-populated group and
+    // one configured with a type no static-membership operation serves.
     emulator
         .ok(
             "/groups",
@@ -555,10 +554,12 @@ async fn unsupported_groups_and_invalid_requests_are_refused_as_bad_request() {
     emulator
         .ok(
             "/groups",
-            &json!({ "Name": "generic", "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }] }),
+            &json!({
+                "Name": "generic",
+                "Configuration": [{ "Type": "AWS::NetworkFirewall::RuleGroup" }]
+            }),
         )
         .await;
-    emulator.ok("/groups", &json!({ "Name": "bare" })).await;
 
     // (label, the whole request body)
     let cases: Vec<(String, Value)> = vec![
@@ -573,10 +574,6 @@ async fn unsupported_groups_and_invalid_requests_are_refused_as_bad_request() {
         (
             "a group configured with an unsupported type".to_string(),
             json!({ "Group": "generic", "ResourceArns": [members[0].clone()] }),
-        ),
-        (
-            "a group created with no configuration".to_string(),
-            json!({ "Group": "bare", "ResourceArns": [members[0].clone()] }),
         ),
         (
             "a ResourceArns entry that is not an ARN".to_string(),

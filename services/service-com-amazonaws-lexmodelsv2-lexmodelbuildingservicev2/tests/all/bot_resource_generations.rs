@@ -1460,3 +1460,234 @@ async fn a_read_of_a_request_the_triple_holds_none_of_is_refused() {
         "a request must be served at the address it was recorded at, got {served:?}"
     );
 }
+
+/// Start a generation against ONE version of the bot — the draft or a published number — and
+/// answer the whole response. [`start`] names the draft; this names the version a row asks
+/// for, which is the dimension the rows below differ along.
+async fn start_in_version(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    bot_version: &str,
+    locale_id: &str,
+    prompt: &str,
+) -> Value {
+    let (status, started) = call(
+        router,
+        "PUT",
+        &start_uri(bot_id, bot_version, locale_id),
+        Some(json!({ "generationInputPrompt": prompt })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: expected StartBotResourceGeneration to answer 202, got {status} \
+         {started:?}"
+    );
+    started
+}
+
+/// Read ONE request of one version back until it has left the transient status, or the
+/// deadline passes — [`settled_description`] for a version a row names rather than the draft.
+///
+/// The transition the clock owes is materialised by the next read, so this looks AGAIN rather
+/// than waiting a fixed time for it.
+async fn settled_description_in_version(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    bot_version: &str,
+    locale_id: &str,
+    generation_id: &str,
+) -> Value {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, response) =
+            describe(router, bot_id, bot_version, locale_id, generation_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeBotResourceGeneration to answer 200, got {status} \
+             {response:?}"
+        );
+        if text(&response, "generationStatus") != state::GENERATION_STATUS_IN_PROGRESS {
+            return response;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the generation request to leave {}, got {response:?}",
+            state::GENERATION_STATUS_IN_PROGRESS
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// A generation request is read back under the bot version its locale belongs to, whichever
+/// version that is, and under no other.
+///
+/// RULE: a generation request is made FOR one locale of ONE bot version, so the per-request
+/// read reports the record that whole address names, off the stored request, for the draft and
+/// for a published version alike; a read addressed at a sibling version — one that holds the
+/// same locale, snapshotted, and generation requests of its own — reports none of the other
+/// version's requests but the modelled `ResourceNotFoundException` (HTTP 404).
+#[tokio::test]
+async fn a_request_is_read_back_under_the_version_its_locale_belongs_to() {
+    let router = emulator();
+    let bot_id = bot_with_builder_locale(
+        &router,
+        "GenerationVersionBot",
+        &[("en_US", Some(BEDROCK_MODEL_ARN))],
+    )
+    .await;
+
+    // Publishing a version snapshots the locale, its descriptive bot builder and all, so the
+    // same locale id exists under a second version of the bot — each version holding its own
+    // generation requests. The number is the one the service minted, never one this test
+    // chose.
+    let (status, published) = call(
+        &router,
+        "PUT",
+        &format!("/bots/{bot_id}/botversions"),
+        Some(json!({
+            "botVersionLocaleSpecification": { "en_US": { "sourceBotVersion": DRAFT } }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "expected CreateBotVersion to answer 202, got {status} {published:?}"
+    );
+    let numbered = text(&published, "botVersion");
+
+    // The rows differ in the bot version the request is made against — the draft the locale
+    // was created on and the published number it was snapshotted into — and in the length of
+    // the prompt, at both published bounds of the modelled `GenerationInput` (length 100..2000).
+    let rows: Vec<(&str, String, usize)> = vec![
+        (
+            "the draft the locale was created on",
+            DRAFT.to_string(),
+            100,
+        ),
+        (
+            "the published version the locale was snapshotted into",
+            numbered.clone(),
+            2_000,
+        ),
+    ];
+
+    // What each row recorded: the case, the version it was recorded under, the id the start
+    // minted and the prompt it was given.
+    let mut recorded: Vec<(&str, String, String, String)> = Vec::new();
+    for (case, bot_version, length) in &rows {
+        let prompt = prompt_of_length(*length);
+        let started =
+            start_in_version(&router, case, &bot_id, bot_version, "en_US", &prompt).await;
+        let generation_id = text(&started, "generationId");
+        assert!(
+            is_generation_id(&generation_id),
+            "case {case:?}: expected a minted generationId, got {started:?}"
+        );
+        assert_eq!(
+            text(&started, "botVersion"),
+            *bot_version,
+            "case {case:?}: the start must record the request for the version it names, got \
+             {started:?}"
+        );
+
+        let settled = settled_description_in_version(
+            &router,
+            case,
+            &bot_id,
+            bot_version,
+            "en_US",
+            &generation_id,
+        )
+        .await;
+        assert_eq!(
+            (
+                text(&settled, "botId"),
+                text(&settled, "botVersion"),
+                text(&settled, "localeId"),
+                text(&settled, "generationId"),
+                text(&settled, "generationInputPrompt"),
+            ),
+            (
+                bot_id.clone(),
+                bot_version.clone(),
+                "en_US".to_string(),
+                generation_id.clone(),
+                prompt.clone(),
+            ),
+            "case {case:?}: the read must report the request the start recorded, got {settled:?}"
+        );
+        // The model is the one the LOCALE's builder names, which the snapshot carried into
+        // the published version with everything else the locale holds.
+        assert_eq!(
+            member(&settled, "modelArn"),
+            json!(BEDROCK_MODEL_ARN),
+            "case {case:?}: the read must report the model the locale's builder named, got \
+             {settled:?}"
+        );
+        // The listing of that version's locale is built from the same record, so it holds
+        // exactly the request that version was given.
+        let (status, listing) = list(&router, &bot_id, bot_version, "en_US", json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListBotResourceGenerations to answer 200, got {status} \
+             {listing:?}"
+        );
+        assert_eq!(
+            listed_ids(&listing),
+            vec![generation_id.clone()],
+            "case {case:?}: the version's locale must list its own request, got {listing:?}"
+        );
+
+        recorded.push((case, bot_version.clone(), generation_id, prompt));
+    }
+
+    // Each request is readable ONLY under the version it was made for, even though the
+    // sibling version holds the same locale and a request of its own.
+    for (case, bot_version, generation_id, _) in &recorded {
+        for (_, other_version, _, _) in &recorded {
+            if other_version == bot_version {
+                continue;
+            }
+            let (status, refused) =
+                describe(&router, &bot_id, other_version, "en_US", generation_id).await;
+            assert_eq!(
+                (status, error_code(&refused), text(&refused, "message")),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                ),
+                "case {case:?}: a request recorded under version {bot_version} must not be \
+                 read back under version {other_version}, got {status} {refused:?}"
+            );
+        }
+    }
+
+    // A version goes with everything held under it, generation requests included, so the
+    // request of the published version is no longer there once that version is deleted while
+    // the draft's own request stays.
+    let (status, deleted) = call(
+        &router,
+        "DELETE",
+        &format!("/bots/{bot_id}/botversions/{numbered}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "expected DeleteBotVersion to answer 202, got {status} {deleted:?}"
+    );
+    for (case, bot_version, generation_id, _) in &recorded {
+        let (status, response) =
+            describe(&router, &bot_id, bot_version, "en_US", generation_id).await;
+        let expected = if *bot_version == numbered { 404 } else { 200 };
+        assert_eq!(
+            status, expected,
+            "case {case:?}: after the published version went, a read of its request under \
+             version {bot_version} must answer {expected}, got {status} {response:?}"
+        );
+    }
+}

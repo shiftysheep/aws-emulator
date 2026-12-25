@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sub-channels holds its messages itself
         // ([`crate::state::ChannelRecord::message_sub_channel`]).
         let sub_channel_id = channel
-            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .message_sub_channel(input.sub_channel_id.as_deref(), Some(&input.chime_bearer))
             .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
         // Editing a message is a write to the CHANNEL's messages, so the caller has to
         // still belong to the channel at all: an identity BANNED from it is out of it
@@ -299,8 +299,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let status = message.status_structure();
         // The edited content is stored, so the channel's retention budget applies to it the
         // way it applies to the content a send stores: an edit GROWS what the channel
-        // retains, and every path that grows it re-applies both bounds.
-        channel.enforce_message_retention_bounds();
+        // retains, and every path that grows it re-applies both bounds. The record this
+        // edit just committed is the one the answer below reports as updated, so the
+        // eviction makes room by dropping the oldest OTHER message — an edit of the
+        // channel's oldest message is not a request to delete it
+        // ([`crate::state::ChannelRecord::enforce_message_retention_bounds`]).
+        channel.enforce_message_retention_bounds(&input.message_id);
 
         Ok(UpdateChannelMessageOutput {
             channel_arn: Some(channel_arn),

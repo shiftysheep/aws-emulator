@@ -555,22 +555,25 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// anybody called, and at [`MAX_ROLE_SESSIONS`] live entries the one closest to expiring
     /// gives way — so no caller can grow this map without a ceiling.
     pub withdrawn_credentials: BTreeMap<String, ::aws_smithy_types::DateTime>,
-    /// The ARN of every IAM entity this account has DELETED -> the unique id it held that
-    /// entity under (`Role$RoleId`, `User$UserId`), for as long as the account holds no
+    /// The ARN of every IAM entity this account has DELETED -> the record of its going (the
+    /// unique id it was held under, and when it went), for as long as the account holds no
     /// entity at that ARN again.
     ///
     /// What a stored `Principal` naming a deleted entity READS BACK AS: the account no longer
     /// holds the entity the ARN addressed, so the value a policy reports for it is that
     /// entity's own unique id ([`Self::record_deleted_entity`]) — and an entity created again
     /// at the SAME ARN relinks it ([`Self::relink_recreated_entity`]), which is why the id is
-    /// remembered rather than only written into the documents.
+    /// remembered rather than only written into the documents. The INSTANT it went is what a
+    /// service resolving a temporary credential of that entity reads
+    /// ([`Self::entity_withdrawal_is_in_force`]), measured on the emulator's own clock
+    /// ([`clock_now`]).
     ///
     /// Bounded at [`MAX_DELETED_ENTITY_IDS`] entries: a create at an ARN takes that ARN's
     /// entry away, so the map only grows with the DISTINCT ARNs the account has deleted and
     /// not created again, and past the ceiling the first entry gives way — so no caller can
     /// grow it without a bound. An ARN whose entry has gone reads back as the ARN it was
     /// written as, which is what a document naming an entity this account never held does.
-    pub deleted_entity_unique_ids: BTreeMap<String, String>,
+    pub deleted_entities: BTreeMap<String, DeletedEntityRecord>,
     /// `CertificateId` -> the signing certificate's record, including [`name_key`] of
     /// the user that holds it. `UploadSigningCertificate` is what fills this map,
     /// `ListSigningCertificates` pages over it, `UpdateSigningCertificate` moves one
@@ -1088,7 +1091,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             role_sessions: BTreeMap::new(),
             temporary_credentials: BTreeMap::new(),
             withdrawn_credentials: BTreeMap::new(),
-            deleted_entity_unique_ids: BTreeMap::new(),
+            deleted_entities: BTreeMap::new(),
             signing_certificates: BTreeMap::new(),
             ssh_public_keys: BTreeMap::new(),
             login_profiles: BTreeMap::new(),
@@ -2588,7 +2591,18 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// [`Self`] and this method is where the new collection joins the move.
     ///
     /// Answers `false` when `from_key` names no user, and does nothing.
-    pub fn rename_user(&mut self, from_key: &str, user_name: &str, path: &str) -> bool {
+    ///
+    /// `moved_at` is the instant the move was made at on the emulator's clock
+    /// ([`clock_now`]): the ARN the user moved AWAY FROM holds no entity any more, so the
+    /// record of that going carries the instant exactly as a delete's does
+    /// ([`Self::record_deleted_entity`]).
+    pub fn rename_user(
+        &mut self,
+        from_key: &str,
+        user_name: &str,
+        path: &str,
+        moved_at: ::aws_smithy_types::DateTime,
+    ) -> bool {
         let Some(mut user) = self.users.remove(from_key) else {
             return false;
         };
@@ -2656,7 +2670,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
         // rename to the ARN it already had moves nothing, which both calls answer by leaving
         // every document as it was.
         if moved_to != moved_from {
-            self.record_deleted_entity(&moved_from, &unique_id);
+            self.record_deleted_entity(&moved_from, &unique_id, moved_at);
             self.relink_recreated_entity(&moved_to);
         }
         true

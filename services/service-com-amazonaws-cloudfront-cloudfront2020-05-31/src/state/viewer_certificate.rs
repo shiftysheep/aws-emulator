@@ -27,6 +27,12 @@
 //!   names claimed ([`iam_store::ServerCertificateRecord::covers`], the same TLS name match
 //!   Certificate Manager applies).
 //!
+//! A distribution TENANT names its certificate in `Customizations$Certificate$Arn` instead —
+//! "the Certificate Manager (ACM) certificate" it overrides its distribution's with — and its
+//! viewers terminate TLS under that certificate over the domains the tenant claims, so the
+//! same three things are asked of it over those domains
+//! ([`unusable_customization_certificate`]).
+//!
 //! WHICH certificates the account holds, how each was come by and which names each covers
 //! are the facts of the SERVICES that hold them, so they are read in those services' own
 //! stores — the one `UploadServerCertificate` writes and `GetServerCertificate` reports, and
@@ -108,6 +114,35 @@ pub fn unusable_viewer_certificate<Eng: ::std::marker::Send + ::std::marker::Syn
         }
     }
     None
+}
+
+/// `Some(message)` when the Certificate Manager certificate `customizations` names cannot
+/// serve the domains `domains` — the names the call BINDS to the distribution tenant — and
+/// `None` when it can, when the customizations name no certificate, or when Certificate
+/// Manager resolves nothing for the ARN they name.
+///
+/// `Customizations$Certificate$Arn` is "the Amazon Resource Name (ARN) of the ACM
+/// certificate" a distribution tenant overrides its distribution's viewer certificate with,
+/// so it is the certificate the tenant's viewers terminate TLS under and the SAME three
+/// things are asked of it as of a distribution's own `ACMCertificateArn`
+/// ([`managed_certificate_unusable`]): the Region the ARN names, the status the holding
+/// service reports and the names it covers. A certificate that fails any of them is one
+/// CloudFront cannot present, which is what [`UNUSABLE_VIEWER_CERTIFICATE_MESSAGE`] states —
+/// and whether CloudFront can present the certificate at all is decided BEFORE the account's
+/// control of the domains is judged, because a domain cannot be served under a certificate
+/// that cannot be presented however well the domain is proven.
+pub fn unusable_customization_certificate<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
+    customizations: Option<&Customizations>,
+    domains: &[String],
+    now: SystemTime,
+) -> Option<&'static str> {
+    let certificate = customizations?.certificate.as_ref()?;
+    let arn = named_member(Some(&certificate.arn))?;
+    managed_certificate_unusable(engine, domains, arn, now)
+        .then_some(UNUSABLE_VIEWER_CERTIFICATE_MESSAGE)
 }
 
 /// The value a certificate member NAMES, or `None` for one left empty — the same reading

@@ -103,7 +103,9 @@ impl TypeDefinition {
     ///
     /// The whole definition is rendered — the description in front of it, the interfaces
     /// it implements, and every member the kind carries — so the document declares the
-    /// same type it was parsed from and parses back to it.
+    /// same type it was parsed from and parses back to it. A type a caller stated carries no
+    /// description of its own (`super::schema_types::TypeDefinition`), so what a report of
+    /// one renders in front of the declaration is nothing.
     pub fn render_sdl(&self) -> String {
         let mut lines = description_lines(self.description.as_deref());
         lines.push(self.declaration_line());

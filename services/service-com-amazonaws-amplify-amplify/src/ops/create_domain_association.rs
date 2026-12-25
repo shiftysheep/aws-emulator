@@ -307,10 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // be requested for is handed none.
         let verification_record =
             if certificate_outcome == crate::state::DomainCertificateOutcome::Managed {
-                crate::state::certificate_verification_record(
-                    &domain_association_arn,
+                Some(crate::state::certificate_verification_record(
                     &input.domain_name,
-                )
+                ))
             } else {
                 None
             };

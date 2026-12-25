@@ -5,11 +5,11 @@
 //! RULE: a listing's `NextToken` is an OPAQUE value the service itself minted for that
 //! request's scope — it carries no stored name — and it is honoured only when this store
 //! minted it for THIS listing of THIS resource; any other value names no position and is
-//! refused with the operation's own invalid-token error. A page is the next `MaxResults`
-//! entries of the list the request SELECTS, and it carries a `NextToken` exactly while that
-//! selection has a position after it — so where a name filter narrows the listing
-//! (`GetTables`' `Expression`), the tables it leaves out are passed over rather than taking a
-//! page's place, and a `MaxResults` larger than the biggest page the service
+//! refused with the operation's own invalid-token error. A response reads the next
+//! `MaxResults` entries of the list it enumerates and carries a `NextToken` exactly while that
+//! list has an entry after them — so where a name filter narrows what a response REPORTS
+//! (`GetTables`' `Expression`), the tables it leaves out are read and passed over rather than
+//! pulling a later one forward, and a `MaxResults` larger than the biggest page the service
 //! admits is refused at the request boundary.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
@@ -148,18 +148,19 @@ struct PageWalk {
     pages: &'static [&'static [&'static str]],
 }
 
-/// `GetTables` pages the tables its request SELECTS: `Expression` chooses which of the
-/// database's tables the listing holds ("only those tables whose names match the pattern are
-/// returned") and `MaxResults` is "the maximum number of tables to return in a single
-/// response", so each response carries the next that many MATCHING tables in the catalog's own
-/// name order and a table the filter leaves out is passed over rather than counted against a
-/// page. Every token it hands out is an opaque cursor this store minted for this database's
-/// listing, never a table name, and it names the position the page reported up to.
+/// `GetTables` reads its request's page WINDOW out of the database's own name order and
+/// reports what its `Expression` selects inside it: `MaxResults` is "the maximum number of
+/// tables to return in a single response" and the pattern returns "only those tables whose
+/// names match" it, so a response carries the matches among the next that many tables and a
+/// table the filter leaves out is read and passed over rather than pulling a later one forward.
+/// Every token it hands out is an opaque cursor this store minted for this database's
+/// listing, never a table name, and it names the position the response read up to.
 ///
 /// The rows differ along what the rule generalises over: how many tables are stored, the
-/// page size asked for (one, a size that divides the selection, one that does not, one past
-/// it, none at all), and whether an `Expression` narrows the listing — including a filter
-/// that matches nothing at all, and one whose matches are spread among non-matching tables.
+/// page size asked for (one, a size that divides the store, one that does not, one past
+/// it, none at all), and whether an `Expression` narrows what a window reports — including a
+/// filter that matches nothing at all, and one whose matches are spread among non-matching
+/// tables.
 #[tokio::test]
 async fn get_tables_pages_the_catalogs_list_behind_opaque_tokens() {
     let rows: &[PageWalk] = &[
@@ -207,7 +208,7 @@ async fn get_tables_pages_the_catalogs_list_behind_opaque_tokens() {
             pages: &[&["cloudfront_access_logs", "elb_logs"]],
         },
         PageWalk {
-            case: "a filtered listing, one match per page",
+            case: "a filtered listing, one table read per response",
             stored: &[
                 "elb_logs",
                 "cloudfront_access_logs",
@@ -216,16 +217,17 @@ async fn get_tables_pages_the_catalogs_list_behind_opaque_tokens() {
             ],
             page_size: Some(1),
             expression: Some("*_logs"),
-            // The table the filter leaves out is not part of the listing at all, so it is
-            // passed over rather than taking a page's place.
+            // The window the table the filter leaves out fills reports nothing, and continues
+            // the walk because a table follows it.
             pages: &[
                 &["cloudfront_access_logs"],
                 &["elb_logs"],
+                &[],
                 &["vpc_flow_logs"],
             ],
         },
         PageWalk {
-            case: "a filtered listing, two matches per page",
+            case: "a filtered listing, two tables read per response",
             stored: &[
                 "elb_logs",
                 "cloudfront_access_logs",
@@ -234,15 +236,16 @@ async fn get_tables_pages_the_catalogs_list_behind_opaque_tokens() {
             ],
             page_size: Some(2),
             expression: Some("*_logs"),
-            // Three matches at two per page: a full page, then the one that is left.
+            // Two windows of two: the first holds two matches, the second one match and the
+            // table the filter leaves out.
             pages: &[
                 &["cloudfront_access_logs", "elb_logs"],
                 &["vpc_flow_logs"],
             ],
         },
         PageWalk {
-            // The matches are separated by tables the filter leaves out, and those tables are
-            // not counted against the page: the two matches travel on one page.
+            // The matches are separated by tables the filter leaves out, and each window reports
+            // only the matches it read: one match per window here.
             case: "a filtered listing whose matches are spread apart",
             stored: &[
                 "alpha_logs",
@@ -253,14 +256,14 @@ async fn get_tables_pages_the_catalogs_list_behind_opaque_tokens() {
             ],
             page_size: Some(2),
             expression: Some("*_logs"),
-            pages: &[&["alpha_logs", "gamma_logs"]],
+            pages: &[&["alpha_logs"], &["gamma_logs"], &[]],
         },
         PageWalk {
             case: "a filter that matches nothing",
             stored: &["elb_logs", "cloudfront_access_logs"],
             page_size: Some(1),
             expression: Some("sales*"),
-            pages: &[&[]],
+            pages: &[&[], &[]],
         },
     ];
 
@@ -278,6 +281,13 @@ async fn get_tables_pages_the_catalogs_list_behind_opaque_tokens() {
         for table in *stored {
             create_table(&router, "logs_db", table).await;
         }
+        // The catalog's own order, which is the order a response's window is cut from: what a
+        // token carries is the last table the response READ, matching or not.
+        let mut ordered: Vec<&str> = stored.to_vec();
+        ordered.sort_unstable();
+        // The window one response reads: the size asked for, else the page a request naming
+        // none is served (the largest the model declares for `CatalogGetterPageSize`).
+        let window = usize::try_from(page_size.unwrap_or(100)).unwrap_or(usize::MAX);
 
         let mut token: Option<String> = None;
         for (index, reported) in pages.iter().enumerate() {
@@ -318,13 +328,14 @@ async fn get_tables_pages_the_catalogs_list_behind_opaque_tokens() {
             if let Some(cursor) = &token {
                 // The token is opaque, and it is this store's: it decodes only under the
                 // key this store minted it with and the scope of THIS database's listing,
-                // to the last table the page reported.
+                // to the last table the response read.
                 assert_discloses_nothing(case, cursor, stored);
+                let read = (index + 1).saturating_mul(window).min(ordered.len());
                 assert_eq!(
                     decode_page_token(&key, &table_scope("logs_db"), cursor).as_deref(),
-                    reported.last().copied(),
-                    "case {case}: page {index}'s token must carry the position the page \
-                     reached"
+                    read.checked_sub(1).and_then(|last| ordered.get(last).copied()),
+                    "case {case}: page {index}'s token must carry the position the response \
+                     read up to"
                 );
             }
         }

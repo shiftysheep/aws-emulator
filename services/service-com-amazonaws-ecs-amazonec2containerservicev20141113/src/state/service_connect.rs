@@ -33,9 +33,11 @@
 //!   name that is one label answers for its qualified form.
 //!
 //! A namespace named by ARN is the same namespace as one named by name
-//! ([`namespace_key`]), so services that spell it either way publish into one namespace; the
-//! name a default `dnsName` is qualified with is only known for a reference that IS a name,
-//! and for an ARN the short form is what the name resolves by.
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_identity_key`]), so
+//! services that spell it either way publish into one namespace; the name a default `dnsName`
+//! is qualified with is the reference itself where it is a name and the name this store learned
+//! for the namespace an ARN names, and where neither says it the short form is what the name
+//! resolves by.
 //!
 //! # What answers, and why that is real
 //!
@@ -70,7 +72,26 @@ const MAX_CLIENT_ALIASES: usize = 10;
 /// How many `services[]` entries of one configuration are read, for the same reason: the work
 /// one lookup does is bounded by this service rather than by the length of a list a caller
 /// sent. EMULATOR-CHOSEN.
-const MAX_SERVICE_CONNECT_SERVICES: usize = 100;
+pub(super) const MAX_SERVICE_CONNECT_SERVICES: usize = 100;
+
+/// The DISCOVERY NAME one `services[]` entry publishes under — the name of the Cloud Map
+/// service Amazon ECS creates for it ([`super::service_connect_registry`]) and the label a
+/// default `dnsName` is built from.
+///
+/// `ServiceConnectService$discoveryName` is "the name of the new Cloud Map service that Amazon
+/// ECS creates for this Amazon ECS service", and "if the `discoveryName` isn't specified, the
+/// port mapping name from the task definition is used" — so the entry's own name where it
+/// states one, and otherwise its `portName`. The empty string for an entry that names neither:
+/// such an entry publishes nothing.
+#[must_use]
+pub fn service_connect_discovery_name(entry: &ServiceConnectService) -> &str {
+    entry
+        .discovery_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| entry.port_name.trim())
+}
 
 /// WHERE a request to a Service Connect name is forwarded: the workload that answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,12 +189,7 @@ pub fn service_connect_client_endpoints(
     namespace_name: Option<&str>,
     declared_port: Option<i32>,
 ) -> Vec<(String, i32)> {
-    let discovery = entry
-        .discovery_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| entry.port_name.trim());
+    let discovery = service_connect_discovery_name(entry);
     if discovery.is_empty() {
         return Vec::new();
     }
@@ -250,7 +266,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         namespace_reference: &str,
         mut visit: impl FnMut(ServiceConnectName) -> bool,
     ) {
-        let wanted = namespace_key(namespace_reference);
+        let wanted = self.namespace_identity_key(namespace_reference);
         for service in self.services.values() {
             if service.status != SERVICE_ACTIVE {
                 continue;
@@ -258,13 +274,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             let Some(reference) = self.service_namespace(service) else {
                 continue;
             };
-            if namespace_key(&reference) != wanted {
+            if self.namespace_identity_key(&reference) != wanted {
                 continue;
             }
             // The NAME of the namespace, which a default `dnsName` is qualified with and which
-            // a short name is read against — known for a reference that is a name, and not for
-            // one that is an ARN of the namespace.
-            let namespace_name = (!is_namespace_arn(&reference)).then_some(reference);
+            // a short name is read against — the reference itself where it is a name, and the
+            // name this store learned for the namespace an ARN names
+            // ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_display_name`]).
+            let namespace_name = self.namespace_display_name(&reference);
             let Some(configuration) = service.service_connect_configuration.as_ref() else {
                 continue;
             };

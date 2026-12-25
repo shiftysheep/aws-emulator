@@ -20,8 +20,9 @@
 //!    path separator is refused even though it satisfies the member's modelled length
 //!    bounds, and a name that breaks the expression AND a bound is refused for both, the
 //!    expression first, with the clause count in the envelope's prefix. A name carried as
-//!    one ELEMENT of a list member earns this service's collapsed clause for a collection,
-//!    exactly as a modelled constraint broken there does.
+//!    one ELEMENT of a list member earns instead the one clause this service states at a
+//!    collection member, nesting that element shape's whole requirement set — the rule
+//!    `list_element_constraint_clauses.rs` owns.
 //! 4. **A pagination token no page boundary matches is refused with one fixed sentence.**
 //!    It carries no variable part: not the operation, and not the token the caller sent
 //!    back.
@@ -329,6 +330,15 @@ const EXPRESSION: &str = "Member must satisfy regular expression pattern: [^/]+"
 /// The requirement an application name under its modelled minimum length fails.
 const LENGTH_FLOOR: &str = "Member must have length greater than or equal to 1";
 
+/// The whole requirement set the element shape of `ApplicationNames` carries, which a clause
+/// stated at that collection member nests — the modelled `@length` 1..100 of
+/// `ApplicationName` (smithy_query shape="ApplicationName") and the expression above, in the
+/// order AWS states them.
+const APPLICATION_NAME_ELEMENT_SET: &str =
+    "Member must satisfy constraint: [Member must have length less than or equal to 100, \
+     Member must have length greater than or equal to 1, Member must satisfy regular \
+     expression pattern: [^/]+]";
+
 /// RULE 3: the rows span where the separator sits in the name (between two segments, at
 /// either end, doubled), the empty name — which breaks the expression AND the member's
 /// length floor — and the names the expression admits, including the shortest and the
@@ -470,30 +480,31 @@ async fn an_application_name_is_held_to_the_expression_it_must_match() {
                 answered.status,
                 answered.body
             );
-            let expected = format!(
-                "{}{}",
-                envelope(requirements.len()),
-                requirements
-                    .iter()
-                    .map(|requirement| if collapsed {
-                        // A constraint one of a collection's ELEMENTS broke is stated
-                        // once at the collection member, with the offending elements
-                        // bracketed and the element requirement nested — this service's
-                        // own form, which `request_refusals.rs` pins for its enumerated
-                        // list members.
-                        format!(
-                            "Value '[{name}]' at '{member}' failed to satisfy constraint: \
-                             Member must satisfy constraint: [{requirement}]"
-                        )
-                    } else {
-                        format!(
+            let expected = if collapsed {
+                // A constraint one of a collection's ELEMENTS broke is stated ONCE at the
+                // collection member, with the offending elements bracketed and the element
+                // shape's WHOLE requirement set nested — whichever of those requirements
+                // this name broke. `list_element_constraint_clauses.rs` owns that rule;
+                // this row is the one position an application name reaches it at.
+                format!(
+                    "{}Value '[{name}]' at '{member}' failed to satisfy constraint: \
+                     {APPLICATION_NAME_ELEMENT_SET}",
+                    envelope(1)
+                )
+            } else {
+                format!(
+                    "{}{}",
+                    envelope(requirements.len()),
+                    requirements
+                        .iter()
+                        .map(|requirement| format!(
                             "Value '{name}' at '{member}' failed to satisfy constraint: \
                              {requirement}"
-                        )
-                    })
-                    .collect::<Vec<String>>()
-                    .join("; ")
-            );
+                        ))
+                        .collect::<Vec<String>>()
+                        .join("; ")
+                )
+            };
             assert_eq!(
                 answered.error_message(),
                 expected,

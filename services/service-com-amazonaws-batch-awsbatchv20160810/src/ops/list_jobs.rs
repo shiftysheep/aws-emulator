@@ -8,11 +8,12 @@
 //! Results are built from the persisted jobs, newest first by `createdAt`, and
 //! paginated through `maxResults`/`nextToken`. Filtering follows the model's own docs:
 //! with no `filters`, `jobStatus` selects the status, and a listing that names none returns
-//! only `RUNNING` jobs OF A QUEUE ("the job status used to filter jobs in the specified
-//! queue … If you don't specify a status, only RUNNING jobs are returned") while a listing
-//! selected by `arrayJobId` or `multiNodeJobId` answers every child or node it chose, which
-//! is what those two members state they list ("lists all child jobs from within the
-//! specified array", "lists all nodes that are associated with the specified job");
+//! only `RUNNING` jobs ("If you don't specify a status, only RUNNING jobs are returned"),
+//! whichever of `jobQueue`, `arrayJobId` and `multiNodeJobId` chose the jobs it narrows —
+//! those three members say which jobs a listing is OVER, not which statuses it reports, and
+//! the member's own note tells a caller of an array to name the status it wants ("Array job
+//! parents are updated to PENDING … To view these jobs, filter by PENDING status until all
+//! child jobs reach a terminal state");
 //! with a `filters` entry, `jobStatus`
 //! is ignored except alongside `SHARE_IDENTIFIER`, only one filter may be used at a time,
 //! and the documented filter names are `JOB_NAME` (case-insensitive, `*` suffix matches a
@@ -368,28 +369,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if status_filter_applies {
-            // WHICH jobs a listing that names no status answers is the SELECTOR's: `jobStatus` is
-            // "the job status used to filter jobs in the specified queue … If you don't specify a
-            // status, only `RUNNING` jobs are returned", so the default narrowing belongs to the
-            // listing OF A QUEUE — which is also what the member's own note is about, a caller
-            // looking for the array PARENTS of a queue ("Array job parents are updated to PENDING
-            // when any child job is updated to RUNNABLE … To view these jobs, filter by PENDING
-            // status until all child jobs reach a terminal state").
-            //
-            // A listing selected by `arrayJobId` or `multiNodeJobId` is the job's OWN enumeration
-            // and each of those members states what it answers: `arrayJobId` "lists all child jobs
-            // from within the specified array" and `multiNodeJobId` "lists all nodes that are
-            // associated with the specified job". So a caller that names no status is answered
-            // ALL of them, whatever status each is in — a settled array enumerates its children
-            // rather than nothing — while a status the caller DID name selects among them, in
-            // every listing, because selecting is what the member is for.
-            match input.job_status.as_deref() {
-                Some(status) => jobs.retain(|job| job.status == status),
-                None if input.job_queue.is_some() => {
-                    jobs.retain(|job| job.status == batch::JOB_RUNNING);
-                }
-                None => {}
-            }
+            // WHICH STATUS a listing reports is `jobStatus`'s alone: "If you don't specify a
+            // status, only `RUNNING` jobs are returned". The three selectors say which jobs the
+            // listing is OVER — `jobQueue` the queue's, `arrayJobId` "all child jobs from within
+            // the specified array", `multiNodeJobId` "all nodes that are associated with the
+            // specified job" — and none of them says anything about the statuses reported, so
+            // the default narrowing applies to every one of them: a caller that names no status
+            // is answered the RUNNING members of the set it selected, and a caller that wants
+            // another status names it, which is what the member's own note tells a caller of an
+            // array to do ("Array job parents are updated to PENDING when any child job is
+            // updated to RUNNABLE … To view these jobs, filter by PENDING status until all child
+            // jobs reach a terminal state").
+            let wanted = input.job_status.as_deref().unwrap_or(batch::JOB_RUNNING);
+            jobs.retain(|job| job.status == wanted);
         }
 
         jobs.sort_by(|left, right| {

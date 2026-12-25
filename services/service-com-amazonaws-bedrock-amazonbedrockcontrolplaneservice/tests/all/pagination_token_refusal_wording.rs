@@ -8,8 +8,10 @@
 //! A `nextToken` this service did not issue is refused 400 `ValidationException` with the
 //! sentence the ANSWERING API states: Amazon Bedrock words this refusal per API, so
 //! `ListGuardrails` and `ListAutomatedReasoningPolicies` answer "This pagination token is
-//! invalid.", `ListInferenceProfiles` answers "The provided next token is invalid" and
-//! `ListPromptRouters` answers "The request contains an invalid next token" — each fixed text
+//! invalid.", `ListInferenceProfiles` and `ListCustomModelDeployments` answer "The provided
+//! next token is invalid", `ListPromptRouters` answers "The request contains an invalid next
+//! token" and `ListEvaluationJobs` answers "Parameter nextToken is not valid. Please use a
+//! valid nextToken and try again" — each fixed text
 //! with no variable part: the refusal quotes neither the token nor the member that carried it.
 //! The refusal reads the request and writes nothing, so a token a page really did hand back is
 //! still usable after one.
@@ -35,6 +37,8 @@ use crate::support::{emulator, Emulator, Reply};
 const PAGINATION_TOKEN_INVALID: &str = "This pagination token is invalid.";
 const NEXT_TOKEN_INVALID: &str = "The provided next token is invalid";
 const REQUEST_NEXT_TOKEN_INVALID: &str = "The request contains an invalid next token";
+const PARAMETER_NEXT_TOKEN_INVALID: &str =
+    "Parameter nextToken is not valid. Please use a valid nextToken and try again";
 
 /// One listing: the URI it is bound to, and the sentence its own API states.
 struct Listing {
@@ -45,7 +49,7 @@ struct Listing {
 
 /// The listings this suite drives, each with the sentence its API is recorded stating — or
 /// this service's own, for a listing whose own wording is not recorded
-/// (`smithy_query(query="operation",operation="ListGuardrails,ListAutomatedReasoningPolicies,ListInferenceProfiles,ListPromptRouters,ListProjects,ListCustomModels,ListProvisionedModelThroughputs")`).
+/// (`smithy_query(query="operation",operation="ListGuardrails,ListAutomatedReasoningPolicies,ListInferenceProfiles,ListPromptRouters,ListProjects,ListCustomModels,ListProvisionedModelThroughputs,ListCustomModelDeployments,ListEvaluationJobs")`).
 const LISTINGS: &[Listing] = &[
     Listing {
         case: "ListGuardrails",
@@ -81,6 +85,16 @@ const LISTINGS: &[Listing] = &[
         case: "ListProvisionedModelThroughputs",
         path: "/provisioned-model-throughputs",
         sentence: PAGINATION_TOKEN_INVALID,
+    },
+    Listing {
+        case: "ListCustomModelDeployments",
+        path: "/model-customization/custom-model-deployments",
+        sentence: NEXT_TOKEN_INVALID,
+    },
+    Listing {
+        case: "ListEvaluationJobs",
+        path: "/evaluation-jobs",
+        sentence: PARAMETER_NEXT_TOKEN_INVALID,
     },
 ];
 

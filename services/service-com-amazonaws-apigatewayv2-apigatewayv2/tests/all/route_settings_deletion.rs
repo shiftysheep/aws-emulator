@@ -31,6 +31,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_lifecycle::{
     as_str, call, emulator, error_code, instant, past_the_whole_millisecond_of,
+    routes_for_staged_route_settings,
 };
 
 /// The upper bound of `StringWithLengthBetween1And128`, the shape
@@ -189,12 +190,16 @@ async fn create_api(emulator: &MultiServiceRouter, case: &str, request: &Value) 
 }
 
 /// Create one stage under `api_id` and answer the `StageName` it is keyed by.
+///
+/// Every key of the stage's `routeSettings` map names a route of the api being staged, so
+/// the api is given those routes first ([`routes_for_staged_route_settings`]).
 async fn create_stage(
     emulator: &MultiServiceRouter,
     case: &str,
     api_id: &str,
     request: &Value,
 ) -> String {
+    routes_for_staged_route_settings(emulator, case, api_id, request).await;
     let (status, created) = call(
         emulator,
         "POST",

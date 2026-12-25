@@ -6,9 +6,10 @@
 //!
 //! RULE under test: a domain validation summary's `ValidationChallenge` carries the
 //! evidence the domain's current validation method asks the caller for — the `DNS` arm is
-//! reported for a DNS-validated name, carrying the CNAME ACM creates for it
-//! (`DnsValidationChallenge$ResourceRecord`) — and it is the SAME record the certificate's
-//! own detail reports at
+//! reported for a DNS-validated name, and the CNAME ACM creates for it
+//! (`DnsValidationChallenge$ResourceRecord`) is carried by the configuration currently IN
+//! EFFECT and by neither the configuration that was merely requested nor the summary itself
+//! — and it is the SAME record the certificate's own detail reports at
 //! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, a fully populated
 //! `ResourceRecord{Name, Type: CNAME, Value}` per covered name from the moment it is
 //! minted. WHERE each surface reports it is
@@ -29,10 +30,12 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::certificate_domain_validations::{
-    assert_resource_record, described_validations, summaries, PRIVATE_CA_ARN,
+    assert_resource_record, described_validations, summaries, ACTIVE_CONFIGURATION_MEMBER,
+    CONFIGURATION_MEMBER, PRIVATE_CA_ARN,
 };
 use crate::certificate_lifecycle::{
-    call, hold_pending_validations, request_certificate, router_with_engine, validation_zone,
+    call, hold_pending_validations, put_validation_configurations_in_effect_now,
+    request_certificate, router_with_engine, validation_zone,
 };
 
 use crate::certificate_validation_state_machine::make_validation_due_now;
@@ -74,9 +77,10 @@ async fn paged_summaries(
     }
 }
 
-/// Assert the summary for `domain` reports the DNS challenge arm carrying `record` — the
-/// CNAME the certificate's own detail reports for the same name — which is the record a
-/// client publishes.
+/// Assert the summary for `domain` publishes the DNS challenge carrying `record` — the
+/// CNAME the certificate's own detail reports for the same name, which is the record a
+/// client publishes — through the configuration IN EFFECT, while the configuration that was
+/// merely requested names the arm and carries no record.
 fn assert_dns_challenge_carries_the_record(
     case: &str,
     list: &[Value],
@@ -91,12 +95,20 @@ fn assert_dns_challenge_carries_the_record(
                 .is_some_and(|name| name.eq_ignore_ascii_case(domain))
         })
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"));
-    let configuration = &summary["RequestedValidationConfiguration"];
+    let requested = &summary[CONFIGURATION_MEMBER];
+    assert!(
+        requested["ValidationChallenge"]["DnsValidationChallenge"].is_object()
+            && requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"]
+                .is_null(),
+        "case {case}: the requested configuration names the DNS arm and publishes no record, \
+         got {requested}"
+    );
+    let configuration = &summary[ACTIVE_CONFIGURATION_MEMBER];
     let arm = &configuration["ValidationChallenge"]["DnsValidationChallenge"];
     assert_eq!(
         &arm["ResourceRecord"], record,
-        "case {case}: a DNS-validated name's arm carries the record the detail reports for \
-         it, got {configuration}"
+        "case {case}: a DNS-validated name's configuration in effect carries the record the \
+         detail reports for it, got {configuration}"
     );
     assert_eq!(
         record["Type"].as_str(),
@@ -203,8 +215,10 @@ async fn a_dns_challenge_names_the_arm_and_the_detail_carries_the_cname() {
         let (router, engine) = router_with_engine();
         let arn = request_certificate(&router, body).await;
         // The row is about the record the request minted, so the outcome the clock owes
-        // the request is held out rather than raced.
+        // the request is held out rather than raced, and the configuration it asked for is
+        // put into effect rather than waited for.
         hold_pending_validations(&engine);
+        put_validation_configurations_in_effect_now(&engine);
 
         // Read whole and one summary per page: the arm must read the same either way.
         let (whole, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
@@ -308,6 +322,9 @@ async fn a_domain_migrated_onto_dns_reports_the_dns_arm_and_a_new_cname() {
         }
 
         migrate_to(&router, case, &arn, "DNS").await;
+        // The migration re-mints each name's validation, so the configuration it stands
+        // under is one ACM has yet to put into effect.
+        put_validation_configurations_in_effect_now(&engine);
         let (migrated, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         let described = described_validations(&router, &arn).await;
         for name in *names {
@@ -365,6 +382,7 @@ async fn certificates_for_one_name_are_handed_one_record() {
     )
     .await;
     hold_pending_validations(&engine);
+    put_validation_configurations_in_effect_now(&engine);
 
     let (first_list, _next) = summaries(&router, &json!({ "CertificateArn": first })).await;
     let (second_list, _next) = summaries(&router, &json!({ "CertificateArn": second })).await;

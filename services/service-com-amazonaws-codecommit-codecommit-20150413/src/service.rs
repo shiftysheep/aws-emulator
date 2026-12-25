@@ -181,10 +181,15 @@ fn trigger_refusal_for(violation: &Violation) -> Option<Refused> {
             TriggerProblem::EventsMissing.message(),
         ),
         // `events` is the one enumerated member a trigger carries, so a value
-        // outside an enum inside a trigger is an event that is not one.
+        // outside an enum inside a trigger is an event that is not one — and the
+        // refusal NAMES it, which is the only thing that says which entry of which
+        // trigger was rejected.
         ViolationKind::EnumValue(_) => (
             "InvalidRepositoryTriggerEventsException",
-            TriggerProblem::EventsInvalid.message(),
+            match violation.value.as_deref() {
+                Some(event) => crate::state::trigger_event_not_allowed_message(event),
+                None => TriggerProblem::EventsInvalid.message(),
+            },
         ),
         _ if names("events") => (
             "InvalidRepositoryTriggerEventsException",

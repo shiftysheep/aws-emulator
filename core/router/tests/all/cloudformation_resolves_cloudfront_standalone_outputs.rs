@@ -198,6 +198,53 @@ fn output_key(row: &Row, read: Read) -> String {
     }
 }
 
+/// Whether a value the owning service answered is a UTC instant — the form every attribute
+/// these types publish as a timestamp (`CreatedTime`, `LastModifiedTime`) carries — read with
+/// the same modelled `date-time` parse the services themselves serialize through.
+fn is_instant(value: &str) -> bool {
+    value.ends_with('Z')
+        && ::aws_smithy_types::DateTime::from_str(
+            value,
+            ::aws_smithy_types::date_time::Format::DateTime,
+        )
+        .is_ok()
+}
+
+/// The whole-second field of an instant and its fractional digits, which is where two
+/// renderings of one instant may differ.
+fn seconds_and_fraction(instant: &str) -> (&str, &str) {
+    let utc = instant.strip_suffix('Z').unwrap_or(instant);
+    utc.split_once('.').unwrap_or((utc, ""))
+}
+
+/// RULE for an INSTANT a stack publishes: CloudFormation publishes a return value of an
+/// instant as UTC ISO-8601 at MILLISECOND precision — exactly three zero-padded fractional
+/// digits and a `Z` — naming the very instant the owning service answered, whatever precision
+/// that service rendered its own answer at. (A client comparing the output against that
+/// service's read renders the read at millisecond precision, so an output a digit short names
+/// the same instant in a form that comparison does not accept.)
+fn assert_published_instant(case: &str, key: &str, answered: &str, published: &str) {
+    let (answered_seconds, answered_fraction) = seconds_and_fraction(answered);
+    let (published_seconds, published_fraction) = seconds_and_fraction(published);
+    assert_eq!(
+        published_seconds, answered_seconds,
+        "case {case:?}: expected the output {key:?} to name the instant {answered}, got \
+         {published}"
+    );
+    // The milliseconds of the answered instant: its first three fractional digits, zero-padded
+    // where it carries fewer and with anything finer dropped — one rendering, not a range.
+    let milliseconds: String = answered_fraction
+        .chars()
+        .chain(std::iter::repeat('0'))
+        .take(3)
+        .collect();
+    assert_eq!(
+        published_fraction, milliseconds,
+        "case {case:?}: expected the output {key:?} to be {answered} at millisecond precision \
+         ({answered_seconds}.{milliseconds}Z), got {published}"
+    );
+}
+
 /// The JSON the row's output reads its resource with.
 fn output_value(row: &Row, read: Read) -> serde_json::Value {
     match read {
@@ -469,20 +516,30 @@ async fn every_declared_output_over_a_standalone_cloudfront_resource_carries_a_v
                  published, got {status} with body {read}"
             );
             // ...and every attribute the stack published for the resource is the value
-            // CloudFront's own read reports for it, digit for digit: the output is the
-            // resource's value, not a second rendering of it. The member the read answers
-            // carries the attribute's own name for each of these types.
+            // CloudFront's own read reports for it: the id, the ARN and the status digit for
+            // digit, and an INSTANT as that very instant at millisecond precision, which is
+            // the form CloudFormation publishes one in ([`assert_published_instant`]). The
+            // member the read answers carries the attribute's own name for each of these
+            // types.
             for attribute in row.reads.iter().filter_map(|read| match read {
                 Read::Ref => None,
                 Read::Att(attribute) => Some(*attribute),
             }) {
                 let key = output_key(row, Read::Att(attribute));
-                assert_eq!(
-                    elements(&read, attribute).first(),
-                    outputs.get(&key),
-                    "case {case:?}: expected the output {key:?} to be the {attribute} \
-                     CloudFront reports, got {outputs:?} against {read}"
-                );
+                let answered = elements(&read, attribute);
+                let answered = answered.first().map(String::as_str);
+                let published = outputs.get(&key).map(String::as_str);
+                match (answered, published) {
+                    (Some(answered), Some(published)) if is_instant(answered) => {
+                        assert_published_instant(case, &key, answered, published);
+                    }
+                    _ => assert_eq!(
+                        answered,
+                        published,
+                        "case {case:?}: expected the output {key:?} to be the {attribute} \
+                         CloudFront reports, got {outputs:?} against {read}"
+                    ),
+                }
             }
         }
     }

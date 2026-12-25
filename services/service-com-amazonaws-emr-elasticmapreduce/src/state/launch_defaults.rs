@@ -194,6 +194,47 @@ fn catalog_application(name: &str) -> Option<&'static CatalogApplication> {
 /// `com.amazonaws.emr#PlacementGroupStrategy`'s "no placement group" value.
 pub const PLACEMENT_GROUP_STRATEGY_NONE: &str = "NONE";
 
+/// The strategy Amazon EMR places `instance_role` under when the configuration the launch
+/// carried for that role names none.
+///
+/// "Amazon EC2 Placement Group strategy associated with instance role. Starting with Amazon
+/// EMR release 5.23.0, the only supported placement strategy is `SPREAD` for the `MASTER`
+/// instance role" (`PlacementGroupConfig$PlacementStrategy` doc): the member is optional, so
+/// a configuration may leave it out, and the one strategy that role is placed under is what
+/// the service then applies — which is why a described cluster states `SPREAD` for an entry
+/// the request left the strategy off. No other instance role may be configured at all
+/// ([`PLACEMENT_GROUP_INSTANCE_ROLES`]), so no other role has a strategy to supply.
+pub fn default_placement_strategy(instance_role: &str) -> Option<&'static str> {
+    (instance_role == instance_group_type::MASTER).then_some(PLACEMENT_GROUP_STRATEGY_SPREAD)
+}
+
+/// The placement group configurations a launch's `PlacementGroupConfigs` really configure:
+/// every entry the request listed, carrying the strategy its role is really placed under
+/// ([`default_placement_strategy`]) where the entry named none.
+///
+/// A cluster is described with the configuration it actually runs under rather than with the
+/// request's own words, so the default is materialised ONCE, when the cluster is created, and
+/// every later read reports it. Which of these entries creates an Amazon EC2 placement group
+/// at all is the sibling reading ([`created_placement_groups`]).
+pub fn effective_placement_group_configs(
+    requested: Vec<PlacementGroupConfig>,
+) -> Vec<PlacementGroupConfig> {
+    requested
+        .into_iter()
+        .map(|mut config| {
+            if config
+                .placement_strategy
+                .as_deref()
+                .is_none_or(str::is_empty)
+            {
+                config.placement_strategy =
+                    default_placement_strategy(&config.instance_role).map(str::to_string);
+            }
+            config
+        })
+        .collect()
+}
+
 /// The placement groups a launch's `PlacementGroupConfigs` really creates.
 ///
 /// "The configuration specifies the placement strategy that can be applied to instance
@@ -201,12 +242,17 @@ pub const PLACEMENT_GROUP_STRATEGY_NONE: &str = "NONE";
 /// `NONE` strategy asks for no Amazon EC2 placement group, so the launch creates none for
 /// that role and the cluster reports none — a described cluster states the placement
 /// groups that EXIST, not the entries the request listed.
-pub fn created_placement_groups(requested: Vec<PlacementGroupConfig>) -> Vec<PlacementGroupConfig> {
+///
+/// Read over the EFFECTIVE configurations ([`effective_placement_group_configs`]), so an
+/// entry that named no strategy is judged on the one its role is really placed under, and
+/// over the stored list by reference: a read copies the entries it serves and nothing else.
+pub fn created_placement_groups(requested: &[PlacementGroupConfig]) -> Vec<PlacementGroupConfig> {
     requested
-        .into_iter()
+        .iter()
         .filter(|config| {
             config.placement_strategy.as_deref() != Some(PLACEMENT_GROUP_STRATEGY_NONE)
         })
+        .cloned()
         .collect()
 }
 

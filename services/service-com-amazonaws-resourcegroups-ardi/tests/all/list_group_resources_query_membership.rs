@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::resource_group_lifecycle::{
-    error_code, is_modelled_token, static_group, Emulator, ACCOUNT,
+    error_code, is_modelled_token, queried_group, static_group, Emulator, ACCOUNT,
 };
 use super::ungroup_resources::sorted;
 
@@ -117,9 +117,9 @@ impl Fixtures {
             (BETA, json!({ "Stage": "Deploy", "Team": "Platform" })),
             (GAMMA, json!({ "Stage": "Archived", "Version": "4" })),
         ] {
-            fixtures
-                .create(HOME, &json!({ "Name": name, "Tags": tags }))
-                .await;
+            let mut request = queried_group(name);
+            request["Tags"] = tags;
+            fixtures.create(HOME, &request).await;
         }
         fixtures.create(HOME, &static_group(STATIC)).await;
         fixtures
@@ -437,7 +437,11 @@ async fn a_stack_query_group_reports_the_stack_query_error_and_no_resource() {
 /// it — and raises no query error, because it runs no query.
 #[tokio::test]
 async fn a_group_with_no_query_lists_its_recorded_memberships() {
-    let fixtures = Fixtures::new().await;
+    let mut fixtures = Fixtures::new().await;
+    // A configured group nothing has been grouped into: it runs no query, so it lists
+    // nothing at all.
+    let empty = "member-empty";
+    fixtures.create(HOME, &static_group(empty)).await;
     // (label, the group, the ARNs it must list)
     let cases: Vec<(&str, String, Vec<String>)> = vec![
         (
@@ -446,8 +450,8 @@ async fn a_group_with_no_query_lists_its_recorded_memberships() {
             sorted([INSTANCE, BUCKET, QUEUE, VAULT]),
         ),
         (
-            "a group with neither a query nor a membership",
-            ALPHA.to_string(),
+            "a configured group holding no membership",
+            empty.to_string(),
             Vec::new(),
         ),
     ];
@@ -597,10 +601,11 @@ async fn a_query_runs_over_the_group_s_own_region() {
     let away = "us-west-2";
     let mut fixtures = Fixtures::new().await;
     let west = fixtures
-        .create(
-            away,
-            &json!({ "Name": "member-west", "Tags": { "Stage": "Test" } }),
-        )
+        .create(away, &{
+            let mut request = queried_group("member-west");
+            request["Tags"] = json!({ "Stage": "Test" });
+            request
+        })
         .await;
     let home_probe = fixtures
         .probe(&tag_query(&json!({

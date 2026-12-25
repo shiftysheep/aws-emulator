@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteColumnStatisticsForPartition
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteColumnStatisticsForPartition`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteColumnStatisticsForPartition::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Drops the statistics the catalog holds for ONE column of ONE stored partition: the entry
+//! `UpdateColumnStatisticsForPartition` stored against the resolved catalog, database, table,
+//! partition and column ([`crate::state::PartitionEntry::column_statistics`]) — so a later
+//! read of that column (`GetColumnStatisticsForPartition`) reports it in `Errors` again, while
+//! the partition itself and its sibling columns are left exactly as they were.
+//!
+//! The partition-level twin of [`crate::ops::delete_column_statistics_for_table`], and
+//! IDEMPOTENT over the column it names for the same reason: a column the resolved partition
+//! holds no statistics for is already in the state the request asks for, so the call is served
+//! and nothing is removed. The absence of a column's statistics is reported where the catalog
+//! reports it, in band on the READ, and never promoted into a top-level refusal of this
+//! delete. What this delete DOES refuse is an address it cannot resolve: a database, a table
+//! or a `PartitionValues` list the catalog holds no partition for is the operation's modelled
+//! `EntityNotFoundException`, resolved exactly as the write of these statistics resolves it
+//! ([`crate::state::partition_statistics_target_mut`]).
+//!
+//! ## Who may make the call
+//!
+//! The statistics of a partition are WRITTEN through the partition, so this delete is
+//! authorized as the partition write — `glue:UpdatePartition` — taken on the Data Catalog the
+//! request addresses ([`crate::state::catalog_arn`]) rather than on the operation's own name.
+//! That is the action the service's own recorded refusal of this call names, which REFINES the
+//! `DeletePartition` its documentation below states; the write beside it
+//! (`crate::ops::update_column_statistics_for_partition`) documents the same action for itself,
+//! so both ways of changing a partition's column statistics are the partition write. A caller
+//! whose identity-based policies do not allow that action is refused `AccessDeniedException`
+//! naming it, before anything is looked up or removed, so a refused call leaves the stored
+//! statistics where they are ([`crate::state::identity_refusal_for_action`]).
 //!
 //! ## Shape of an operation
 //!
@@ -72,6 +92,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400) — widened in through `extra_errors` (see below):
+//!   "Access to a resource was denied", the class this service answers an unauthorized caller
+//!   with.
 //! * `EntityNotFoundException` (HTTP 400) — A specified entity does not exist
 //! * `GlueEncryptionException` (HTTP 400) — An encryption operation failed.
 //! * `InternalServiceException` (HTTP 500) — An internal service error occurred.
@@ -87,14 +110,17 @@ use super::types::*;
 // `DeleteColumnStatisticsForPartitionError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `DeleteColumnStatisticsForPartitionError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#DeleteColumnStatisticsForPartition")]
+// The operation's MODELED errors, widened by the ONE class the model does not declare and
+// this operation has to state: a caller the Data Catalog does not authorize. `extra_errors`
+// is how every other catalog surface that takes that decision widens its set
+// (`crate::ops::update_partition`, `crate::ops::delete_partition`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#DeleteColumnStatisticsForPartition",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum DeleteColumnStatisticsForPartitionErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     EntityNotFoundException(EntityNotFoundException),
     GlueEncryptionException(GlueEncryptionException),
     InternalServiceException(InternalServiceException),
@@ -153,18 +179,160 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteColumnStatisticsForPartition` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteColumnStatisticsForPartitionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteColumnStatisticsForPartition"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteColumnStatisticsForPartitionErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue Data Catalog store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database, the
+        // table and the partition inside it are looked up, so a request addressing no catalog
+        // this endpoint serves is never reported as a missing database: a `CatalogId` that is
+        // no Data Catalog id at all is a verdict on the request, a catalog of another account
+        // is reachable only through that catalog's own resource-based policy, and a
+        // well-formed id this account holds no catalog under is the catalog's own miss
+        // (`crate::state::catalog_refusal`). The action a cross-account refusal names is the
+        // one the caller is performing — the partition write below, not this operation's own
+        // name — so both halves of the decision blame the same action.
+        let catalog_refusal = crate::state::catalog_refusal(
+            &state.lock(),
+            &catalog_id,
+            &region,
+            PARTITION_WRITE_ACTION,
+        );
+        match catalog_refusal {
+            None => {}
+            Some(crate::state::CatalogRefusal::Invalid(message)) => {
+                return Err(invalid_input(message))
+            }
+            Some(crate::state::CatalogRefusal::NotFound(message)) => {
+                return Err(not_found(message))
+            }
+            Some(crate::state::CatalogRefusal::NotAuthorized(message)) => {
+                return Err(not_authorized(message))
+            }
+        }
+        // Whether IAM lets the CALLER drop this partition's column statistics is decided here,
+        // before anything is looked up or removed. The statistics of a partition are written
+        // THROUGH the partition, so the action is the partition write rather than this
+        // operation's own name, taken on the Data Catalog the request addresses — which is why
+        // a caller granted every other partition action and not that one is refused, and why
+        // the refusal names the action it is missing (`crate::state::identity_authorization`).
+        if let Some(message) = crate::state::identity_refusal_for_action(
+            &*self.engine,
+            ctx,
+            PARTITION_WRITE_ACTION,
+            &crate::state::catalog_arn(&region, &catalog_id),
+        ) {
+            return Err(not_authorized(message));
+        }
+        let mut store = state.lock();
+
+        // `DatabaseName`, `TableName`, `PartitionValues` and `ColumnName` are `@required` and
+        // every modelled constraint on them is refused at the boundary — so reaching here, the
+        // only question is what the catalog holds under those names.
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
+            return Err(not_found(crate::state::messages::database_not_found(
+                &input.database_name,
+            )));
+        };
+        let Some(table) = database
+            .tables
+            .get_mut(&crate::state::fold_name(&input.table_name))
+        else {
+            return Err(not_found(crate::state::messages::table_not_found(
+                &input.table_name,
+            )));
+        };
+        // The statistics of a partition's columns are addressed THROUGH that partition, and the
+        // value list is resolved the way every single-partition statistics surface resolves one
+        // (`crate::state::partition_statistics_target_mut`): a list over the aggregate byte
+        // ceiling addresses no partition of any table and is invalid input, and a well-formed
+        // list this table holds no partition for is the catalog's own miss.
+        let partition =
+            match crate::state::partition_statistics_target_mut(table, &input.partition_values) {
+                Ok(partition) => partition,
+                Err(
+                    refusal @ crate::state::PartitionStatisticsRefusal::ValuesOverAggregateLimit,
+                ) => return Err(invalid_input(refusal.message())),
+                Err(refusal @ crate::state::PartitionStatisticsRefusal::NotFound) => {
+                    return Err(not_found(refusal.message()))
+                }
+            };
+
+        // Taking the entry out IS the delete, and it touches NOTHING else the partition holds:
+        // its values, its storage descriptor and the statistics of its other columns stay as
+        // they were, so the partition is still readable by `GetPartition` afterwards. A
+        // partition holding no statistics for that column was already in the state this
+        // request asks for, so the call is served and nothing is removed.
+        let removed =
+            crate::state::remove_partition_column_statistics(partition, &input.column_name)
+                .is_some();
+        ::tracing::info!(
+            operation = "DeleteColumnStatisticsForPartition",
+            catalog_id = %catalog_id,
+            database = %input.database_name,
+            table = %input.table_name,
+            values = ?input.partition_values,
+            column = %input.column_name,
+            removed,
+            "deleted the column statistics of a Data Catalog partition column"
+        );
+
+        // "Delete the partition column statistics of a column": the removal is the whole
+        // answer, and `DeleteColumnStatisticsForPartitionResponse` carries no member at all.
+        Ok(DeleteColumnStatisticsForPartitionOutput {})
     }
+}
+
+/// The operation whose IAM action this delete is authorized under.
+///
+/// NOT this operation's own name, and NOT the action its own documentation names: that text
+/// reads "the Identity and Access Management (IAM) permission required for this operation is
+/// DeletePartition" (quoted in full in this module's header), and the RECORDED behaviour of the
+/// service refines it — a caller holding `glue:DeletePartition` and this operation's own action,
+/// and not `glue:UpdatePartition`, is refused, with the refusal naming `glue:UpdatePartition` on
+/// the catalog. The recording is the authority where it and the documentation disagree, so do
+/// not "correct" this back to `DeletePartition` from the model text.
+///
+/// It is also the coherent reading of the surface: the statistics of a partition are WRITTEN
+/// through the partition, and the write beside this delete
+/// (`crate::ops::update_column_statistics_for_partition`) documents exactly this action for
+/// itself, so both ways of changing a partition's column statistics are the partition write.
+const PARTITION_WRITE_ACTION: &str = "UpdatePartition";
+
+/// This operation's modelled miss: "A specified entity does not exist".
+fn not_found(message: String) -> DeleteColumnStatisticsForPartitionError {
+    DeleteColumnStatisticsForPartitionErrorModeled::EntityNotFoundException(
+        EntityNotFoundException {
+            message: Some(message),
+            from_federation_source: None,
+        },
+    )
+    .into()
+}
+
+/// This operation's modelled verdict on the REQUEST: "The input provided was not valid".
+fn invalid_input(message: String) -> DeleteColumnStatisticsForPartitionError {
+    DeleteColumnStatisticsForPartitionErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// The refusal a caller the Data Catalog does not authorize earns: "Access to a resource was
+/// denied", carrying the sentence the decision that refused it stated.
+fn not_authorized(message: String) -> DeleteColumnStatisticsForPartitionError {
+    DeleteColumnStatisticsForPartitionErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(message),
+    })
+    .into()
 }

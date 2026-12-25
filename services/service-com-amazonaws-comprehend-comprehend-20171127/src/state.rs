@@ -147,10 +147,12 @@ use sha2::{Digest, Sha256};
 mod datasets;
 mod flywheel_iterations;
 mod flywheels;
+mod reported_timestamps;
 
 pub use datasets::*;
 pub use flywheel_iterations::*;
 pub use flywheels::*;
+pub use reported_timestamps::*;
 
 use crate::ops::types::{
     ClassifierMetadata, DocumentClassificationJobProperties, DocumentClassifierInputDataConfig,
@@ -1245,8 +1247,8 @@ macro_rules! job_properties_projections {
                         job_name: self.job_name.clone(),
                         job_status: Some(self.job_status.clone()),
                         message: self.message.clone(),
-                        submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
-                        end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+                        submit_time: Some(reported_instant(self.submit_time)),
+                        end_time: self.end_time.map(reported_instant),
                         input_data_config: Some(self.input_data_config.clone()),
                         output_data_config: Some(self.output_data_config.clone()),
                         language_code: self.language_code.clone(),
@@ -1289,8 +1291,8 @@ impl AnalysisJob {
             job_name: self.job_name.clone(),
             job_status: Some(self.job_status.clone()),
             message: self.message.clone(),
-            submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
-            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            submit_time: Some(reported_instant(self.submit_time)),
+            end_time: self.end_time.map(reported_instant),
             input_data_config: Some(self.input_data_config.clone()),
             output_data_config: Some(PiiOutputDataConfig {
                 s3_uri: self.output_data_config.s3_uri.clone(),
@@ -1315,8 +1317,8 @@ impl AnalysisJob {
             job_name: self.job_name.clone(),
             job_status: Some(self.job_status.clone()),
             message: self.message.clone(),
-            submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
-            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            submit_time: Some(reported_instant(self.submit_time)),
+            end_time: self.end_time.map(reported_instant),
             input_data_config: Some(self.input_data_config.clone()),
             output_data_config: Some(self.output_data_config.clone()),
             data_access_role_arn: Some(self.data_access_role_arn.clone()),
@@ -1337,8 +1339,8 @@ impl AnalysisJob {
             job_name: self.job_name.clone(),
             job_status: Some(self.job_status.clone()),
             message: self.message.clone(),
-            submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
-            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            submit_time: Some(reported_instant(self.submit_time)),
+            end_time: self.end_time.map(reported_instant),
             entity_recognizer_arn: self.entity_recognizer_arn.clone(),
             input_data_config: Some(self.input_data_config.clone()),
             output_data_config: Some(self.output_data_config.clone()),
@@ -1362,8 +1364,8 @@ impl AnalysisJob {
             job_name: self.job_name.clone(),
             job_status: Some(self.job_status.clone()),
             message: self.message.clone(),
-            submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
-            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            submit_time: Some(reported_instant(self.submit_time)),
+            end_time: self.end_time.map(reported_instant),
             document_classifier_arn: self.document_classifier_arn.clone(),
             input_data_config: Some(self.input_data_config.clone()),
             output_data_config: Some(self.output_data_config.clone()),
@@ -2869,14 +2871,10 @@ impl DocumentClassifier {
             language_code: Some(self.language_code.clone()),
             status: Some(self.status.clone()),
             message: self.message.clone(),
-            submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
-            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
-            training_start_time: self
-                .training_start_time
-                .map(::aws_smithy_types::DateTime::from),
-            training_end_time: self
-                .training_end_time
-                .map(::aws_smithy_types::DateTime::from),
+            submit_time: Some(reported_instant(self.submit_time)),
+            end_time: self.end_time.map(reported_instant),
+            training_start_time: self.training_start_time.map(reported_instant),
+            training_end_time: self.training_end_time.map(reported_instant),
             input_data_config: self.input_data_config.clone(),
             output_data_config: self.output_data_config.clone(),
             classifier_metadata: self.classifier_metadata.clone(),
@@ -3072,8 +3070,8 @@ impl Endpoint {
             desired_model_arn: None,
             desired_inference_units: Some(self.desired_inference_units),
             current_inference_units: self.current_inference_units,
-            creation_time: Some(::aws_smithy_types::DateTime::from(self.creation_time)),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_time)),
+            creation_time: Some(reported_instant(self.creation_time)),
+            last_modified_time: Some(reported_instant(self.last_modified_time)),
             data_access_role_arn: self.data_access_role_arn.clone(),
             desired_data_access_role_arn: None,
             flywheel_arn: self.flywheel_arn.clone(),
@@ -3990,10 +3988,12 @@ where
 pub const DEFAULT_REGION: &str = "us-east-1";
 
 /// A `SystemTime` as the epoch-relative `(seconds, subsecond nanos)` pair a modelled
-/// timestamp compares against. Goes through the modelled timestamp type, so a time
-/// and a filter bound are always compared on the same scale.
+/// timestamp compares against. Goes through [`reported_instant`], the one reading of a
+/// stored instant this service answers with, so a time and a filter bound are always
+/// compared at the resolution the responses report — a record is never excluded by a
+/// bound equal to the timestamp it reports.
 pub fn epoch_parts(time: SystemTime) -> (i64, u32) {
-    datetime_parts(&::aws_smithy_types::DateTime::from(time))
+    datetime_parts(&reported_instant(time))
 }
 
 /// A modelled timestamp as the same epoch-relative pair as [`epoch_parts`].

@@ -564,20 +564,6 @@ pub struct StageRun {
     /// execution has not reached yet ([`plan_stage_at`]); the first step that reaches it
     /// records the instant its crossing falls due.
     pub entry_due: Option<SystemTime>,
-    /// Whether the last step found this execution HELD OUT of the stage.
-    ///
-    /// Something keeps an execution out of a stage when the turn of that stage belongs to
-    /// another execution, when the crossing into it is disabled (at either of the two
-    /// addresses that name that one crossing — this stage's inbound transition or the
-    /// outbound transition of the stage before it, see [`disabled_transitions`]), or when
-    /// the pipeline has not admitted the execution past that boundary at all
-    /// ([`super::PipelineExecutionRecord::queued`]). Only then is the execution WAITING for
-    /// the stage, which is what a newer execution catching up with it there supersedes
-    /// (`super::driver`); an execution at a boundary nothing closes is crossing it, and the
-    /// span its crossing takes is not a wait. Re-evaluated by every step, so the flag states
-    /// what last closed the boundary rather than what happens to close it at the instant a
-    /// reader looks.
-    pub held_out: bool,
     /// This stage's actions, in declaration order.
     pub actions: Vec<ActionRun>,
     /// The finished runs of this stage's actions that a RETRY replaced, oldest first.
@@ -749,10 +735,11 @@ pub fn plan_stage(
 /// disabled transition, a gate a caller overrode) records a fresh instant for as long as
 /// it stays held.
 ///
-/// A run is WAITING at a boundary only while something closes it ([`StageRun::held_out`]),
-/// which is what `Superseded` is for: a start that catches up with a run held out of a
-/// stage takes that stage instead of queueing behind it, while a run crossing a boundary
-/// nothing closes keeps its turn.
+/// A run that has not entered a stage is WAITING at its boundary, whatever keeps it there
+/// — another execution's turn, a disabled transition, or only the span the crossing takes
+/// — which is what `Superseded` is for: a start that catches up with a run at a boundary it
+/// has not crossed takes that stage instead of queueing behind it, because a run that is
+/// not inside a stage holds it against nobody (`super::driver`).
 fn plan_stage_at(
     declaration: &PipelineDeclaration,
     index: usize,
@@ -764,7 +751,6 @@ fn plan_stage_at(
         declaration_index: index,
         status: None,
         entry_due: None,
-        held_out: false,
         blocked_by: None,
         overridden: BTreeSet::new(),
         actions: stage

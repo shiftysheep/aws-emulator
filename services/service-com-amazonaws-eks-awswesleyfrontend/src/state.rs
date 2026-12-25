@@ -4895,6 +4895,7 @@ pub mod kubernetes_rbac;
 pub mod kubernetes_remote_command;
 pub mod kubernetes_resource_quotas;
 pub mod kubernetes_resource_versions;
+pub mod kubernetes_secrets;
 pub mod kubernetes_self_subject_review;
 pub mod kubernetes_service_account_tokens;
 pub mod kubernetes_services;
@@ -4976,6 +4977,7 @@ pub use kubernetes_endpoints::{EndpointsObject, ENDPOINTS_KIND, ENDPOINTS_RESOUR
 pub use kubernetes_fargate::{ClusterCapacity, FargateNode};
 pub use kubernetes_metadata::ObjectMetadata;
 pub use kubernetes_nodes::NodeInstance;
+pub use kubernetes_secrets::{SecretObject, MAX_SECRETS_PER_NAMESPACE};
 pub use kubernetes_resource_quotas::{
     Quantity, ResourceQuotaObject, MAX_RESOURCE_QUOTAS_PER_NAMESPACE,
 };

@@ -92,9 +92,9 @@ const CALENDAR_WEEK_SHIFT_SECS: f64 = 4.0 * 86_400.0;
 ///
 /// Two things decide which periods an evaluation covers: where the boundaries between the periods
 /// fall, which comes from the alarm's `EvaluationWindow`, and whether the period the clock is in
-/// may be graded before that period has closed, which that window and the granularity the series
-/// is stored at decide together ([`Self::grading_the_open_period`]). Everything else about the
-/// evaluation is the same for either window — the statistic over each period, the m-of-n
+/// may be graded before that period has closed, which that window and the FINEST granularity the
+/// series is stored at decide together ([`Self::grading_the_open_period`]). Everything else about
+/// the evaluation is the same for either window — the statistic over each period, the m-of-n
 /// predicate, the missing-data treatment and the explanation — so this is the whole of the
 /// difference between them.
 #[derive(Debug, Clone, Copy)]
@@ -144,10 +144,10 @@ impl EvaluationGrid {
     }
 
     /// The same grid, told whether the period the clock is IN is one it may grade: it is, for a
-    /// ROLLING range over a series stored at a granularity of `storage_span` seconds whose periods
-    /// are `period` seconds wide, once that granularity is at least the period's own width AND the
-    /// series already holds its value for that period — `newest_instant` being the newest instant
-    /// the series has a value at, as of `now_secs`.
+    /// ROLLING range over a series whose FINEST granularity is `storage_span` seconds and whose
+    /// periods are `period` seconds wide, once that granularity is at least the period's own width
+    /// AND the series already holds its value for that period — `newest_instant` being the newest
+    /// instant the series has a value at, as of `now_secs`.
     ///
     /// A period the clock is in is still being published INTO — "CloudWatch aggregates all data
     /// points with time stamps that fall within each one-hour period" — so what an evaluation
@@ -156,8 +156,8 @@ impl EvaluationGrid {
     /// missing-data treatment would make of one.
     ///
     /// What it CAN read there is a value the period already holds and can hold no more of. Where
-    /// the series is stored at a granularity at least as wide as the period, that period has
-    /// exactly one instant the series can hold a value at
+    /// EVERY datapoint of the series is stored at a granularity at least as wide as the period,
+    /// that period has exactly one instant the series can hold a value at
     /// ([`crate::state::StoredDatum::aggregated_instant`]) and no room for another: a
     /// regular-resolution series "CloudWatch stores at 1-minute resolution" holds one value per
     /// minute however often its client publishes. So the value such a period already holds is the
@@ -165,8 +165,10 @@ impl EvaluationGrid {
     /// withholding a verdict over the data it HAS — for up to one of the alarm's own periods of wall
     /// clock, where this store owes that verdict within the span every transition of its clock owes
     /// ([`super::WRITE_EVALUATION_DELAY_SECS`], the compression of the per-period cadence an alarm
-    /// is evaluated on). A series stored more finely than the period has instants inside it that it
-    /// has no value at yet, so such a period is read only once it has closed.
+    /// is evaluated on). A series stored more finely than the period — one holding a
+    /// high-resolution datapoint ANYWHERE, whatever the rest of it was published at, which is why
+    /// the granularity this reads is the finest of them — has instants inside such a period that it
+    /// has no value at yet, so that period is read only once it has closed.
     ///
     /// An ALIGNED range is never told this: its periods are the CALENDAR's, "fixed clock boundaries
     /// that match the alarm's period" (`WallClockWindow`), and a client that asked for its ranges

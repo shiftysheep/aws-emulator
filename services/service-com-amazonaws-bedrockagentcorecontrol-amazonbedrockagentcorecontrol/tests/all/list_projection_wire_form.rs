@@ -1227,3 +1227,188 @@ fn every_reported_timestamp_member_schema_carries_the_format_the_model_names() {
         );
     }
 }
+
+/// RULE 2 on the METADATA-ONLY projections, whose element shape is a different one the same
+/// rule governs: the two instants of a summary are RFC 3339 date-time strings — `PolicySummary`
+/// and `GetPolicySummaryResponse` target `DateTimestamp` for both of them, exactly as the full
+/// `Policy` does (`smithy_query(query="shape",shape="PolicySummary")` and
+/// `smithy_query(query="operation",operation="GetPolicySummary,GetPolicyEngineSummary")`) — and
+/// they are the instants the FULL read of the same resource reports, because one stored record
+/// stands behind both projections.
+///
+/// `tests/all/policy_summary_listing.rs` pins WHICH members a summary carries and that an entry
+/// equals the summary read; what is new here is the wire FORM those members take, which an
+/// entry-equals-read comparison cannot see: two epoch numbers compare equal just as well.
+///
+/// The rows differ along what the rule generalises over: the operation and shape the member is
+/// reported on (a listing entry, a metadata-only read of a policy, a metadata-only read of an
+/// engine) and the enforcement mode the policy carries — the model's default and the other value
+/// of the enum.
+#[tokio::test]
+async fn a_metadata_only_projection_renders_its_instants_in_the_form_the_model_names() {
+    let router = router();
+
+    let engine_id = text(
+        &ok(
+            &router,
+            "POST",
+            "/policy-engines",
+            REGION,
+            Some(&json!({"name": "SummaryProjectionEngine"})),
+        )
+        .await,
+        "/policyEngineId",
+    );
+
+    // (case, request body, the enforcement mode the answer must report)
+    let requested: [(&str, Value, &str); 2] = [
+        (
+            "a policy on the model's default enforcement mode",
+            json!({
+                "name": "SummarizedCedarPolicy",
+                "definition": cedar_definition("invokeTool"),
+            }),
+            // `EnforcementMode` carries `@default("ACTIVE")`
+            // (`smithy_query(query="shape",shape="EnforcementMode")`), so a create that
+            // names none reports that one.
+            "ACTIVE",
+        ),
+        (
+            "a policy on the other enforcement mode",
+            json!({
+                "name": "SummarizedLogOnlyPolicy",
+                "enforcementMode": "LOG_ONLY",
+                "definition": {"policy": {"statement":
+                    "forbid(principal, action, resource) when { tool == \"search\" };"}},
+            }),
+            "LOG_ONLY",
+        ),
+    ];
+
+    let mut rows: Vec<(&str, String, &str)> = Vec::new();
+    for (case, body, enforcement_mode) in &requested {
+        let created = ok(
+            &router,
+            "POST",
+            &format!("/policy-engines/{engine_id}/policies"),
+            REGION,
+            Some(body),
+        )
+        .await;
+        rows.push((case, text(&created, "/policyId"), enforcement_mode));
+    }
+
+    // Both planes settle before anything is compared, so no two answers compared below can
+    // straddle the transition the create owes: what is under test is the wire form, not the
+    // clock.
+    await_active(
+        &router,
+        "a settled policy engine",
+        &format!("/policy-engines/{engine_id}"),
+    )
+    .await;
+    for (case, policy_id, _) in &rows {
+        await_active(
+            &router,
+            case,
+            &format!("/policy-engines/{engine_id}/policies/{policy_id}"),
+        )
+        .await;
+    }
+
+    let listed = ok(
+        &router,
+        "GET",
+        &format!("/policy-engines/{engine_id}/policy-summaries?maxResults=100"),
+        REGION,
+        None,
+    )
+    .await;
+    assert_eq!(
+        at(&listed, "/policies").as_array().map_or(0, Vec::len),
+        rows.len(),
+        "the summary listing reports every policy the rows created, got {listed}"
+    );
+
+    for (case, policy_id, enforcement_mode) in &rows {
+        let entry = entry_of(&listed, "policies", "policyId", policy_id);
+        let read = ok(
+            &router,
+            "GET",
+            &format!("/policy-engines/{engine_id}/policy-summaries/{policy_id}"),
+            REGION,
+            None,
+        )
+        .await;
+
+        assert_eq!(
+            at(&entry, "/enforcementMode"),
+            json!(enforcement_mode),
+            "case {case:?}: expected the enforcement mode the policy carries, got {entry}"
+        );
+
+        for member in ["createdAt", "updatedAt"] {
+            assert_date_time(
+                case,
+                &format!("ListPolicySummaries/PolicySummary/{member}"),
+                &at(&entry, &format!("/{member}")),
+            );
+            assert_date_time(
+                case,
+                &format!("GetPolicySummary/{member}"),
+                &at(&read, &format!("/{member}")),
+            );
+        }
+
+        // One stored record behind both projections: the full read of the same policy reports
+        // the very same instants, in the very same rendering.
+        let full = ok(
+            &router,
+            "GET",
+            &format!("/policy-engines/{engine_id}/policies/{policy_id}"),
+            REGION,
+            None,
+        )
+        .await;
+        for member in ["createdAt", "updatedAt"] {
+            assert_eq!(
+                at(&entry, &format!("/{member}")),
+                at(&full, &format!("/{member}")),
+                "case {case:?}: expected the summary's {member} to be the full read's, got \
+                 {entry} beside {full}"
+            );
+        }
+    }
+
+    // The engine's own metadata-only read is the same projection of the same record: its two
+    // instants are date-time strings and the very ones the full read reports.
+    let engine_summary = ok(
+        &router,
+        "GET",
+        &format!("/policy-engine-summaries/{engine_id}"),
+        REGION,
+        None,
+    )
+    .await;
+    let engine_read = ok(
+        &router,
+        "GET",
+        &format!("/policy-engines/{engine_id}"),
+        REGION,
+        None,
+    )
+    .await;
+    for member in ["createdAt", "updatedAt"] {
+        assert_date_time(
+            "the engine's metadata-only read",
+            &format!("GetPolicyEngineSummary/{member}"),
+            &at(&engine_summary, &format!("/{member}")),
+        );
+        assert_eq!(
+            at(&engine_summary, &format!("/{member}")),
+            at(&engine_read, &format!("/{member}")),
+            "case \"the engine's metadata-only read\": expected the summary's {member} to be \
+             the full read's, got {engine_summary} beside {engine_read}"
+        );
+    }
+}

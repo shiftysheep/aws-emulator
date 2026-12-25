@@ -364,6 +364,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_parameter(refusal));
         }
+        // The legacy member that fixed how long an administrator-created user's
+        // temporary password stays usable is no longer in use, and the password
+        // policy's own member replaced it, so an update naming BOTH states one
+        // period twice and is refused rather than leaving the pool with whichever
+        // member won ([`crate::state::legacy_unused_account_validity_days`], the
+        // same question `CreateUserPool` asks of the same members). Read off the
+        // values the REQUEST carried, before any defaulting fills them in.
+        if crate::state::legacy_unused_account_validity_days(
+            input.policies.as_ref(),
+            input.admin_create_user_config.as_ref(),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::LEGACY_UNUSED_ACCOUNT_VALIDITY_MESSAGE.to_string(),
+            ));
+        }
+        // The password is the factor every pool signs its users in with, so an
+        // update whose sign-in policy permits the other factors INSTEAD OF it is
+        // refused rather than written
+        // ([`crate::state::sign_in_policy_without_the_password_factor`], the same
+        // question `CreateUserPool` asks of the same member).
+        if crate::state::sign_in_policy_without_the_password_factor(input.policies.as_ref()) {
+            return Err(invalid_parameter(
+                crate::state::PASSWORD_FIRST_AUTH_FACTOR_MESSAGE.to_string(),
+            ));
+        }
         // The configuration this update would leave the pool with, computed from
         // the request before anything is stored: each member's effective value is
         // the request's when it carries one and the service default when it does
@@ -433,6 +458,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(invalid_parameter(
                 crate::state::SMS_CONFIGURATION_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+        // An attribute whose update this pool would hold until the user verifies
+        // the new value is one the pool verifies at all, so an update naming one
+        // the pool does not auto-verify is refused rather than written
+        // ([`crate::state::verification_before_update_without_auto_verification`],
+        // the same question `CreateUserPool` asks of the same members). Both
+        // members are ones this update REPLACES, so the values judged are the
+        // ones it would leave the pool with.
+        if crate::state::verification_before_update_without_auto_verification(
+            &auto_verified_attributes,
+            input.user_attribute_update_settings.as_ref(),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::VERIFICATION_BEFORE_UPDATE_MESSAGE.to_string(),
             ));
         }
         // A pool that routes its messages to a custom sender trigger hands the
@@ -598,6 +638,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identity it names.
         if let Some(message) =
             crate::state::default_sender_refusal(input.email_configuration.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+        // The CALLER's own Amazon SES sends the pool's mail FROM a verified identity
+        // of that account, so an update naming that sending account without one is
+        // refused rather than stored as a sender nothing could send as
+        // ([`crate::state::developer_sender_refusal`], the mirror of the rule above and
+        // the same question `CreateUserPool` asks of the same member). Asked ahead of
+        // anything Amazon SES is asked about an identity, because the configuration
+        // names none to ask about.
+        if let Some(message) =
+            crate::state::developer_sender_refusal(input.email_configuration.as_ref())
         {
             return Err(invalid_parameter(message.to_string()));
         }

@@ -82,7 +82,7 @@ fn role_was_withdrawn(iam: &IamState, role_arn: &str) -> bool {
     if iam.roles.values().any(|role| role.arn == role_arn) {
         return false;
     }
-    iam.deleted_entity_unique_ids.contains_key(role_arn)
+    iam.deleted_entities.contains_key(role_arn)
 }
 
 /// Whether an invocation that would run as `role_arn`, in an execution environment opened
@@ -221,7 +221,11 @@ mod tests {
             if deleted {
                 // Recorded exactly as the delete that took the entity away records it: the ARN
                 // it was held at, and the unique id the account held it under.
-                iam.record_deleted_entity(&arn, "AROAGONE000000000000");
+                iam.record_deleted_entity(
+                    &arn,
+                    "AROAGONE000000000000",
+                    ::aws_smithy_types::DateTime::from_secs(1_700_000_000),
+                );
             }
             if holds {
                 hold_role(&mut iam, &arn);

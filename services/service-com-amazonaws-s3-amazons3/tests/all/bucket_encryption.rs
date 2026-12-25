@@ -363,24 +363,13 @@ fn round_trip_rows() -> Vec<(&'static str, Vec<Rule>)> {
             vec![Rule::by_default("AES256").blocking(&["SSE-C"])],
         ),
         (
-            "every published EncryptionType blocked, in the model's order",
-            vec![Rule::by_default("AES256").blocking(&ENCRYPTION_TYPE_VALUES)],
-        ),
-        (
-            "the published EncryptionType values in the other order",
+            "the value that blocks nothing, which such a set names alone",
             vec![Rule::by_default("aws:kms")
                 .with_key(key_id)
-                .blocking(&["SSE-C", "NONE"])],
+                .blocking(&["NONE"])],
         ),
         (
-            "two rules, reported in the order they arrived",
-            vec![
-                Rule::by_default("aws:kms:dsse").with_key(key_arn),
-                Rule::by_default("AES256").with_bucket_key(false),
-            ],
-        ),
-        (
-            "exactly as many rules as this emulator records for one bucket",
+            "exactly as many rules as a configuration carries",
             (0..MAX_SERVER_SIDE_ENCRYPTION_RULES)
                 .map(|index| Rule::bucket_key_only(index % 2 == 0))
                 .collect(),
@@ -555,13 +544,11 @@ async fn a_refused_encryption_payload_changes_nothing() {
     create_bucket(&router, bucket, None, None).await;
 
     // The configuration the bucket holds throughout: every refusal below must leave it
-    // exactly as it is.
-    let stored = vec![
-        Rule::by_default("aws:kms")
-            .with_key("1234abcd-12ab-34cd-56ef-1234567890ab")
-            .with_bucket_key(true),
-        Rule::by_default("AES256").blocking(&["SSE-C"]),
-    ];
+    // exactly as it is. ONE rule, which is what a `ServerSideEncryptionConfiguration` carries
+    // ([`MAX_SERVER_SIDE_ENCRYPTION_RULES`]).
+    let stored = vec![Rule::by_default("aws:kms")
+        .with_key("1234abcd-12ab-34cd-56ef-1234567890ab")
+        .with_bucket_key(true)];
     let put = put_encryption(&router, bucket, &stored).await;
     assert_eq!(
         put.status, 200,
@@ -596,11 +583,8 @@ async fn a_refused_encryption_payload_changes_nothing() {
             Some("InvalidArgument"),
         ),
         (
-            "one rule with a misplaced key among rules that are fine",
-            vec![
-                Rule::by_default("aws:kms").with_key("alias/alias-name"),
-                Rule::by_default("AES256").with_key("alias/alias-name"),
-            ],
+            "a blocked set naming the value that blocks nothing beside a type to block",
+            vec![Rule::by_default("AES256").blocking(&["NONE", "SSE-C"])],
             Some("InvalidArgument"),
         ),
         (
@@ -619,7 +603,11 @@ async fn a_refused_encryption_payload_changes_nothing() {
             vec![Rule::by_default("AES256").blocking(&["SSE-KMS"])],
             None,
         ),
-        ("one rule past the recorded ceiling", past_the_ceiling, None),
+        (
+            "a container naming a second rule, where one describes the whole default",
+            past_the_ceiling,
+            Some("MalformedXML"),
+        ),
     ];
 
     for (case, rules, code) in rows {

@@ -165,24 +165,9 @@ async fn minted_router_output(emulator: &Emulator, name: &str) -> (String, Strin
     (arn, name.to_string())
 }
 
-/// Make the registration change the store owes `arn` due, without waiting for it: the record
-/// holds the instant it falls due at, so moving that instant into the past is what a reader
-/// then materialises.
-fn make_registration_due(emulator: &Emulator, arn: &str) {
-    let state = emulator
-        .engine
-        .state::<mc::ComAmazonawsMediaconnectMediaconnectState>();
-    let mut store = state.lock();
-    let endpoint = store
-        .source_endpoints
-        .get_mut(arn)
-        .expect("the store holds the source endpoint under test");
-    if let Some(pending) = endpoint.pending_registration.as_mut() {
-        pending.due_at = SystemTime::now() - DUE_A_WHILE_AGO;
-    }
-}
-
-/// Make the removal a deregistration owes `arn` due. See [`make_registration_due`].
+/// Make the removal a deregistration owes `arn` due, without waiting for it: the record holds
+/// the instant it falls due at, so moving that instant into the past is what a reader then
+/// materialises.
 fn make_removal_due(emulator: &Emulator, arn: &str) {
     let state = emulator
         .engine
@@ -345,8 +330,8 @@ async fn register_source_endpoint_persists_every_endpoint_it_returns() {
         );
         assert_eq!(
             endpoint["registrationState"].as_str(),
-            Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERING),
-            "case {case:?}: a newly registered endpoint is REGISTERING, got {endpoint}"
+            Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERED),
+            "case {case:?}: a registered endpoint is REGISTERED, got {endpoint}"
         );
         assert_eq!(
             endpoint["connectionState"].as_str(),
@@ -644,13 +629,13 @@ async fn a_repeated_client_token_answers_the_endpoint_it_minted() {
 }
 
 #[tokio::test]
-async fn the_registration_state_settles_once_the_clock_makes_it_due() {
+async fn the_registration_is_settled_when_the_register_answers() {
     let emulator = Emulator::new();
     let (_, _, registered) = register_source_endpoint(
         &emulator,
         json!({
             "configuration": standard(
-                "settling-endpoint",
+                "settled-endpoint",
                 "Rtp",
                 "rtp",
                 json!({
@@ -665,31 +650,22 @@ async fn the_registration_state_settles_once_the_clock_makes_it_due() {
         .as_str()
         .unwrap_or_default()
         .to_string();
-
-    // Before the change falls due the endpoint is still REGISTERING: a read reports the state
-    // the record is in and does not hurry the clock.
-    let (_, _, before) = get_source_endpoint(&emulator, &arn).await;
     assert_eq!(
-        before["sourceEndpoint"]["registrationState"].as_str(),
-        Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERING),
-        "the registration is still in flight: {before}"
-    );
-
-    make_registration_due(&emulator, &arn);
-    let (_, _, after) = get_source_endpoint(&emulator, &arn).await;
-    assert_eq!(
-        after["sourceEndpoint"]["registrationState"].as_str(),
+        registered["sourceEndpoint"]["registrationState"].as_str(),
         Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERED),
-        "the change the clock made due is materialised: {after}"
+        "the register answers an endpoint that is registered: {registered}"
     );
 
-    // PERSISTED, not merely reported: the next caller sees the settled state too.
-    let (_, _, again) = get_source_endpoint(&emulator, &arn).await;
-    assert_eq!(
-        again["sourceEndpoint"]["registrationState"].as_str(),
-        Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERED),
-        "the settled state is persisted: {again}"
-    );
+    // PERSISTED, not merely reported: every later read of the record answers the same state,
+    // however soon after the register it is made and however often.
+    for read_number in 1..=2 {
+        let (_, _, read) = get_source_endpoint(&emulator, &arn).await;
+        assert_eq!(
+            read["sourceEndpoint"]["registrationState"].as_str(),
+            Some(mc::ENDPOINT_REGISTRATION_STATE_REGISTERED),
+            "read {read_number}: the stored registration state is REGISTERED: {read}"
+        );
+    }
 }
 
 #[tokio::test]

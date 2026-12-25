@@ -5,17 +5,18 @@
 //! Reports the invoice profile of each account the request names, for every account the
 //! requester holds access to:
 //! [`crate::state::ComAmazonawsInvoicingInvoicingState::accounts_the_requester_may_read`]
-//! — the accounts this service's state LINKS into the requester's organization. The
+//! — the account the request is SIGNED FOR plus the accounts this service's state LINKS into
+//! that requester's organization. The
 //! operation is documented "the accounts must be linked accounts under the requester
 //! management account organization", so an account id outside that set is no linked account
 //! of this organization, and naming it refuses the request
 //! WHOLE with the modelled `AccessDeniedException` (HTTP 403) — none of the requested
 //! profiles is reported, because the request itself is what the service refuses.
 //!
-//! The account a request is SIGNED FOR is that organization's MANAGEMENT account, which is
-//! no LINKED account of it, so the identity a request is signed for admits no account of its
-//! own accord: a caller asking about its own account is answered exactly where a stored
-//! configuration links that account, and refused otherwise.
+//! The account a request is SIGNED FOR is inside its own organization, and no operation of
+//! this model links it there, so a caller asking about its own account is answered from an
+//! emulator holding no configuration at all; every OTHER id needs a stored configuration
+//! linking it, and is refused otherwise.
 //!
 //! `@readonly`: this handler only reads state.
 //!
@@ -177,12 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|account_id| seen.insert(*account_id))
             .collect();
 
-        // The requester may be answered about the LINKED accounts of its organization ("the
+        // The requester may be answered about the accounts of its organization ("the
         // accounts must be linked accounts under the requester management account
-        // organization"): the account the request is signed for is that organization's
-        // MANAGEMENT account rather than a linked one, so what admits an id is a stored
-        // configuration linking it. The requester holds no access to an account its
-        // organization does not link, so naming one is refused with the modelled 403, naming
+        // organization"): the account the request is signed for is inside that organization
+        // and no operation of this model links it there, so it is readable of its own accord,
+        // while every other id is readable where a stored configuration links it. The
+        // requester holds no access to an account its
+        // organization does not contain, so naming one is refused with the modelled 403, naming
         // the first such account in request order, and refused WHOLE rather than answered for
         // the accounts it may
         // read

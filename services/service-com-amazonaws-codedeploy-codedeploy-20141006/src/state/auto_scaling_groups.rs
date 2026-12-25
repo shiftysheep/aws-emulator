@@ -124,6 +124,71 @@ fn missing_groups_sentence(missing: &[&str]) -> String {
     format!("AutoScaling Groups do not exist: {}", missing.join(", "))
 }
 
+/// The Amazon EC2 instances the groups of `named` are holding IN SERVICE, in the
+/// order the groups were stated and each instance once.
+///
+/// A deployment group that names Auto Scaling groups deploys to the instances those
+/// groups hold — "a list of associated Amazon EC2 Auto Scaling groups" is a list of
+/// fleets, and `autoScalingGroups` is how a group selects instances it does not tag
+/// — so this is the membership half of resolving a deployment's targets, beside the
+/// EC2 tag selectors ([`super::ec2_fleet`]) and the on-premises registry.
+///
+/// Which instances a group holds is the OWNER's record, so it is read from that
+/// service's own store and the moves that service already owed them are materialised
+/// first ([`AutoScalingState::materialize_due`], which every handler of it calls
+/// before it answers): an instance whose launch has come due is a member whether or
+/// not anybody called Amazon EC2 Auto Scaling, exactly as a host whose boot has come
+/// due is one ([`super::instance_lifecycle::host_is_up`]). Only a member the group
+/// holds IN SERVICE is deployed to: one that is still joining, standing by,
+/// detaching or being taken out of service is not an instance the group serves
+/// from.
+///
+/// Bounded by [`super::ec2_fleet::MAX_INSTANCES_RESOLVED`], the same bound the
+/// other half of a fleet resolution carries: how large a group's membership is
+/// no more a CodeDeploy request's choice than how large the account's tagged fleet
+/// is, so one call costs the same bounded work either way.
+///
+/// Call it with the handler's `&*self.engine` and no store of this service locked:
+/// it takes the Auto Scaling store's lock, and the two are never held at once.
+pub fn member_instances<Eng: Send + Sync + 'static>(engine: &Eng, named: &[String]) -> Vec<String> {
+    let asked = distinct_names(named);
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let Some(held) = auto_scaling_state(engine) else {
+        return Vec::new();
+    };
+    let mut groups = held.lock();
+    groups.materialize_due(engine, ::std::time::SystemTime::now());
+    let mut instances: Vec<String> = Vec::new();
+    for name in asked {
+        let Some(group) = groups.groups.get(name) else {
+            continue;
+        };
+        for instance in &group.instances {
+            if instances.len() == super::ec2_fleet::MAX_INSTANCES_RESOLVED {
+                // At `warn` for the reason the bound on how many NAMES one call
+                // resolves is logged: past it a member of the group is not a target
+                // of the deployment at all.
+                ::tracing::warn!(
+                    group = name,
+                    resolved = super::ec2_fleet::MAX_INSTANCES_RESOLVED,
+                    "a deployment group's Auto Scaling groups hold more instances than one \
+                     deployment resolves, so the rest are not deployed to"
+                );
+                return instances;
+            }
+            if instance.lifecycle_state
+                == ::service_com_amazonaws_autoscaling_autoscaling_2011_01_01::state::LIFECYCLE_IN_SERVICE
+                && !instances.contains(&instance.instance_id)
+            {
+                instances.push(instance.instance_id.clone());
+            }
+        }
+    }
+    instances
+}
+
 /// The names one call resolves: the ones the request states, in order, without
 /// repeats, each naming something, at most [`MAX_AUTO_SCALING_GROUPS_RESOLVED`] of
 /// them.

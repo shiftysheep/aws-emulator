@@ -304,6 +304,32 @@ async fn a_signed_request_is_verified_against_the_white_space_its_headers_sent()
         status, 200,
         "case setup: CreateTable must be served, got {status} with {created}"
     );
+    // ...and polled, over the same signed wire, until it serves the rows below: a table is
+    // reported `CREATING` until the clock makes it `ACTIVE`, and a write to one that is
+    // still being created is refused for the table rather than for its signature.
+    let started = std::time::Instant::now();
+    loop {
+        let (status, described) = send(
+            &router,
+            &Signed {
+                operation: "DescribeTable",
+                body: serde_json::to_vec(&json!({"TableName": TABLE}))
+                    .expect("the setup body serializes"),
+                signs: &[],
+                credential: account.clone(),
+                forged: false,
+            },
+        )
+        .await;
+        if status == 200 && described["Table"]["TableStatus"] == json!("ACTIVE") {
+            break;
+        }
+        assert!(
+            started.elapsed() < crate::emulator::ACTIVE_DEADLINE,
+            "case setup: the table never became ACTIVE, last {status} with {described}"
+        );
+        tokio::time::sleep(crate::emulator::POLL_INTERVAL).await;
+    }
 
     let rows = vec![
         Row {

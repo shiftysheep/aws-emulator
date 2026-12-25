@@ -171,7 +171,7 @@ fn admitted() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "an optimized integration of a service with no wire facts carried",
-            "arn:aws:states:::codebuild:startBuild",
+            "arn:aws:states:::elasticmapreduce:createCluster",
         ),
         (
             "an optimized integration of a service that publishes none",

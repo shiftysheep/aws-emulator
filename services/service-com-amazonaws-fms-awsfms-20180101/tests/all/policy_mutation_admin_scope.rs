@@ -14,15 +14,24 @@
 //! policy keeps being readable. A policy that scope DOES cover is editable and
 //! deletable as before.
 //!
+//! A policy outside the scope in force is also not the caller's to MINT: an
+//! `AdminScope` names the policy types its administrator "can create and manage"
+//! and the Regions it "can perform actions in", so `PutPolicy` with no
+//! `PolicyId` is refused with the same modelled `InvalidOperationException` and
+//! stores nothing, rather than minting the policy the same response would report
+//! `OUT_OF_ADMIN_SCOPE` and that its own creator could then neither edit nor
+//! delete.
+//!
 //! The rules are asserted over a TABLE, not over one request: the administrative
 //! scopes ([`crate::policy_status_derivation::scope_cases`] — all-enabled and
 //! listed forms of the policy-type and Region scopes, and each of them absent),
 //! every policy type of
 //! [`crate::policy_status_derivation::POLICY_TYPES`] and both Regions the
 //! suite uses, so each row's expected status is derived from the rule rather
-//! than written down. Creating a policy out of scope is NOT part of the rule and
-//! stays a 200: the model's sentence is about an EXISTING policy, and the
-//! derivation suite pins the create.
+//! than written down. A row whose policy the scope does not cover is stored the
+//! only way the service allows — created while the organisation's default
+//! administrator governs, then narrowed out of scope, the sequence
+//! [`widening_the_administrative_scope_makes_the_policy_editable_again`] drives.
 //!
 //! Every test drives the service the way a client does — an awsJson1_1 `POST /`
 //! through the router, reusing the request harness in
@@ -31,7 +40,10 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::policy_lifecycle::{call, call_in, emulator_with_administrator, error_code, REGION};
+use crate::administrator_gated_operations::error_message;
+use crate::policy_lifecycle::{
+    call, call_in, emulator_with_administrator, error_code, ACCOUNT, REGION,
+};
 use crate::policy_status_derivation::{
     admin_scope, document, emulator_with_another_default_administrator, expected_status,
     get_policy_status, put_admin_scope, put_new, scope_cases, OTHER_REGION, POLICY_TYPES,
@@ -108,22 +120,38 @@ async fn read(router: &MultiServiceRouter, case: &str, policy_id: &str) -> Value
 async fn an_out_of_scope_policy_refuses_the_edit_and_the_delete() {
     for case in scope_cases() {
         let router = emulator_with_another_default_administrator().await;
-        put_admin_scope(&router, case.name, &case.scope).await;
 
+        // Every row is created BEFORE the caller's own scope comes into force:
+        // a policy that scope does not cover is not one it would let the caller
+        // create (the suite's second rule), so the only way to a STORED
+        // out-of-scope policy is the supported one — create it while the
+        // organisation's default administrator governs, then narrow.
+        let mut created: Vec<(String, Stored, &'static str, &'static str, &'static str)> =
+            Vec::new();
         for (security_service_type, resource_type) in POLICY_TYPES {
             for region in [REGION, OTHER_REGION] {
                 let row = format!("{}/{security_service_type}/{region}", case.name);
-                let want = expected_status(&case, security_service_type, region);
                 let stored =
                     create(&router, &row, security_service_type, resource_type, region).await;
-                let reported = get_policy_status(&router, &row, &stored.policy_id, REGION).await;
+                created.push((row, stored, security_service_type, resource_type, region));
+            }
+        }
+
+        put_admin_scope(&router, case.name, &case.scope).await;
+
+        for (row, stored, security_service_type, resource_type, region) in &created {
+            let row = row.as_str();
+            let region = *region;
+            let want = expected_status(&case, security_service_type, region);
+            {
+                let reported = get_policy_status(&router, row, &stored.policy_id, REGION).await;
                 assert_eq!(
                     reported,
                     json!(want),
                     "case {row:?}: expected the stored policy to be reported {want}, got {reported}"
                 );
 
-                let request = edit(&stored, security_service_type, resource_type, "renamed");
+                let request = edit(stored, security_service_type, resource_type, "renamed");
                 let (status, body) = call_in(&router, "PutPolicy", &request, region).await;
                 if want == OUT_OF_ADMIN_SCOPE {
                     assert_eq!(
@@ -139,7 +167,7 @@ async fn an_out_of_scope_policy_refuses_the_edit_and_the_delete() {
                     // Nothing was written: the document, the tags and the token
                     // the caller already held are all still current, so the
                     // policy's protections stay exactly as they were.
-                    let after = read(&router, &row, &stored.policy_id).await;
+                    let after = read(&router, row, &stored.policy_id).await;
                     assert_eq!(
                         after["PolicyName"],
                         json!(stored.policy_name),
@@ -181,7 +209,7 @@ async fn an_out_of_scope_policy_refuses_the_edit_and_the_delete() {
                              DeleteAllPolicyResources {cleanup}, got {body}"
                         );
                     }
-                    let after = read(&router, &row, &stored.policy_id).await;
+                    let after = read(&router, row, &stored.policy_id).await;
                     assert_eq!(
                         after["PolicyId"],
                         json!(stored.policy_id),
@@ -209,7 +237,7 @@ async fn an_out_of_scope_policy_refuses_the_edit_and_the_delete() {
                          PolicyUpdateToken, got {}",
                         body["Policy"]
                     );
-                    let after = read(&router, &row, &stored.policy_id).await;
+                    let after = read(&router, row, &stored.policy_id).await;
                     assert_eq!(
                         after["PolicyName"],
                         json!("renamed"),
@@ -332,6 +360,125 @@ async fn widening_the_administrative_scope_makes_the_policy_editable_again() {
         status, 200,
         "case widened: expected the delete to answer 200, got {status} with {body}"
     );
+}
+
+/// Every `PolicyId` the store holds, paged through `ListPolicies` — so a refused
+/// create can be shown to have added nothing.
+async fn stored_policy_ids(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut request = json!({});
+        if let Some(next) = &token {
+            request["NextToken"] = json!(next);
+        }
+        let (status, body) = call(router, "ListPolicies", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListPolicies to answer 200, got {status} with {body}"
+        );
+        ids.extend(
+            body["PolicyList"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no PolicyList in {body}"))
+                .iter()
+                .filter_map(|summary| summary["PolicyId"].as_str().map(str::to_string)),
+        );
+        match body["NextToken"].as_str() {
+            Some(next) => token = Some(next.to_string()),
+            None => break,
+        }
+    }
+    ids.sort();
+    ids
+}
+
+/// A policy outside the administrative scope in force is not the caller's to
+/// MINT: `PutPolicy` with no `PolicyId` is refused with the modelled
+/// `InvalidOperationException` naming the administrator and each grant its scope
+/// withholds, and stores nothing — while a policy that scope covers is created
+/// and reported `ACTIVE`.
+#[tokio::test]
+async fn the_scope_in_force_refuses_to_create_a_policy_it_does_not_cover() {
+    for case in scope_cases() {
+        let router = emulator_with_another_default_administrator().await;
+        put_admin_scope(&router, case.name, &case.scope).await;
+
+        for (security_service_type, resource_type) in POLICY_TYPES {
+            for region in [REGION, OTHER_REGION] {
+                let row = format!("{}/{security_service_type}/{region}", case.name);
+                let want = expected_status(&case, security_service_type, region);
+                let before = stored_policy_ids(&router, &row).await;
+                let request = json!({ "Policy": document(security_service_type, resource_type, None) });
+                let (status, body) = call_in(&router, "PutPolicy", &request, region).await;
+
+                if want != OUT_OF_ADMIN_SCOPE {
+                    // "The administrator can manage and delete the policy": the
+                    // create goes through and reports the derived status.
+                    assert_eq!(
+                        status, 200,
+                        "case {row:?}: expected the create of a policy the scope covers to answer \
+                         200, got {status} with {body}"
+                    );
+                    assert_eq!(
+                        body["Policy"]["PolicyStatus"],
+                        json!("ACTIVE"),
+                        "case {row:?}: expected the created policy to be reported ACTIVE, got {}",
+                        body["Policy"]
+                    );
+                    continue;
+                }
+
+                assert_eq!(
+                    status, 400,
+                    "case {row:?}: expected the create of a policy the scope does not cover to be \
+                     refused with 400, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    REFUSAL,
+                    "case {row:?}: expected the refusal {REFUSAL}, got {body}"
+                );
+
+                // The message is built from the request and the store: it names
+                // the administrator whose scope decided, and each of the two
+                // independent grants that scope withholds — and not the one it
+                // grants.
+                let message = error_message(&body);
+                assert!(
+                    message.contains(ACCOUNT),
+                    "case {row:?}: expected the refusal to name the administrator {ACCOUNT}, got \
+                     {message:?}"
+                );
+                for (granted, named) in [
+                    (
+                        (case.manages_policy_type)(security_service_type),
+                        format!("the policy type {security_service_type}"),
+                    ),
+                    (
+                        (case.manages_region)(region),
+                        format!("the Region {region}"),
+                    ),
+                ] {
+                    assert_eq!(
+                        message.contains(&named),
+                        !granted,
+                        "case {row:?}: expected the refusal to name {named:?} exactly when the \
+                         scope withholds it, got {message:?}"
+                    );
+                }
+
+                // Nothing was written: a refused create leaves the store as it
+                // was, so no policy the caller can neither edit nor delete is
+                // left behind.
+                let after = stored_policy_ids(&router, &row).await;
+                assert_eq!(
+                    after, before,
+                    "case {row:?}: a refused create must store no policy"
+                );
+            }
+        }
+    }
 }
 
 /// The ordinary single-administrator organisation is untouched: with no

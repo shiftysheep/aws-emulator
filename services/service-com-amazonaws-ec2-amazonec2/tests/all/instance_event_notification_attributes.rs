@@ -38,7 +38,7 @@ const DEREGISTER: &str = "DeregisterInstanceEventNotificationAttributes";
 const DESCRIBE: &str = "DescribeInstanceEventNotificationAttributes";
 
 /// The longest tag key EC2 accepts, from this crate's own bound
-/// (`ec2::state::MAX_TAG_KEY_CHARS`, "A tag key accepts at most 127 characters").
+/// (`ec2::state::MAX_TAG_KEY_CHARS`, the length EC2's refusal of a longer key states).
 const MAX_KEY_CHARS: usize = ec2::state::MAX_TAG_KEY_CHARS;
 
 /// One Region's registration as a response reports it.
@@ -781,7 +781,7 @@ async fn a_bad_deregister_is_refused_with_the_ec2_error_code_for_it() {
 // ---------------------------------------------------------------------------
 
 /// A registered key is a tag key, so it is accepted up to the published bound
-/// (`ec2::state::MAX_TAG_KEY_CHARS` — "A tag key accepts at most 127 characters") and
+/// (`ec2::state::MAX_TAG_KEY_CHARS`, the length EC2's refusal of a longer key states) and
 /// refused one character past it.
 ///
 /// The rows are that bound, one below it and one above it, each measured in CHARACTERS so a

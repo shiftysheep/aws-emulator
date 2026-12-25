@@ -185,6 +185,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The identifier's own FORM first: AWS answers a `modelId` outside the
+        // member's modelled length and character set with the same fixed
+        // identifier sentence an identifier naming no model earns, naming neither
+        // the submitted value nor the requirement it broke — so this member's
+        // constraints are read here rather than at the request boundary, whose
+        // per-member envelope would state both
+        // (`crate::state::reads_as_foundation_model_identifier`).
+        if !crate::state::reads_as_foundation_model_identifier(&input.model_id) {
+            return Err(CountTokensErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE.to_string()),
+            })
+            .into());
+        }
+
         // @readonly: this operation only reports, so it takes the lock to resolve
         // the model and writes nothing. An identifier the service cannot
         // interpret is a 400, one naming a model or resource that is not

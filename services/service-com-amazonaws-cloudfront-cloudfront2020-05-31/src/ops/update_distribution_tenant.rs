@@ -278,9 +278,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_argument(reason));
         }
 
-        // The same rule the create path applies: WHICH web ACL a customization names is
-        // RESOLVED against WAF before this service's store is locked, so an update cannot
-        // leave a tenant reporting a protection nothing holds either.
+        // The same rule the create path applies: the certificate a customization names is
+        // the one this tenant's viewers terminate TLS under, so it is RESOLVED against the
+        // services that hold certificates — it has to be one CloudFront can present, over the
+        // domains this call BINDS (the names it states; an update that states none binds
+        // none and leaves the tenant's own where its create put them) — and a certificate
+        // CloudFront cannot present is refused BEFORE the account's control of those domains
+        // is judged. Read before this service's store is locked, because it locks the holding
+        // services' stores.
+        let now = SystemTime::now();
+        if let Some(message) = crate::state::unusable_customization_certificate(
+            &*self.engine,
+            input.customizations.as_ref(),
+            stated_domain_names.as_deref().unwrap_or_default(),
+            now,
+        ) {
+            return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(message.to_string()),
+            })
+            .into());
+        }
+
+        // WHICH web ACL a customization names is RESOLVED against WAF before this service's
+        // store is locked too, so an update cannot leave a tenant reporting a protection
+        // nothing holds either.
         if crate::service::web_acl::unresolvable_customization_web_acl(
             &*self.engine,
             input.customizations.as_ref(),
@@ -292,7 +313,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // ---- The store ------------------------------------------------------------
-        let now = SystemTime::now();
         let mut store = state.lock();
         // Materialise whatever the clock already owes this service's state before the call
         // reads it, so the version this precondition is evaluated against is the one a read
@@ -483,14 +503,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             // The same split the create makes: with no certificate anywhere the caller is
             // told the REQUIREMENT it has not met, and with one attached the refusal is about
-            // the DOMAIN that certificate validates nothing for. An update stating no
-            // customizations of its own leaves the tenant's certificate as it stands.
+            // the DOMAIN that certificate validates nothing for, which states the requirement
+            // the domain has not met. An update stating no customizations of its own leaves
+            // the tenant's certificate as it stands.
             let names_certificate = match input.customizations.as_ref() {
                 Some(customizations) => customizations.certificate.is_some(),
                 None => held_certificate,
             } || distribution_certificate;
             let refusal = if names_certificate {
-                crate::state::invalid_domain_name()
+                crate::state::unvalidated_domain()
             } else {
                 crate::state::missing_certificate_for_domain()
             };

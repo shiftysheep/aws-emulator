@@ -1071,6 +1071,22 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             stated: IPV6_POOLS_STATED_PAGE_SIZE_WINDOW,
         },
     },
+    // The read of an account's TAGS is refused by EC2's core parameter validator, in the
+    // sentence that names the member in the lowerCamel the wire spells it and EXCLUDES the
+    // bound it states ("greater than 5" for the floor of the range its `MaxResults` publishes),
+    // under the code EC2 answers for a parameter carrying a value it cannot use. Its member is a
+    // plain `Integer` with no `@range`
+    // (`smithy_query(query="operation",operation="DescribeTags")`), so the published range it
+    // states is enforced by the operation ([`TAG_REPORT_PAGE_SIZE_RANGE`]).
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeTagsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: "maxResults",
+            clause: "than",
+        },
+    },
 ];
 
 /// The `(exclusive floor, inclusive ceiling)` the read of an account's IPv6 address pools
@@ -1109,6 +1125,7 @@ pub const FAST_SNAPSHOT_RESTORE_PAGE_SIZE_FLOOR: i32 = SMALLEST_PAGE_SIZE;
 /// not serve. Keyed per operation because EC2 is not uniform here: an operation not named
 /// carries only its member's published maximum.
 pub const ENFORCED_PAGE_SIZE_MAXIMUMS: &[(&str, i32)] = &[
+    ("DescribeTagsRequest", TAG_REPORT_PAGE_SIZE_RANGE.1),
     (
         "DescribeAddressTransfersRequest",
         ADDRESS_TRANSFER_PAGE_SIZE_CEILING,
@@ -1189,6 +1206,7 @@ pub const IPAM_POOL_ALLOCATION_PAGE_SIZE_RANGE: (i32, i32) = (1000, 100_000);
 /// `Integer` carrying no `@range` at all, so the member's type publishes no floor and the one the
 /// read pages with is enforced here ([`VOLUME_MODIFICATION_REPORT_PAGE_SIZE_FLOOR`]).
 pub const ENFORCED_PAGE_SIZE_MINIMUMS: &[(&str, i32)] = &[
+    ("DescribeTagsRequest", TAG_REPORT_PAGE_SIZE_RANGE.0),
     (
         "GetIpamDiscoveredAccountsRequest",
         IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE.0,
@@ -1202,6 +1220,14 @@ pub const ENFORCED_PAGE_SIZE_MINIMUMS: &[(&str, i32)] = &[
         FAST_SNAPSHOT_RESTORE_PAGE_SIZE_FLOOR,
     ),
 ];
+
+/// The `(minimum, maximum)` page size the read of an account's TAGS publishes: "This value can
+/// be between 5 and 1000" (`DescribeTagsRequest$MaxResults`).
+///
+/// Its member is a plain `Integer` carrying no `@range` at all, so the boundary walk enforces
+/// nothing for it and both bounds of that sentence are enforced by the operation
+/// ([`ENFORCED_PAGE_SIZE_MINIMUMS`], [`ENFORCED_PAGE_SIZE_MAXIMUMS`]).
+pub const TAG_REPORT_PAGE_SIZE_RANGE: (i32, i32) = (5, 1000);
 
 /// The smallest page the volume-modification report pages with.
 ///

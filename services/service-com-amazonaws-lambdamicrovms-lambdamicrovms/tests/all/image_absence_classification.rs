@@ -299,7 +299,10 @@ async fn a_build_read_of_an_own_namespace_address_is_answered_about_the_records(
         ),
         (
             "labels at the published length bound",
-            "9".repeat(MAX_LABEL_LENGTH),
+            // A run of zeros carries no value, so this label is still a generation this
+            // service holds — a decimal run PAST that count is refused instead, which
+            // `version_label_constraints` owns.
+            "0".repeat(MAX_LABEL_LENGTH),
             "b".repeat(MAX_LABEL_LENGTH),
         ),
     ];

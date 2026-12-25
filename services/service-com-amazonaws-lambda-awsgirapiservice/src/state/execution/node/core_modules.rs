@@ -25,7 +25,8 @@
 //! package; nothing here pretends to be a module it is not.
 //!
 //! A module whose whole capability this runtime HAS NONE OF is supplied all the same, with
-//! the calls that need that capability refused ([`sockets`], [`host_absent`]): the standard
+//! the calls that need that capability refused ([`sockets`], [`host_absent`], the shared
+//! source [`::service_common::node_guest_modules::absent_capability`]): the standard
 //! library is part of what a managed runtime promises, so an import of one of its modules has
 //! to load — a program whose module body imports one and whose running code handles the
 //! refusal is a program that runs — and what is answered for is the CALL rather than the
@@ -52,7 +53,8 @@ mod dns;
 mod environment_views;
 /// The in-memory filesystem a function has.
 mod fs;
-/// The modules whose whole capability this runtime has none of.
+/// The modules whose whole capability this runtime has none of, from the source this
+/// emulator keeps once for every service that runs Node.js code.
 mod host_absent;
 /// The loader itself, which an ES module builds its own `require` with.
 mod module_loader;

@@ -4,9 +4,8 @@
 //!
 //! Registers a destination endpoint and REPORTS the record it stored — the destination-side
 //! counterpart of RegisterSourceEndpoint, which documents the rules both follow: the endpoint
-//! is minted in the non-terminal `REGISTERING` state the clock settles into `REGISTERED`,
-//! connected to no source endpoint, and every member of the response is computed from that
-//! record
+//! is minted `REGISTERED`, the registration completing within this call, connected to no
+//! source endpoint, and every member of the response is computed from that record
 //! ([`crate::state::ComAmazonawsMediaconnectMediaconnectState::destination_endpoint_projection`]).
 //!
 //! ## Shape of an operation
@@ -306,12 +305,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_token: input.client_token.clone().filter(|t| !t.is_empty()),
                 created_at: now,
                 updated_at: now,
-                registration_state: crate::state::ENDPOINT_REGISTRATION_STATE_REGISTERING
+                registration_state: crate::state::ENDPOINT_REGISTRATION_STATE_REGISTERED
                     .to_string(),
-                pending_registration: Some(crate::state::PendingStatus {
-                    status: crate::state::ENDPOINT_REGISTRATION_STATE_REGISTERED.to_string(),
-                    due_at: now + crate::state::TRANSITION_SPAN,
-                }),
                 connection_state: crate::state::ENDPOINT_CONNECTION_STATE_DISCONNECTED
                     .to_string(),
                 pending_connection: None,

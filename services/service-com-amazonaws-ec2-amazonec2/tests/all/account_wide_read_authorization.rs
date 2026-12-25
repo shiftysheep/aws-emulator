@@ -38,7 +38,7 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{error_code, error_message};
+use super::ec2_query::{assert_refusal_pointer, error_code, error_message};
 
 /// The Region every call here is signed for.
 pub(crate) const REGION: &str = "us-east-1";
@@ -284,8 +284,9 @@ async fn user_key_of(
     (element(case, &minted, "AccessKeyId"), user_arn)
 }
 
-/// The refusal EC2 words for `principal` asking for `action`, with the clause the rule the
-/// decision was taken under states.
+/// The SENTENCE EC2's refusal states for `principal` asking for `action`, with the clause the
+/// rule the decision was taken under states — what the refusal reads up to the pointer at the
+/// record of that decision ([`super::ec2_query::assert_refusal_pointer`]).
 pub(crate) fn refusal_message(principal: &str, action: &str, expected: Expect) -> String {
     let reason = match expected {
         Expect::ExplicitDeny => "with an explicit deny in an identity-based policy".to_string(),
@@ -325,10 +326,11 @@ pub(crate) async fn assert_read(
                 "case {case:?} / {read}: expected {UNAUTHORIZED_OPERATION}, got {body}"
             );
             let action = format!("ec2:{read}");
-            assert_eq!(
-                error_message(&body),
-                refusal_message(principal, &action, refused),
-                "case {case:?} / {read}: expected IAM's refusal wording, got {body}"
+            assert_refusal_pointer(
+                &format!("{case} / {read}"),
+                &error_message(&body),
+                &refusal_message(principal, &action, refused),
+                REGION,
             );
         }
     }
@@ -576,10 +578,11 @@ async fn a_dry_run_reports_which_side_of_the_decision_the_caller_is_on() {
             "case \"a refused caller\" / {read}: expected {UNAUTHORIZED_OPERATION}, got {body}"
         );
         let action = format!("ec2:{read}");
-        assert_eq!(
-            error_message(&body),
-            refusal_message(&denied_arn, &action, Expect::NoAllow),
-            "case \"a refused caller\" / {read}: expected IAM's refusal wording, got {body}"
+        assert_refusal_pointer(
+            &format!("a refused caller / {read}"),
+            &error_message(&body),
+            &refusal_message(&denied_arn, &action, Expect::NoAllow),
+            REGION,
         );
     }
 }
@@ -630,14 +633,11 @@ async fn a_refused_read_reports_nothing_and_changes_nothing() {
         !refused.contains(&vpc_id),
         "case {case:?}: a refused read discloses no VPC of the account, got {refused}"
     );
-    assert_eq!(
-        error_message(&refused),
-        refusal_message(
-            &denied_arn,
-            "ec2:DescribeVpcs",
-            Expect::ExplicitDeny
-        ),
-        "case {case:?}: expected IAM's refusal wording, got {refused}"
+    assert_refusal_pointer(
+        case,
+        &error_message(&refused),
+        &refusal_message(&denied_arn, "ec2:DescribeVpcs", Expect::ExplicitDeny),
+        REGION,
     );
 
     // Read back through the same operation as a caller the policies allow: the estate the

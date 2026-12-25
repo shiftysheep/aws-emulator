@@ -270,14 +270,6 @@ async fn an_imported_documents_api_level_extensions_are_the_created_apis_setting
             Settings::defaults().with_compression_size(MAX_COMPRESSION_SIZE),
         ),
         (
-            "the endpoint ids the same extension carries",
-            vec![(
-                "x-amazon-apigateway-endpoint-configuration",
-                json!({ "vpcEndpointIds": ["vpce-0123456789abcdef0"] }),
-            )],
-            Settings::defaults().with_vpc_endpoint_ids(&["vpce-0123456789abcdef0"]),
-        ),
-        (
             "no API-level extension at all",
             Vec::new(),
             Settings::defaults(),
@@ -318,6 +310,52 @@ async fn an_imported_documents_api_level_extensions_are_the_created_apis_setting
                 "case {case:?}: expected GetRestApi to report {expected:?}, got {served:?}"
             );
         }
+    }
+
+    // The VPC ENDPOINT IDS the same extension carries are the created API's too — asserted
+    // apart from the rows above because `vpcEndpointIds` "is only supported for `PRIVATE`
+    // endpoint type" (`EndpointConfiguration$vpcEndpointIds`): an import that declares one for
+    // an API of any other endpoint type is refused, and the endpoint type an import creates an
+    // API at is the one its own `parameters` name rather than anything the document declares.
+    // The endpoint id resolves against no Amazon EC2 mounted beside this service, which is a
+    // hop that could not be made at all and refuses nothing
+    // (`crate::private_api_vpc_endpoint_ids` drives the resolved half, with EC2 mounted).
+    let endpoint_ids = &["vpce-0123456789abcdef0"];
+    let declared = vec![(
+        "x-amazon-apigateway-endpoint-configuration",
+        json!({ "vpcEndpointIds": endpoint_ids }),
+    )];
+    let expected = Settings::defaults().with_vpc_endpoint_ids(endpoint_ids);
+    for (form, body) in [
+        ("openapi 3 JSON", json_definition(&declared)),
+        ("swagger 2.0 JSON", swagger_definition(&declared)),
+        ("openapi 3 YAML", yaml_definition(&declared)),
+    ] {
+        let case = format!("the endpoint ids the same extension carries ({form})");
+        let answer = crate::rest_api_create_from_import::import(
+            &gateway,
+            &body,
+            false,
+            &[("endpointConfigurationTypes", "PRIVATE")],
+        )
+        .await;
+        assert_eq!(
+            answer.status, 201,
+            "case {case:?}: expected 201 from ImportRestApi, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let reported = Settings::of(&answer.body);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected ImportRestApi to report {expected:?}, got {reported:?}"
+        );
+        let api = string_member(&answer.body, "id", &case);
+        let read = read_api(&gateway, &api, &case).await;
+        let served = Settings::of(&read);
+        assert_eq!(
+            served, expected,
+            "case {case:?}: expected GetRestApi to report {expected:?}, got {served:?}"
+        );
     }
 }
 

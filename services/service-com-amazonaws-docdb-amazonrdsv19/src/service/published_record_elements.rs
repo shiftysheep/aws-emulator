@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The operations of this service that answer with a DB CLUSTER or a DB INSTANCE record,
-//! served with the elements the shared `rds` Query front door publishes on those records.
+//! The operations of this service that answer with one of the records the shared `rds` Query
+//! front door publishes elements on — a DB CLUSTER, a DB INSTANCE or one of the door's
+//! published catalogs — served with those elements.
 //!
 //! A cluster record of this door carries `DocdbAnalyticsEnabled` and `CustomDataGroupPresent`
 //! on every answer that holds one and the cluster's `DBActivityStreamStatus` on the record a
-//! cluster READ answers with; an instance record carries `HttpEndpointEnabled`. None of those
-//! names is a member of this view's model
-//! (`smithy_query(query="shape",shape="DBCluster,DBInstance")`), so no handler of this crate
-//! can write one: a generated shape is validated against its model shape member for member.
+//! cluster READ answers with; an instance record carries `HttpEndpointEnabled`; an
+//! ENGINE-VERSION record carries the line its release belongs to, that release's status and
+//! the capability set the door reports per version, each of its UPGRADE TARGETS the target's
+//! own version components and the two upgrade capabilities of reaching it, and an ORDERABLE
+//! OPTION the two optimizations of the combination and whether an order of it must supply
+//! processor features. None of those names is a member of this view's model
+//! (`smithy_query(query="shape",shape="DBCluster,DBInstance,DBEngineVersion,UpgradeTarget,OrderableDBInstanceOption")`),
+//! so no handler of this crate can write one: a generated shape is validated against its model
+//! shape member for member.
 //! They are written at the one seam a response of this door is rendered through, in the crate
 //! the three views of this door share
 //! (`service_common::rds_front_door_catalog_elements`, whose module documentation states the
@@ -20,12 +26,19 @@
 //! keys and each constructed from the same shared engine, so routing stays the model's and the
 //! only difference is the serializer the output is written with. What decides which operations
 //! are in it is the RECORD and not the call: every operation whose response carries one of
-//! those two records is served through it, the creates and the reads as much as the restores,
-//! the failover and the stop — so a client reading a cluster or an instance off any of them
-//! finds the same record. The operations that answer with neither carry nothing this seam
-//! writes and are left with the generated table's own;
+//! those records is served through it, the creates and the reads as much as the restores,
+//! the failover and the stop — so a client reading a cluster, an instance or a catalog record
+//! off any of them finds the same record. The operations that answer with none of them carry
+//! nothing this seam writes and are left with the generated table's own;
 //! `tests/all/front_door_record_elements.rs` holds the list to the model's own operation set,
 //! in both directions.
+//!
+//! The door publishes one element on a DB CLUSTER SNAPSHOT record too — the full size of the
+//! data the snapshot holds — and that one is not read off the record but out of the store of
+//! the service that took the snapshot (`service_common::rds_front_door_catalog_elements`'s
+//! `DoorRecordState`). This view hands this seam no such reader, so its snapshot-answering
+//! operations would publish nothing here and are left where they are rather than routed
+//! through a wrapper that writes no element.
 
 use std::sync::Arc;
 
@@ -95,6 +108,10 @@ pub fn published_record_table<Eng: Send + Sync + 'static>(
         describe_db_instances::DescribeDBInstances,
         modify_db_instance::ModifyDBInstance,
         reboot_db_instance::RebootDBInstance,
+        // The reads that answer with one of this door's published catalog records: an
+        // engine-version record with its upgrade targets, and an orderable instance option.
+        describe_db_engine_versions::DescribeDBEngineVersions,
+        describe_orderable_db_instance_options::DescribeOrderableDBInstanceOptions,
     );
     table
 }

@@ -317,6 +317,57 @@ pub(super) const MAX_JOB_SCRIPT_ANSWER_BYTES: usize = 64 * 1024;
 /// parameter is not present, the default is `python`." (AWS Glue's special job parameters.)
 pub const JOB_LANGUAGE_ARGUMENT: &str = "--job-language";
 
+/// The job argument naming the additional Python MODULES a run puts on its import path:
+/// "`--extra-py-files` … the Amazon S3 paths to additional Python modules that Glue adds to
+/// the Python path before running your script. Multiple values must be complete paths
+/// separated by a comma. Only individual files are supported, not a directory path." (AWS
+/// Glue's special job parameters.)
+pub const EXTRA_PY_FILES_ARGUMENT: &str = "--extra-py-files";
+
+/// How many objects one run puts on its import path through that argument.
+///
+/// CHOSEN, not an AWS limit: each listed object is read into this process, so what one run
+/// takes in is bounded by a count here as well as by the bytes below. The objects past this
+/// many are not read, exactly as a module the list never named is not.
+pub const MAX_JOB_EXTRA_PY_FILES: usize = 16;
+
+/// How large ONE such object this emulator reads is, enforced by the RANGED read so nothing
+/// larger is ever buffered. CHOSEN for the reason [`MAX_JOB_SCRIPT_BYTES`] is.
+pub const MAX_JOB_EXTRA_PY_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+/// How many INFLATED bytes, and how many entries, one run's whole import path takes out of the
+/// archives the argument lists. CHOSEN for the same reason, and SHARED across the objects of
+/// one run, so a list of archives costs no more than one large archive would.
+const MAX_JOB_EXTRA_PY_ENTRIES: usize = 4_096;
+/// See [`MAX_JOB_EXTRA_PY_ENTRIES`].
+const MAX_JOB_EXTRA_PY_INFLATED_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The suffixes of a listed object this emulator reads as an ARCHIVE of modules: the three
+/// packaging formats the argument's own documentation names, each of which is a .zip whose
+/// entries are the modules the package installs.
+const EXTRA_PY_ARCHIVE_SUFFIXES: [&str; 3] = [".whl", ".egg", ".zip"];
+
+/// The Amazon S3 locations the run's `--extra-py-files` names, in the order the argument lists
+/// them.
+///
+/// "Multiple values must be complete paths separated by a comma", so the value is split on the
+/// comma and each token trimmed; an empty token names no object. The argument is read under
+/// the name a script resolves it by, with or without the `--` marker, exactly as every other
+/// job argument of a run is ([`super::spark_settings_of`]).
+#[must_use]
+pub fn extra_py_file_locations(arguments: &BTreeMap<String, String>) -> Vec<String> {
+    let flag = EXTRA_PY_FILES_ARGUMENT.trim_start_matches('-');
+    arguments
+        .iter()
+        .filter(|(name, _)| name.trim().trim_start_matches('-') == flag)
+        .flat_map(|(_, value)| value.split(','))
+        .map(str::trim)
+        .filter(|location| !location.is_empty())
+        .take(MAX_JOB_EXTRA_PY_FILES)
+        .map(str::to_string)
+        .collect()
+}
+
 /// The `--job-language` value this emulator runs a script for: Python, which is also the
 /// default when a job names no language. A job whose script is in any other language is one
 /// no engine here runs, and its run says exactly that rather than reporting an outcome.
@@ -350,6 +401,21 @@ pub const JOB_RUN_SCRIPT_UNREADABLE_LEAD: &str = "Unable to download the job scr
 #[must_use]
 pub fn job_run_script_unreadable(location: &str, detail: &str) -> String {
     format!("{JOB_RUN_SCRIPT_UNREADABLE_LEAD} {location}: {detail}")
+}
+
+/// `JobRun$ErrorMessage` of a run one of whose `--extra-py-files` objects could not be read
+/// from the location the argument names.
+///
+/// The modules that argument lists are "added to the Python path before running your script",
+/// so a run whose list names an object this emulator could not read runs no script at all: the
+/// import path it was asked for could not be built. The LOCATION comes from the run's own
+/// argument and the detail from what the object store answered, so the message says which
+/// module could not be read and why.
+#[must_use]
+pub fn job_run_extra_py_file_unreadable(location: &str, detail: &str) -> String {
+    format!(
+        "Unable to download the job's {EXTRA_PY_FILES_ARGUMENT} from {location}: {detail}"
+    )
 }
 
 /// The fixed text [`job_run_script_not_accessible`] states, before the script it is about.
@@ -567,6 +633,33 @@ pub struct JobScriptPlan {
     /// run's own `job.commit()` reaches is stored back against the job
     /// ([`crate::state::JobBookmarkState::record_commit`]).
     pub bookmark: Option<String>,
+    /// The PYTHON release the runtime this run is of ships, as `major.minor`, and `None` where
+    /// nothing is known about one ([`job_run_python_release`]).
+    ///
+    /// It is what the script reads off the interpreter it is running on, so it is installed
+    /// before a line of the script is read ([`SCRIPT_ENTRY_SOURCE`]) — the same statement of a
+    /// runtime's identity the Spark release beside it is.
+    pub python_release: Option<String>,
+}
+
+/// Which PYTHON release the runtime of a run of a job whose command is `command`, on
+/// `glue_version`, ships — as `major.minor` — and `None` where nothing is known about one.
+///
+/// Which member STATES it depends on the command: a Python shell job's interpreter is the one
+/// its own `JobCommand$PythonVersion` names ("the Python version being used to run a Python
+/// shell job"), while a Spark job's follows the release its `GlueVersion` ships
+/// ([`super::python_release_of`]) — "Glue version determines the versions of Apache Spark and
+/// Python that Glue supports". A version naming a release of an earlier language than the one
+/// this emulator runs states nothing about this runtime, so nothing is installed for it.
+#[must_use]
+pub fn job_run_python_release(command: &JobCommand, glue_version: &str) -> Option<String> {
+    if command.name.as_deref() == Some(PYTHON_SHELL_COMMAND) {
+        let named = command.python_version.as_deref()?.trim();
+        let (major, minor) = named.split_once('.')?;
+        return (major == "3" && minor.chars().all(|digit| digit.is_ascii_digit()))
+            .then(|| named.to_string());
+    }
+    super::python_release_of(effective_glue_version(glue_version)).map(str::to_string)
 }
 
 impl JobScriptPlan {
@@ -590,6 +683,7 @@ impl JobScriptPlan {
                 .bookmark
                 .as_ref()
                 .and_then(|bookmark| bookmark.job_bookmark.clone()),
+            python_release: job_run_python_release(&job.command, &run.glue_version),
         })
     }
 
@@ -1041,7 +1135,7 @@ async fn perform_job_script(
     // `None` where no session could be minted — nothing is known about the role — in which
     // case the read is made with the credential the framework hands this emulator's handlers,
     // as every other in-process read between two emulated services is.
-    let source = match read_script(callback, region, &bucket, &key, identity).await {
+    let source = match read_script(callback, region, &bucket, &key, identity.clone()).await {
         Ok(source) => source,
         Err(ScriptNotRead::Denied) => {
             ::tracing::debug!(
@@ -1067,6 +1161,26 @@ async fn perform_job_script(
         }
     };
 
+    // "The Amazon S3 paths to additional Python modules that Glue adds to the Python path
+    // before running your script" (`--extra-py-files`): the modules the run's own arguments
+    // list are fetched as the same identity and put on the import path the script resolves its
+    // imports against, so a package a job ships imports here as it does on a worker. A listed
+    // object this emulator could not read fails the run: the path it asked for could not be
+    // built ([`read_extra_py_modules`]).
+    let extra_modules =
+        match read_extra_py_modules(callback, region, plan, identity.as_ref()).await {
+            Ok(modules) => modules,
+            Err(outcome) => {
+                ::tracing::debug!(
+                    job = %plan.job_name,
+                    run = %plan.run_id,
+                    "a Glue job run's additional Python modules could not be read, so nothing \
+                     was run"
+                );
+                return Some(outcome.into());
+            }
+        };
+
     // The permit this execution holds was taken BEFORE it was handed off, so it is here
     // already: the script is read and run under it, and it is given back when the thread it
     // travels into ends.
@@ -1074,7 +1188,7 @@ async fn perform_job_script(
     // in-process callback, and the script never sees the credential. It is the SAME session
     // the script was fetched with: the mint holds one per role and run environment, so the
     // fetch and the run speak for one identity.
-    Some(run_script(plan, &source, &key, access, permit).await)
+    Some(run_script(plan, &source, &key, access, extra_modules, permit).await)
 }
 
 /// Why a job's script was not read: the two answers that are told apart, because the service
@@ -1105,6 +1219,38 @@ async fn read_script(
     key: &str,
     identity: Option<CallerIdentity>,
 ) -> Result<String, ScriptNotRead> {
+    let body = read_object(
+        callback,
+        region,
+        bucket,
+        key,
+        identity,
+        MAX_JOB_SCRIPT_BYTES,
+    )
+    .await?;
+    String::from_utf8(body)
+        .map_err(|_| ScriptNotRead::Unreadable("the script is not text".to_string()))
+}
+
+/// The bytes of ONE object a run reads, as `identity` — the session of the job's execution
+/// role, or the emulator's own credential where there is none.
+///
+/// The read is RANGED at `max_bytes`, so at most that many plus the one byte that shows the
+/// object is past the bound is ever buffered. What the store ANSWERED decides which refusal
+/// the run reports, through the tree's one reading of an object store's answer
+/// ([`::service_common::s3_object_read::OBJECT_DENIED_CODES`]).
+///
+/// ONE read, shared by everything a run fetches from the object store — its script and the
+/// modules its `--extra-py-files` lists — so no two of them can disagree about how an object
+/// is fetched, who it is fetched as, or how large a one is read.
+async fn read_object(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    bucket: &str,
+    key: &str,
+    identity: Option<CallerIdentity>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ScriptNotRead> {
     let client = match identity {
         Some(identity) => ::service_common::s3_client::s3_client_signed_as(
             callback,
@@ -1123,7 +1269,7 @@ async fn read_script(
         .get_object()
         .bucket(bucket)
         .key(key)
-        .range(format!("bytes=0-{MAX_JOB_SCRIPT_BYTES}"))
+        .range(format!("bytes=0-{max_bytes}"))
         .send()
         .await
         .map_err(|error| {
@@ -1142,16 +1288,104 @@ async fn read_script(
         .collect()
         .await
         .map_err(|error| {
-            ScriptNotRead::Unreadable(format!("the script did not arrive in full: {error}"))
+            ScriptNotRead::Unreadable(format!("the object did not arrive in full: {error}"))
         })?
         .into_bytes();
-    if body.len() > MAX_JOB_SCRIPT_BYTES {
+    if body.len() > max_bytes {
         return Err(ScriptNotRead::Unreadable(format!(
-            "the script is past the {MAX_JOB_SCRIPT_BYTES} bytes one job script may hold"
+            "the object is past the {max_bytes} bytes one job run reads of one"
         )));
     }
-    String::from_utf8(body.to_vec())
-        .map_err(|_| ScriptNotRead::Unreadable("the script is not text".to_string()))
+    Ok(body.to_vec())
+}
+
+/// The MODULES a run's `--extra-py-files` puts on its import path, read from the objects the
+/// argument lists.
+///
+/// "The Amazon S3 paths to additional Python modules that Glue adds to the Python path before
+/// running your script": each listed object is fetched as the run's own identity, exactly as
+/// its script is, and is then read as what it IS — an archive of the three packaging formats
+/// the argument documents ([`EXTRA_PY_ARCHIVE_SUFFIXES`]) is read as the modules its entries
+/// hold, through the one archive reader this workspace has
+/// ([`::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package`]), and any
+/// other object as the single module it is, under its own file name.
+///
+/// So a wheel listed here puts the package it ships on the path, and a module the script then
+/// imports resolves to the source that wheel really carries. A compiled extension inside the
+/// archive is NOT loaded — nothing here loads a host library — so a package that needs one
+/// fails to import exactly as it would if the file were absent.
+///
+/// The whole read is bounded before anything is held: [`MAX_JOB_EXTRA_PY_FILES`] objects, each
+/// read ranged at [`MAX_JOB_EXTRA_PY_FILE_BYTES`], and one budget of inflated entries and bytes
+/// SHARED across them ([`MAX_JOB_EXTRA_PY_ENTRIES`]).
+///
+/// An object the store would not serve fails the RUN: the import path the run asked for could
+/// not be built, so nothing of the script is run rather than a run being reported to have
+/// failed at an import this emulator never set up.
+async fn read_extra_py_modules(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    plan: &JobScriptPlan,
+    identity: Option<&CallerIdentity>,
+) -> Result<Vec<PackageModule>, JobRunOutcome> {
+    use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package;
+
+    let mut budget = package::ReadBudget {
+        entries: MAX_JOB_EXTRA_PY_ENTRIES,
+        bytes: MAX_JOB_EXTRA_PY_INFLATED_BYTES,
+    };
+    let mut modules: Vec<PackageModule> = Vec::new();
+    for location in extra_py_file_locations(&plan.arguments) {
+        let unreadable = |detail: &str| {
+            JobRunOutcome::Failed(job_run_extra_py_file_unreadable(&location, detail))
+        };
+        let Some((bucket, key)) = split_s3_location(&location) else {
+            return Err(unreadable("the location does not name an Amazon S3 object"));
+        };
+        if key.is_empty() || key.ends_with('/') {
+            return Err(unreadable("the location does not name an Amazon S3 object"));
+        }
+        let bytes = match read_object(
+            callback,
+            region,
+            &bucket,
+            &key,
+            identity.cloned(),
+            MAX_JOB_EXTRA_PY_FILE_BYTES,
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(ScriptNotRead::Denied) => {
+                return Err(JobRunOutcome::Failed(job_run_script_not_accessible(&location)));
+            }
+            Err(ScriptNotRead::Unreadable(detail)) => return Err(unreadable(&detail)),
+        };
+        let folded = key.to_ascii_lowercase();
+        if EXTRA_PY_ARCHIVE_SUFFIXES
+            .iter()
+            .any(|suffix| folded.ends_with(suffix))
+        {
+            match package::python_modules_within(Some(&bytes), &mut budget) {
+                Ok(held) => modules.extend(held),
+                Err(package::PackageFault::NotHeld) => {
+                    return Err(unreadable("the object store holds no bytes for it"));
+                }
+                Err(package::PackageFault::Unreadable(detail)) => {
+                    return Err(unreadable(&format!("it is not a readable archive: {detail}")));
+                }
+            }
+            continue;
+        }
+        // Anything else is the ONE module the path names, imported under its own file name —
+        // which is what "only individual files are supported" leaves a listed `.py` as.
+        let name = key.rsplit('/').next().unwrap_or(key.as_str()).to_string();
+        let Ok(source) = String::from_utf8(bytes) else {
+            return Err(unreadable("it is not text, so nothing can import it"));
+        };
+        modules.push(PackageModule { path: name, source });
+    }
+    Ok(modules)
 }
 
 /// Run `source` as the job's script, on a thread of its own, and answer what it came to
@@ -1177,6 +1411,7 @@ async fn run_script(
     source: &str,
     key: &str,
     access: Option<AwsAccess>,
+    extra_modules: Vec<PackageModule>,
     permit: ::tokio::sync::OwnedSemaphorePermit,
 ) -> JobScriptExecution {
     let budget = job_script_budget(plan.timeout_minutes);
@@ -1190,6 +1425,10 @@ async fn run_script(
         // The point this job's last committed run left, which a run the bookmark is enabled
         // for resumes its source reads from ([`crate::state::glue_etl`]).
         "bookmark": plan.bookmark,
+        // The Python release the runtime this run is of ships, which the script is told it is
+        // running on ([`SCRIPT_ENTRY_SOURCE`]) — the Spark release beside it reaches the script
+        // through the runtime's own `pyspark.release` module.
+        "python_release": plan.python_release,
     })
     .to_string();
     let modules = ::std::iter::once(PackageModule {
@@ -1207,6 +1446,11 @@ async fn run_script(
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         ),
     ))
+    // The additional Python modules the run's own `--extra-py-files` put on its import path,
+    // LAST, so a module a listed package ships does not displace the ETL library or the Spark
+    // runtime under it — "Glue adds [them] to the Python path", it does not replace it with
+    // them.
+    .chain(extra_modules)
     .collect::<Vec<_>>();
     let run_id = plan.run_id.clone();
     let handler = format!("{SCRIPT_ENTRY_MODULE}.{SCRIPT_ENTRY_FUNCTION}");
@@ -1429,12 +1673,62 @@ const SCRIPT_ENTRY_FUNCTION: &str = "run";
 const SCRIPT_ENTRY_SOURCE: &str = r#"
 """Runs a Glue job's own script, as a Python program with the job's arguments."""
 
+import collections
 import sys
 
 from awsglue import _bookmark
 
+# The fields the version a Python program reads field by field carries, in the order it
+# carries them (`sys.version_info`).
+_VERSION_FIELDS = ["major", "minor", "micro", "releaselevel", "serial"]
+
+# The patch level a release is reported at: a Glue runtime states the line it ships
+# (`3.11`) and nothing further, so the line's own first release is what it reports.
+_MICRO = 0
+
+# The release level of a published release, and the serial every one of them carries.
+_RELEASE_LEVEL = "final"
+_RELEASE_SERIAL = 0
+
+# How a published release is encoded in the single number a Python version is packed into
+# (`sys.hexversion`, whose release-level nibble is 0xF for a final release).
+_FINAL_LEVEL = 0xF
+
+
+def _report_python_release(release):
+    """Report `release` as the Python the runtime of this run ships.
+
+    A Glue runtime IS a release of the language: "Glue version determines the versions of
+    Apache Spark and Python that Glue supports", and a Python shell job's own
+    `PythonVersion` names one — so a script reads that release off the interpreter it is
+    running on, exactly as it reads the Spark release off its context. All three readings
+    are set together so no two of them disagree: the version `sys.version_info` reports
+    field by field, the version TEXT `sys.version` carries (which is what the standard
+    library's `platform` module reads the running version out of, so only its leading
+    version is restated and whatever else that text says about this build is left as it
+    is), and the single number `sys.hexversion` packs it into.
+    """
+    if not release:
+        return
+    named = release.split(".")
+    if len(named) < 2:
+        return
+    major = int(named[0])
+    minor = int(named[1])
+    version_info = collections.namedtuple("version_info", _VERSION_FIELDS)
+    sys.version_info = version_info(major, minor, _MICRO, _RELEASE_LEVEL, _RELEASE_SERIAL)
+    sys.hexversion = (
+        (major << 24) | (minor << 16) | (_MICRO << 8) | (_FINAL_LEVEL << 4) | _RELEASE_SERIAL
+    )
+    stated = "%d.%d.%d" % (major, minor, _MICRO)
+    _, marker, rest = sys.version.partition(" ")
+    sys.version = stated + marker + rest if marker else stated
+
 
 def run(event, context):
+    # Which release of the language this run's own runtime ships, before a line of the
+    # script is read, so every reading the script makes of it agrees.
+    _report_python_release(event.get("python_release"))
     # The command line a job script resolves its arguments off: the script's own path
     # followed by the job's arguments, which is what AWS Glue hands the script.
     sys.argv = [event["path"]] + list(event["arguments"])

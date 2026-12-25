@@ -16,9 +16,10 @@
 //! bound, a trait — may drift from the snapshot unnoticed.
 //!
 //! The rows span what the rule generalises over: WHICH read addresses the document (the
-//! description and the version listing, the two operations whose `Name` targets that shape),
-//! the LENGTH of the name on either side of both bounds the expression spells, the SPELLING of
-//! it (a bare name and the ARN form), and a character the expression does not admit.
+//! description, the content read and the version listing, the three operations whose `Name`
+//! targets that shape), the LENGTH of the name on either side of both bounds the expression
+//! spells, the SPELLING of it (a bare name and the ARN form), and a character the expression
+//! does not admit.
 //!
 //! Every wire case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
@@ -48,13 +49,20 @@ const OVERLAY: &str = include_str!(concat!(
     "/smithy-model/local-additions.json"
 ));
 
-/// The two input shapes this suite pins: the inputs of the two reads whose `Name` addresses a
+/// The three input shapes this suite pins: the inputs of the reads whose `Name` addresses a
 /// document. The shapes their members target are pinned by
-/// `all/document_requires_local_addition.rs`, which owns the expression itself.
+/// `all/document_requires_local_addition.rs`, which owns the expression itself, except the
+/// enumerated type only the content read's input carries ([`TARGETS_RESTATED_HERE`]).
 const RESTATED_HERE: &[&str] = &[
     "com.amazonaws.ssm#DescribeDocumentRequest",
     "com.amazonaws.ssm#ListDocumentVersionsRequest",
+    "com.amazonaws.ssm#GetDocumentRequest",
 ];
+
+/// The one shape a restated input targets that no other suite pins: the format the content
+/// read asks a document's body in, restated exactly as the snapshot declares it because a
+/// restated structure's targets have to resolve in the overlay it is declared from.
+const TARGETS_RESTATED_HERE: &[&str] = &["com.amazonaws.ssm#DocumentFormat"];
 
 /// The shape whose expression the overlay widens, and which both inputs' `Name` targets.
 const ADDRESSED_NAME_SHAPE: &str = "com.amazonaws.ssm#DocumentARN";
@@ -71,9 +79,10 @@ const MAX_NAME: usize = 200;
 /// The bound the SNAPSHOT's own expression stops at, which the rows cross.
 const SNAPSHOT_MAX_NAME: usize = 128;
 
-/// The two operations whose `Name` addresses a document at that width
-/// (`smithy_query(query="operation",operation="DescribeDocument,ListDocumentVersions")`).
-const READS: &[&str] = &["DescribeDocument", "ListDocumentVersions"];
+/// The three operations whose `Name` addresses a document at that width
+/// (`smithy_query(query="operation",operation="DescribeDocument,ListDocumentVersions,
+/// GetDocument")`).
+const READS: &[&str] = &["DescribeDocument", "ListDocumentVersions", "GetDocument"];
 
 /// The `shapes` object of one model document.
 fn model_shapes(document: &str) -> Value {
@@ -138,7 +147,7 @@ async fn read(router: &MultiServiceRouter, operation: &str, name: &str) -> (u16,
 /// RULE: the overlay restates the snapshot input for input, member for member, and diverges
 /// from it only in the one target shape whose expression it widens.
 #[test]
-fn the_overlay_restates_the_two_reads_as_the_snapshot_declares_them() {
+fn the_overlay_restates_the_reads_as_the_snapshot_declares_them() {
     let snapshot = model_shapes(SNAPSHOT);
     let overlay = model_shapes(OVERLAY);
 
@@ -205,6 +214,44 @@ fn the_overlay_restates_the_two_reads_as_the_snapshot_declares_them() {
         );
     }
 
+    // The one target shape this suite owns is restated exactly as the snapshot declares it:
+    // the overlay widens ONE expression, and nothing else a restated input reaches.
+    for case in TARGETS_RESTATED_HERE {
+        let declared = &overlay[*case];
+        let modelled = &snapshot[*case];
+        assert!(
+            !declared.is_null() && !modelled.is_null(),
+            "case {case}: both models must declare the shape this suite pins"
+        );
+        assert_eq!(
+            declared["type"], modelled["type"],
+            "case {case}: expected the type the snapshot gives it, got {}",
+            declared["type"]
+        );
+        assert_eq!(
+            Value::Object(read_traits(declared)),
+            Value::Object(read_traits(modelled)),
+            "case {case}: expected the traits the snapshot states for it, got {}",
+            declared["traits"]
+        );
+        let modelled_members = modelled["members"].as_object().cloned().unwrap_or_default();
+        let declared_members = declared["members"].as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            modelled_members.keys().collect::<Vec<&String>>(),
+            declared_members.keys().collect::<Vec<&String>>(),
+            "case {case}: expected the members the snapshot declares, got {declared}"
+        );
+        for (member, restated_member) in &declared_members {
+            let modelled_member = modelled_members.get(member).cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                as_read(restated_member),
+                as_read(&modelled_member),
+                "case {case}: member {member} must be restated as the snapshot declares it, got \
+                 {restated_member}"
+            );
+        }
+    }
+
     // The overlay states the expression the service publishes, and the snapshot still states
     // the narrower one: when it states the wider one, the local declaration should give way.
     assert_eq!(
@@ -223,7 +270,7 @@ fn the_overlay_restates_the_two_reads_as_the_snapshot_declares_them() {
 
 /// RULE, on the wire: every name the published expression admits reaches the lookup, so a read
 /// of one is answered about the DOCUMENT, and a name outside the expression is refused quoting
-/// it — at both reads alike.
+/// it — at every read alike.
 #[tokio::test]
 async fn a_document_read_holds_its_name_to_the_published_expression() {
     let router = router();
@@ -315,10 +362,10 @@ async fn a_document_read_holds_its_name_to_the_published_expression() {
 }
 
 /// RULE, the other side: the wider declaration changes nothing about a name a document IS held
-/// under — both reads still serve the document a create persisted, read back through the front
+/// under — every read still serves the document a create persisted, read back through the front
 /// door.
 #[tokio::test]
-async fn both_reads_still_serve_a_document_the_account_created() {
+async fn every_read_still_serves_a_document_the_account_created() {
     let router = router();
     let name = "DocumentReadNameBand";
     let (status, created) = call(
@@ -349,5 +396,12 @@ async fn both_reads_still_serve_a_document_the_account_created() {
         (200, Some(name)),
         "case the created document: ListDocumentVersions must report it, got {status} \
          {versions}"
+    );
+
+    let (status, content) = read(&router, "GetDocument", name).await;
+    assert_eq!(
+        (status, content["Name"].as_str()),
+        (200, Some(name)),
+        "case the created document: GetDocument must report it, got {status} {content}"
     );
 }

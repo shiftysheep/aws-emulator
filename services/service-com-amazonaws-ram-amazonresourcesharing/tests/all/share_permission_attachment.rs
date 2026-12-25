@@ -154,6 +154,13 @@ fn customer(name: &str) -> String {
     format!("arn:aws:ram:{REGION}:{ACCOUNT}:permission/{name}")
 }
 
+/// Whether `permission_arn` names an AWS managed permission: Amazon Web Services'
+/// own permissions are published in every Region under the `aws` namespace, while a
+/// customer managed one carries the Region and account that created it.
+fn is_aws_managed(permission_arn: &str) -> bool {
+    permission_arn.starts_with("arn:aws:ram::aws:permission/")
+}
+
 /// Mint a customer managed permission for `resource_type` and answer its ARN.
 async fn mint(
     router: &MultiServiceRouter,
@@ -1675,7 +1682,11 @@ impl RemovalRow {
                 );
             }
             Removal::LastForType(resource_type) => {
-                let message = last_permission_for_resource_type_message(&self.removed, resource_type);
+                let message = last_permission_for_resource_type_message(
+                    &self.removed,
+                    resource_type,
+                    is_aws_managed(&self.removed),
+                );
                 self.assert_refused(router, status, &answered, &share_arn, &held_before, message)
                     .await;
             }
@@ -1792,11 +1803,21 @@ async fn a_removal_is_refused_while_the_share_shares_resources_the_permission_go
 
     // The sentence itself, not the helper that renders it: AWS refuses the removal of
     // the permission a share's resources of a type are being governed by with one fixed
-    // wording, which names that permission as the share's DEFAULT permission for the
-    // type and takes its variable parts from the request and the share's state. The rows
-    // differ along HOW the share came to be governed by the permission removed — derived
-    // from the type it shares, an AWS managed one put in place of that default, and a
-    // customer managed one — and along the resource type the refusal names.
+    // wording, whose only interpolated values are the permission the request named and
+    // the resource type using it, and which names that permission the DEFAULT permission
+    // only when Amazon Web Services is the one managing it. The rows differ along who
+    // manages the permission removed and how the share came to hold it — an AWS managed
+    // one derived from the type it shares, an AWS managed one put in place of that
+    // default, and customer managed ones put in place of it — and along the resource
+    // type the refusal names.
+    let glue_reader = mint(
+        &router,
+        "mint a glue database permission",
+        "GlueDatabaseReaderWording",
+        "glue:Database",
+        "glue:GetDatabase",
+    )
+    .await;
     let wording_rows = [
         (
             "the derived default of a shared type",
@@ -1805,6 +1826,7 @@ async fn a_removal_is_refused_while_the_share_shares_resources_the_permission_go
             Vec::new(),
             managed("AWSRAMDefaultPermissionSubnet"),
             "ec2:Subnet",
+            "The default permission",
         ),
         (
             "an AWS managed permission put in place of the shared type's default",
@@ -1813,6 +1835,7 @@ async fn a_removal_is_refused_while_the_share_shares_resources_the_permission_go
             vec![managed("AWSRAMPermissionGlueDatabaseReadWrite")],
             managed("AWSRAMPermissionGlueDatabaseReadWrite"),
             "glue:Database",
+            "The default permission",
         ),
         (
             "a customer managed permission governing the shared type",
@@ -1821,9 +1844,19 @@ async fn a_removal_is_refused_while_the_share_shares_resources_the_permission_go
             vec![component_reader.clone()],
             component_reader.clone(),
             COMPONENT_TYPE,
+            "The permission",
+        ),
+        (
+            "a customer managed permission put in place of another type's default",
+            "wording-customer-managed-replacement",
+            vec![GLUE_DATABASE],
+            vec![glue_reader.clone()],
+            glue_reader.clone(),
+            "glue:Database",
+            "The permission",
         ),
     ];
-    for (case, name, resource_arns, attached, removed, resource_type) in wording_rows {
+    for (case, name, resource_arns, attached, removed, resource_type, named) in wording_rows {
         let share_arn = share_with(
             &router,
             case,
@@ -1850,7 +1883,7 @@ async fn a_removal_is_refused_while_the_share_shares_resources_the_permission_go
         assert_eq!(
             error_message(&refused),
             format!(
-                "The default permission {removed} cannot be disassociated because it is the \
+                "{named} {removed} cannot be disassociated because it is the \
                  last permission being used by resources of type {resource_type} in the share."
             ),
             "case {case:?}: unexpected refusal wording, got {refused:?}"
@@ -2251,7 +2284,7 @@ async fn a_resource_newly_shared_is_governed_by_its_resource_types_default_permi
     );
     assert_eq!(
         error_message(&refused),
-        last_permission_for_resource_type_message(&subnet_default, "ec2:Subnet"),
+        last_permission_for_resource_type_message(&subnet_default, "ec2:Subnet", true),
         "case {case:?}: the refusal names the permission and the resource type, got {refused:?}"
     );
 }

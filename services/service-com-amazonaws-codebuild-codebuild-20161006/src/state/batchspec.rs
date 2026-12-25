@@ -126,6 +126,10 @@ pub enum UnreadableBuildspec {
     /// The text parses as YAML, but is not read here: it holds no document, its one
     /// document is not a mapping, or it falls outside the bounds this parse is given.
     NotRead,
+    /// The text IS the document a build runs, and one of the values it declares is not one
+    /// that member takes — so there is no build to make of it, and this states which value:
+    /// the sentence the phase that reads the specification reports.
+    Invalid(String),
 }
 
 /// How a buildspec parse refusal is worded: the problem the parser named, and the line

@@ -6,12 +6,13 @@
 //!
 //! The rule under test: `PipelineExecution$status` documents `Superseded` as "while this
 //! pipeline execution was waiting for the next stage to be completed, a newer pipeline
-//! execution advanced and continued through the pipeline instead", so a run is superseded
-//! only where something was KEEPING IT OUT of the stage beyond the boundary — the turn of
-//! that stage belonging to another run, or a disabled inbound transition. CROSSING a
-//! boundary nothing closes is a step the engine owes the clock like every other one, and a
-//! run inside that span is entering the stage rather than waiting for one: a start made
-//! during it queues BEHIND that run, which keeps its turn, in every `ExecutionMode`.
+//! execution advanced and continued through the pipeline instead", and a run is waiting at
+//! a boundary for as long as it has not ENTERED the stage beyond it — a stage runs one run
+//! at a time, so a run that is not inside a stage holds it against nobody. What keeps it
+//! outside makes no difference: another run's turn, a disabled inbound transition, or only
+//! the span the crossing itself takes all leave it at the boundary, so a start made during
+//! that span TAKES the stage and the run it caught there is superseded. Only `QUEUED` and
+//! `PARALLEL` supersede nothing (`PipelineDeclaration$executionMode`).
 //! `tests/all/execution_entry_turn_taking.rs` covers the superseding half at the
 //! boundaries further in.
 //!
@@ -25,11 +26,13 @@
 //! real actions through the emulated S3 service and every assertion goes through the
 //! router.
 
+use std::time::SystemTime;
+
 use serde_json::json;
 
 use crate::execution_engine::{
     artifact_bucket, creation_run, declaration, deploy_stage, source_stage, status_of,
-    wait_for_terminal, Emulator,
+    wait_for_terminal, Emulator, WAIT,
 };
 use crate::worker_driven_runs_and_stops::wait_for_status;
 
@@ -51,21 +54,22 @@ const PAYLOAD: &[u8] = b"the entry bytes";
 /// What closes the boundary the two runs of one row meet at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Boundary {
-    /// Nothing: the run the creation started is CROSSING into the pipeline's first stage,
-    /// a step the clock owes, and the start made inside that span queues behind it.
+    /// Nothing: the run the creation started is at the pipeline's first stage with its
+    /// crossing not yet due, and the start made inside that span catches it there.
     Open,
     /// The first stage's inbound transition is disabled, so every run that reaches the
-    /// boundary is held OUT of the stage and really is waiting there.
+    /// boundary is held OUT of the stage and waits there for as long as it stays closed.
     Disabled,
 }
 
-/// RULE: a start that catches the run before it at a boundary NOTHING closes does not take
-/// the stage from it — crossing is a step the clock owes rather than a wait for another run
-/// — so the earlier run keeps its turn and both runs reach `Succeeded`, in every mode;
-/// only where something holds a run OUT of the stage (here, a disabled inbound transition)
-/// is that run `Superseded` by the newer one, which then runs the stage to the end.
+/// RULE: a start that catches the run before it at a boundary that run has not CROSSED
+/// takes the stage from it — the run that has not entered a stage holds it against nobody —
+/// so the earlier run reaches `Superseded` and the newer one runs the pipeline to the end,
+/// whether the boundary was closed by a disabled inbound transition or by nothing at all;
+/// only in `QUEUED` and `PARALLEL` mode does the earlier run keep its turn and both reach
+/// `Succeeded`.
 #[tokio::test]
-async fn a_following_start_takes_only_a_boundary_the_run_before_it_is_held_at() {
+async fn a_following_start_takes_the_boundary_the_run_before_it_has_not_crossed() {
     // (case, what closes the boundary, the executionMode declared, the status the run the
     //  CREATION started reaches, the status the following start reaches)
     let rows: Vec<(&str, Boundary, Option<&str>, &str, &str)> = vec![
@@ -75,14 +79,14 @@ async fn a_following_start_takes_only_a_boundary_the_run_before_it_is_held_at() 
             "the default mode",
             Boundary::Open,
             None,
-            "Succeeded",
+            "Superseded",
             "Succeeded",
         ),
         (
             "SUPERSEDED",
             Boundary::Open,
             Some("SUPERSEDED"),
-            "Succeeded",
+            "Superseded",
             "Succeeded",
         ),
         (
@@ -145,8 +149,15 @@ async fn a_following_start_takes_only_a_boundary_the_run_before_it_is_held_at() 
                 .await;
         }
         // Creating a pipeline runs it once, and that run is still at its first stage's
-        // inbound boundary: this start catches it there.
+        // inbound boundary: this start catches it there. A row whose earlier run is
+        // superseded at a boundary NOTHING closes holds that run's steps back first, so
+        // the start really does catch it outside the stage however fast the host runs —
+        // the row asserts what a start does to a run at the boundary, not how quickly one
+        // call follows another.
         let created = creation_run(&emulator, &pipeline).await;
+        if boundary == Boundary::Open && created_run_status == "Superseded" {
+            emulator.hold_steps_of(case, &created, SystemTime::now() + WAIT);
+        }
         let started = emulator
             .ok("StartPipelineExecution", &json!({"name": pipeline}))
             .await["pipelineExecutionId"]

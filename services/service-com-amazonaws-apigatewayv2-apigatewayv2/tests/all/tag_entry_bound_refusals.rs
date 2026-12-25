@@ -17,22 +17,30 @@
 //! > in and lists the two length requirements of a map VALUE, and writes nothing. WHO states the
 //! > report decides the member it names: the ARN-addressed tag plane states the tags the call
 //! > ADDS, a create states its own member. A collection that breaks the KEY window as well is
-//! > ONE refusal carrying both clauses, counted as the two validation errors they are.
+//! > ONE refusal carrying both clauses, counted as the two validation errors they are. The
+//! > layer in front of this plane does not pass a request-validation report on bare: the
+//! > PAYLOAD of such a refusal is the one-member JSON DOCUMENT it rendered the report into,
+//! > with the apostrophes the report quotes with escaped on top of the JSON encoding — the
+//! > quoting a client undoes before it parses the document.
 //!
 //! > **The BODY of a failure carries the exception's own modelled members and nothing else.**
 //! > This service's wire is `restJson1`, which names the error SHAPE in the `x-amzn-errortype`
-//! > response header — so the body of a `BadRequestException` is `{"message": "…"}`, that
+//! > response header — so the body of a `BadRequestException` carries `{"message": "…"}`, that
 //! > shape's single modelled member (`smithy_query(query="shape",
 //! > shape="BadRequestException")`), with no `__type` discriminator of the AWS JSON families
-//! > beside it, and the answer states the length of the envelope it carries.
+//! > beside it, and the answer states the length of the body it carries. WHICH layer answered
+//! > decides how that document is FRAMED: a refusal this service's own model words is the
+//! > envelope itself, while a request-validation report the resource-tagging layer in front of
+//! > the tag plane states travels as the document THAT layer rendered — the same one member,
+//! > with the apostrophe quoting a client undoes before parsing it.
 //!
 //! The rows vary what each rule generalises over: for the value window, WHICH writer carries the
 //! collection (the tag-plane write on every taggable kind, and each create), the FORM of the
 //! offending value (one character over the maximum, far over it, a non-ASCII value over it) and
 //! where it sits in the map (alone, beside a storable entry, beside an offending key), beside the
 //! values at each end of the window, which are stored; for the envelope, the refusal CLASS and
-//! the step that answered it — a bound this handler judges, an ARN that addresses nothing, and a
-//! resource the account does not hold.
+//! the step that answered it — a bound this handler judges (which the tagging layer hands on in
+//! its own document), an ARN that addresses nothing, and a resource the account does not hold.
 //!
 //! One class of failure is NOT covered here, because no seam of this crate renders it: a refusal
 //! decided before a resolved operation's handler runs (an absent required member, a value outside
@@ -43,7 +51,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call, emulator, error_code, REGION};
+use crate::api_lifecycle::{as_str, call, call_reading_headers, emulator, error_code, REGION};
 use crate::domain_name_lifecycle::certificate_arn;
 use crate::path_label::addressed;
 use crate::portal_lifecycle::portal_content;
@@ -92,6 +100,14 @@ fn both_windows_refusal(member: &str, rendered_map: &str) -> String {
     )
 }
 
+/// `report` as the resource-tagging layer HANDS IT ON: its own one-member JSON document, with
+/// the apostrophes the report quotes a value and a member name with escaped on top of the JSON
+/// encoding — which is the whole payload of such a refusal. Written out here, byte for byte,
+/// for the reason the sentences are.
+pub(crate) fn layer_document(report: &str) -> String {
+    format!("{{\"message\": \"{}\"}}", report.replace('\'', "\\'"))
+}
+
 /// The URI one tag operation of `arn` is addressed at: the ARN is the operation's one path
 /// label, percent-encoded the way an SDK client sends it.
 fn tags_uri(arn: &str) -> String {
@@ -110,15 +126,21 @@ fn one_tag(key: &str, value: &str) -> Value {
 /// headers named, the length they stated, and the body's own bytes — never a value stitched
 /// together from more than one of those, which is what lets a case assert what the BODY carries
 /// and what it does not.
-struct WireAnswer {
-    status: u16,
-    error_shape: Option<String>,
-    stated_length: Option<usize>,
-    body: Vec<u8>,
+///
+/// `pub(crate)` with its parts: the sibling `input_bound_refusals` suite asserts the KEY
+/// window's refusal, which travels in the same framing, so both read the wire the one way
+/// rather than each reading it differently.
+pub(crate) struct WireAnswer {
+    pub(crate) status: u16,
+    pub(crate) error_shape: Option<String>,
+    pub(crate) stated_length: Option<usize>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl WireAnswer {
-    /// The body parsed as JSON — `Value::Null` for an empty body.
+    /// The body parsed as JSON — `Value::Null` for an empty body, and for a payload that is no
+    /// JSON document at all (the layer's handed-on report, whose apostrophe quoting JSON does
+    /// not admit: [`refusal_a_client_reads`] is how a client reads one).
     fn document(&self) -> Value {
         if self.body.is_empty() {
             return Value::Null;
@@ -127,13 +149,37 @@ impl WireAnswer {
     }
 }
 
+/// The refusal a CLIENT reads out of `body`, whichever framing it travelled in: the payload
+/// parsed and its `message` read, and — for a request-validation report the resource-tagging
+/// layer handed on, whose apostrophe quoting JSON does not admit — that quoting undone first,
+/// which is the step such a client takes before it parses the document.
+///
+/// Written the way a CONSUMER reads one, not the way the service renders it, so an error in the
+/// rendering cannot be mirrored here. `pub(crate)` for the sibling suite, for the reason
+/// [`WireAnswer`] is.
+pub(crate) fn refusal_a_client_reads(case: &str, body: &[u8]) -> String {
+    let payload = String::from_utf8_lossy(body).to_string();
+    let parsed: Value = serde_json::from_str(&payload)
+        .or_else(|_| serde_json::from_str(&payload.replace("\\'", "'")))
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: expected a JSON document, got {payload:?}: {error}")
+        });
+    parsed
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the refusal under `message`, got {parsed}")
+        })
+        .to_string()
+}
+
 /// Send one signed request and read the answer off the wire ([`WireAnswer`]).
 ///
 /// The request is built here rather than through the suite's shared `call` helpers because the
 /// point of the envelope cases is what the BODY itself carries: those helpers record the error
 /// shape the HEADERS named on the value they hand back, which is exactly the member these cases
 /// assert the body does not have.
-async fn wire_call(
+pub(crate) async fn wire_call(
     emulator: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -178,22 +224,23 @@ async fn wire_call(
     }
 }
 
-/// Assert one request is refused 400 `BadRequestException` carrying `message`, END TO END: the
-/// status, the error shape in the header a restJson1 client resolves it from, the body —
-/// `{"message": …}` and NOTHING else — and the length of that envelope.
+/// Assert one request is refused 400 `BadRequestException` carrying `report`, END TO END: the
+/// status, the error shape in the header a restJson1 client resolves it from, the PAYLOAD — the
+/// document the resource-tagging layer handed that report on in, byte for byte — the report a
+/// client reads back out of it, and the length the answer states for it.
 async fn assert_refused(
     emulator: &MultiServiceRouter,
     case: &str,
     method: &str,
     uri: &str,
     body: Option<Value>,
-    message: &str,
+    report: &str,
 ) {
     let answered = wire_call(emulator, method, uri, body).await;
-    let document = answered.document();
+    let payload = String::from_utf8_lossy(&answered.body).to_string();
     assert_eq!(
         answered.status, 400,
-        "case {case:?}: expected 400 from {method} {uri}, got {} {document}",
+        "case {case:?}: expected 400 from {method} {uri}, got {} {payload}",
         answered.status
     );
     assert_eq!(
@@ -203,10 +250,15 @@ async fn assert_refused(
         answered.error_shape
     );
     assert_eq!(
-        document,
-        json!({ "message": message }),
-        "case {case:?}: expected the refusal body to carry the exception's one modelled member \
-         and nothing else, got {document}"
+        payload,
+        layer_document(report),
+        "case {case:?}: expected the payload to be the document the tagging layer handed the \
+         report on in, got {payload:?}"
+    );
+    assert_eq!(
+        refusal_a_client_reads(case, &answered.body),
+        report,
+        "case {case:?}: expected a client to read the report back out of the document"
     );
     assert!(
         answered.stated_length == Some(answered.body.len()),
@@ -500,7 +552,8 @@ async fn every_failure_carries_the_error_shape_in_the_header_and_its_members_in_
     // Three refusal CLASSES, each answered by a different step of this service: a bound the
     // handler judges, an ARN that addresses nothing, and a resource the account does not hold.
     //
-    // (case, method, uri, body, expected status, expected error shape)
+    // (case, method, uri, body, expected status, expected error shape, whether the
+    // resource-tagging layer hands a request-validation report on in its own document)
     let rows: Vec<FailureRow> = vec![
         (
             "a tag value over the window, which the handler judges",
@@ -509,6 +562,7 @@ async fn every_failure_carries_the_error_shape_in_the_header_and_its_members_in_
             Some(json!({ "tags": one_tag("env", &"v".repeat(MAX_VALUE_LEN + 1)) })),
             400,
             BAD_REQUEST,
+            true,
         ),
         (
             "a ResourceArn that is no ARN of a taggable resource",
@@ -517,6 +571,7 @@ async fn every_failure_carries_the_error_shape_in_the_header_and_its_members_in_
             Some(json!({ "tags": { "team": "payments" } })),
             400,
             BAD_REQUEST,
+            false,
         ),
         (
             "a well-formed ARN the account holds no record for",
@@ -525,15 +580,16 @@ async fn every_failure_carries_the_error_shape_in_the_header_and_its_members_in_
             Some(json!({ "tags": { "team": "payments" } })),
             404,
             "NotFoundException",
+            false,
         ),
     ];
 
-    for (case, method, uri, body, expected_status, expected_shape) in rows {
+    for (case, method, uri, body, expected_status, expected_shape, hands_on_a_report) in rows {
         let answered = wire_call(&emulator, method, &uri, body.clone()).await;
-        let document = answered.document();
+        let payload = String::from_utf8_lossy(&answered.body).to_string();
         assert_eq!(
             answered.status, expected_status,
-            "case {case:?}: expected {expected_status} from {method} {uri}, got {} {document}",
+            "case {case:?}: expected {expected_status} from {method} {uri}, got {} {payload}",
             answered.status
         );
         assert_eq!(
@@ -542,36 +598,61 @@ async fn every_failure_carries_the_error_shape_in_the_header_and_its_members_in_
             "case {case:?}: expected {expected_shape} in x-amzn-errortype, got {:?}",
             answered.error_shape
         );
-        // The BODY carries the exception's own modelled members and nothing else: a `message`
-        // that says something, and no shape discriminator of the AWS JSON families.
-        let members: Vec<&str> = document
+        // What the BODY carries, in the framing the answering layer hands it on in: a refusal
+        // the resource-tagging layer states a request-validation report in travels as the
+        // DOCUMENT that layer rendered, whose apostrophe quoting a client undoes before it
+        // parses it, while every other refusal is the JSON envelope itself. Either way what is
+        // inside is the exception's own modelled members and nothing else: a `message` that
+        // says something, and no shape discriminator of the AWS JSON families.
+        let parsed: Value = if hands_on_a_report {
+            serde_json::from_str(&payload.replace("\\'", "'")).unwrap_or(Value::Null)
+        } else {
+            answered.document()
+        };
+        let members: Vec<&str> = parsed
             .as_object()
             .map(|members| members.keys().map(String::as_str).collect())
             .unwrap_or_default();
         assert_eq!(
             members,
             vec!["message"],
-            "case {case:?}: expected the body to carry the modelled member alone, got {document}"
+            "case {case:?}: expected the body to carry the modelled member alone, got {payload:?}"
         );
         assert!(
-            !as_str(&document, "message").is_empty(),
-            "case {case:?}: expected the refusal to say something, got {document}"
+            !as_str(&parsed, "message").is_empty(),
+            "case {case:?}: expected the refusal to say something, got {payload:?}"
         );
         // And the CLASS every other suite of this crate reads a failure as is the one the
-        // header names: the same request through the shared harness, whose `error_code` reads
-        // the shape off the headers for exactly this reason.
-        let (status, through_the_harness) = call(&emulator, method, &uri, body).await;
+        // header names: the same request through the shared harness, which reads the shape off
+        // the headers for exactly this reason.
+        let (status, headers, through_the_harness) =
+            call_reading_headers(&emulator, method, &uri, body).await;
+        let named = headers
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(shape_named);
         assert_eq!(
-            (status, error_code(&through_the_harness).as_str()),
-            (expected_status, expected_shape),
+            (status, named),
+            (expected_status, Some(expected_shape)),
             "case {case:?}: expected the suites' own reading of the class to be the header's, \
              got {status} {through_the_harness}"
         );
+        // Where the body IS an envelope, that class is folded onto the value a suite reads;
+        // a handed-on document is no envelope to fold it onto.
+        if !hands_on_a_report {
+            assert_eq!(
+                error_code(&through_the_harness),
+                expected_shape,
+                "case {case:?}: expected the folded class to be the header's, got \
+                 {through_the_harness}"
+            );
+        }
     }
 }
 
-/// One refusal class of the envelope rule: what it exercises, the call that earns it, and the
-/// status and error shape it is answered with.
+/// One refusal class of the envelope rule: what it exercises, the call that earns it, the
+/// status and error shape it is answered with, and whether the resource-tagging layer hands a
+/// request-validation report on in its own document.
 type FailureRow = (
     &'static str,
     &'static str,
@@ -579,6 +660,7 @@ type FailureRow = (
     Option<Value>,
     u16,
     &'static str,
+    bool,
 );
 
 /// The bare error SHAPE a header value names: the namespace a renderer may prefix is not part

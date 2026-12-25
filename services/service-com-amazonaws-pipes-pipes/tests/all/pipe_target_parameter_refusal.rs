@@ -748,6 +748,7 @@ const PIPELINE_PARAMETERS_MEMBER: &str = "SageMakerPipelineParameters";
 /// The resources the rows below name, beside the ones the suite already declares.
 const SOURCE_KINESIS: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/events";
 const TARGET_LAMBDA: &str = "arn:aws:lambda:us-west-2:000000000000:function:handler";
+const TARGET_STATE_MACHINE: &str = "arn:aws:states:us-west-2:000000000000:stateMachine:orders";
 const TARGET_QUEUE: &str = "arn:aws:sqs:us-west-2:000000000000:results";
 const TARGET_STREAM: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/results";
 const TARGET_EVENT_BUS: &str = "arn:aws:events:us-west-2:000000000000:event-bus/default";
@@ -1012,7 +1013,9 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
 /// RULE: the same rule is checked against the configuration an UPDATE would leave the pipe
 /// with, so a stored pipe can never be moved into one either — whether the update supplies the
 /// stray member itself or moves the `Target` to a kind of resource the parameters the pipe
-/// already carries do not configure — and a refused update stores nothing.
+/// already carries do not configure — and a refused update stores nothing. The target side's
+/// sentence is the same one fixed sentence on this write, whichever kind of target the update
+/// moves the pipe to (a queue, a state machine).
 #[tokio::test]
 async fn an_update_into_parameters_for_another_kind_of_resource_is_refused() {
     let function_parameters = json!({
@@ -1031,6 +1034,11 @@ async fn an_update_into_parameters_for_another_kind_of_resource_is_refused() {
         (
             "moved-to-a-queue-target-under-the-functions-parameters",
             json!({"RoleArn": ROLE, "Target": TARGET_QUEUE}),
+            Refusal::Target(FUNCTION_PARAMETERS_MEMBER),
+        ),
+        (
+            "moved-to-a-state-machine-target-under-the-functions-parameters",
+            json!({"RoleArn": ROLE, "Target": TARGET_STATE_MACHINE}),
             Refusal::Target(FUNCTION_PARAMETERS_MEMBER),
         ),
         (
@@ -1090,8 +1098,11 @@ async fn an_update_into_parameters_for_another_kind_of_resource_is_refused() {
 /// Amazon ECS task, a Batch job, a Timestream table, a Redshift Serverless workgroup, a Firehose
 /// delivery stream — kinds the table above does not cite, beside the recorded function case) and
 /// along which member is the stray one (a queue's, a function's, a log stream's, an event bus's,
-/// a stream's, a SageMaker pipeline's). Source for the members and the kind of target each
-/// configures: `PipeTargetParameters` in `smithy-model/com-amazonaws-pipes-pipes.json`
+/// a stream's, a SageMaker pipeline's), along the value the stray member carries (each
+/// invocation type a function's parameters admit — the sentence takes nothing from it) and along
+/// whether the configuration carries the member for its OWN kind beside the stray one. Source
+/// for the members and the kind of target each configures: `PipeTargetParameters` in
+/// `smithy-model/com-amazonaws-pipes-pipes.json`
 /// (`smithy_query(query="shape", shape="PipeTargetParameters")`).
 #[tokio::test]
 async fn the_mismatched_target_parameter_sentence_names_no_kind_of_target() {
@@ -1106,9 +1117,24 @@ async fn the_mismatched_target_parameter_sentence_names_no_kind_of_target() {
         ),
         (
             "state-machine-target-given-a-functions-parameters",
-            "arn:aws:states:us-west-2:000000000000:stateMachine:orders",
+            TARGET_STATE_MACHINE,
             FUNCTION_PARAMETERS_MEMBER,
             json!({"LambdaFunctionParameters": {"InvocationType": "REQUEST_RESPONSE"}}),
+        ),
+        (
+            "state-machine-target-given-a-functions-parameters-asynchronously",
+            TARGET_STATE_MACHINE,
+            FUNCTION_PARAMETERS_MEMBER,
+            json!({"LambdaFunctionParameters": {"InvocationType": "FIRE_AND_FORGET"}}),
+        ),
+        (
+            "state-machine-target-given-a-log-streams-parameters-too",
+            TARGET_STATE_MACHINE,
+            LOGS_PARAMETERS_MEMBER,
+            json!({
+                "StepFunctionStateMachineParameters": {"InvocationType": "FIRE_AND_FORGET"},
+                "CloudWatchLogsParameters": {"LogStreamName": "stream"},
+            }),
         ),
         (
             "ecs-task-target-given-a-queues-parameters",

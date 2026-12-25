@@ -31,10 +31,27 @@
 //! the object the task's key names is stored through the in-process Amazon S3 client
 //! ([`crate::state::write_stored_ami_object`]) and a caller handed that key reads it back
 //! through Amazon S3's own `HeadObject` and `GetObject`. The object holds the AMI's own
-//! stored definition ([`crate::state::stored_ami_object`]). What the object store ANSWERED
+//! stored definition ([`crate::state::stored_ami_object`]), and it carries the object tags the
+//! request asked for ([`crate::state::s3_object_tagging_header`]) — "the tags to apply to the
+//! AMI object that will be stored in the Amazon S3 bucket" (`S3ObjectTags`) being tags of that
+//! OBJECT, which Amazon S3's own `GetObjectTagging` reports. What the object store ANSWERED
 //! is the task's own outcome: a bucket it does not hold, or a policy denying the write,
 //! leaves the task reaching `Failed` with that answer as its
 //! `StoreTaskFailureReason` rather than reporting a store that nothing performed.
+//!
+//! Two preconditions of the ARCHIVE are asked before a task is admitted at all, each of the
+//! service that owns what it is about (`crate::state::stored_ami_archive` states both):
+//!
+//! * an AMI is archived into one bucket ONCE, so a bucket that already SERVES this AMI's
+//!   archive object is refused ([`crate::state::bucket_holds_ami_object`],
+//!   [`crate::state::ami_already_in_bucket`]) — a bucket the object was deleted out of holds
+//!   it no more and is admitted again;
+//! * an archive carries the DATA of the AMI's snapshots, so an AMI whose snapshots hold no
+//!   written block has nothing to archive ([`crate::state::image_snapshots_hold_no_data`],
+//!   [`crate::state::ami_snapshots_hold_no_data`]). Nothing is written to the bucket for such
+//!   a request, and the task it started is recorded `Failed` carrying that refusal as its
+//!   `StoreTaskFailureReason` with none of the AMI transferred
+//!   ([`crate::state::StoreImageTaskRecord::failed_now`]).
 //!
 //! ## Shape of an operation
 //!
@@ -168,11 +185,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            MAX_STORE_IMAGE_TASKS, MAX_STORED_BYTES, invalid_s3_bucket_name, missing_parameter,
+            AMI_SNAPSHOTS_HOLD_NO_DATA_MESSAGE, MAX_STORE_IMAGE_TASKS, MAX_STORED_BYTES,
+            ami_already_in_bucket, ami_snapshots_hold_no_data, bucket_holds_ami_object,
+            image_snapshots_hold_no_data, invalid_s3_bucket_name, missing_parameter,
             request_region, require_resolvable_image, require_service_state,
-            s3_bucket_name_is_well_formed, store_image_bucket_region_refusal,
-            store_image_object_key, store_image_task_limit_exceeded,
-            store_image_task_payload_bytes_for, stored_ami_object, write_stored_ami_object,
+            s3_bucket_name_is_well_formed, s3_object_tagging_header,
+            store_image_bucket_region_refusal, store_image_object_key,
+            store_image_task_limit_exceeded, store_image_task_payload_bytes_for,
+            stored_ami_object, write_stored_ami_object,
         };
 
         // The Region the request was signed for: it addresses the object store the AMI
@@ -218,6 +238,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // The key this AMI's archive is held under, derived from the AMI's id: the ONE
+        // derivation ([`crate::state::store_image_object_key`]), so the object the precondition
+        // below looks for, the object the upload writes and the key this call answers are one
+        // string by construction.
+        let object_key = store_image_object_key(&input.image_id);
+
+        // An AMI is archived into one bucket ONCE: "you can't create multiple copies of an AMI
+        // in the same S3 bucket", so a bucket that already SERVES this AMI's archive holds it
+        // already and a second store into it is refused
+        // ([`crate::state::bucket_holds_ami_object`]). The object is Amazon S3's resource, so
+        // the question is put to the service that owns it — which is what makes a bucket the
+        // object was DELETED out of one this AMI can be archived into again. Asked with no
+        // guard of this store held, and it leaves neither a task nor an object behind.
+        if bucket_holds_ami_object(ctx, &region, &input.bucket, &object_key).await {
+            return Err(ami_already_in_bucket());
+        }
+
         // Everything this call needs of the store is read, and the task RECORDED, under ONE
         // guard, which is then given back so the upload below can await: the image's own
         // definition is what the object stores ([`crate::state::stored_ami_object`]). The
@@ -236,6 +273,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::require_resolvable_image`], where both halves are worded).
             let image = require_resolvable_image(&store, &region, &input.image_id)?;
             let object = stored_ami_object(image);
+            // What the archive would CARRY, asked of the plane that serves a snapshot's blocks:
+            // an archive holds the data of the AMI's snapshots, so an AMI whose snapshots hold
+            // no written block has nothing for one to carry
+            // ([`crate::state::image_snapshots_hold_no_data`]).
+            let snapshots_hold_no_data = image_snapshots_hold_no_data(&*self.engine, image);
 
             // A count ceiling is not a memory bound on its own: the bucket name is
             // caller-sized, so the bytes this task would hold are asked for BEFORE the
@@ -258,6 +300,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
 
+            // An AMI with nothing to archive is refused before anything is uploaded, and the
+            // task the request started reports exactly that: `Failed` from the instant it was
+            // recorded, carrying the refusal as its `StoreTaskFailureReason` and none of the
+            // AMI transferred ([`crate::state::insert_failed_store_image_task`]), so a client
+            // that reads the task row learns the AMI was unarchivable. It sits with the
+            // ceilings, BEFORE the DryRun branch, so a dry run of a store that would have been
+            // refused is refused with that reason — and records no task, a dry run leaving the
+            // store untouched.
+            if snapshots_hold_no_data {
+                if input.dry_run != Some(true) {
+                    store.insert_failed_store_image_task(
+                        &input.image_id,
+                        &input.bucket,
+                        AMI_SNAPSHOTS_HOLD_NO_DATA_MESSAGE.to_string(),
+                    );
+                }
+                return Err(ami_snapshots_hold_no_data());
+            }
+
             // DryRun sits AFTER every parameter has been validated, the image resolved and
             // the room for the task checked, and BEFORE the first write: the flag asks
             // whether the request WOULD have succeeded, so one that would have been refused
@@ -266,13 +327,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if input.dry_run == Some(true) {
                 return Err(Scaffolded::dry_run_operation());
             }
-
-            // "The tags to apply to the AMI object that will be stored in the Amazon S3
-            // bucket" (`S3ObjectTags`) are tags of an S3 OBJECT, not of anything in EC2: no
-            // EC2 operation reports them — `StoreImageTaskResult` carries no tag member — so
-            // they are not kept in this service's state, where nothing could ever read them
-            // back.
-            let _ = &input.s3_object_tags;
 
             // The task reports the upload as work the clock owes it rather than as this call
             // completing, so it is stored on its way to `Completed` and
@@ -288,9 +342,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `HeadObject` and `GetObject` for it, over the emulator's in-process callback. Made
         // with NO guard of this service's store held, because it awaits — and what the object
         // store answered becomes the task's own outcome rather than being dropped.
-        let object_key = store_image_object_key(&input.image_id);
+        //
+        // "The tags to apply to the AMI object that will be stored in the Amazon S3 bucket"
+        // (`S3ObjectTags`) are tags of that OBJECT, so they are applied by the write that
+        // stores it, in the form Amazon S3 takes a tag set in
+        // ([`crate::state::s3_object_tagging_header`]) — a caller handed the object key reads
+        // them back through Amazon S3's own `GetObjectTagging`.
+        let tagging =
+            s3_object_tagging_header(input.s3_object_tags.as_deref().unwrap_or_default());
         let failure_reason =
-            write_stored_ami_object(ctx, &region, &input.bucket, &object_key, object).await;
+            write_stored_ami_object(ctx, &region, &input.bucket, &object_key, object, tagging)
+                .await;
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();

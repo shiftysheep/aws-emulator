@@ -16,13 +16,17 @@
 //! * the layer ID, the tile layer it reads, what it draws ([`LayerRole`]), what
 //!   switches it on ([`LayerGate`]) and the lowest zoom it is drawn at are
 //!   catalog data, one entry per published layer;
-//! * everything else is DERIVED from those — the MapLibre layer type, the
-//!   geometry it filters to, which palette entry paints it, the zoom it is
-//!   drawn UP TO ([`max_zoom`]), how wide its strokes are ([`way_width`],
-//!   [`line_width`], [`line_gap_width`]), the dash pattern it is broken with
-//!   ([`line_dash`]) and which sprite icon it anchors — so a layer added here
-//!   needs no serializer change, and two layers of one family can never be
-//!   painted from two different rules.
+//! * what the published document states for that layer ALONE — the classes its
+//!   filter selects, the clauses that filter carries, the zoom it is drawn up
+//!   to and how opaque it is drawn — is catalog data too, keyed by the layer id
+//!   ([`PUBLISHED_LAYERS`]), because a published style states those per layer
+//!   and not per family;
+//! * the rest is DERIVED from the entry — the MapLibre layer type, the geometry
+//!   it filters to, which palette entry paints it, how wide its strokes are
+//!   ([`way_width`], [`line_width`], [`line_gap_width`]), the dash pattern it
+//!   is broken with ([`line_dash`]) and which sprite icon it anchors — and so
+//!   is any of the above that the layer's own definition leaves unstated, so a
+//!   layer added here needs no serializer change.
 //!
 //! Source for the layer IDs: the style documents the Maps style-descriptor
 //! endpoint publishes for the `Standard`, `Monochrome` and `Hybrid` map styles,
@@ -149,11 +153,11 @@ use LayerRole::{Area, Casing, Extrusion, Icon, Label, Shading, Shadow, Way};
 pub const BASEMAP_LAYERS: &[StyleLayerSpec] = &[
     // Land use: the surfaces everything else is drawn on.
     layer("landuse_glacier", LANDUSE_LAYER, Area, Always, 2),
-    layer("landuse_desert", LANDUSE_LAYER, Area, Always, 2),
+    layer("landuse_desert", LANDUSE_LAYER, Area, Always, 0),
     layer("landuse_beach", LANDUSE_LAYER, Area, Always, 10),
     layer("landuse_greenspace", LANDUSE_LAYER, Area, Always, 6),
-    layer("landuse_urban", LANDUSE_LAYER, Area, Always, 6),
-    layer("landuse_misc", LANDUSE_LAYER, Area, Always, 10),
+    layer("landuse_urban", LANDUSE_LAYER, Area, Always, 3),
+    layer("landuse_misc", LANDUSE_LAYER, Area, Always, 9),
     layer("landuse_reservation", LANDUSE_LAYER, Area, Always, 6),
     layer("landuse_aerodrome", LANDUSE_LAYER, Area, Always, 10),
     layer("landuse_runway", LANDUSE_LAYER, Area, Always, 11),
@@ -827,20 +831,220 @@ pub fn draws_service(spec: &StyleLayerSpec) -> bool {
     spec.id.contains(SERVICE_WORD)
 }
 
+// ---------------------------------------------------------------------------
+// What one published layer states for ITSELF
+// ---------------------------------------------------------------------------
+
+/// A clause a published filter carries over and above the class the layer
+/// selects and the geometry its type can render.
+///
+/// Such a clause is the layer's OWN published content: it is not readable from
+/// the layer's family, its role or its id, so it is catalogued per layer id
+/// below.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PublishedClause {
+    /// Below `zoom`, only the features whose `attribute` reaches `rank` are
+    /// drawn; from `zoom` on, every feature the layer's other clauses select
+    /// is. A published document states this as a `step` over `zoom`, which is
+    /// how a release thins a dense family out where the map is too small to
+    /// carry all of it, without declaring a second layer for the coarse band.
+    RankedUntilZoom {
+        /// The attribute the tiles carry the feature's rank under.
+        attribute: &'static str,
+        /// The rank a feature must reach to be drawn below `zoom`.
+        rank: i64,
+        /// The zoom from which the rank is no longer required.
+        zoom: f64,
+    },
+}
+
+/// How opaque a published layer is drawn, where its own definition states it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PublishedOpacity {
+    /// One opacity at every zoom.
+    Flat(f64),
+    /// `(zoom, opacity)` stops in ascending zoom order, which MapLibre writes
+    /// as an `interpolate` expression: how a published surface FADES OUT where
+    /// the drawing that supersedes it comes in, rather than vanishing between
+    /// two frames.
+    ZoomRamp(&'static [(f64, f64)]),
+}
+
+/// What one published style layer states for ITSELF, keyed by the id the
+/// catalogue declares it under.
+///
+/// A published MapLibre style states each layer's definition per LAYER, not per
+/// family: two layers reading one tile layer carry their own filter clauses,
+/// their own zoom bounds and their own paint values. The derivations further
+/// down this file ([`feature_kinds`], [`max_zoom`]) read a layer's definition
+/// off its id and its role, which is the right reading only for a layer whose
+/// published definition agrees with it — so an entry here STATES the definition
+/// and the derivation applies to the layers that have none.
+///
+/// Source: the style documents the Maps style-descriptor endpoint publishes,
+/// the same catalog the layer ids above are read from. How the surfaces are
+/// PAINTED belongs to the (style, colour scheme) pair rather than to the layer,
+/// so it is catalogued beside the rest of the palette
+/// ([`crate::state::Palette::land_cover`]), keyed by the same layer id.
+#[derive(Debug, Clone, Copy)]
+pub struct PublishedLayer {
+    /// The id of the catalogue entry this definition belongs to.
+    pub id: &'static str,
+    /// The feature classes its filter selects, as the `kind` values the tiles
+    /// carry — empty for a layer whose classes its id states.
+    pub kinds: &'static [&'static str],
+    /// The clauses its filter carries before the class clause.
+    pub clauses: &'static [PublishedClause],
+    /// The zoom it is drawn UP TO, where its own definition bounds it, and
+    /// `None` for a layer bounded by the rule in [`max_zoom`] instead.
+    pub max_zoom: Option<u32>,
+    /// How opaque it is drawn, where its own definition states it.
+    pub opacity: Option<PublishedOpacity>,
+}
+
+/// One published definition, written out so the table below is one block per
+/// layer.
+const fn published(
+    id: &'static str,
+    kinds: &'static [&'static str],
+    clauses: &'static [PublishedClause],
+    max_zoom: Option<u32>,
+    opacity: Option<PublishedOpacity>,
+) -> PublishedLayer {
+    PublishedLayer {
+        id,
+        kinds,
+        clauses,
+        max_zoom,
+        opacity,
+    }
+}
+
+/// The published definitions, keyed by layer id.
+///
+/// The land-cover surfaces are the family whose published definitions are read
+/// from the documents: each selects its own class list, is drawn between its own
+/// zooms and carries its own opacity, which is what keeps the classes a reader
+/// must tell apart from collapsing into one surface.
+pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
+    // The arid cover: drawn from the bottom of the zoom range and faded out
+    // over the half zoom before the detailed surfaces take over, so the
+    // generalized cover leaves rather than disappears.
+    published(
+        "landuse_desert",
+        &["desert"],
+        &[],
+        None,
+        Some(PublishedOpacity::ZoomRamp(COVER_FADE_OUT)),
+    ),
+    // The built-up cover: the one surface drawn OVER the ground rather than
+    // instead of it, which is why it is translucent, and bounded where the
+    // detailed land use of a town comes in.
+    published(
+        "landuse_urban",
+        &["urban", "urban_area"],
+        &[],
+        Some(9),
+        Some(PublishedOpacity::Flat(0.7)),
+    ),
+    // Green space is the densest land-cover family there is, so below the zoom
+    // its full detail is carried the release draws only the features the tiles
+    // rank highest.
+    published(
+        "landuse_greenspace",
+        GREENSPACE_KINDS,
+        &[PublishedClause::RankedUntilZoom {
+            attribute: super::assets::SORT_RANK_ATTRIBUTE,
+            rank: GREENSPACE_LOW_ZOOM_RANK,
+            zoom: GREENSPACE_DETAIL_ZOOM,
+        }],
+        None,
+        None,
+    ),
+    // The working ground: the classes a reader groups as neither green nor
+    // built, which this layer's id does not state.
+    published(
+        "landuse_misc",
+        &["industrial", "harbour", "commercial", "military"],
+        &[],
+        None,
+        None,
+    ),
+];
+
+/// The classes the published green-space surface selects.
+const GREENSPACE_KINDS: &[&str] = &[
+    "allotments",
+    "cemetery",
+    "forest",
+    "golf_course",
+    "grass",
+    "grassland",
+    "meadow",
+    "national_park",
+    "natural_forest",
+    "natural_wood",
+    "nature_reserve",
+    "park",
+    "protected_area",
+    "sports_centre",
+    "theme_park",
+    "village_green",
+    "water_park",
+    "wood",
+    "zoo",
+];
+
+/// The rank a green-space feature must reach to be drawn below the zoom the
+/// family's full detail comes in at.
+const GREENSPACE_LOW_ZOOM_RANK: i64 = 18;
+const GREENSPACE_DETAIL_ZOOM: f64 = 9.0;
+
+/// The opacity stops a generalized land cover is faded out over: fully drawn
+/// half a zoom before the detailed surfaces come in
+/// ([`DETAILED_LAND_USE_ZOOM`]), and gone by the time they do.
+const COVER_FADE_OUT: &[(f64, f64)] = &[
+    (DETAILED_LAND_USE_ZOOM as f64 - 0.5, 1.0),
+    (DETAILED_LAND_USE_ZOOM as f64, 0.0),
+];
+
+/// The definition the published documents state for the layer `id`, or `None`
+/// for a layer whose definition the derivations below read off its id.
+pub fn published_definition(id: &str) -> Option<&'static PublishedLayer> {
+    PUBLISHED_LAYERS.iter().find(|entry| entry.id == id)
+}
+
+/// The clauses `spec`'s published filter carries before the class it selects.
+pub fn published_clauses(spec: &StyleLayerSpec) -> &'static [PublishedClause] {
+    published_definition(spec.id).map_or(&[], |entry| entry.clauses)
+}
+
+/// How opaque `spec` is drawn, where its own published definition states it.
+pub fn published_opacity(spec: &StyleLayerSpec) -> Option<PublishedOpacity> {
+    published_definition(spec.id).and_then(|entry| entry.opacity)
+}
+
 /// The feature classes one published layer selects, as the `kind` values of the
 /// tile features it draws.
 ///
-/// A published filter selects on the CLASS of a feature, and a layer's id
-/// states the class it draws: the words of the id that are not its family, its
-/// grade, its role or a qualifier ARE the classes, so `road_motorway-trunk`
-/// draws the motorway and trunk classes and `water_waterway` the waterway
-/// class. A layer whose id states no class of its own draws its family's own
-/// class, as `water_fill` draws water.
+/// A layer whose published definition STATES its class list
+/// ([`PUBLISHED_LAYERS`]) selects that list. Otherwise the list is read off the
+/// layer's id: a published filter selects on the CLASS of a feature, and a
+/// layer's id states the class it draws — the words of the id that are not its
+/// family, its grade, its role or a qualifier ARE the classes, so
+/// `road_motorway-trunk` draws the motorway and trunk classes and
+/// `water_waterway` the waterway class. A layer whose id states no class of its
+/// own draws its family's own class, as `water_fill` draws water.
 ///
 /// [`FAMILY_FEATURE_KINDS`] overrides the reading for a family the published
 /// documents select on a class list its ids do not state, exactly as a
 /// published sprite's own plate overrides the box its name states.
 pub fn feature_kinds(spec: &StyleLayerSpec) -> Vec<&'static str> {
+    if let Some(entry) = published_definition(spec.id) {
+        if !entry.kinds.is_empty() {
+            return entry.kinds.to_vec();
+        }
+    }
     let (family, rest) = spec.id.split_once('_').unwrap_or((spec.id, ""));
     if let Some((_, kinds)) = FAMILY_FEATURE_KINDS
         .iter()
@@ -947,8 +1151,10 @@ pub fn fallback_icon(spec: &StyleLayerSpec) -> &'static str {
 /// own definition bounds it — and `None` for a layer drawn to the top of the
 /// style's zoom range, which states no `maxzoom` at all.
 ///
-/// A published layer is bounded exactly where the release declares a MORE
-/// DETAILED drawing of the same data, so the two never draw at once:
+/// A layer whose own published definition states the bound
+/// ([`PUBLISHED_LAYERS`]) is drawn up to that zoom. Every other published layer
+/// is bounded exactly where the release declares a MORE DETAILED drawing of the
+/// same data, so the two never draw at once:
 ///
 /// * a `_lowzoom` band is the coarse drawing of a family whose full-detail
 ///   sibling carries the same id without that suffix, so it stops where that
@@ -957,6 +1163,9 @@ pub fn fallback_icon(spec: &StyleLayerSpec) -> &'static str {
 ///   drawing the detailed land-use surfaces supersede, so it stops where those
 ///   come in ([`DETAILED_LAND_USE_ZOOM`]).
 pub fn max_zoom(spec: &StyleLayerSpec) -> Option<u32> {
+    if let Some(stated) = published_definition(spec.id).and_then(|entry| entry.max_zoom) {
+        return Some(stated);
+    }
     if let Some(detailed) = spec.id.strip_suffix(LOW_ZOOM_SUFFIX) {
         return BASEMAP_LAYERS
             .iter()

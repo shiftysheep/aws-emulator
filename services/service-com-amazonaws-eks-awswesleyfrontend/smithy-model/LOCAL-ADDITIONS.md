@@ -5,8 +5,8 @@ Amazon EKS model and is kept EXACTLY as shipped: it is a third-party artefact co
 build time by `#[smithy_macros::smithy]`, so an edit there would be invisible to a reader of
 the crate's source and lost on the next refresh.
 
-One member of this service is held to NO constraint the published snapshot states for it,
-and one shape carries a member the snapshot does not declare at all. Both are declared in
+Two members of this service are held to NO constraint the published snapshot states for them,
+and one shape carries a member the snapshot does not declare at all. All three are declared in
 this crate's own source instead, from a small overlay model beside the snapshot
 (`local-additions.json`), so each declaration is generated the same way every modelled
 shape is — one member list, one set of constraint traits, no hand-written schema,
@@ -33,9 +33,9 @@ serializer or validator.
   are, and the plain string the snapshot targets for the other three — each named by the
   snapshot's own shape id, so the overlay restates the snapshot and contradicts it nowhere
   but on the page size.
-- **What is NOT in it**: the page-size shapes of the listings that DO page (`ListClusters`,
-  `ListAddons`, `ListNodegroups`, `DescribeClusterVersions`). Each keeps the snapshot's own
-  `@range(min: 1, max: 100)` and still refuses a page size outside it, at either end.
+- **What is NOT in it**: the page-size shapes of the listings that page and are held to the
+  published range (`ListClusters`, `ListAddons`, `ListNodegroups`). Each keeps the snapshot's
+  own `@range(min: 1, max: 100)` and still refuses a page size outside it, at either end.
 
 `tests/all/listing_page_size_contract.rs` pins both halves on the wire — which listings
 refuse a page size outside the published bounds and which answer every page size whole —
@@ -43,6 +43,33 @@ beside `tests/all/addon_versions.rs`, which holds the catalog to the same answer
 page size. If the snapshot is ever refreshed with the unbounded page size, the local
 declaration should give way to the modelled shape, and the derive in that types module
 should go back to naming the snapshot alone.
+
+## `DescribeClusterVersionsRequest$maxResults` accepts a wider range than it declares
+
+- **What AWS does**: the published cluster-version calendar answers a `maxResults` of ZERO
+  with the whole calendar and no `nextToken` — the value asks for no page limit rather than
+  for a page of no rows — and refuses one above a hundred with
+  `InvalidParameterException`. So the range the read accepts runs from zero, not from one.
+- **What the snapshot declares**: `@range(min: 1, max: 100)` on
+  `DescribeClusterVersionMaxResults`, the shape only this operation targets. Held to it, the
+  request walk in front of the operation refuses a page size the recorded service answers
+  with the listing.
+- **Where it is declared**: `src/ops/types/describe_cluster_versions_types.rs`, which holds
+  this operation's input type. It is generated from `local-additions.json`, which restates
+  `DescribeClusterVersionsRequest` against the snapshot's own members and `@httpQuery`
+  bindings — so the request is read exactly as the snapshot binds it — with the page size
+  carrying no `@range` at all.
+- **What bounds it instead**: the range the OPERATION accepts, with the sentence it refuses
+  one outside that range with, in `src/service/parameter_contract.rs`
+  (`page_size_contract`), answered before dispatch by `src/service/page_size_sentence.rs`.
+  One bound, in one place, so nothing can refuse a page size the listing accepts.
+- **What else is in the overlay for it**: only the shapes its members target, and only as
+  much of each as codegen reads: the page-size integer, the boxed boolean of its two flags,
+  the string list its version filter is, the two status enums with the snapshot's own values,
+  and the plain string the snapshot targets for the rest — each named by the snapshot's own
+  shape id.
+
+`tests/all/listing_page_size_contract.rs` pins it on the wire beside the other listings.
 
 ## `PodIdentityAssociationSummary` answers with `roleArn`
 

@@ -189,12 +189,18 @@ async fn elasticbeanstalk(
 /// about its encoders, and `tests/all/elastic_beanstalk_environment_event_notification_\
 /// reaches_its_subscribed_queue.rs` writes the empty archive the same way). WHAT a bundle's
 /// files make an environment run is the owning crate's own table, whose suites build their
-/// archives with that crate; what this suite needs of the archive is that object storage holds
-/// one Elastic Beanstalk can read.
+/// archives with that crate — with the content those files really carry; what this suite needs
+/// of the archive is that object storage holds one Elastic Beanstalk can read.
 ///
 /// Every entry is empty, which is also why this writer computes no checksum: an entry's header
-/// carries the CRC-32 of its content, and the CRC-32 of no bytes is zero.
-fn zip_archive(names: &[&str]) -> Vec<u8> {
+/// carries the CRC-32 of its content, and the CRC-32 of no bytes is zero — so nothing here
+/// hand-writes a hash the maintained crates this crate cannot reach already implement.
+///
+/// `pub(crate)` for the leg that drives the same estate on the STARTED binary
+/// ([`crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator`]), which uploads the
+/// same bundle: a second copy of this writer would be the same code compiled into this crate's
+/// one test binary twice, which is what the binary's size budget is spent on.
+pub(crate) fn zip_archive(names: &[&str]) -> Vec<u8> {
     let mut body = Vec::new();
     let mut directory = Vec::new();
     for name in names {
@@ -254,7 +260,10 @@ fn zip_archive(names: &[&str]) -> Vec<u8> {
 /// the application's entry point out of, and that entry point itself (Elastic Beanstalk's
 /// Node.js platform documentation: the platform runs the `main` a `package.json` names, and
 /// otherwise `app.js`).
-const NODE_BUNDLE: &[&str] = &["package.json", "app.js"];
+///
+/// `pub(crate)` for the reason [`zip_archive`] is: the started-binary leg uploads the same
+/// bundle rather than restating it.
+pub(crate) const NODE_BUNDLE: &[&str] = &["package.json", "app.js"];
 
 /// A bundle carrying one file no platform starts an application from, so the version whose
 /// bundle it is deploys nothing — the other side of what the rule generalises over.
@@ -396,8 +405,33 @@ fn option_settings(row: &Row) -> Value {
 
 /// The template one row deploys: the application, the version built from the uploaded bundle,
 /// the service role and the instance role plus profile the launch passes, and the environment
-/// that deploys that version.
+/// that deploys that version — on `row`'s platform, with `row`'s own option settings.
 fn template(row: &Row, application: &str, bucket: &str, key: &str) -> String {
+    estate_template(
+        application,
+        bucket,
+        key,
+        &row.solution_stack,
+        option_settings(row),
+    )
+}
+
+/// That template, for any platform and any option settings: the SIX resources this estate is —
+/// the application, the application version built from the archive at `bucket`/`key`, the
+/// service role and the instance role plus profile the launch passes, and the environment that
+/// deploys that version — and the three references it publishes.
+///
+/// `pub(crate)` for the reason [`zip_archive`] is: the leg that deploys the same estate on the
+/// STARTED binary ([`crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator`])
+/// builds it HERE rather than carrying a second copy of these resources into this crate's one
+/// test binary, whose link budget is what a copy is paid for out of.
+pub(crate) fn estate_template(
+    application: &str,
+    bucket: &str,
+    key: &str,
+    solution_stack: &str,
+    option_settings: Value,
+) -> String {
     json!({
         "AWSTemplateFormatVersion": "2010-09-09",
         "Resources": {
@@ -454,8 +488,8 @@ fn template(row: &Row, application: &str, bucket: &str, key: &str) -> String {
                 "Properties": {
                     "ApplicationName": { "Ref": "EbApplication" },
                     "VersionLabel": { "Ref": "AppVersion" },
-                    "SolutionStackName": row.solution_stack,
-                    "OptionSettings": option_settings(row)
+                    "SolutionStackName": solution_stack,
+                    "OptionSettings": option_settings
                 }
             }
         },

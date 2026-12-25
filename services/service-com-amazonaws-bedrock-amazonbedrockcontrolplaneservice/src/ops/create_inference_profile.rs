@@ -494,6 +494,10 @@ fn refused_model_source(source: &InferenceProfileModelSource) -> Option<String> 
     crate::service::validation::envelope(
         &violations,
         &::std::collections::HashMap::new(),
+        // The values the request carried: these violations carry the submitted echo
+        // themselves, so there is nothing for the clause to read off a second reading of the
+        // request.
+        &::std::collections::HashMap::new(),
         // The operation these clauses are stated for: what decides whether a clause quotes
         // the value for the operations this service is recorded stating by position alone
         // (`crate::service::validation`).

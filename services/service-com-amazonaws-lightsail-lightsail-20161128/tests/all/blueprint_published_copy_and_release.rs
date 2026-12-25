@@ -72,7 +72,11 @@ fn sql_server_copy(edition: &str) -> String {
 
 /// The build date the Windows family and the application stacks rebuilt with it are
 /// published at, which those rows report in `version`.
-const IMAGE_BUILD_VERSION: &str = "2026.09.17";
+///
+/// SOURCE: the `version` the latest recorded `GetBlueprints` answer reports for the
+/// newest Windows Server image. Restated here rather than read off the crate, so
+/// this suite pins the published build.
+const IMAGE_BUILD_VERSION: &str = "2026.12.10";
 
 /// Which form the agreement published for a row takes.
 enum Licence {
@@ -163,6 +167,17 @@ const ROWS: &[Row] = &[
         name: "Ubuntu 24 04",
         name_is_the_product_s: false,
         version: "24.04",
+        licence: Licence::ListingUsageTerms,
+    },
+    // An application stack: its name is the product's own spelling, its version
+    // the release of the APPLICATION the image installs rather than the date the
+    // image was built, and its terms the usage section of the Marketplace listing
+    // published for it at that listing's product code.
+    Row {
+        blueprint_id: "wordpress",
+        name: "WordPress",
+        name_is_the_product_s: true,
+        version: "6.9.4",
         licence: Licence::ListingUsageTerms,
     },
 ];
@@ -273,6 +288,95 @@ async fn a_published_image_reports_the_catalog_copy_published_for_it() {
          files, and browse the web.",
         "case openclaw_ls_1_0: expected the copy published for this image, got {description:?}"
     );
+}
+
+/// One application image, with the plan floor and the links published for it.
+///
+/// SOURCE: the `minPower`, `productUrl` and `licenseUrl` a recorded
+/// `GetBlueprints` answer reports for these rows. The two span the class in both
+/// directions: a stack the catalog publishes the floor `0` for, offered through a
+/// Marketplace listing named by the listing's product code, and a stack the
+/// catalog publishes no floor of its own for — which carries the `app` class
+/// floor — offered under a page of the AWS product site with the service's own
+/// agreement document.
+struct ApplicationRow {
+    blueprint_id: &'static str,
+    /// The opening of the copy published for this image, which the catalog's text
+    /// for the row has to carry.
+    copy_opens_with: &'static str,
+    /// `Blueprint$minPower`: the power of the smallest plan published for THIS
+    /// image.
+    min_power: i64,
+    /// `Blueprint$productUrl`, the AWS page published for the image.
+    product_url: &'static str,
+}
+
+const APPLICATION_ROWS: &[ApplicationRow] = &[
+    ApplicationRow {
+        blueprint_id: "wordpress",
+        copy_opens_with: "Bitnami, the leaders in application packaging, and Automattic, the \
+                          experts behind WordPress, have teamed up to offer this official \
+                          WordPress image.",
+        min_power: 0,
+        product_url: "https://aws.amazon.com/marketplace/pp/B00NN8Y43U",
+    },
+    ApplicationRow {
+        blueprint_id: "openclaw_ls_1_0",
+        copy_opens_with: "OpenClaw is an open-source autonomous AI agent",
+        min_power: 1_000,
+        product_url: "https://aws.amazon.com/lightsail/features/#topic-0",
+    },
+];
+
+/// RULE: an application row reports the plan floor and the links PUBLISHED for
+/// that image — a floor of `0` where the image runs on every plan, the AWS page
+/// the image is offered through, and the agreement published for it — rather than
+/// one floor read off the `app` class or an absent link where the catalog
+/// publishes one.
+#[tokio::test]
+async fn an_application_row_reports_the_floor_and_links_published_for_it() {
+    let emulator = Emulator::new();
+    let catalog = blueprint_catalog(&emulator).await;
+
+    for row in APPLICATION_ROWS {
+        let case = row.blueprint_id;
+        let reported = image_of(&catalog, case);
+
+        assert_eq!(
+            reported["minPower"].as_i64(),
+            Some(row.min_power),
+            "case {case}: expected the plan floor published for this image, {}, got {reported:?}",
+            row.min_power
+        );
+        assert_eq!(
+            text(&reported, "productUrl"),
+            row.product_url,
+            "case {case}: expected the AWS page published for this image, {:?}, got {reported:?}",
+            row.product_url
+        );
+        let description = text(&reported, "description");
+        assert!(
+            description.starts_with(row.copy_opens_with),
+            "case {case}: expected the copy published for this image to open {:?}, got \
+             {description:?}",
+            row.copy_opens_with
+        );
+        // The release member carries the APPLICATION's release, so it is not the
+        // date an image set is built at.
+        let version = text(&reported, "version");
+        assert_ne!(
+            version, IMAGE_BUILD_VERSION,
+            "case {case}: expected the release of the application this image installs, got the \
+             image build date {version:?}"
+        );
+        // The plan floor is one a published plan carries, so a client can act on
+        // it: `0` admits every plan.
+        assert!(
+            row.min_power == 0 || row.min_power >= 500,
+            "case {case}: expected a floor a published plan carries, got {}",
+            row.min_power
+        );
+    }
 }
 
 /// RULE, over whatever the catalog holds: a licence link is either the image's own

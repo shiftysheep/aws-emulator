@@ -596,8 +596,10 @@ fn citations_of(answer: &generation::GeneratedAnswer) -> Vec<Citation> {
                     ..RetrievalResultContent::default()
                 }),
                 // Recorded with the chunk by the ingestion that took its source in, so the
-                // citation names the object a client following it can read back.
-                location: Some(passage.chunk.location.clone()),
+                // citation names the object a client following it can read back; a chunk the
+                // store holds no provenance of its source for is cited with the member absent
+                // rather than with a location invented for it.
+                location: passage.chunk.location.clone(),
                 // `RetrievalResultMetadata` is `@length(min: 1)`, so a chunk the ingestion
                 // recorded nothing about is cited with the member absent rather than with an
                 // empty map the model does not admit.

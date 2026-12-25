@@ -9,7 +9,10 @@
 //!
 //! The rule under test: `UpdateEnvironment` is a PATCH of the environment, so every
 //! member the request names replaces the value in force on the stored environment — and so
-//! in what the following read reports — while every member it leaves out keeps it.
+//! in what the following read reports — while every member it leaves out keeps it. A
+//! successful update also ANSWERS with that merged environment's own representation, the
+//! member set a read of it reports, so a caller needs no second round trip to see what the
+//! merge took.
 //!
 //! The rows differ along what the rule generalises over: which member is named, which
 //! union member a union-typed one carries, whether a delivery destination is turned on or
@@ -44,6 +47,9 @@ const ACCOUNT: &str = "000000000000";
 /// The name `CreateApp` gives the app's production environment, from
 /// `state::default_environment_name`.
 const PRODUCTION_ENVIRONMENT: &str = "production";
+
+/// The name `CreateApp` gives the app's preview environment, from the same rule.
+const PREVIEW_ENVIRONMENT: &str = "preview";
 
 /// Amplify Gen 3 and CloudWatch Logs over ONE engine, addressed through the production
 /// router: the groups a log delivery writes to are created in the store CloudWatch Logs'
@@ -793,4 +799,177 @@ async fn backend_log_delivery_can_be_turned_off_without_a_backend() {
         // report for an app that has none.
         &[("/Backend", Value::Null)],
     );
+}
+
+/// One row of the answered-representation table: the case it names, whether the app it
+/// creates has a backend, the environment the update addresses, the update it sends, and
+/// the members the update's OWN response must carry.
+type RepresentationRow = (
+    &'static str,
+    bool,
+    &'static str,
+    Value,
+    Vec<(&'static str, Value)>,
+);
+
+/// A successful `UpdateEnvironment` answers with the merged environment's representation:
+/// the same member set a read of that environment reports, reflecting the merge this
+/// request just applied.
+///
+/// The rows differ along which members the update names, which environment (and so which
+/// `Type`) it addresses, whether the app has a backend to report, and how many entries a
+/// list-valued member carries.
+#[tokio::test]
+async fn an_update_answers_with_the_merged_environment_representation() {
+    // The members `GetEnvironmentResponse` marks required
+    // (`smithy_query query="operation" operation="GetEnvironment"`): every successful
+    // update reports each of them, whatever it named.
+    const REQUIRED_MEMBERS: [&str; 7] = [
+        "AppName",
+        "EnvironmentName",
+        "EnvironmentArn",
+        "Type",
+        "EnvironmentRoleArn",
+        "CreatedAt",
+        "UpdatedAt",
+    ];
+
+    let rows: Vec<RepresentationRow> = vec![
+        (
+            "the role ARN and the full permission mode",
+            false,
+            PRODUCTION_ENVIRONMENT,
+            json!({
+                "EnvironmentRoleArn": role_arn("answered"),
+                "EnvironmentRolePermissionMode": FULL_PERMISSION_MODE,
+            }),
+            vec![
+                ("/EnvironmentRoleArn", json!(role_arn("answered"))),
+                ("/EnvironmentRolePermissionMode", json!(FULL_PERMISSION_MODE)),
+                ("/Type", json!("PRODUCTION")),
+                ("/EnvironmentName", json!(PRODUCTION_ENVIRONMENT)),
+            ],
+        ),
+        (
+            "the web settings of the preview environment",
+            false,
+            PREVIEW_ENVIRONMENT,
+            json!({"Web": {
+                "EnvironmentAliasConfig": {"RoutingMode": "MANUAL"},
+                "SkewProtectionConfig": {"Status": "DISABLED", "CookieMaxAgeSeconds": 600},
+            }}),
+            vec![
+                ("/Web/EnvironmentAliasConfig/RoutingMode", json!("MANUAL")),
+                ("/Web/SkewProtectionConfig/Status", json!("DISABLED")),
+                ("/Web/SkewProtectionConfig/CookieMaxAgeSeconds", json!(600)),
+                ("/Type", json!("PREVIEW")),
+                ("/EnvironmentName", json!(PREVIEW_ENVIRONMENT)),
+            ],
+        ),
+        (
+            "the backend settings of an app that has a backend",
+            true,
+            PRODUCTION_ENVIRONMENT,
+            json!({"Backend": {
+                "Auth": "{\"loginWith\":\"email\"}",
+                "Database": {"MaxBackendCapacityUnits": 8},
+            }}),
+            vec![
+                ("/Backend/Auth", json!("{\"loginWith\":\"email\"}")),
+                ("/Backend/Database/MaxBackendCapacityUnits", json!(8)),
+            ],
+        ),
+        (
+            "an AWS WAF log delivery and a network connector on one side",
+            false,
+            PRODUCTION_ENVIRONMENT,
+            json!({
+                "WafLogConfigs": [{"S3Config": {
+                    "Status": CLOUD_WATCH_LOGS_DELIVERY_ENABLED,
+                    "SamplingRate": 100,
+                    "Scope": "BLOCKED_ONLY",
+                    "BucketArn": bucket_arn("answered-waf-logs"),
+                }}],
+                "NetworkConfig": {"BuildNetworkConnectorArn": connector_arn("answered")},
+            }),
+            vec![
+                (
+                    "/WafLogConfigs/0/S3Config/BucketArn",
+                    json!(bucket_arn("answered-waf-logs")),
+                ),
+                ("/WafLogConfigs/0/S3Config/Scope", json!("BLOCKED_ONLY")),
+                (
+                    "/NetworkConfig/BuildNetworkConnectorArn",
+                    json!(connector_arn("answered")),
+                ),
+            ],
+        ),
+        (
+            "a gradual rollout preset alone, leaving every other member in force",
+            false,
+            PRODUCTION_ENVIRONMENT,
+            json!({"GradualRolloutConfig": {"PresetConfig": {"Preset": "LINEAR_10_PERCENT_EVERY_10_MINUTES"}}}),
+            vec![
+                (
+                    "/GradualRolloutConfig/PresetConfig/Preset",
+                    json!("LINEAR_10_PERCENT_EVERY_10_MINUTES"),
+                ),
+                // The members this update did not name are the ones in force, reported
+                // just as a read of the environment reports them.
+                ("/EnvironmentRoleArn", json!(role_arn("created"))),
+                (
+                    "/EnvironmentRolePermissionMode",
+                    json!(DEFAULT_PERMISSION_MODE),
+                ),
+            ],
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (index, (case, with_backend, environment_name, update, expected)) in rows.iter().enumerate()
+    {
+        let app_name = format!("answered-{index}");
+        let (status, body) = emulator.create_app(&app_name, *with_backend).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateApp must answer 200, got {status} {body:?}"
+        );
+
+        let (status, answered) = emulator
+            .update_environment(&app_name, environment_name, update)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: UpdateEnvironment must answer 200, got {status} {answered:?}"
+        );
+        for member in REQUIRED_MEMBERS {
+            assert!(
+                answered.get(member).is_some_and(|value| !value.is_null()),
+                "case {case:?}: the update's own response must report {member}, got {answered:?}"
+            );
+        }
+        assert_members(case, &answered, expected);
+        // The ARN template of an environment: the app's own ARN plus its environment
+        // segment.
+        let environment_arn = json!(format!(
+            "arn:aws:amplifygen3:{REGION}:{ACCOUNT}:app/{app_name}/environment/{environment_name}"
+        ));
+        assert_eq!(
+            answered.get("EnvironmentArn"),
+            Some(&environment_arn),
+            "case {case:?}: expected {environment_arn:?}, got {:?}",
+            answered.get("EnvironmentArn")
+        );
+
+        // The representation the update answered with IS the one a read reports: nothing
+        // changed in between, so the caller needs no second round trip.
+        let reported = emulator
+            .environment(case, &app_name, environment_name)
+            .await;
+        assert_eq!(
+            answered, reported,
+            "case {case:?}: the update must answer the representation GetEnvironment \
+             reports, got {answered:?} against {reported:?}"
+        );
+    }
 }

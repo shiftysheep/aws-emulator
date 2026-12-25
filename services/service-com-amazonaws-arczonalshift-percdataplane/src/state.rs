@@ -22,6 +22,12 @@ use crate::ops::types::{
     ZonalShiftInResource,
 };
 
+/// The one way a service of this workspace tells a continuation token it ISSUED from one a
+/// caller built: the authenticator a store's own key puts over the cursor the token
+/// carries. Re-exported so a test of this service's paging names the type the store holds
+/// without reaching past this module.
+pub use ::service_common::page_tokens::PageTokenKey;
+
 /// The managed resources the services that OWN them have registered with ARC,
 /// read from the shared registry they write.
 mod published_resources;
@@ -496,6 +502,11 @@ pub struct ComAmazonawsArczonalshiftPercdataplaneState {
     /// [`Self::managed_resources`] or published by the service that owns it, which
     /// records no ARC status for it at all.
     pub zonal_autoshift_statuses: BTreeMap<String, ZonalAutoshiftStatus>,
+    /// The secret THIS store's pagination tokens are authenticated under: drawn from the
+    /// system's randomness when the store is created and never reported
+    /// ([`PageTokenKey`], whose own `Debug` renders nothing of it, so the derived `Debug`
+    /// above carries nothing of it either).
+    page_token_key: PageTokenKey,
 }
 
 impl Default for ComAmazonawsArczonalshiftPercdataplaneState {
@@ -511,11 +522,21 @@ impl Default for ComAmazonawsArczonalshiftPercdataplaneState {
                 DEFAULT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
             practice_run_configurations: BTreeMap::new(),
             zonal_autoshift_statuses: BTreeMap::new(),
+            // One key per store, from the system's randomness: see [`PageTokenKey`].
+            page_token_key: PageTokenKey::new(),
         }
     }
 }
 
 impl ComAmazonawsArczonalshiftPercdataplaneState {
+    /// The key this store's pagination tokens are minted and verified under.
+    ///
+    /// Handed out by value — [`PageTokenKey`] is `Copy` — so a listing takes the key off
+    /// the store and goes on to borrow the records it is about to report in the same call.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.page_token_key
+    }
+
     /// Materialise the status change the clock has already made due: an `ACTIVE`
     /// shift whose `expiryTime` is in the past is `EXPIRED`, whether or not
     /// anybody called.
@@ -686,6 +707,11 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
     /// The shift currently IN EFFECT for a resource: of the shifts in progress,
     /// the one whose [`ShiftType::precedence`] rank is lowest (ties broken by the
     /// earlier start, then by id, so the answer is stable).
+    ///
+    /// It is also what a start that cannot run BESIDE another shift asks about: `None` is
+    /// a resource no shift holds, and the shift answered is the one in effect, so the
+    /// `ConflictException$zonalShiftId` such a refusal carries names the shift whose hold
+    /// the call ran into rather than whichever of several happens to sort first.
     pub fn applied_shift(&self, resource_identifier: &str) -> Option<&ZonalShift> {
         self.active_shifts_for_resource(resource_identifier)
             .into_iter()
@@ -837,27 +863,25 @@ pub fn parse_expires_in(expires_in: &str) -> Option<Duration> {
     (length <= MAX_EXPIRES_IN).then_some(length)
 }
 
-/// Marks a token as one THIS service issued, so a token it did not issue is
-/// refused on its prefix rather than on whether its bytes happen to decode.
-const PAGE_TOKEN_PREFIX: &str = "arc-zs-1:";
-
-/// A pagination token for a list operation: the last key the previous page
-/// returned, encoded with `aws_smithy_types::base64` — the codec the wire
-/// protocols already carry, so no separate dependency encodes it — which keeps
-/// the token a caller echoes back opaque.
+/// A pagination token for a list operation: the authenticator THIS store's key puts over
+/// the last key the previous page returned, then that key
+/// ([`::service_common::page_tokens::PageTokenKey::mint`], the one way a service of this
+/// workspace tells a token it ISSUED from one a caller built), rendered with
+/// `aws_smithy_types::base64` — the codec the wire protocols already carry, so no separate
+/// dependency encodes it — which keeps the token a caller echoes back opaque.
 #[must_use]
-pub fn encode_page_token(last_key: &str) -> String {
-    ::aws_smithy_types::base64::encode(format!("{PAGE_TOKEN_PREFIX}{last_key}"))
+pub fn encode_page_token(key: &PageTokenKey, last_key: &str) -> String {
+    ::aws_smithy_types::base64::encode(key.mint(last_key))
 }
 
-/// The key [`encode_page_token`] encoded, or `None` when the token is not one
-/// this service issued.
+/// The key [`encode_page_token`] encoded, or `None` for a token THIS store did not mint:
+/// one whose bytes are not a token's at all, and one carrying an authenticator that does
+/// not match the key it travels with — an issued token with a character changed, or one
+/// another store minted ([`::service_common::page_tokens::PageTokenKey::cursor_of`], which
+/// verifies in constant time).
 #[must_use]
-pub fn decode_page_token(token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
-    decoded
-        .strip_prefix(PAGE_TOKEN_PREFIX)
-        .map(str::to_string)
+pub fn decode_page_token(key: &PageTokenKey, token: &str) -> Option<String> {
+    key.cursor_of(&::aws_smithy_types::base64::decode(token).ok()?)
 }
 
 /// What a list operation's `nextToken` and `maxResults` ask for: the key to
@@ -867,6 +891,21 @@ pub struct PageRequest {
     pub after: Option<String>,
     pub page_size: usize,
 }
+
+/// The message ARC answers a list operation with when its `nextToken` is not a token the
+/// service issued.
+///
+/// One sentence for the whole class, with no variable part — like every other refusal of
+/// this service: the token the caller sent is not quoted back, the member it arrived in is
+/// not named, and nothing of the store is stated, so a free-form string and an issued
+/// token with one character changed are refused in the same words. The reason a client
+/// branches on is the modelled `ValidationException$reason`
+/// ([`INVALID_NEXT_TOKEN_REASON`]), not text spliced into the sentence.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid next-token.";
+
+/// The `ValidationExceptionReason` the model names for a pagination token this service did
+/// not issue (`smithy_query(query="shape", shape="ValidationExceptionReason")`).
+pub const INVALID_NEXT_TOKEN_REASON: &str = "InvalidToken";
 
 /// Why a list operation refuses its paging parameters: the
 /// `ValidationExceptionReason` and the message, which the calling operation
@@ -885,16 +924,18 @@ pub struct PageRequestRefused {
 /// accepted; it is there so a page size is always a usable count. An absent
 /// `maxResults` takes [`DEFAULT_PAGE_SIZE`]. A `nextToken` this service did not
 /// issue names no page, so it is refused rather than served as "from the
-/// beginning".
+/// beginning" — with the one sentence ARC words that class with
+/// ([`INVALID_NEXT_TOKEN_MESSAGE`]) and the reason the model names for it.
 pub fn page_request(
+    key: &PageTokenKey,
     next_token: Option<&str>,
     max_results: Option<i32>,
 ) -> Result<PageRequest, PageRequestRefused> {
     let after = match next_token {
         None => None,
-        Some(token) => Some(decode_page_token(token).ok_or_else(|| PageRequestRefused {
-            reason: "InvalidToken",
-            message: "nextToken is not a token this service issued".to_string(),
+        Some(token) => Some(decode_page_token(key, token).ok_or_else(|| PageRequestRefused {
+            reason: INVALID_NEXT_TOKEN_REASON,
+            message: INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         })?),
     };
     Ok(PageRequest {

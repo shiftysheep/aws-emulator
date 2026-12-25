@@ -176,6 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
         let mut store = state.lock();
+        // A datashare is created on the producer's DATABASE, so the shares those
+        // databases hold are materialised as records of this store before the
+        // ARN the request names is resolved against it.
+        st::ingest_producer_data_shares(&*self.engine, &mut store);
         let Some(held) = store.change_data_share(
             &input.data_share_arn,
             &st::entire_account_consumer(),

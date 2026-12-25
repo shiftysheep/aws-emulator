@@ -196,14 +196,18 @@ async fn a_stopped_multiplex_is_deleted_whatever_it_holds() {
         );
 
         // ... and in the terminal state it then keeps, which is what the SDK's
-        // `MultiplexDeleted` waiter polls for.
+        // `MultiplexDeleted` waiter polls for. The entitlements its pipelines
+        // were granted are the one thing the finished teardown takes away: they
+        // were granted for this multiplex, so they are revoked with it.
         wait_for_the_clock();
         let deleted = in_state(&router, case, &id, "DELETED").await;
         let mut expected = idle.clone();
         expected["state"] = json!("DELETED");
+        expected["destinations"] = json!([]);
         assert_eq!(
             deleted, expected,
-            "case {case:?}: expected only the state to have moved, got {deleted}"
+            "case {case:?}: expected only the state and the revoked entitlements to have moved, \
+             got {deleted}"
         );
     }
 }
@@ -429,9 +433,16 @@ async fn a_mutation_of_a_multiplex_whose_delete_was_accepted_conflicts() {
         );
         let mut expected = before.clone();
         expected["state"] = json!(phase);
+        if phase == "DELETED" {
+            // The entitlements the multiplex's pipelines were granted were
+            // granted for this multiplex, so the finished teardown revokes them
+            // with it; nothing a refused mutation did.
+            expected["destinations"] = json!([]);
+        }
         assert_eq!(
             after, expected,
-            "case {case:?}: expected only the state to have moved while {phase}, got {after}"
+            "case {case:?}: expected only the state and, once torn down, the revoked \
+             entitlements to have moved while {phase}, got {after}"
         );
     }
 }

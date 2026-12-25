@@ -2203,7 +2203,8 @@ const ROWS: &[Row] = &[
     },
     // quicksight — three further planes the recording states a code and a limit for: the
     // GROUPS one approval policy may apply to, the ACTIVE SESSIONS one user may hold at once
-    // and the SIZE one skill may reach. Their sentences and adjustability are the form this
+    // and the SIZE one skill may reach. The recording states the SENTENCE of the first and the
+    // third as well; the members it does not state are the form this
     // service's own sourced sibling of the same shape is published in.
     Row {
         service_code: "quicksight",
@@ -2213,8 +2214,8 @@ const ROWS: &[Row] = &[
         value: 5.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of groups that can be applied to a single approval \
-                      policy.",
+        description: "The maximum number of group ARNs that can be specified in an approval \
+                      policy's ApplicableTo configuration (the groups the policy applies to).",
         period: None,
         metric: Metric::None,
         context: None,
@@ -2240,7 +2241,7 @@ const ROWS: &[Row] = &[
         value: 6.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "The maximum size in megabytes (MBs) of a single skill.",
+        description: "The maximum size in megabytes (MBs) of a single skill bundle.",
         period: None,
         metric: Metric::None,
         context: None,

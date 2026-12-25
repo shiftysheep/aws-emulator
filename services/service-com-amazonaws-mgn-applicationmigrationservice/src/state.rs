@@ -2060,8 +2060,10 @@ pub fn application_not_found(application_id: &str) -> ResourceNotFoundException 
 /// The modelled `ResourceNotFoundException` for an id of `resource_type` that the
 /// account holds no record of — the ONE place this service words a missing resource an
 /// operation named by its TYPED ID (an `applicationID`, a
-/// `networkMigrationDefinitionID`). An operation that names a resource by ARN instead
-/// knows no type for a value that resolves to nothing, and words its refusal in
+/// `networkMigrationDefinitionID`). An operation that names a resource of a KNOWN kind by
+/// ARN refuses it through [`resource_not_found_by_arn`], which reports the id that ARN
+/// carries; one that names a resource of ANY kind by ARN (the tag family's `resourceArn`)
+/// knows no kind for a value that resolves to nothing, and words its refusal in
 /// [`tagged_resource_not_found`].
 ///
 /// `resourceType` names the resource KIND the way the API spells it, which is what a
@@ -2100,6 +2102,23 @@ fn resource_not_found_named(
 /// such an id in the shape it does bind still words it the same way.
 fn resource_not_found_message(resource_name: &str, resource_id: &str) -> String {
     format!("{resource_name} with Id: '{resource_id}' was not found")
+}
+
+/// [`resource_not_found`] for a resource the request addressed by ARN whose modelled ARN
+/// pattern ENDS in the resource's own typed id (`…:connector/connector-…`,
+/// `…:source-server/s-…`, `…:remote-source-action/rsa-…`).
+///
+/// Such an ARN says which resource was asked for twice over: the id is the part of it
+/// that identifies the resource, and the partition, region and account around it only say
+/// where it was looked for. So the refusal reports the ID that ARN carries
+/// ([`arn_resource_id`], the one reading of an id out of an ARN this service has), in
+/// `resourceId` and in the sentence built from it — the same value, and the same
+/// sentence, a refusal of that id submitted on its own carries. A caller reading
+/// `resourceId` to name what was missing therefore reads one id whichever member it
+/// submitted it in. A value carrying no id segment at all is reported whole, since
+/// nothing better is known about it.
+fn resource_not_found_by_arn(resource_type: &str, arn: &str) -> ResourceNotFoundException {
+    resource_not_found(resource_type, arn_resource_id(arn).unwrap_or(arn))
 }
 
 /// [`resource_not_found`] for a kind whose refusal also states the ACCOUNT the lookup was

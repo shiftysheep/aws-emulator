@@ -210,7 +210,9 @@ fn run(
                 let keys = socket.storage.lock_shard_keys();
                 Screening::of(statements, ordered(command), |statement| {
                     // A statement that is not a document at all is the shared layer's to
-                    // refuse, as it is for an unsharded collection.
+                    // refuse, as it is for an unsharded collection: that layer refuses the
+                    // WHOLE command for it, which is the reply the client reads
+                    // ([`Screening::report`]).
                     let Bson::Document(statement) = statement else {
                         return Ok(());
                     };
@@ -247,7 +249,7 @@ fn run(
         "drop" => {
             let collection = collection_of(argument, name)?;
             let reply = delegate(socket, session, &facts, database, command)?;
-            if succeeded(&reply) {
+            if refusal::served(&reply) {
                 socket
                     .storage
                     .lock_shard_keys()
@@ -257,7 +259,7 @@ fn run(
         }
         "dropDatabase" => {
             let reply = delegate(socket, session, &facts, database, command)?;
-            if succeeded(&reply) {
+            if refusal::served(&reply) {
                 socket.storage.lock_shard_keys().forget_database(database);
             }
             Ok(reply)
@@ -285,11 +287,6 @@ fn delegate(
     Ok(engine_commands::execute(
         served, facts, &mut volume, database, command,
     ))
-}
-
-/// Whether a reply reports the command it answers as having been carried out.
-fn succeeded(reply: &Document) -> bool {
-    reply.get("ok").is_some_and(query::truthy)
 }
 
 /// The collection a command names in its first field.

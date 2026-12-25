@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartJobUpgradeAnalysis
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartJobUpgradeAnalysis`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartJobUpgradeAnalysis::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Resumes an analysis that is waiting for upgrade consent": the caller's `UpgradeConsent` is
+//! the answer to the upgrade ONE analysis of a job proposes, so a request names the analysis it
+//! resumes AND the decision it resumes it with — `APPROVE` puts that analysis into the status
+//! of an upgrade under way, which completes one span later, and `DECLINE` ends it
+//! ([`crate::state::job_upgrade_analysis`]).
+//!
+//! The two members go together: a request carrying one without the other, or neither, states
+//! half an answer and is refused naming the member it is missing. So is a request naming an
+//! analysis the job it names holds none of, and one naming an analysis in any status but the
+//! one the member requires.
+//!
+//! The ASSESSMENT itself is not started here: it is owed by the write that moves a job onto the
+//! automatic release channel and begun by the clock
+//! ([`crate::state::JobEntry::reconcile_upgrade_analysis`]), so this operation resumes one and
+//! never mints one.
+//!
+//! A consent value outside the modelled enum is refused at the boundary
+//! (`UpgradeConsent`'s own values), and so are the id's length and pattern; the checks here
+//! are the ones the model cannot express.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +171,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartJobUpgradeAnalysis` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartJobUpgradeAnalysisErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartJobUpgradeAnalysis"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(StartJobUpgradeAnalysisErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue job store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // This call "resumes an analysis that is waiting for upgrade consent", so it names the
+        // analysis it resumes AND the decision it resumes it with: the two members go together,
+        // and a request carrying one without the other — or neither — states half an answer.
+        // Both are optional members, so the pairing is judged here rather than at the boundary,
+        // and the refusal names the member that is MISSING.
+        let (requested_analysis, consent) =
+            match (input.analysis_id.as_deref(), input.upgrade_consent.as_deref()) {
+                (Some(analysis_id), Some(consent)) => (analysis_id, consent),
+                (None, Some(_)) => {
+                    return Err(invalid_input(
+                        crate::state::messages::UPGRADE_CONSENT_REQUIRES_ANALYSIS_ID.to_string(),
+                    ));
+                }
+                (Some(_), None) => {
+                    return Err(invalid_input(
+                        crate::state::messages::ANALYSIS_ID_REQUIRES_UPGRADE_CONSENT.to_string(),
+                    ));
+                }
+                (None, None) => {
+                    return Err(invalid_input(
+                        crate::state::messages::UPGRADE_ANALYSIS_AND_CONSENT_REQUIRED.to_string(),
+                    ));
+                }
+            };
+
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+        let mut store = state.lock();
+        // The assessment this job was owed is materialised first, so a consent given for the
+        // analysis the clock had already begun addresses it
+        // ([`crate::state::JobEntry::settle_due_upgrade_analysis`]).
+        store.begin_due_job_upgrade_analyses(&region, now);
+        let Some(job) = store.job_upgrade_analyses_mut(&region, &input.job_name) else {
+            return Err(StartJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::JOB_NOT_FOUND.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        // An id names an analysis OF THIS JOB, so one another job's analysis carries names no
+        // analysis of this one.
+        let Some(analysis) = job.upgrade_analysis_mut(requested_analysis) else {
+            return Err(StartJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::job_upgrade_analysis_not_found(
+                        &input.job_name,
+                        requested_analysis,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        // "The unique identifier of the upgrade analysis. The analysis must be in
+        // WAITING_FOR_CONSENT status" (`StartJobUpgradeAnalysisRequest$AnalysisId`): this call
+        // resumes an analysis that is waiting for a decision, so an analysis in any other
+        // status is one the request could not be validated against — whatever it decided, which
+        // is why this is judged before the decision itself. The analysis asks for the decision
+        // once it has observed the job for its window
+        // ([`crate::state::JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]).
+        if analysis.status != crate::state::AUTO_UPGRADE_STATUS_WAITING_FOR_CONSENT {
+            return Err(StartJobUpgradeAnalysisErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(
+                        crate::state::messages::UPGRADE_ANALYSIS_NOT_WAITING_FOR_CONSENT
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+        // The DECISION: an APPROVING consent puts the analysis into the status of an upgrade
+        // under way, which the clock completes one span later
+        // ([`crate::state::JOB_UPGRADE_ANALYSIS_UPGRADES_FOR`]), and a DECLINING one ends it —
+        // the caller said no, so nothing is upgraded and the assessment is over. The two are
+        // every value `UpgradeConsent` declares, and a value outside them is refused at the
+        // boundary before this handler runs, so a third case would be a decision this service
+        // has no meaning for and is refused rather than answered with a 200 that did nothing.
+        match consent {
+            crate::state::UPGRADE_CONSENT_APPROVE => analysis.approve_upgrade(now),
+            crate::state::UPGRADE_CONSENT_DECLINE => {
+                analysis.end(crate::state::AUTO_UPGRADE_STATUS_STOPPED, now);
+            }
+            _ => {
+                return Err(StartJobUpgradeAnalysisErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::messages::UPGRADE_CONSENT_NOT_A_DECISION.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+        let analysis_id = analysis.analysis_id.clone();
+        let job_name = job.name.clone();
+        ::tracing::info!(
+            operation = "StartJobUpgradeAnalysis",
+            job = %job_name,
+            analysis = %analysis_id,
+            "started a Glue job upgrade analysis"
+        );
+
+        Ok(StartJobUpgradeAnalysisOutput {
+            // Read off the stored record, so the answer names the analysis the store holds.
+            analysis_id: Some(analysis_id),
+            job_name: Some(job_name),
+        })
     }
+}
+
+/// This operation's modelled refusal for a request it cannot serve: "The input provided
+/// was not valid."
+fn invalid_input(message: String) -> StartJobUpgradeAnalysisError {
+    StartJobUpgradeAnalysisErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }

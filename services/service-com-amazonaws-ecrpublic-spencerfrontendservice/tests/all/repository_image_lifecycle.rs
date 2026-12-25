@@ -65,43 +65,26 @@ pub(crate) const REGISTRY_ID: &str = "000000000000";
 /// The ARN prefix of every repository in this partition-wide (region-less) registry.
 pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository/";
 
-/// The AUTHORITY every URI this registry publishes carries: this gallery's own universal prefix
-/// — the fixed labels `public.ecr.` — over the zone and port of the socket this emulator serves
-/// the gallery's registry API on (`state::gallery_socket`,
-/// `state::registry_address::gallery_authority_served_at`). `Registry$registryUri` "contains a
-/// universal prefix and the registry alias" and `Repository$repositoryUri` is a value a client
-/// READS and DIALS — "The URI for the repository. You can use this URI for container image
-/// `push` and `pull` operations" (`smithy_query(query="shape", shape="Repository")`) — so the
-/// value carries the labels that say it is a public registry, over an address this emulator
-/// answers that API at.
+/// The AUTHORITY every URI this registry publishes carries: the `host[:port]` of the socket this
+/// emulator serves the gallery's registry API on (`state::gallery_socket`,
+/// `state::registry_address::gallery_authority_served_at`). `Repository$repositoryUri` is a value
+/// a client DIALS — "The URI for the repository. You can use this URI for container image `push`
+/// and `pull` operations" (`smithy_query(query="shape", shape="Repository")`) — and
+/// `Registry$registryUri` is the registry-wide prefix it is built on, so both name an address
+/// this emulator answers that API at rather than a name nothing in the emulated environment
+/// resolves.
 ///
 /// The CORE assigns the port, so what a suite asserts is the SHAPE of the value and that every
-/// answer agrees on it: a bare authority whose leading labels are `public.ecr.` over a non-empty
-/// domain, carrying the port of a socket of the interface this emulator's listeners are bound on
-/// ([`assert_published_authority_shape`]). The whole table of published addresses, read off one
-/// emulator served at each form of its own endpoint, is driven by `published_gallery_address`.
+/// answer agrees on it: a bare authority naming a socket of the interface this emulator's
+/// listeners are bound on, port included ([`assert_published_authority_shape`]). The whole table
+/// of published addresses, read off one emulator served at each form of its own endpoint, is
+/// driven by `published_gallery_address`.
 pub(crate) fn assert_published_authority_shape(case: &str, authority: &str) {
-    let labels: Vec<&str> =
-        service_common::data_plane_addressing::host_only(authority).split('.').collect();
+    // The published value is dialled as it stands, so it is a socket this emulator answers on,
+    // port included.
     assert!(
-        labels.len() > 2
-            && labels[..2] == ["public", "ecr"]
-            && labels[2..].iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected the universal prefix public.ecr. over a non-empty domain, got \
-         {authority:?}"
-    );
-    // The address those labels stand over is a socket this emulator answers on, port included:
-    // the published value is dialled as it stands.
-    assert!(
-        service_common::data_plane_addressing::authority_names_a_bound_socket(&format!(
-            "{}:{}",
-            labels[2..].join("."),
-            service_common::data_plane_addressing::addressed_port(Some(authority))
-                .unwrap_or_else(|| panic!(
-                    "case {case:?}: expected the serving port in {authority:?}"
-                ))
-        )),
-        "case {case:?}: expected the gallery prefix over a socket this emulator answers on, got \
+        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
+        "case {case:?}: expected a socket this emulator answers on, port included, got \
          {authority:?}"
     );
     assert!(

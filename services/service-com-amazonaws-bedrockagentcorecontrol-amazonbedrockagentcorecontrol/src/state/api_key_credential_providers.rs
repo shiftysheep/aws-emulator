@@ -765,13 +765,57 @@ pub async fn referenced_external_secret_arn(
     region: &str,
     secret_id: &str,
 ) -> Result<String, ApiKeySecretProblem> {
+    referenced_external_secret(ctx, region, secret_id)
+        .await
+        .map(|secret| secret.arn)
+}
+
+/// One secret of the CALLER's own, as the read above resolved it: the ARN its
+/// owner holds it at and the value that read decrypted.
+///
+/// The value is here for the ONE thing a credential provider's create does with
+/// it: a vendor that fixes what kind of key its credential is has that key held
+/// to that kind wherever the key lives, so the create reads the referenced
+/// secret's document to find it. Nothing else of this crate looks at it, and no
+/// response carries it.
+pub struct ReferencedSecret {
+    /// The ARN Secrets Manager answered with, which is what a provider reports.
+    pub arn: String,
+    /// The secret's current `SecretString`, when it holds one — a secret holding
+    /// binary carries none.
+    pub secret_string: Option<String>,
+}
+
+/// Prints the ARN and whether a value came back, never the value: the value is a
+/// credential of the caller's, so nothing formats it.
+impl ::std::fmt::Debug for ReferencedSecret {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("ReferencedSecret")
+            .field("arn", &self.arn)
+            .field("holds_a_value", &self.secret_string.is_some())
+            .finish()
+    }
+}
+
+/// [`referenced_external_secret_arn`], with the decrypted value beside the ARN.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn referenced_external_secret(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    secret_id: &str,
+) -> Result<ReferencedSecret, ApiKeySecretProblem> {
     match secrets_manager_client(ctx, region)
         .get_secret_value()
         .secret_id(secret_id)
         .send()
         .await
     {
-        Ok(answer) => arn_of(answer.arn, "GetSecretValue"),
+        Ok(answer) => Ok(ReferencedSecret {
+            arn: arn_of(answer.arn, "GetSecretValue")?,
+            secret_string: answer.secret_string,
+        }),
         Err(error) => {
             let service = error.as_service_error();
             if service.is_some_and(|failure| failure.is_decryption_failure()) {

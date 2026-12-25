@@ -72,6 +72,32 @@ const INF1_BURST_GBPS: f64 = 25.0;
 /// host carries, which every size of the family publishes whatever its vCPUs come to.
 const INF1_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
+/// The ENA queues each interface of the first generation Trainium family's whole-host size is
+/// given by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the full published count
+/// of the adapter one of its network cards carries, which is what a guest holding whole cards is
+/// handed.
+const TRN1_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
+/// "The network performance" that size publishes: the figure its eight network cards are given
+/// together.
+const TRN1_NETWORK_PERFORMANCE: &str = "800 Gigabit";
+
+/// The bandwidth, in Gbps, ONE of those cards carries, sustained and reached alike — its share of
+/// the host is dedicated.
+const TRN1_CARD_GBPS: f64 = 100.0;
+
+/// And the column ONE of those cards publishes for itself, which names what that CARD carries
+/// rather than restating the instance's own.
+const TRN1_CARD_PERFORMANCE: &str = "100 Gigabit";
+
+/// The most network interfaces that size can have attached: five on each of its eight cards,
+/// which is the figure the instance publishes and the cards spread between them.
+const TRN1_MAXIMUM_NETWORK_INTERFACES: i32 = 40;
+
+/// The size, in GB, of the one local NVMe device the family's narrow size carries, as the catalog
+/// publishes it for that type.
+const TRN1_NARROW_LOCAL_DEVICE_GB: i64 = 474;
+
 /// The published hardware facts of the Neuron accelerated families' instance types, one row
 /// per type.
 pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
@@ -237,12 +263,15 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // Mbps ceiling; the whole-host size reports its host's entire attachment pool rather than
     // the pool less the devices it carries, the local devices of that size being the guest's
     // own hardware, while the narrow size publishes 25 volumes of that pool. The local store is
-    // the published four 1,900 GB devices of the host and one 475 GB device — a sixteenth of
-    // them — on the narrow size. The network is the family's own: the whole-host size carries
-    // the eight cards' 800 Gigabit and eight Elastic Fabric Adapters, while the narrow size
-    // bursts up to 12.5 Gigabit on one card and is offered no adapter; the interfaces the
-    // whole-host size publishes are not recorded here, so it keeps the figure its step of the
-    // published interface ladder gives. Its adapter encrypts traffic between instances, the
+    // the published four 1,900 GB devices of the host and one
+    // [`TRN1_NARROW_LOCAL_DEVICE_GB`] GB device on the narrow size. The network is the family's
+    // own: the whole-host size's column names the [`TRN1_NETWORK_PERFORMANCE`] its eight cards
+    // are given together, while ONE of those cards publishes the [`TRN1_CARD_PERFORMANCE`] it
+    // carries itself, the interfaces the instance can attach
+    // ([`TRN1_MAXIMUM_NETWORK_INTERFACES`]) are spread over the eight and each of them is handed
+    // the full queue count of the adapter its card carries; that size holds eight Elastic Fabric
+    // Adapters, while the narrow size
+    // bursts up to 12.5 Gigabit on one card and is offered no adapter. Its adapter encrypts traffic between instances, the
     // published list of the types that do naming the family; its hardware generation offers
     // neither Nitro Enclaves, nor NitroTPM, nor the UEFI boot mode, nor reboot migration, nor a
     // local PTP hardware clock; its cores are taken two at a time; and a Capacity Block reserves
@@ -251,7 +280,7 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .cores_in_steps_of(2)
         .ebs(5_000, 16_250, 20_000, 65_000)
         .ebs_attachments(25)
-        .instance_store(1, 475)
+        .instance_store(1, TRN1_NARROW_LOCAL_DEVICE_GB)
         .network_bandwidth(3.125, 12.5)
         .processor("Intel", 3.5)
         .usage_classes(ON_DEMAND_AND_SPOT_USAGE_CLASSES)
@@ -272,7 +301,11 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs(80_000, 260_000, 80_000, 260_000)
         .ebs_attachments(28)
         .instance_store(4, 1_900)
-        .network_bandwidth(800.0, 800.0)
+        .network(TRN1_NETWORK_PERFORMANCE)
+        .network_bandwidth(TRN1_CARD_GBPS, TRN1_CARD_GBPS)
+        .network_card(TRN1_CARD_PERFORMANCE)
+        .ena_queues(TRN1_ENA_QUEUES_PER_INTERFACE)
+        .interfaces(TRN1_MAXIMUM_NETWORK_INTERFACES)
         .efa(8)
         .processor("Intel", 3.5)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)

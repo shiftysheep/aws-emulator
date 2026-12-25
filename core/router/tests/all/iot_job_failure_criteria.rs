@@ -30,9 +30,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // The router and its runtime, and the two signed calls this suite drives, are the ones the
 // sibling IoT suites already have.
 use crate::iot_command_execution_over_reserved_mqtt_topics::{control, jobs_data, ACCOUNT_ID, REGION};
-use crate::iot_shadow_reserved_topic_push::{
-    account_the_job_rollout, on_the_emulator, on_the_emulator_with_engine,
-};
+use crate::iot_shadow_reserved_topic_push::on_the_emulator;
 
 /// `POST /things/{thingName}` — the devices a job targets have to be things of the account.
 async fn create_thing(router: &MultiServiceRouter, case: &str, thing_name: &str) {
@@ -126,6 +124,36 @@ async fn describe_job(router: &MultiServiceRouter, case: &str, job_id: &str) -> 
         .get("job")
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: DescribeJob answered no job: {rendered}"))
+}
+
+/// The job's `jobProcessDetails`, read again until `member` reports `expected`.
+///
+/// A job's counters follow the fan-out that carries each target its execution and takes the
+/// work back when the job is cancelled, which the call that schedules it returns before
+/// carrying out — so the landing is waited for by reading the job again rather than by
+/// sleeping a fixed time. The deadline is generous on purpose, and nothing here asserts how
+/// much of it was used.
+async fn details_once_counted(
+    router: &MultiServiceRouter,
+    case: &str,
+    job_id: &str,
+    member: &str,
+    expected: i64,
+) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let job = describe_job(router, case, job_id).await;
+        let details = job.get("jobProcessDetails").cloned().unwrap_or(Value::Null);
+        if details.get(member).and_then(Value::as_i64) == Some(expected) {
+            return details;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected jobProcessDetails.{member} == {expected} once the rollout \
+             reached the targets, got {details}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// `GET /things/{thingName}/jobs/{jobId}` on the control plane: one device's execution.
@@ -270,7 +298,7 @@ const ABORT_ROWS: &[AbortRow] = &[
 /// still queued for it; one they do not satisfy keeps rolling out.
 #[test]
 fn a_jobs_abort_criteria_cancel_the_job_and_the_executions_still_queued() {
-    on_the_emulator_with_engine("iot-job-abort-criteria", |router, engine, runtime| {
+    on_the_emulator("iot-job-abort-criteria", |router, runtime| {
         runtime.block_on(async {
             for row in ABORT_ROWS {
                 let case = row.case;
@@ -302,11 +330,8 @@ fn a_jobs_abort_criteria_cancel_the_job_and_the_executions_still_queued() {
                 }
                 report_accepted(&router, case, &reporting, row.job_id, row.reported).await;
 
-                // The job's counters report the rollout its ACCOUNTING has reached, so the
-                // accounting is brought forward rather than waited for.
-                account_the_job_rollout(&engine, row.job_id);
+                // What became of the job and of each device's execution, as of the read.
                 let job = describe_job(&router, case, row.job_id).await;
-                let details = job.get("jobProcessDetails").cloned().unwrap_or(Value::Null);
                 let sibling = describe_execution(&router, case, &waiting, row.job_id).await;
                 let reported = describe_execution(&router, case, &reporting, row.job_id).await;
                 let pending = pending_job_ids(&router, case, &waiting).await;
@@ -334,6 +359,17 @@ fn a_jobs_abort_criteria_cancel_the_job_and_the_executions_still_queued() {
                     );
                     // The counts settle on what became of each thing: one thing in the
                     // failure the device reported, one cancelled with the job, none queued.
+                    // The abort takes the work back from each device by a fan-out of the
+                    // service's own, which proceeds after the report that triggered it was
+                    // answered, so the cancelled thing is counted once it has got there.
+                    let details = details_once_counted(
+                        &router,
+                        case,
+                        row.job_id,
+                        "numberOfCanceledThings",
+                        1,
+                    )
+                    .await;
                     let counted = |member: &str| details.get(member).and_then(Value::as_i64);
                     let failure_member = match row.reported {
                         "REJECTED" => "numberOfRejectedThings",

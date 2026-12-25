@@ -292,11 +292,23 @@ fn not_authorized(message: &str) -> ListWebAuthnCredentialsError {
     .into()
 }
 
+/// The sentence this operation answers a `NextToken` that names no page of its
+/// listing with.
+///
+/// A page token of this listing is a session value the caller was handed by an
+/// earlier call, and this operation reports one it cannot resume from as the
+/// session value it is rather than as a pagination token: fixed text in full,
+/// with no terminating full stop, naming neither the token nor the user. The
+/// other listings of this service word the same refusal their own way
+/// ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`] and its neighbours), so
+/// this operation names the sentence its own API answers.
+const INVALID_PAGE_TOKEN_MESSAGE: &str = "Invalid code/session provided";
+
 /// This operation's `InvalidParameterException` for a `NextToken` that names no
-/// page of this listing ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`]).
+/// page of this listing ([`INVALID_PAGE_TOKEN_MESSAGE`]).
 fn invalid_next_token() -> ListWebAuthnCredentialsError {
     ListWebAuthnCredentialsErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(crate::state::PAGINATION_TOKEN_INVALID_MESSAGE.to_string()),
+        message: Some(INVALID_PAGE_TOKEN_MESSAGE.to_string()),
         // `reasonCode` is AWS's own classification of the bad parameter and this
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,

@@ -15,11 +15,11 @@
 //! the named keys, and `ListTagsForResource` reports the stored set, so a tag written
 //! by one call is observable by every later reader and by no other resource.
 //!
-//! An ARN that names no resource this emulator stores is refused with
-//! `ResourceNotFoundException` (404); text that is not an ARN of this service is
-//! refused with `ValidationException` (400) by the two operations whose model declares
-//! it, and with `ResourceNotFoundException` by `UntagResource`, which declares no
-//! client-input error at all (smithy_query operation="UntagResource").
+//! An ARN that names no resource this emulator stores is refused with the shared
+//! resource-tagging layer's own not-found class (404), and text that is not an ARN of
+//! this service with that layer's bad-request class (400), by all three operations
+//! alike — neither class is a shape this model declares, and WHICH class each
+//! condition earns is [`crate::tagging_plane_error_type`]'s subject.
 //!
 //! The status and the body of a tagging WRITE, and the sentences its refusals state, are
 //! asserted in [`crate::tagging_plane_answers`], which is about what those answers CARRY.
@@ -386,23 +386,22 @@ async fn a_tag_set_belongs_to_the_resource_its_arn_names() {
     }
 }
 
-/// One unresolvable `resourceArn`, with the answer each tagging operation owes it.
+/// One unresolvable `resourceArn`, with the answer every tagging operation owes it.
 struct RefusalCase {
     label: &'static str,
     candidate: String,
-    /// What `TagResource` and `ListTagsForResource` answer: both model
-    /// `ValidationException`, so text that is not an ARN of this service is a bad
-    /// request to them.
-    tag_and_list: (u16, &'static str),
-    /// What `UntagResource` answers: it models no client-input error, so every ARN it
-    /// cannot resolve gets the one refusal it does model.
-    untag: (u16, &'static str),
+    /// What all three operations answer: one layer fronts the three and decides this
+    /// condition from the request, so it answers one condition one way whichever
+    /// operation carried it.
+    refused: (u16, &'static str),
 }
 
 #[tokio::test]
 async fn an_arn_that_names_no_stored_resource_is_refused() {
-    const NOT_FOUND: (u16, &str) = (404, "ResourceNotFoundException");
-    const INVALID: (u16, &str) = (400, "ValidationException");
+    // The shared tagging layer's two classes: an ARN it read and resolved to nothing,
+    // and text it could not read as an ARN at all.
+    const NOT_FOUND: (u16, &str) = (404, "NotFoundException");
+    const INVALID: (u16, &str) = (400, "BadRequestException");
 
     let dz = Emulator::new();
     let arn = dz.available_domain_arn("tagging-refusals").await;
@@ -413,44 +412,37 @@ async fn an_arn_that_names_no_stored_resource_is_refused() {
         RefusalCase {
             label: "a well-formed DataZone ARN naming no stored domain",
             candidate: "arn:aws:datazone:us-west-2:000000000000:domain/dzd_absent".to_string(),
-            tag_and_list: NOT_FOUND,
-            untag: NOT_FOUND,
+            refused: NOT_FOUND,
         },
         RefusalCase {
             label: "a stored domain's ARN in another region",
             candidate: arn.replace("us-west-2", "eu-west-1"),
-            tag_and_list: NOT_FOUND,
-            untag: NOT_FOUND,
+            refused: NOT_FOUND,
         },
         RefusalCase {
             label: "text that is not an ARN at all",
             candidate: "not-an-arn".to_string(),
-            tag_and_list: INVALID,
-            untag: NOT_FOUND,
+            refused: INVALID,
         },
         RefusalCase {
             label: "an ARN of another service",
             candidate: "arn:aws:s3:::example-bucket".to_string(),
-            tag_and_list: INVALID,
-            untag: NOT_FOUND,
+            refused: INVALID,
         },
         RefusalCase {
             label: "a DataZone ARN with an empty resource part",
             candidate: "arn:aws:datazone:us-west-2:000000000000:".to_string(),
-            tag_and_list: INVALID,
-            untag: NOT_FOUND,
+            refused: INVALID,
         },
         RefusalCase {
             label: "an ARN missing its partition",
             candidate: "arn::datazone:us-west-2:000000000000:domain/dzd_x".to_string(),
-            tag_and_list: INVALID,
-            untag: NOT_FOUND,
+            refused: INVALID,
         },
     ];
 
     for case in cases {
-        let (label, candidate, resolved, untag_expected) =
-            (case.label, case.candidate, case.tag_and_list, case.untag);
+        let (label, candidate, resolved) = (case.label, case.candidate, case.refused);
         let tagged = dz
             .call(
                 "POST",
@@ -478,7 +470,7 @@ async fn an_arn_that_names_no_stored_resource_is_refused() {
             .await;
         assert_eq!(
             (untagged.status, untagged.error_code.as_str()),
-            untag_expected,
+            resolved,
             "case {label:?}: unexpected UntagResource answer {:?}",
             untagged.body
         );
@@ -533,7 +525,7 @@ async fn tags_of_a_deleted_resource_are_gone_with_it() {
         let answer = dz.call(method, &uri, None).await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
-            (404, "ResourceNotFoundException"),
+            (404, "NotFoundException"),
             "{operation} on a deleted resource: unexpected answer {:?}",
             answer.body
         );
@@ -581,7 +573,7 @@ async fn a_reserved_tag_key_is_refused_and_stores_nothing() {
             .await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
-            (400, "ValidationException"),
+            (400, "BadRequestException"),
             "case {label:?}: expected a refusal, got {} {:?}",
             answer.status,
             answer.body

@@ -104,14 +104,11 @@ pub(super) fn dead_letter_target_namespace_reason(
     target: &str,
     region: &str,
 ) -> Option<&'static str> {
-    let (service, named_region, account, _) = queue_arn_fields(target)?;
-    if service != ARN_SERVICE {
-        return None;
-    }
+    let (named_region, account, _) = queue_arn_fields(target)?;
     if account != ::engine::emulator_account_id() {
         return Some(DEAD_LETTER_TARGET_OWNER_REASON);
     }
-    (named_region != region).then_some(DEAD_LETTER_TARGET_REGION_REASON)
+    arn_names_another_region(named_region, region).then_some(DEAD_LETTER_TARGET_REGION_REASON)
 }
 
 /// Why the `RedrivePolicy` value `policy` cannot be stored on a queue of `region`, as the
@@ -324,8 +321,9 @@ pub const REDRIVE_PERMISSIONS: &[&str] = &[
 pub const MAX_SOURCE_QUEUE_ARNS: usize = 10;
 
 /// The reason a refusal gives for a `RedriveAllowPolicy` value this attribute cannot be READ
-/// in at all: text that is no JSON document, and a document naming a `redrivePermission`
-/// outside the permission types the member publishes ([`REDRIVE_PERMISSIONS`]).
+/// in at all: text that is no JSON document, a document that is no JSON object, one naming no
+/// `redrivePermission` of the permission types the member publishes ([`REDRIVE_PERMISSIONS`]),
+/// and one whose `sourceQueueArns` is not a list of source queue ARNs.
 ///
 /// Both are the same fault to Amazon SQS — the value is not a document of this attribute, so
 /// there is nothing in it to point the caller at — and it answers them in ONE sentence about
@@ -337,7 +335,7 @@ pub const MAX_SOURCE_QUEUE_ARNS: usize = 10;
 /// A document the service CAN read, whose members then break one of the attribute's published
 /// rules, is refused for that rule instead ([`SOURCE_QUEUE_ARNS_PERMISSION_REASON`],
 /// [`SOURCE_QUEUE_ARNS_REQUIRED_REASON`], [`source_queue_arns_limit_reason`],
-/// [`REDRIVE_ALLOW_POLICY_FORM_REASON`], [`REDRIVE_ALLOW_POLICY_REGION_REASON`]).
+/// [`REDRIVE_ALLOW_POLICY_REGION_REASON`]).
 pub const REDRIVE_ALLOW_POLICY_FORMAT_REASON: &str =
     "Amazon SQS can't create the redrive allow policy, as it\u{2019}s in an unsupported format.";
 
@@ -381,16 +379,6 @@ pub fn source_queue_arns_limit_reason() -> String {
     )
 }
 
-/// The reason a refusal gives for a document that is not the shape the attribute documents —
-/// one that is not a JSON object at all, or whose `sourceQueueArns` is not a list of ARNs:
-/// "The string that includes the parameters for the permissions for the dead-letter queue
-/// redrive permission and which source queues can specify dead-letter queues as a JSON
-/// object", whose `sourceQueueArns` is "the Amazon Resource Names (ARN)s of the source
-/// queues".
-pub const REDRIVE_ALLOW_POLICY_FORM_REASON: &str =
-    "Amazon SQS can't create the redrive allow policy. The redrive allow policy must be a JSON \
-     object whose sourceQueueArns parameter lists Amazon SQS queue ARNs.";
-
 /// The reason a refusal gives for a `RedrivePolicy` value that is no JSON document at all.
 ///
 /// The attribute's value is "the string that includes the parameters for the dead-letter
@@ -424,15 +412,17 @@ pub(super) fn document_form_reason(attribute: &str) -> Option<&'static str> {
 /// answers under: each handler renders it as the modelled error its own operation declares.
 #[derive(Debug)]
 pub enum RedriveAllowPolicyRefusal {
-    /// The DOCUMENT is not one this attribute takes: the wrong shape, a list under a
-    /// permission that takes none, more source queues than the member admits, or a source
-    /// queue outside the region. Answered as a refused parameter value, which quotes the
-    /// document back with the rule it broke.
+    /// The DOCUMENT is not one this attribute takes: a list under a permission that takes
+    /// none, more source queues than the member admits, or a source queue outside the
+    /// region. Answered as a refused parameter value, which quotes the document back with
+    /// the rule it broke.
     Document(String),
-    /// The `redrivePermission` names no permission type the member has — the one refusal about
-    /// a VALUE inside the document rather than about the document, so it carries the attribute
-    /// and the rule and not the document.
-    Permission(InvalidAttributeValue),
+    /// The value is not a document of this attribute at all: it is no JSON object, it names
+    /// no `redrivePermission` the member publishes, or its `sourceQueueArns` is not a list of
+    /// source queue ARNs. There is nothing in such a value to point the caller at, so it is
+    /// refused as the attribute VALUE with the one sentence this attribute states an
+    /// unreadable value in ([`REDRIVE_ALLOW_POLICY_FORMAT_REASON`]).
+    Unreadable(InvalidAttributeValue),
 }
 
 /// Why the `RedriveAllowPolicy` value `policy` cannot be stored on a queue of `region`, or
@@ -465,32 +455,47 @@ pub fn redrive_allow_policy_document_refusal(
             invalid_parameter_message(policy, REDRIVE_ALLOW_POLICY, reason),
         ))
     };
+    // A value this attribute cannot be READ as its document carries nothing to point the
+    // caller at, so it is answered as the attribute value with the one sentence this
+    // attribute states such a value in.
+    let unreadable = || {
+        Some(RedriveAllowPolicyRefusal::Unreadable(
+            InvalidAttributeValue {
+                message: Some(invalid_value_message_with_reason(
+                    REDRIVE_ALLOW_POLICY,
+                    REDRIVE_ALLOW_POLICY_FORMAT_REASON,
+                )),
+            },
+        ))
+    };
     let Some(members) = parsed.as_object() else {
-        return refused(REDRIVE_ALLOW_POLICY_FORM_REASON);
+        return unreadable();
     };
     // The permission type first: every other rule of the document is stated in terms of it,
     // so a document naming no permission type the member has cannot be judged on the rest.
-    let named = members.get(REDRIVE_PERMISSION_MEMBER);
-    let permission = named.and_then(::serde_json::Value::as_str).map(str::trim);
-    if named.is_some() && !permission.is_some_and(|value| REDRIVE_PERMISSIONS.contains(&value)) {
-        return Some(RedriveAllowPolicyRefusal::Permission(InvalidAttributeValue {
-            message: Some(invalid_value_message_with_reason(
-                REDRIVE_ALLOW_POLICY,
-                REDRIVE_ALLOW_POLICY_FORMAT_REASON,
-            )),
-        }));
-    }
+    // The member is the one thing the attribute's documentation defines a permission by, so
+    // a document that does not carry it configures no permission at all and is no more a
+    // document of this attribute than one naming a permission type the member does not
+    // publish: both are answered with the one sentence this attribute states a value it
+    // cannot be read in with.
+    let named = members
+        .get(REDRIVE_PERMISSION_MEMBER)
+        .and_then(::serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| REDRIVE_PERMISSIONS.contains(value));
+    let Some(permission) = named else {
+        return unreadable();
+    };
     let listed = match members.get(SOURCE_QUEUE_ARNS_MEMBER) {
         // The permission that admits exactly the queues its list names needs a list; the two
         // that admit by rule rather than by name take none.
-        None if permission == Some(REDRIVE_PERMISSION_BY_QUEUE) => {
+        None if permission == REDRIVE_PERMISSION_BY_QUEUE => {
             return refused(SOURCE_QUEUE_ARNS_REQUIRED_REASON)
         }
         None => return None,
         // "You can specify this parameter only when the redrivePermission parameter is set to
-        // byQueue" — and a document naming no permission type is on the default one, which is
-        // not that.
-        Some(_) if permission != Some(REDRIVE_PERMISSION_BY_QUEUE) => {
+        // byQueue".
+        Some(_) if permission != REDRIVE_PERMISSION_BY_QUEUE => {
             return refused(SOURCE_QUEUE_ARNS_PERMISSION_REASON)
         }
         Some(listed) => listed,
@@ -500,7 +505,7 @@ pub fn redrive_allow_policy_document_refusal(
             .iter()
             .all(|entry| entry.as_str().is_some_and(|arn| !arn.trim().is_empty()))
     }) else {
-        return refused(REDRIVE_ALLOW_POLICY_FORM_REASON);
+        return unreadable();
     };
     if arns.is_empty() {
         return refused(SOURCE_QUEUE_ARNS_REQUIRED_REASON);
@@ -521,9 +526,8 @@ pub fn redrive_allow_policy_document_refusal(
 /// Whether `arn` names an Amazon SQS queue of a region OTHER than `region` — the one thing
 /// [`redrive_allow_policy_document_refusal`] judges a listed source queue on.
 pub(super) fn source_queue_arn_of_another_region(arn: &str, region: &str) -> bool {
-    queue_arn_fields(arn).is_some_and(|(service, named_region, _, _)| {
-        service == ARN_SERVICE && named_region != region
-    })
+    queue_arn_fields(arn)
+        .is_some_and(|(named_region, _, _)| arn_names_another_region(named_region, region))
 }
 
 /// How a refusal of a `RedrivePolicy` VALUE names the policy it refused: the two parameters

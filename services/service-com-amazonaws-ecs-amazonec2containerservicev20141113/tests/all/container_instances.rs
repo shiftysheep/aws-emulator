@@ -266,7 +266,9 @@ async fn registered_container_instances_round_trip_through_list_and_describe() {
             );
         }
 
-        // "If this field is omitted, tags aren't included in the response."
+        // "If this field is omitted, tags aren't included in the response." The member is
+        // serialized all the same, as the real service's own container instances carry it:
+        // a caller that did not ask for them is told none rather than nothing.
         let narrow = ok(
             &router,
             "DescribeContainerInstances",
@@ -276,7 +278,7 @@ async fn registered_container_instances_round_trip_through_list_and_describe() {
         .await;
         assert_eq!(
             list(&narrow, "containerInstances", case)[0]["tags"],
-            Value::Null,
+            json!([]),
             "case {case:?}: tags are gated by include: {narrow}"
         );
 

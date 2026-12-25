@@ -221,14 +221,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateClusterPara
 
         let mut store = state.lock();
 
-        let families = store.parameter_group_families();
-        if !families.contains(&input.parameter_group_family.as_str()) {
-            let message = format!(
-                "Invalid value for ParameterGroupFamily: '{}'. Valid Values: {}",
-                input.parameter_group_family,
-                families.join(" | ")
-            );
-            return Err(crate::scaffolded::Scaffolded::validation(message));
+        // A family outside the catalogue the default parameter groups publish is
+        // a value this service cannot honour, so it carries that refusal's own
+        // code and that refusal's own sentence — the family echoed from the
+        // request, and nothing of this service's catalogue beside it.
+        if !store
+            .parameter_group_families()
+            .contains(&input.parameter_group_family.as_str())
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                st::invalid_parameter_group_family_message(&input.parameter_group_family),
+            ));
         }
 
         // Identity before capacity: a request that would create nothing keeps the

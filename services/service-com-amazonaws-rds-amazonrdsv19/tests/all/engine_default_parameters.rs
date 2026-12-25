@@ -78,7 +78,19 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 18] = [    "aurora_max_alter_table_log_entries",
+///
+/// The PostgreSQL-compatible cluster list carries five more: the ANSI SQL compatibility
+/// switches the Amazon Aurora PostgreSQL build adds to the server are published over `0,1` with
+/// no value pinned for any of them, so each reports its domain and no `ParameterValue`, and so
+/// are the two cluster-level facilities that build adds beside them — cluster cache management
+/// and the connect timeout of its write-forwarding layer.
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 23] = [
+    "ansi_constraint_trigger_ordering",
+    "ansi_force_foreign_key_checks",
+    "ansi_qualified_update_set_target",
+    "apg_ccm_enabled",
+    "apg_write_forward.connect_timeout",
+    "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
     "back_log",

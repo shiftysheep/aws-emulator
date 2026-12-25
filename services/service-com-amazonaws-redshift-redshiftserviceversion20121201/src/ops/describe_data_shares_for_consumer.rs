@@ -200,13 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         store.settle(::service_common::clock::now(&*self.engine));
+        // A datashare is created on the producer's DATABASE, so the datashares of
+        // the account are this store's records together with the shares those
+        // databases hold — read into a COPY, because a read writes nothing.
+        let account: Vec<st::StoredDataShare> =
+            st::account_data_shares(&*self.engine, &store);
         let matched: Vec<st::StoredDataShare> = match input.consumer_arn.as_deref() {
-            Some(consumer_arn) => store
-                .data_shares_of_consumer(consumer_arn)
+            Some(consumer_arn) => account
                 .into_iter()
-                .cloned()
+                .filter(|held| st::reaches_consumer(held, consumer_arn))
                 .collect(),
-            None => store.data_shares.clone(),
+            None => account,
         };
         // "An identifier giving the status of a datashare in the consumer cluster.
         // If this field is specified, Amazon Redshift returns the list of

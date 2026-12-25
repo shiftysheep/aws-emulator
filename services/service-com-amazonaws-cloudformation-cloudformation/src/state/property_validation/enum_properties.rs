@@ -413,6 +413,13 @@ pub const MEDIALIVE_CLUSTER_TYPE_VALUES: &[&str] = &["ON_PREMISES"];
 /// `ClusterType`. The last row is the KIND OF SOURCE an
 /// `AWS::Redshift::EventSubscription` publishes events for
 /// ([`REDSHIFT_EVENT_SUBSCRIPTION_SOURCE_TYPE_VALUES`]), a property of the resource itself.
+/// The last rows are the Amazon EventBridge Scheduler pair: the `State` of an
+/// `AWS::Scheduler::ScheduleGroup` ([`SCHEDULER_SCHEDULE_GROUP_STATE_VALUES`]), a property of
+/// the resource itself that the schema also marks read-only, and every set an
+/// `AWS::Scheduler::Schedule`'s schema states — its own `State` and `ActionAfterCompletion`,
+/// the `Mode` of its flexible time window, and the launch type, public-address setting, tag
+/// propagation and placement kinds of its ECS target's parameter block, the last two of them
+/// nested inside a list.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     // The Transfer Acceleration state an `AWS::S3::Bucket` is put in, which its schema states
     // as an `enum` on the one member its `AccelerateConfiguration` publishes
@@ -821,6 +828,70 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["SourceType"],
         values: REDSHIFT_EVENT_SUBSCRIPTION_SOURCE_TYPE_VALUES,
     },
+    // The Amazon EventBridge Scheduler group: the `State` an `AWS::Scheduler::ScheduleGroup`
+    // declares, which its schema states as an `enum` on a property of the resource itself
+    // ([`SCHEDULER_SCHEDULE_GROUP_STATE_VALUES`]). The property is one that schema marks
+    // READ-ONLY, so a value the set admits is deployed as though the declaration had not
+    // carried it; the SCHEMA validation runs before any handler does and is not about what the
+    // handler would do with the value, so one outside the set still fails the operation with
+    // nothing created.
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE_GROUP,
+        property: &["State"],
+        values: SCHEDULER_SCHEDULE_GROUP_STATE_VALUES,
+    },
+    // ...and every `enum` the schema of an `AWS::Scheduler::Schedule` states: two properties of
+    // the resource itself, one member of its flexible time window, and the members of the ECS
+    // target's own parameter block — the launch type, whether the task's interface receives a
+    // public address (a member two structures down, inside the network configuration), whether
+    // the task takes its definition's tags, and the KIND of each placement constraint and
+    // placement strategy, both of them nested inside a LIST and so judged element by element.
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &["State"],
+        values: SCHEDULER_SCHEDULE_STATE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &["ActionAfterCompletion"],
+        values: SCHEDULER_ACTION_AFTER_COMPLETION_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &["FlexibleTimeWindow", "Mode"],
+        values: SCHEDULER_FLEXIBLE_TIME_WINDOW_MODE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &["Target", "EcsParameters", "LaunchType"],
+        values: SCHEDULER_LAUNCH_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &[
+            "Target",
+            "EcsParameters",
+            "NetworkConfiguration",
+            "AwsvpcConfiguration",
+            "AssignPublicIp",
+        ],
+        values: SCHEDULER_ASSIGN_PUBLIC_IP_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &["Target", "EcsParameters", "PropagateTags"],
+        values: SCHEDULER_PROPAGATE_TAGS_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &["Target", "EcsParameters", "PlacementConstraints", "Type"],
+        values: SCHEDULER_PLACEMENT_CONSTRAINT_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::SCHEDULER_SCHEDULE,
+        property: &["Target", "EcsParameters", "PlacementStrategy", "Type"],
+        values: SCHEDULER_PLACEMENT_STRATEGY_TYPE_VALUES,
+    },
 ];
 
 /// The `enum`s the registry schema of `AWS::DynamoDB::Table` states for the members of its
@@ -1030,6 +1101,62 @@ pub const REDSHIFT_EVENT_SUBSCRIPTION_SOURCE_TYPE_VALUES: &[&str] = &[
     "cluster-snapshot",
     "scheduled-action",
 ];
+
+/// The `enum` the registry schema of `AWS::Scheduler::ScheduleGroup` states for the `State` a
+/// group is in, in the order that schema states them.
+///
+/// These are the values of EventBridge Scheduler's own `ScheduleGroupState`
+/// (`smithy_query(query="shape", shape="ScheduleGroupState",
+/// model_path="services/service-com-amazonaws-scheduler-awschronosservice/smithy-model/\
+/// com-amazonaws-scheduler-awschronosservice.json")`), the enum `GetScheduleGroup$State`
+/// targets. The property is one the schema marks READ-ONLY — no handler of the type takes it
+/// and a declaration stating one of these values is deployed as though it had not — but the
+/// SCHEMA validation runs before any handler does and holds the submitted declaration to the
+/// schema whatever the property's classification, so a value outside the set is refused and
+/// nothing is created.
+pub const SCHEDULER_SCHEDULE_GROUP_STATE_VALUES: &[&str] = &["ACTIVE", "DELETING"];
+
+/// The `enum` the registry schema of `AWS::Scheduler::Schedule` states for the `State` a
+/// schedule is in, in the order that schema states them.
+///
+/// These are the values of that service's own `ScheduleState` (same model,
+/// `smithy_query(query="shape", shape="ScheduleState")`), which is the enum
+/// `CreateSchedule$State` targets — "specifies whether the schedule is enabled or disabled".
+pub const SCHEDULER_SCHEDULE_STATE_VALUES: &[&str] = &["ENABLED", "DISABLED"];
+
+/// The `enum` that schema states for the action EventBridge Scheduler applies to a schedule
+/// once it has finished invoking its target, in the order that schema states them: that
+/// service's own `ActionAfterCompletion` (same model).
+pub const SCHEDULER_ACTION_AFTER_COMPLETION_VALUES: &[&str] = &["NONE", "DELETE"];
+
+/// The `enum` that schema states for the `Mode` of a schedule's flexible time window, in the
+/// order that schema states them: that service's own `FlexibleTimeWindowMode` (same model),
+/// the enum `FlexibleTimeWindow$Mode` targets — "determines whether the schedule is invoked
+/// within a flexible time window".
+pub const SCHEDULER_FLEXIBLE_TIME_WINDOW_MODE_VALUES: &[&str] = &["OFF", "FLEXIBLE"];
+
+/// The `enum` that schema states for the `LaunchType` an ECS target's task runs on, in the
+/// order that schema states them: that service's own `LaunchType` (same model), the enum
+/// `EcsParameters$LaunchType` targets.
+pub const SCHEDULER_LAUNCH_TYPE_VALUES: &[&str] = &["EC2", "FARGATE", "EXTERNAL"];
+
+/// The `enum` that schema states for whether an ECS target's task receives a public address,
+/// in the order that schema states them: that service's own `AssignPublicIp` (same model), the
+/// enum `AwsVpcConfiguration$AssignPublicIp` targets. The set is case-SENSITIVE, so a
+/// declaration spelling one of them in lower case names no value of it.
+pub const SCHEDULER_ASSIGN_PUBLIC_IP_VALUES: &[&str] = &["ENABLED", "DISABLED"];
+
+/// The `enum` that schema states for whether an ECS target's task takes the tags of its task
+/// definition, which is that service's own `PropagateTags` (same model): the one value the
+/// enum declares.
+pub const SCHEDULER_PROPAGATE_TAGS_VALUES: &[&str] = &["TASK_DEFINITION"];
+
+/// The `enum`s that schema states for the KIND of each placement constraint and placement
+/// strategy an ECS target states, in the order it states them: that service's own
+/// `PlacementConstraintType` and `PlacementStrategyType` (same model). Both sets are spelled
+/// in lower camel case, which is what the schema publishes and what a refusal lists back.
+pub const SCHEDULER_PLACEMENT_CONSTRAINT_TYPE_VALUES: &[&str] = &["distinctInstance", "memberOf"];
+pub const SCHEDULER_PLACEMENT_STRATEGY_TYPE_VALUES: &[&str] = &["random", "spread", "binpack"];
 
 /// Every failure a resource's values earn against the sets its type's schema states
 /// ([`ENUM_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue states

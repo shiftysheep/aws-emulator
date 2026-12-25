@@ -11,8 +11,9 @@
 //! nor a read of that domain string reports it, the name is free again, and the
 //! pool's other domain is untouched; a request naming a pool that does not
 //! exist, or a name that pool does not hold (including one another pool holds),
-//! deletes nothing and is refused as a bad parameter, since the pair
-//! `UserPoolId` + `Domain` is what addresses the domain.
+//! deletes nothing and is refused as a bad parameter reporting the pool's
+//! configuration, while a value no domain name could ever be is refused as the
+//! name that resolves to nothing at all.
 //!
 //! Note on the domain strings below: `DomainType`'s modelled pattern
 //! `^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$` admits no dots, and the framework
@@ -537,17 +538,22 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
         (
             "a domain on a user pool that does not exist",
             json!({ "UserPoolId": "us-east-1_absent", "Domain": "held-domain" }),
-            "No such domain or user pool exists.",
+            "The domain is not configured for this user pool.",
         ),
         (
             "a name the named pool does not hold",
             json!({ "UserPoolId": user_pool_id, "Domain": "never-created" }),
-            "No such domain or user pool exists.",
+            "The domain is not configured for this user pool.",
         ),
         (
             "a name another pool holds",
             json!({ "UserPoolId": other_pool_id, "Domain": "held-domain" }),
             "The domain is not configured for this user pool.",
+        ),
+        (
+            "a name no domain could have, which names no configuration either",
+            json!({ "UserPoolId": user_pool_id, "Domain": "held_domain" }),
+            "No such domain or user pool exists.",
         ),
     ] {
         let (status, payload) = call(&router, "DeleteUserPoolDomain", &body).await;

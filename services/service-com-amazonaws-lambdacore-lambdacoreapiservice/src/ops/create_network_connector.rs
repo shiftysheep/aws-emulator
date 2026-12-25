@@ -341,11 +341,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The network connector starts in PENDING state while ENIs are
         // provisioned in your VPC": the clock owes it ACTIVE, and nothing a
         // caller does brings that forward or holds it back — the transient is
-        // this answer's own `State`, and the outcome is owed from this call
-        // onwards ([`crate::state::settles_at`]), so the FIRST
-        // `GetNetworkConnector` the poll the documentation prescribes takes
-        // reports the state the provisioning reached, however short the budget
-        // that poll runs on and whatever interval it probes at.
+        // this answer's own `State` and the state the record carries until the
+        // provisioning falls due ([`crate::state::settles_at`]), so the calls a
+        // client sends next meet a connector that is genuinely still
+        // provisioning, and the poll the documentation prescribes converges on
+        // the probe that finds it ACTIVE. The connector and the version this
+        // call minted provision as one resource, so they fall due together.
         let provisioned = crate::state::PendingTransition {
             due: crate::state::settles_at(now),
             change: crate::state::PendingChange::State(crate::state::STATE_ACTIVE.to_string()),

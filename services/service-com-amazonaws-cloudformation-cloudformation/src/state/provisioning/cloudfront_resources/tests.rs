@@ -343,3 +343,90 @@ fn the_configurations_own_enabled_is_the_one_that_is_read_and_written() {
         "case \"a member the configuration does not carry\": expected no document"
     );
 }
+
+/// RULE: an INSTANT a stack publishes as a return value carries exactly three zero-padded
+/// fractional digits and a `Z` — the millisecond-precision UTC form every CloudFormation
+/// output of an instant is read at — whatever precision the owning service rendered its own
+/// answer at; a value that is no UTC instant travels untouched.
+///
+/// The rows span the class the rule generalises over: how many fractional digits the answer
+/// carried (none through nine), whether the millisecond field ends in a zero, and values that
+/// are no instant at all.
+#[test]
+fn a_published_instant_carries_exactly_three_fractional_digits() {
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "an answer with no fractional part at all",
+            "2026-12-24T11:41:13Z",
+            "2026-12-24T11:41:13.000Z",
+        ),
+        (
+            "an answer a digit short, the millisecond field ending in a zero",
+            "2026-12-24T11:41:13.75Z",
+            "2026-12-24T11:41:13.750Z",
+        ),
+        (
+            "an answer two digits short, the millisecond field ending in two zeros",
+            "2026-12-24T11:41:13.7Z",
+            "2026-12-24T11:41:13.700Z",
+        ),
+        (
+            "an answer already at millisecond precision",
+            "2026-12-24T11:41:13.751Z",
+            "2026-12-24T11:41:13.751Z",
+        ),
+        (
+            "an answer at microsecond precision, truncated to the millisecond it is in",
+            "2026-12-24T11:41:13.751999Z",
+            "2026-12-24T11:41:13.751Z",
+        ),
+        (
+            "an answer at nanosecond precision",
+            "2026-12-24T11:41:13.123456789Z",
+            "2026-12-24T11:41:13.123Z",
+        ),
+        (
+            "midnight, whose whole-second field is all zeros",
+            "2027-01-01T00:00:00Z",
+            "2027-01-01T00:00:00.000Z",
+        ),
+    ];
+    for (case, answered, expected) in rows {
+        let published = published_attribute(answered);
+        assert_eq!(
+            &published.as_str(),
+            expected,
+            "case {case:?}: expected {expected}, got {published}"
+        );
+        // The published form names the SAME instant: both parse, and to the same millisecond.
+        let of = |text: &str| {
+            ::aws_smithy_types::DateTime::from_str(
+                text,
+                ::aws_smithy_types::date_time::Format::DateTime,
+            )
+            .unwrap_or_else(|error| panic!("case {case:?}: {text} is no instant: {error}"))
+            .to_millis()
+            .unwrap_or_else(|error| panic!("case {case:?}: {text} has no millis: {error}"))
+        };
+        assert_eq!(
+            of(&published),
+            of(answered),
+            "case {case:?}: expected the same instant as {answered}, got {published}"
+        );
+    }
+    // A value that is no UTC instant is published exactly as the owning service wrote it.
+    for (case, answered) in [
+        ("the id of a public key", "K2EXAMPLEKEYID"),
+        ("a distribution's domain name", "d111111abcdef8.cloudfront.net"),
+        ("the canonical user id of an origin access identity", "abc123"),
+        ("an instant with an offset rather than a Z", "2026-12-24T11:41:13.75+00:00"),
+        ("text that only starts like a date", "2026-12-24-not-an-instant"),
+    ] {
+        assert_eq!(
+            published_attribute(answered),
+            answered,
+            "case {case:?}: expected {answered} to travel untouched, got {}",
+            published_attribute(answered)
+        );
+    }
+}

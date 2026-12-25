@@ -166,7 +166,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ListFoundationModelAgreementOffersErrorModeled::InternalServerException(
@@ -210,7 +209,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListFoundationModelAgreementOffersOutput {
             // The id the request named, which is the model these offers are for.
             model_id: input.model_id.clone(),
-            offers: crate::state::model_agreement_offers(&model, input.offer_type.as_deref()),
+            // The offers the model is published under, each ANNOUNCED on the address this
+            // request arrived at: the legal term names a document a client FETCHES, so the
+            // authority it carries is one this process answers a fetch on
+            // ([`crate::state::announced_document_base`]).
+            offers: crate::state::offers_announced_on(
+                crate::state::model_agreement_offers(&model, input.offer_type.as_deref()),
+                &crate::state::announced_document_base(ctx),
+            ),
         })
     }
 }

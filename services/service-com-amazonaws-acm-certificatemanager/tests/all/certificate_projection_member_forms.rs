@@ -34,7 +34,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::certificate_domain_validations::{assert_resource_record, summaries, PRIVATE_CA_ARN};
 use crate::certificate_import::{generate, import, import_body, Blueprint};
 use crate::certificate_lifecycle::{
-    call, describe, hold_pending_validations, request_certificate, router_with_engine,
+    call, describe, hold_pending_validations, put_validation_configurations_in_effect_now,
+    request_certificate, router_with_engine,
 };
 use crate::certificate_validation_state_machine::make_validation_due_now;
 
@@ -136,9 +137,10 @@ fn names_of_strings(case: &str, carrier: &Value, member: &str) -> Vec<String> {
         .collect()
 }
 
-/// RULE 1: a DNS-validated name's requested configuration carries the DNS challenge with
+/// RULE 1: a DNS-validated name's configuration IN EFFECT carries the DNS challenge with
 /// the CNAME to publish, which is the record the certificate's own detail reports for that
-/// same name.
+/// same name, while the configuration the request merely asked for names the arm and carries
+/// no record.
 #[tokio::test]
 async fn a_dns_challenge_carries_the_cname_the_detail_publishes() {
     // Rows differ along the form of each covered name, how many names one certificate
@@ -189,8 +191,19 @@ async fn a_dns_challenge_carries_the_cname_the_detail_publishes() {
 
         for name in *names {
             let row = format!("{case}/{name}");
-            let configuration = summary(&router, &row, &arn, name).await
+            let requested = summary(&router, &row, &arn, name).await
                 ["RequestedValidationConfiguration"]
+                .clone();
+            assert_eq!(
+                requested["ValidationChallenge"],
+                json!({ "DnsValidationChallenge": {} }),
+                "case {row}: the requested configuration names the DNS arm and publishes no \
+                 record, got {requested}"
+            );
+            // Once that configuration is in effect it is the member that carries the record.
+            put_validation_configurations_in_effect_now(&engine);
+            let configuration = summary(&router, &row, &arn, name).await
+                ["ActiveValidationConfiguration"]
                 .clone();
             let entry = described(&row, &detail, name);
             let record = entry["ResourceRecord"].clone();

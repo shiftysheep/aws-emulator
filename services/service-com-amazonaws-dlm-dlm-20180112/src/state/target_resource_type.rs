@@ -201,9 +201,12 @@ impl WrittenConfiguration<'_> {
     /// states a member documented for the other target is refused naming that
     /// target and every member refused for it, and nothing else of the request.
     ///
-    /// Both write paths run it before the first write, so neither an accepted
-    /// create nor an accepted update can leave a policy carrying such a member.
-    pub fn target_resource_type_violation(&self) -> Option<InvalidRequestException> {
+    /// It is the FIRST dimension of the family
+    /// ([`WrittenConfiguration::violation`], which composes it with the other
+    /// one), which both write paths run before the first write, so neither an
+    /// accepted create nor an accepted update can leave a policy carrying such a
+    /// member.
+    pub(super) fn target_resource_type_violation(&self) -> Option<InvalidRequestException> {
         let targets = self.targets();
         if targets.is_empty() {
             return None;

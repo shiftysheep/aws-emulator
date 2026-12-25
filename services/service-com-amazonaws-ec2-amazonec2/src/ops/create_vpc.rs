@@ -279,9 +279,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let amazon_provided = input.amazon_provided_ipv6_cidr_block.unwrap_or(false);
         if amazon_provided && input.ipv6_cidr_block.is_some() {
             // "You cannot specify the range of IP addresses, or the size of the CIDR
-            // block" (AmazonProvidedIpv6CidrBlock).
+            // block" (AmazonProvidedIpv6CidrBlock) — a pair of parameters that cannot be
+            // given together, refused in the sentence THIS operation's recorded refusal of
+            // such a pair words ([`crate::state::parameters_not_combinable_message`], which
+            // the IPv4 pair above answers), naming the member that asks the service to CHOOSE
+            // the block first and the explicitly named block second, as that refusal does.
             return Err(state::invalid_parameter_combination(
-                "You cannot specify Ipv6CidrBlock with AmazonProvidedIpv6CidrBlock",
+                state::parameters_not_combinable_message(
+                    AMAZON_PROVIDED_IPV6_CIDR_BLOCK_PARAMETER,
+                    IPV6_CIDR_BLOCK_PARAMETER,
+                ),
             ));
         }
         if amazon_provided && input.ipv6_pool.is_some() {
@@ -763,6 +770,10 @@ const IPV6_CIDR_BLOCK_PARAMETER: &str = "ipv6CidrBlock";
 
 /// The IPv6 size's own parameter (`$Ipv6NetmaskLength`) — see [`CIDR_BLOCK_PARAMETER`].
 const IPV6_NETMASK_LENGTH_PARAMETER: &str = "ipv6NetmaskLength";
+
+/// The parameter the wire carries the request for an Amazon-chosen IPv6 block under
+/// (`$AmazonProvidedIpv6CidrBlock`) — see [`CIDR_BLOCK_PARAMETER`].
+const AMAZON_PROVIDED_IPV6_CIDR_BLOCK_PARAMETER: &str = "amazonProvidedIpv6CidrBlock";
 
 /// The parameter the wire carries the IPAM pool an IPv4 block is taken out of under
 /// (`$Ipv4IpamPoolId`) — see [`CIDR_BLOCK_PARAMETER`].

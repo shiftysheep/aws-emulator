@@ -466,8 +466,7 @@ pub struct ArmedDelivery {
     pub output_path: String,
     /// The lines it delivers, as ONE script.
     pub commands: Vec<String>,
-    /// The instant the send fixed for the invocation's move off `Pending`, which is the
-    /// instant this delivery is waited for.
+    /// The instant the send fixed for the invocation's move off `Pending`.
     pub due_at: SystemTime,
     /// When the COMMAND itself expires ([`super::commands::CommandRecord::expires_after`]),
     /// which is where an invocation stops waiting for a run whose end never arrives.

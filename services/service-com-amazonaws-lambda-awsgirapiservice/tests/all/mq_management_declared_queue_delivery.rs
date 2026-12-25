@@ -42,8 +42,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::state::{
-    LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED, LAST_PROCESSING_RESULT_NO_RECORDS,
-    LAST_PROCESSING_RESULT_OK,
+    LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED, LAST_PROCESSING_RESULT_OK,
 };
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -59,10 +58,13 @@ use crate::mq_event_source_delivery::AcceptTheEmulatorsCertificate;
 use crate::sqs_event_source_log_delivery::{emulator, logged_lines};
 
 /// The broker this suite creates, and the user its management requests sign in as.
-const BROKER: &str = "rmq-management-broker";
-const USER: &str = "mq-management-user";
+///
+/// `pub(crate)` for the reason [`running_broker`] is: the suite that asks the other end of the
+/// same rule signs in as the same user.
+pub(crate) const BROKER: &str = "rmq-management-broker";
+pub(crate) const USER: &str = "mq-management-user";
 /// See [`USER`].
-const PASSWORD: &str = "Str0ng-Management-Pass";
+pub(crate) const PASSWORD: &str = "Str0ng-Management-Pass";
 
 /// The function the mapping invokes, and the log group its runs write to.
 const FUNCTION: &str = "rmq-management-consumer";
@@ -74,7 +76,7 @@ const QUEUE: &str = "rmq-management-orders";
 /// The one virtual host a broker of this emulator holds, and its spelling as ONE path
 /// segment: `/` is the separator, so a client addresses it percent-encoded.
 const VIRTUAL_HOST: &str = "/";
-const ENCODED_VIRTUAL_HOST: &str = "%2F";
+pub(crate) const ENCODED_VIRTUAL_HOST: &str = "%2F";
 
 /// The body published to the declared queue, which the handler writes into its log.
 const MARKER: &str = "declared-after-the-mapping";
@@ -132,7 +134,11 @@ fn expected_line() -> String {
 
 /// Create the broker, wait until Amazon MQ reports it RUNNING, and answer its ARN and the
 /// `host:port` of the console URL it published.
-async fn running_broker(router: &MultiServiceRouter, case: &str) -> (String, String, u16) {
+///
+/// `pub(crate)` because the suite over what a READ of a mapping reports of its broker source
+/// (`crate::mq_source_reading_after_the_queue_goes`) stands up the same broker: the two ask one
+/// rule from two ends, so the broker they ask it of is created once here.
+pub(crate) async fn running_broker(router: &MultiServiceRouter, case: &str) -> (String, String, u16) {
     let created = mq_call(
         router,
         "POST",
@@ -209,14 +215,14 @@ fn authority_of(case: &str, url: &str) -> (String, u16) {
 }
 
 /// One answer read off the console socket: the status and the body as text.
-struct Answered {
-    status: u16,
-    body: String,
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 impl Answered {
     /// The body as the JSON document it states, and `Null` for a body that is not JSON.
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
     }
 }
@@ -227,7 +233,9 @@ impl Answered {
 /// Written over a raw TLS connection because what is under test is that the ADDRESS the
 /// control plane published answers these requests: the bytes written are the bytes a
 /// management client writes.
-async fn management(
+///
+/// `pub(crate)` for the reason [`running_broker`] is.
+pub(crate) async fn management(
     case: &str,
     port: u16,
     method: &str,
@@ -304,11 +312,12 @@ async fn result_until(router: &MultiServiceRouter, uuid: &str, wanted: &str) -> 
     }
 }
 
-/// What a pass over a queue the broker DOES hold reports of itself: the reading of a pass that
-/// handed a batch over, and the reading of one that found the queue there and empty — which is
-/// what a later pass of this suite's own mapping records once the batch it delivered is gone.
-const RESULTS_OF_A_REACHED_QUEUE: [&str; 2] =
-    [LAST_PROCESSING_RESULT_OK, LAST_PROCESSING_RESULT_NO_RECORDS];
+/// What a pass over a queue the broker DOES hold reports of itself: the reading of the pass
+/// that handed a batch over, which is what the mapping keeps reporting as it goes on polling
+/// the queue it drained — a pass that found that queue empty processed no record and attempted
+/// no batch, so it leaves the reading of that attempt where it is
+/// (`state::EventSourceMappingRecord::record_processing_pass`).
+const RESULTS_OF_A_REACHED_QUEUE: [&str; 1] = [LAST_PROCESSING_RESULT_OK];
 
 /// What the end of the chain reports at ONE instant: every line the function's log group
 /// holds, what `GetEventSourceMapping` reports of the mapping, and what the management API

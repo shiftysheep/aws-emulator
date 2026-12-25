@@ -159,12 +159,13 @@ fn not_found_reason(image: &str) -> String {
 
 /// The sentence it words for a fetch NOTHING answered: the connection to the registry the
 /// reference names timed out, so the request the runtime made and the address it made it to are
-/// what the failure names.
+/// what the failure names, and the stop closes by classing itself as the task's NETWORKING.
 fn timed_out_reason(image: &str) -> String {
     let host = image.split_once('/').map(|(host, _)| host).unwrap_or(image);
     format!(
         "CannotPullContainerError: failed to resolve ref {image}: failed to do request: Get \
-         \"https://{host}/v2/\": dial tcp {host}:443: i/o timeout"
+         \"https://{host}/v2/\": dial tcp {host}:443: i/o timeout. Please check your task \
+         network configuration."
     )
 }
 

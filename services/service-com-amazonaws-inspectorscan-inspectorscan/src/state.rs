@@ -29,6 +29,27 @@ pub const MAX_RECORDED_FINDING_IDS: usize = 512;
 /// a well-formed CycloneDX serial number is a 45-character `urn:uuid:` string.
 pub const MAX_RECORDED_SERIAL_NUMBER_LEN: usize = 128;
 
+/// The advisory the VENDOR of a package's distribution published for a
+/// vulnerability, beside the vulnerability-database record of it.
+///
+/// A distribution that maintains its own security stream announces the release
+/// it shipped the fix in under its OWN advisory identifier, so one vulnerability
+/// in such a package has two published identities: the vulnerability database's
+/// (the CVE) and the vendor's. Held on the [`VulnRecord`] the vendor published
+/// it for, because it is another PUBLICATION of that vulnerability for that
+/// package and not a rule of its own: it never widens what the advisory covers
+/// or which release fixes it.
+#[derive(Debug, Clone)]
+pub struct VendorAdvisory {
+    /// The vendor's own advisory id.
+    pub id: String,
+    /// The vendor that published it, as a report's advisory `source` names it.
+    pub source: String,
+    /// The page the vendor published the advisory at, where it publishes one —
+    /// read by the same rule [`VulnRecord::source_url`] is.
+    pub url: Option<String>,
+}
+
 /// One advisory in the vulnerability database: a CVE as it applies to one
 /// package in one ecosystem.
 ///
@@ -91,6 +112,11 @@ pub struct VulnRecord {
     /// Advisory publication / last-modification instants, RFC 3339.
     pub published: String,
     pub modified: String,
+    /// The advisory the distribution that builds this package published for the
+    /// same vulnerability, where that distribution maintains its own security
+    /// stream. `None` for a package whose vendor publishes no advisory of its
+    /// own, which is every coordinate outside such a distribution.
+    pub vendor_advisory: Option<VendorAdvisory>,
 }
 
 /// An audit entry for one completed scan.
@@ -99,7 +125,7 @@ pub struct ScanRecord {
     pub scan_id: String,
     pub received_at: SystemTime,
     /// Everything the request said about the REPORT, beside the document: the
-    /// format it was asked in and the two flags that decide what it says.
+    /// format it was asked in and the flags that decide what it says.
     pub options: ScanOptions,
     pub component_count: usize,
     pub sbom_serial_number: Option<String>,
@@ -166,6 +192,10 @@ pub struct ScanOptions {
     /// Whether components the submitted document identifies as duplicates of an
     /// earlier one were scanned (`scanDuplicates`).
     pub scan_duplicates: bool,
+    /// Whether a reported vulnerability is named by the advisory the package's
+    /// own vendor published for it, where the vendor published one
+    /// (`useVendorAdvisories`), rather than by its vulnerability-database id.
+    pub use_vendor_advisories: bool,
 }
 
 /// The key the scan audit store is addressed by: the submitted document's
@@ -663,7 +693,9 @@ pub fn normalize_version(version: &str) -> Option<ReleaseVersion> {
 ///
 /// An OS-package record names the DISTRIBUTION the build it was published for
 /// came from, because that is part of the coordinate it applies to: the same
-/// package name built by another distribution is another package.
+/// package name built by another distribution is another package. A record whose
+/// distribution maintains its own security stream also carries the advisory that
+/// distribution published for the same vulnerability ([`VendorAdvisory`]).
 fn seed_vulnerability_db() -> Vec<VulnRecord> {
     vec![
         VulnRecord {
@@ -689,6 +721,9 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2021-02-15T13:15:00Z".to_string(),
             modified: "2022-01-28T18:15:00Z".to_string(),
+            // This ecosystem's packages are published by the project itself,
+            // not by a distribution with a security stream of its own.
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2021-44906".to_string(),
@@ -710,6 +745,7 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
             description: "minimist before 1.2.6 is vulnerable to prototype pollution.".to_string(),
             published: "2022-03-17T16:15:00Z".to_string(),
             modified: "2023-11-07T03:39:00Z".to_string(),
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2021-33503".to_string(),
@@ -733,6 +769,7 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2021-06-29T11:15:00Z".to_string(),
             modified: "2023-11-07T03:35:00Z".to_string(),
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2020-14343".to_string(),
@@ -756,6 +793,7 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2021-02-09T22:15:00Z".to_string(),
             modified: "2023-11-07T03:17:00Z".to_string(),
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2021-44228".to_string(),
@@ -783,6 +821,7 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2021-12-10T10:15:00Z".to_string(),
             modified: "2023-11-07T03:39:00Z".to_string(),
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2015-7501".to_string(),
@@ -810,6 +849,7 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2017-11-09T16:29:00Z".to_string(),
             modified: "2023-02-13T00:40:00Z".to_string(),
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2020-36518".to_string(),
@@ -838,6 +878,7 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2022-03-11T06:15:00Z".to_string(),
             modified: "2023-11-07T03:22:00Z".to_string(),
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2020-28483".to_string(),
@@ -861,6 +902,7 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2021-01-05T18:15:00Z".to_string(),
             modified: "2023-11-07T03:21:00Z".to_string(),
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2022-3602".to_string(),
@@ -890,6 +932,9 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2022-11-01T17:15:00Z".to_string(),
             modified: "2023-11-07T03:51:00Z".to_string(),
+            // The distribution this build came from publishes its advisories
+            // under the CVE id, so there is no second identity to report it by.
+            vendor_advisory: None,
         },
         VulnRecord {
             cve_id: "CVE-2023-4911".to_string(),
@@ -918,6 +963,79 @@ fn seed_vulnerability_db() -> Vec<VulnRecord> {
                 .to_string(),
             published: "2023-10-03T18:15:00Z".to_string(),
             modified: "2024-01-31T14:15:00Z".to_string(),
+            vendor_advisory: None,
+        },
+        // The two records below are packages of a distribution that maintains
+        // its own security stream: it announces the release it shipped each fix
+        // in under its own advisory id, so each record carries that publication
+        // beside the database one. The id and the page follow the form the
+        // distribution publishes them under (`ALAS<release>-<year>-<serial>`, at
+        // `alas.aws.amazon.com/AL<release>/ALAS-<year>-<serial>.html`).
+        VulnRecord {
+            cve_id: "CVE-2023-38545".to_string(),
+            source: "NVD".to_string(),
+            source_url: Some("https://nvd.nist.gov/vuln/detail/CVE-2023-38545".to_string()),
+            package_name: "curl".to_string(),
+            package_type: "rpm".to_string(),
+            distribution: Some("amzn".to_string()),
+            affected: VersionRange::between(
+                ReleaseVersion::new(7, 69, 0),
+                ReleaseVersion::new(8, 4, 0),
+            ),
+            fixed_in_version: Some("8.4.0".to_string()),
+            cvss_v3_score: 9.8,
+            cvss_v3_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H".to_string(),
+            nvd_severity: "CRITICAL".to_string(),
+            // Reachable only through a SOCKS5 proxy handshake, so Inspector's
+            // adjusted rating drops below NVD's for a packaged image.
+            inspector_score: 8.8,
+            inspector_cvss_vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H".to_string(),
+            inspector_severity: "HIGH".to_string(),
+            epss_score: Some(0.0017),
+            cwes: vec![787],
+            description: "A heap buffer overflow in the SOCKS5 proxy handshake of libcurl \
+                          before 8.4.0 lets a malicious host overflow the download buffer."
+                .to_string(),
+            published: "2023-10-18T03:15:00Z".to_string(),
+            modified: "2024-02-02T18:15:00Z".to_string(),
+            vendor_advisory: Some(VendorAdvisory {
+                id: "ALAS2023-2023-383".to_string(),
+                source: "Amazon Linux Security Center".to_string(),
+                url: Some("https://alas.aws.amazon.com/AL2023/ALAS-2023-383.html".to_string()),
+            }),
+        },
+        VulnRecord {
+            cve_id: "CVE-2023-4911".to_string(),
+            source: "NVD".to_string(),
+            source_url: Some("https://nvd.nist.gov/vuln/detail/CVE-2023-4911".to_string()),
+            package_name: "glibc".to_string(),
+            package_type: "rpm".to_string(),
+            // The same vulnerability in another distribution's build of the
+            // package: another coordinate, with its own advisory record.
+            distribution: Some("amzn".to_string()),
+            affected: VersionRange::between(
+                ReleaseVersion::new(2, 34, 0),
+                ReleaseVersion::new(2, 38, 1),
+            ),
+            fixed_in_version: Some("2.38.1".to_string()),
+            cvss_v3_score: 7.8,
+            cvss_v3_vector: "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H".to_string(),
+            nvd_severity: "HIGH".to_string(),
+            inspector_score: 7.0,
+            inspector_cvss_vector: "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:P".to_string(),
+            inspector_severity: "HIGH".to_string(),
+            epss_score: Some(0.0012),
+            cwes: vec![787],
+            description: "A buffer overflow was discovered in the GNU C Library's dynamic \
+                          loader while processing the GLIBC_TUNABLES environment variable."
+                .to_string(),
+            published: "2023-10-03T18:15:00Z".to_string(),
+            modified: "2024-01-31T14:15:00Z".to_string(),
+            vendor_advisory: Some(VendorAdvisory {
+                id: "ALAS2023-2023-391".to_string(),
+                source: "Amazon Linux Security Center".to_string(),
+                url: Some("https://alas.aws.amazon.com/AL2023/ALAS-2023-391.html".to_string()),
+            }),
         },
     ]
 }

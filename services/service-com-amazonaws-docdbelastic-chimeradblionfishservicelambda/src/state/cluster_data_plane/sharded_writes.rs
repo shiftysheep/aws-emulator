@@ -16,10 +16,16 @@
 //! command the client sent with its list narrowed to those entries, so the engine answers for
 //! them exactly as it does for a write nothing screened — and every index it reports about them
 //! is mapped back to the position the client sent ([`Screening::report`]).
+//!
+//! That reporting holds only for a command the shared layer RAN. A command it refused as a
+//! whole — an entry it will not read at all, a namespace it will not take — comes back as its
+//! own `ok: 0` reply, and that reply is what the client is answered: nothing was written, so
+//! there is no entry of it that went in, no index of the narrowed list to map back, and no
+//! write error to report beside the refusal ([`Screening::report`]).
 
 use ::bson::{Bson, Document};
 
-use super::refusal::Refusal;
+use super::refusal::{self, Refusal};
 
 /// Which entries of one write command are carried out, and which are refused before anything is
 /// written.
@@ -78,9 +84,14 @@ impl Screening {
     /// The reply the client reads: the one the command layer answered about the admitted
     /// entries, with every index it reports mapped back to the position the client sent it at,
     /// and the refused entries' own write errors beside the engine's.
+    ///
+    /// A reply that is not a success is carried through exactly as the command layer answered
+    /// it: that layer refused the whole command, so no entry of it was carried out and a
+    /// screened entry's write error would say the command ran. A reply is `ok: 0` or it carries
+    /// write errors, never both.
     #[must_use]
     pub fn report(&self, mut reply: Document) -> Document {
-        if self.refused.is_empty() {
+        if self.refused.is_empty() || !refusal::served(&reply) {
             return reply;
         }
         // The engine counted the entries it was handed from zero, and the client knows them by
@@ -289,6 +300,71 @@ mod tests {
                  {report:?}"
             );
         }
+    }
+
+    /// RULE: a reply that reports the command as NOT carried out is what the client reads,
+    /// exactly as the command layer answered it — no write error of a screened entry beside it
+    /// and no index remapped — because no entry of a command that was not run went in.
+    ///
+    /// The rows span what the rule generalises over: how a reply says it was not served (the
+    /// `ok: 0` a refusal carries, and the other falsy values a client reads as that), what else
+    /// the refusal reports, and the success it is read against.
+    #[test]
+    fn a_refused_command_is_answered_as_the_command_layer_answered_it() {
+        let sent = entries(3);
+        // The entry at position 2 is screened out, so a decorated reply would carry a write
+        // error about it.
+        let screening = Screening::of(&sent, false, |entry| {
+            match entry
+                .as_document()
+                .and_then(|entry| entry.get_i32("position").ok())
+            {
+                Some(2) => Err(refused("no shard key")),
+                _ => Ok(()),
+            }
+        });
+        let refusals: Vec<(&str, Document)> = vec![
+            (
+                "the refusal a command layer builds",
+                ::bson::doc! {
+                    "ok": 0.0_f64,
+                    "errmsg": "every inserted value must be an object",
+                    "code": 9_i32,
+                    "codeName": "FailedToParse",
+                },
+            ),
+            ("an integer ok", ::bson::doc! { "ok": 0_i32, "code": 9_i32 }),
+            ("a long ok", ::bson::doc! { "ok": 0_i64, "code": 73_i32 }),
+            ("a false ok", ::bson::doc! { "ok": false, "code": 73_i32 }),
+            (
+                "a refusal reporting an index of its own",
+                ::bson::doc! {
+                    "ok": 0.0_f64,
+                    "code": 9_i32,
+                    "writeErrors": [ ::bson::doc! { "index": 0_i32, "code": 11000_i32 } ],
+                },
+            ),
+        ];
+        for (case, refusal) in refusals {
+            let report = screening.report(refusal.clone());
+            assert_eq!(
+                report, refusal,
+                "case {case}: expected the refusal to be answered as it is, got {report:?}"
+            );
+        }
+        // The same screening over a reply that WAS served still reports the screened entry: it
+        // is the `ok` of the reply that decides, and nothing else.
+        let served = screening.report(::bson::doc! { "ok": 1.0_f64, "n": 2_i32 });
+        let indexes: Vec<i32> = match served.get("writeErrors") {
+            Some(Bson::Array(errors)) => errors.iter().map(index_of).collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            indexes,
+            vec![2],
+            "case a served command: expected the screened entry at 2 to be reported, got \
+             {served:?}"
+        );
     }
 
     /// RULE: an index the engine reported about an entry it was handed is reported to the

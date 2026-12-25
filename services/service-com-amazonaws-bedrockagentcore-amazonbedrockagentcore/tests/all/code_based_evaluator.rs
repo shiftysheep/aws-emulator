@@ -561,16 +561,29 @@ async fn an_answer_that_is_no_verdict_is_reported_as_what_it_is() {
     }
 }
 
+/// AWS's sentence for a target whose units are not units of the evaluator's own level: it
+/// names the evaluator asked for and the level it is defined at, and states positively the
+/// one level whose evaluators the named `evaluationTarget` member may be given to.
+fn level_refusal(evaluator_id: &str, level: &str, member: &str, addressed: &str) -> String {
+    format!(
+        "Evaluator {evaluator_id} (level: {level}) cannot be used with {member}. Only \
+         {addressed} level evaluators are allowed with {member}."
+    )
+}
+
 /// RULE: what a request asks to have evaluated has to address the level the evaluator is
-/// defined at, and ground truth is supplied at the session and trace levels only; an
-/// `evaluatorId` no evaluator of the account holds is the modelled 404; and a code-based
-/// evaluator naming a function Lambda does not hold is refused when it is CREATED.
+/// defined at — and the refusal of a target that does not names the evaluator, its level and
+/// the one level the target's member belongs to ([`level_refusal`]) — and ground truth is
+/// supplied at the session and trace levels only; an `evaluatorId` no evaluator of the
+/// account holds is the modelled 404; and a code-based evaluator naming a function Lambda
+/// does not hold is refused when it is CREATED.
 #[tokio::test]
 async fn a_request_outside_the_evaluators_level_and_an_id_naming_no_evaluator_are_refused() {
     let router = router();
     let function = create_function(&router, "evaluator-refusals", "verdict").await;
     let session_evaluator = create_evaluator(&router, "refusesession", "SESSION", &function).await;
     let trace_evaluator = create_evaluator(&router, "refusetrace", "TRACE", &function).await;
+    let tool_evaluator = create_evaluator(&router, "refusetool", "TOOL_CALL", &function).await;
 
     // One refused evaluation: what a failing assertion calls it, the evaluator called, the
     // `evaluationTarget` sent, the reference inputs sent, and the error code and the
@@ -590,9 +603,15 @@ async fn a_request_outside_the_evaluators_level_and_an_id_naming_no_evaluator_ar
             Some(json!({"traceIds": [TRACE_A]})),
             Vec::new(),
             "ValidationException",
-            "evaluationTarget.traceIds does not name units of the SESSION level the \
-             evaluator is defined at. Target the evaluation at that level and retry."
-                .to_string(),
+            level_refusal(&session_evaluator, "SESSION", "traceIds", "TRACE"),
+        ),
+        (
+            "a session-level evaluator given span ids",
+            session_evaluator.clone(),
+            Some(json!({"spanIds": [SPAN_A_TOOL]})),
+            Vec::new(),
+            "ValidationException",
+            level_refusal(&session_evaluator, "SESSION", "spanIds", "TOOL_CALL"),
         ),
         (
             "a trace-level evaluator given span ids",
@@ -600,9 +619,15 @@ async fn a_request_outside_the_evaluators_level_and_an_id_naming_no_evaluator_ar
             Some(json!({"spanIds": [SPAN_A_TOOL]})),
             Vec::new(),
             "ValidationException",
-            "evaluationTarget.spanIds does not name units of the TRACE level the evaluator \
-             is defined at. Target the evaluation at that level and retry."
-                .to_string(),
+            level_refusal(&trace_evaluator, "TRACE", "spanIds", "TOOL_CALL"),
+        ),
+        (
+            "a tool-call-level evaluator given trace ids",
+            tool_evaluator.clone(),
+            Some(json!({"traceIds": [TRACE_A]})),
+            Vec::new(),
+            "ValidationException",
+            level_refusal(&tool_evaluator, "TOOL_CALL", "traceIds", "TRACE"),
         ),
         (
             "a reference input addressing one span",

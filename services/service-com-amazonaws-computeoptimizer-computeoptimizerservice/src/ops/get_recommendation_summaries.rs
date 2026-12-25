@@ -318,8 +318,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // findings it reports for them, so the two cannot disagree about how many there are or
         // about any one's finding, risk or cost. The look-back period in force is the one that
         // reader analyses them under, so the two agree on each volume's figures as well.
-        let volume_look_back_period = analysis_inputs
-            .effective_look_back_period(crate::state::RESOURCE_TYPE_EBS_VOLUME, &account_id);
         let volumes: Vec<crate::state::AnalysedResource> = crate::state::analysed_volumes(
             &*self.engine,
             &analysis_inputs,
@@ -328,7 +326,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::now_secs(),
         )
         .iter()
-        .map(|volume| volume.to_analysed_resource(&volume_look_back_period))
+        .map(|volume| {
+            let look_back_period = analysis_inputs.effective_look_back_period(
+                &volume.volume_arn(&region),
+                crate::state::RESOURCE_TYPE_EBS_VOLUME,
+                &volume.account_id,
+            );
+            volume.to_analysed_resource(&look_back_period)
+        })
         .collect();
         // The Lambda function versions the account holds an analysis for, by the crate's one
         // rule for it ([`crate::state::analysed_functions`]): a summary of the account's
@@ -338,10 +343,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // force is the one that reader analyses them under, so the two agree on each
         // function's figures as well. A function version the analysis reached no finding for
         // is no row at all: `Summary$name` cannot carry `Unavailable`.
-        let function_look_back_period = analysis_inputs.effective_look_back_period(
-            crate::state::SOURCE_TYPE_LAMBDA_FUNCTION,
-            &account_id,
-        );
         let functions: Vec<crate::state::AnalysedResource> = crate::state::analysed_functions(
             &*self.engine,
             &analysis_inputs,
@@ -350,7 +351,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::now_secs(),
         )
         .iter()
-        .filter_map(|function| function.to_analysed_resource(&function_look_back_period))
+        .filter_map(|function| {
+            let look_back_period = analysis_inputs.effective_look_back_period(
+                &function.function_arn(&region),
+                crate::state::SOURCE_TYPE_LAMBDA_FUNCTION,
+                &function.account_id,
+            );
+            function.to_analysed_resource(&look_back_period)
+        })
         .collect();
         // The Amazon ECS services the account holds an analysis for, by the crate's one rule for
         // it ([`crate::state::analysed_ecs_service_resources`], the projection of the one sweep

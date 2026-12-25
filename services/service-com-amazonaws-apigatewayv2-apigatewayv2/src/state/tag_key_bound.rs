@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The length a TAG KEY a request writes has to fall in, and the report a request carrying a
-//! key outside it is refused with.
+//! What a TAG KEY a request writes has to be: the length window it falls in, the report a
+//! request carrying a key outside that window is refused with, and the namespace a key a
+//! CUSTOMER sets may not lie in.
 //!
 //! `Tags` is "a map whose key is `__string`" (`smithy_query(query="shape", shape="Tags")`),
 //! so the model declares no constraint on a key at all and no walk ahead of a handler
@@ -31,6 +32,31 @@
 //! service's wording is not a member of its own model. A CREATE that carries a collection of
 //! its own states the member the collection arrived in ([`TAGS_MEMBER`]).
 //!
+//! # The namespace a customer's key may not lie in
+//!
+//! A key is not storable merely by being the right length: the `aws:` prefix names the tags
+//! AWS's own services generate, and a customer may not set a key there
+//! ([`RESERVED_TAG_KEY_PREFIX`], matched however it is cased). That is a rule about the
+//! NAMESPACE a key sits in rather than a constraint on its text, so it is not a clause of the
+//! validation report above: it is refused in the tagging layer's own fixed sentence
+//! ([`RESERVED_TAG_KEY_MESSAGE`]), which names neither the key nor the member it arrived in
+//! and is therefore the same sentence for every writer. It is weighed by the one entry point
+//! every writer holds its collection to
+//! ([`super::tag_entry_bounds::validate_tag_entries`]), AFTER the windows: a collection whose
+//! entries are not even the right shape is refused by the request-validation report in front
+//! of the service, and only a well-formed collection is weighed against the namespace rule.
+//!
+//! The reservation is about WHO states the key, not about the key alone: the tags in that
+//! namespace EXIST on resources of this service, because AWS's own services write them through
+//! no public API at all — which is how an api, a stage or a custom domain name a
+//! CloudFormation stack provisioned carries the records that service keeps about every
+//! resource it manages. So a write weighs the PATH it arrived on ([`TagKeyOrigin`],
+//! [`tag_key_origin`]), exactly as the other API Gateway control plane does
+//! (`service-com-amazonaws-apigateway-backplanecontrolservice`'s `state::tag_key_origin`): in
+//! this emulator one service reaches another only through the in-process callback, which the
+//! framework stamps with a request EXTENSION no wire carries, so a client's reserved key is
+//! refused whatever that client sends.
+//!
 //! A child module of [`super`] rather than more of that file: the bound and its report are
 //! one concern, and the operations that need them reach them as they reach everything else
 //! there.
@@ -58,6 +84,79 @@ pub const MIN_TAG_KEY_LEN: usize = 1;
 /// The most characters a tag key carries — the 128-character maximum AWS publishes for a tag
 /// key.
 pub const MAX_TAG_KEY_LEN: usize = 128;
+
+/// The prefix of the tag-key namespace AWS keeps for the tags its own services generate: a
+/// customer may not set a key beginning with it, however it is cased
+/// ([`is_reserved_tag_key`]).
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// The sentence a request whose tag collection names a key in that namespace is refused with,
+/// as the `message` of the operation's `BadRequestException`.
+///
+/// ALL fixed text: it names neither the offending key, nor the member the collection arrived
+/// in, nor the resource addressed — so it is the same sentence whichever writer carried the
+/// collection and whichever of its keys lies in the namespace.
+pub const RESERVED_TAG_KEY_MESSAGE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+
+/// Whether `key` lies in the namespace [`RESERVED_TAG_KEY_PREFIX`] reserves.
+///
+/// The prefix is matched however the key CASES it — the namespace is one namespace whether a
+/// key spells it `aws:`, `AWS:` or `Aws:` — and only where the key BEGINS with it: a key
+/// carrying it anywhere else is a key of the customer's own. A key shorter than the prefix, or
+/// one whose opening characters are too wide for the prefix's bytes to end on a character
+/// boundary, carries no prefix at all.
+#[must_use]
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
+}
+
+/// Whether `tags` names any key in that namespace that a request from `origin` may not write
+/// — one refusal for the collection, since the sentence it earns names no key of it.
+///
+/// A write from the in-process service path names no key a customer named, so the namespace is
+/// open to it: those tags are AWS's own, and this is the path they are written on (see the
+/// module docs).
+#[must_use]
+pub fn names_a_reserved_key(tags: &HashMap<String, String>, origin: TagKeyOrigin) -> bool {
+    match origin {
+        TagKeyOrigin::Service => false,
+        TagKeyOrigin::Caller => tags.keys().any(|key| is_reserved_tag_key(key)),
+    }
+}
+
+/// Which path a tag write arrived on, which is what decides whether a key in the reserved
+/// namespace may be written ([`names_a_reserved_key`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKeyOrigin {
+    /// A request a CLIENT made, arriving from a socket. A key in the reserved namespace is
+    /// AWS's own, so such a request may not set one.
+    Caller,
+    /// A request another emulated service made in-process, while provisioning or managing a
+    /// resource of its own — the path the tags AWS sets from inside itself arrive on, which no
+    /// client's request can be.
+    Service,
+}
+
+/// Where the tag keys this request names came from.
+///
+/// The signal is the framework's own callback stamp
+/// ([`::smithy_server_runtime::CallbackRecursionDepth`]), the request extension the in-process
+/// callback transport puts on every call one service of this emulator makes to another. An
+/// extension has no representation on the wire at all, so nothing a client sends — on any
+/// socket, signed with any credential — can claim the service path.
+#[must_use]
+pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> TagKeyOrigin {
+    match ctx
+        .parts()
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+    {
+        Some(_) => TagKeyOrigin::Service,
+        None => TagKeyOrigin::Caller,
+    }
+}
 
 /// Whether `key` is as long as a tag key has to be.
 ///
@@ -124,7 +223,9 @@ pub fn key_clause(member: &str, tags: &HashMap<String, String>) -> Option<String
 ///
 /// A WRITER reaches [`super::tag_entry_bounds::validate_tag_entries`] instead, which weighs
 /// both sides of an entry and states one report over the collection; this is the key half on
-/// its own, the clause it contributes there enveloped as the one validation error it is.
+/// its own, the clause it contributes there enveloped as the one validation error it is — the
+/// REPORT itself, without the document the resource-tagging layer hands a report on in (see
+/// [`super::tag_entry_bounds`], which is where a writer's refusal is framed).
 pub fn validate_tag_keys(
     member: &str,
     tags: Option<&HashMap<String, String>>,
@@ -227,6 +328,133 @@ mod tests {
             refusal,
             Err(expected(TAGS_MEMBER, "{=empty-key}")),
             "case \"a create carrying the empty key\": expected the report at that member"
+        );
+    }
+
+    /// RULE: a key lies in the reserved namespace exactly when it BEGINS with the prefix,
+    /// however that prefix is cased — and a CALLER's collection naming one is refused, while
+    /// the in-process service path, which is where AWS's own tags are written, admits it.
+    ///
+    /// The rows differ along how the prefix is cased, where in the key it sits, how long the
+    /// key is beside it, and whether the key's opening characters are ASCII at all. The prefix
+    /// is read from the constant so a row cannot pin a spelling of its own, and the cases are
+    /// built from its letters rather than written out.
+    #[test]
+    fn a_key_is_reserved_exactly_when_it_begins_with_the_prefix() {
+        let prefix = RESERVED_TAG_KEY_PREFIX;
+        let letters = prefix.trim_end_matches(':');
+        let rows: Vec<(&str, String, bool)> = vec![
+            ("the prefix alone", prefix.to_string(), true),
+            (
+                "the prefix with a key of AWS's own behind it",
+                format!("{prefix}cloudformation:stack-name"),
+                true,
+            ),
+            (
+                "the prefix in capitals",
+                format!("{}owner", prefix.to_uppercase()),
+                true,
+            ),
+            (
+                "the prefix with its first letter capitalised",
+                format!("A{}owner", &prefix[1..]),
+                true,
+            ),
+            (
+                "the prefix cased either way, letter by letter",
+                format!("aWs{}owner", &prefix[letters.len()..]),
+                true,
+            ),
+            (
+                "the prefix at the 128-character maximum a key may carry",
+                format!(
+                    "{prefix}{}",
+                    "k".repeat(MAX_TAG_KEY_LEN - prefix.chars().count())
+                ),
+                true,
+            ),
+            (
+                "the prefix's letters without its separator",
+                format!("{letters}-owner"),
+                false,
+            ),
+            (
+                "the prefix's letters with another letter before the separator",
+                format!("{letters}x:owner"),
+                false,
+            ),
+            (
+                "the prefix inside the key rather than at its start",
+                format!("team:{prefix}owner"),
+                false,
+            ),
+            (
+                "the prefix one character into the key",
+                format!("_{prefix}owner"),
+                false,
+            ),
+            (
+                "a non-ASCII character where the prefix would start",
+                format!("é{prefix}owner"),
+                false,
+            ),
+            (
+                "a key shorter than the prefix",
+                letters[..1].to_string(),
+                false,
+            ),
+            ("the empty key", String::new(), false),
+            ("a key of the customer's own", "team".to_string(), false),
+        ];
+        for (case, key, reserved) in rows {
+            let got = is_reserved_tag_key(&key);
+            assert_eq!(
+                got, reserved,
+                "case {case:?}: expected is_reserved_tag_key({key:?}) to be {reserved}, got {got}"
+            );
+            let collection = tags(&[(key.as_str(), "v")]);
+            assert_eq!(
+                names_a_reserved_key(&collection, TagKeyOrigin::Caller),
+                reserved,
+                "case {case:?}: expected the collection carrying {key:?} to name a reserved key \
+                 {reserved}"
+            );
+            // The namespace is AWS's own, so the path AWS's services write on admits every one
+            // of these keys: the reservation is a rule about WHO states the key.
+            assert!(
+                !names_a_reserved_key(&collection, TagKeyOrigin::Service),
+                "case {case:?}: expected the in-process service path to admit {key:?}"
+            );
+            // A collection is refused for ONE reserved key whatever else it carries, and a
+            // collection of storable keys alone is not refused for one it does not carry.
+            let beside_a_storable_key = tags(&[(key.as_str(), "v"), ("team", "payments")]);
+            assert_eq!(
+                names_a_reserved_key(&beside_a_storable_key, TagKeyOrigin::Caller),
+                reserved,
+                "case {case:?}: expected a storable key beside {key:?} to change nothing"
+            );
+        }
+        assert!(
+            !names_a_reserved_key(&HashMap::new(), TagKeyOrigin::Caller),
+            "case \"the empty collection\": expected no reserved key in a collection with no \
+             entry at all"
+        );
+    }
+
+    /// The sentence a reserved key is refused with names the namespace it is refused for, and
+    /// nothing of the request.
+    #[test]
+    fn the_reserved_namespace_sentence_names_the_prefix_and_no_value() {
+        assert_eq!(
+            RESERVED_TAG_KEY_MESSAGE,
+            "Invalid tag key. Customers cannot set tag keys starting with aws: (case \
+             insensitive)",
+            "the reserved-namespace sentence is the service's own fixed text"
+        );
+        assert!(
+            RESERVED_TAG_KEY_MESSAGE.contains(RESERVED_TAG_KEY_PREFIX),
+            "expected the sentence to name the prefix it is refused for, got \
+             {RESERVED_TAG_KEY_MESSAGE:?}"
         );
     }
 

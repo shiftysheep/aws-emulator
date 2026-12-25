@@ -58,6 +58,11 @@ const NOT_FOUND_REPORT: &str = "ResourceNotFoundException;Sender";
 /// (`crate::resource_metrics_coverage`), so the two cannot word the refusal differently.
 pub(crate) const UNSUPPORTED_RESOURCE_TYPE: &str = "Unsupported resource type";
 
+/// What an operation refuses an ARN whose resource part names no resource TYPE with — the other
+/// half of the same judgement, shared with the suite that owns it
+/// (`crate::resource_metrics_arn_diagnosis`).
+pub(crate) const MISSING_RESOURCE_TYPE: &str = "ARN is missing resource type";
+
 /// The account id every emulated ARN carries.
 pub(crate) const ACCOUNT: &str = "000000000000";
 
@@ -249,8 +254,8 @@ async fn refuses_a_resource_no_detailed_metrics_are_collected_for() {
     // `smithy_query(query="shape",shape="ResourceArn")`), so each one reaches the handler.
     let cases: [(&str, String); 11] = [
         (
-            "a queue",
-            format!("arn:aws:sqs:us-east-1:{ACCOUNT}:orders"),
+            "a stream",
+            format!("arn:aws:kinesis:us-east-1:{ACCOUNT}:stream/orders"),
         ),
         (
             "a function",
@@ -336,7 +341,7 @@ async fn refuses_a_resource_no_detailed_metrics_are_collected_for() {
 #[tokio::test]
 async fn judges_the_resource_before_looking_a_configuration_up() {
     let (router, engine) = build_router_with_engine();
-    let resource_arn = format!("arn:aws:sqs:us-east-1:{ACCOUNT}:orders");
+    let resource_arn = format!("arn:aws:kinesis:us-east-1:{ACCOUNT}:stream/orders");
     given_configuration(&engine, &resource_arn, None);
 
     let (status, body) = read(&router, &resource_arn).await;

@@ -138,6 +138,13 @@ async fn create_autoscaler(config: &Kubeconfig, case: &str) {
                 },
                 "minReplicas": MIN_REPLICAS,
                 "maxReplicas": MAX_REPLICAS,
+                // What this suite is about is the count the MEASUREMENT computes, read
+                // in both directions inside one session, so the object asks for a scale
+                // in to be acted on as soon as it is recommended: the window
+                // `behavior.scaleDown.stabilizationWindowSeconds` otherwise defaults to
+                // the published 300 seconds, over which the highest recent
+                // recommendation is what the controller applies.
+                "behavior": { "scaleDown": { "stabilizationWindowSeconds": 0 } },
                 "metrics": [{
                     "type": "Resource",
                     "resource": {

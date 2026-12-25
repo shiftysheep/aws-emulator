@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the public half a Lightsail response reports can be handed to an SSH
-//! tool AS IT STANDS — the `publicKeyBase64` of `CreateKeyPair` and of
+//! Whether the public half a Lightsail response reports carries the key-type
+//! token of an OpenSSH line — the `publicKeyBase64` of `CreateKeyPair` and of
 //! `DownloadDefaultKeyPair` — driven over the wire.
 //!
 //! Every case here goes through the same front door a client uses: `POST /` with
@@ -9,12 +9,13 @@
 //! dispatched by the multi-service router, so the modelled-constraint walk and
 //! the handlers are exercised rather than bypassed.
 //!
-//! The rule under test: a member that is the ONLY place a response reports an
-//! SSH public key carries that key's whole OpenSSH public-key line, so its first
-//! field is the key-type token the key itself reports and the value is read by
-//! the OpenSSH text format reader with nothing added to it and nothing taken
-//! off. A value missing that token is a key no SSH implementation accepts, and
-//! the service's own reader of a submitted public key takes the reported value
+//! The rule under test: a member documented as a base64-encoded key carries the
+//! key's base64 and NOTHING else, so no key-type token stands in front of it —
+//! the token is text, not base64, and a value carrying it is one a base64 decoder
+//! refuses. Putting the token back is the CONSUMER's step: the algorithm name,
+//! one space and the reported value are the key's OpenSSH line, which the
+//! OpenSSH text reader takes and which names the key the value carries. The
+//! service's own reader of a submitted public key takes the reported value
 //! unchanged, so a reported pair imports again exactly as it was reported.
 //!
 //! The rows differ along what the rule generalises over: WHICH reporting call
@@ -138,13 +139,14 @@ async fn published_fingerprint(
         .to_string()
 }
 
-/// RULE: a reported public half opens with the key-type token the key itself
-/// reports, so the OpenSSH text reader takes the value with nothing added to it
-/// — and the service's own reader of a submitted public key takes that same
-/// value, publishing for the pair it holds the fingerprint that key's DER public
-/// half determines.
+/// RULE: a reported public half carries no key-type token — it is the key's
+/// base64 alone — and the token a consumer puts in front of it makes the key's
+/// OpenSSH line, which the OpenSSH text reader takes and which names the key the
+/// value carries. The service's own reader of a submitted public key takes that
+/// same reported value, publishing for the pair it holds the fingerprint that
+/// key's DER public half determines.
 #[tokio::test]
-async fn a_reported_public_key_carries_the_key_type_token_an_ssh_tool_reads() {
+async fn a_reported_public_key_carries_no_key_type_token() {
     for row in ROWS {
         // One emulator per row: a row's calls are the first of their kind on a
         // fresh account, which is what mints the pairs they report.
@@ -153,32 +155,33 @@ async fn a_reported_public_key_carries_the_key_type_token_an_ssh_tool_reads() {
         for (name, reported) in row.report(&emulator).await {
             let case = &format!("{}, pair {name}", row.case);
 
-            // The value's FIRST field is a key-type token: the defect this rule
-            // is about is a value that opens straight into the key material.
-            let token = reported
-                .split(' ')
-                .next()
-                .unwrap_or_else(|| panic!("case {case}: expected a key type, got {reported:?}"));
-            assert_eq!(
-                token, SSH_RSA,
-                "case {case}: expected the key type before the key, got {reported:?}"
+            // The value opens straight into the key material: the defect this
+            // rule is about is a text label standing in a base64 member.
+            assert!(
+                !reported.starts_with(SSH_RSA),
+                "case {case}: expected no key type before the key, got {reported:?}"
+            );
+            assert!(
+                !reported.chars().any(char::is_whitespace),
+                "case {case}: expected one base64 token, got {reported:?}"
             );
 
-            // Read by the crate that implements the OpenSSH text formats with
-            // NOTHING added to the value — the step an `authorized_keys` file,
-            // `ssh-keygen` and `ssh-import-id` each perform on it.
-            let key = ::ssh_key::PublicKey::from_openssh(&reported).unwrap_or_else(|error| {
+            // Read by the crate that implements the OpenSSH text formats once
+            // the CONSUMER has put the algorithm name back — the step a client
+            // writing an `authorized_keys` entry, a `.pub` file or an
+            // `ssh-import-id` input performs on the member.
+            let line = format!("{SSH_RSA} {reported}");
+            let key = ::ssh_key::PublicKey::from_openssh(&line).unwrap_or_else(|error| {
                 panic!(
-                    "case {case}: expected {reported:?} to be read as it stands as an SSH public \
-                     key: {error}"
+                    "case {case}: expected {line:?} to be read as an SSH public key: {error}"
                 )
             });
-            // The token is the one the KEY reports, read off the key rather
-            // than assumed, so the token and the key behind it agree.
+            // The token the consumer put back is the one the KEY reports, read
+            // off the key rather than assumed, so the label and the key agree.
             assert_eq!(
                 key.algorithm().as_str(),
-                token,
-                "case {case}: expected the key's own type in the token, got {reported:?}"
+                SSH_RSA,
+                "case {case}: expected the key's own type, got {reported:?}"
             );
             // No comment field: a comment names the key's owner, not the key.
             assert!(

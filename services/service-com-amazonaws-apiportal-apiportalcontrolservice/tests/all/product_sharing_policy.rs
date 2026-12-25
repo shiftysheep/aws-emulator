@@ -6,19 +6,26 @@
 //! The rules under test:
 //!
 //! 1. The policy is a SUB-RESOURCE of the product the URI names: a put stores the
-//!    document under that product and the read answers exactly what was stored, a put
-//!    REPLACES the whole document, and `tags` are added or updated the way every other
-//!    tagging path of this service applies them.
-//! 2. `policyDocument` is "the sharing policy as a JSON resource policy document", so a
+//!    document under that product and the read answers the service's rendering of what was
+//!    stored, a put REPLACES the whole document, and `tags` are added or updated the way
+//!    every other tagging path of this service applies them.
+//! 2. What a read reports is this service's RENDERING of the accepted policy, not the
+//!    bytes the caller submitted: the whitespace between the document's JSON tokens is
+//!    gone and a one-element list of one string is written as that string, while every
+//!    value, the member order, the `Statement` array and every byte inside a string
+//!    literal are the caller's own (`sharing_policy_document_rendering.rs` is that rule's
+//!    own suite; the rows below carry it alongside everything else a stored policy is).
+//! 3. `policyDocument` is "the sharing policy as a JSON resource policy document", so a
 //!    document outside the IAM JSON policy language is refused with the modelled
 //!    `BadRequestException` (400) and the policy the product already carried is kept.
-//! 3. The product and its policy are two resources: a product the service does not hold
+//! 4. The product and its policy are two resources: a product the service does not hold
 //!    is one refusal, and a product that carries no policy is another, each the modelled
 //!    `ResourceNotFoundException` (404).
 //!
 //! Every table spans the class rather than the one document a recording carried: the
-//! accepted rows differ in which optional elements the document declares and in the form
-//! each element takes, and the refused rows carry one broken clause of the grammar each.
+//! accepted rows differ in which optional elements the document declares, in the form each
+//! element takes and in the whitespace between their tokens, and the refused rows carry one
+//! broken clause of the grammar each.
 
 use serde_json::{json, Value};
 
@@ -40,12 +47,44 @@ const INVALID_POLICY: &str = "Sharing policy is invalid";
 /// principal serves, so the value itself is not what the rows differ in.
 const READER_ACCOUNT: &str = "arn:aws:iam::111122223333:root";
 
+/// A document the grammar admits, with the text a read must report once it is stored: the
+/// submitted document and this service's rendering of it, which is the same text for a
+/// document already written that way.
+struct Accepted {
+    case: &'static str,
+    /// The `policyDocument` the put carries.
+    submitted: String,
+    /// The `policyDocument` a read must report for it.
+    reported: String,
+}
+
+/// A row whose submitted text already IS the rendering, so a read answers it byte for
+/// byte: no whitespace between its tokens and no one-element list of one string in it.
+fn kept(case: &'static str, submitted: String) -> Accepted {
+    Accepted {
+        case,
+        reported: submitted.clone(),
+        submitted,
+    }
+}
+
+/// A row whose submitted text is not the rendering: `reported` is the text a read must
+/// answer, written out rather than computed, so the assertion does not restate the
+/// service's own rendering.
+fn rendered_as(case: &'static str, submitted: String, reported: &str) -> Accepted {
+    Accepted {
+        case,
+        submitted,
+        reported: reported.to_string(),
+    }
+}
+
 /// A document in the IAM JSON policy language, named by what makes it differ from the
-/// others: the grammar admits every one of these, so each must be stored and read back
-/// byte for byte.
-fn accepted_documents() -> Vec<(&'static str, String)> {
+/// others: the grammar admits every one of these, so each must be stored and read back as
+/// this service renders it.
+fn accepted_documents() -> Vec<Accepted> {
     vec![
-        (
+        kept(
             "the form a sharing policy is written in: one statement, in a list",
             json!({
                 "Version": "2012-10-17",
@@ -58,7 +97,7 @@ fn accepted_documents() -> Vec<(&'static str, String)> {
             })
             .to_string(),
         ),
-        (
+        kept(
             "a single statement written as an object rather than a list",
             json!({
                 "Version": "2012-10-17",
@@ -70,7 +109,7 @@ fn accepted_documents() -> Vec<(&'static str, String)> {
             })
             .to_string(),
         ),
-        (
+        kept(
             "no Version at all, which the language lets a document omit",
             json!({
                 "Statement": [{
@@ -81,7 +120,7 @@ fn accepted_documents() -> Vec<(&'static str, String)> {
             })
             .to_string(),
         ),
-        (
+        kept(
             "the legacy policy version",
             json!({
                 "Version": "2008-10-17",
@@ -93,7 +132,7 @@ fn accepted_documents() -> Vec<(&'static str, String)> {
             })
             .to_string(),
         ),
-        (
+        kept(
             "several statements, one of them an explicit deny",
             json!({
                 "Version": "2012-10-17",
@@ -113,13 +152,52 @@ fn accepted_documents() -> Vec<(&'static str, String)> {
             })
             .to_string(),
         ),
-        (
-            "a document whose whitespace is its own, to prove the bytes are kept",
+        rendered_as(
+            "a document indented the way a caller writes one, token whitespace dropped",
             format!(
                 "{{\n  \"Statement\" : [ {{ \"Effect\":\"Allow\",\n    \
                  \"Principal\": {{\"AWS\": \"{READER_ACCOUNT}\"}},\n    \
                  \"Action\" : \"apiportal:GetProduct\" }} ]\n}}"
             ),
+            &format!(
+                "{{\"Statement\":[{{\"Effect\":\"Allow\",\"Principal\":\
+                 {{\"AWS\":\"{READER_ACCOUNT}\"}},\"Action\":\"apiportal:GetProduct\"}}]}}"
+            ),
+        ),
+        rendered_as(
+            "a one-element Action list, written as the action it names",
+            format!(
+                "{{\"Version\": \"2012-10-17\", \"Statement\": [{{\"Effect\": \"Allow\", \
+                 \"Principal\": {{\"AWS\": [\"{READER_ACCOUNT}\"]}}, \
+                 \"Action\": [\"apiportal:GetProduct\"], \"Resource\": [\"*\"]}}]}}"
+            ),
+            &format!(
+                "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
+                 \"Principal\":{{\"AWS\":\"{READER_ACCOUNT}\"}},\
+                 \"Action\":\"apiportal:GetProduct\",\"Resource\":\"*\"}}]}}"
+            ),
+        ),
+        rendered_as(
+            "whitespace inside a string literal, which is the value's own and survives",
+            "{ \"Statement\" : [ { \"Sid\" : \"share  with\\tpartner\" ,\n\
+             \"Effect\" : \"Allow\" , \"Principal\" : { \"AWS\" : \"*\" } ,\n\
+             \"Action\" : \"apiportal:GetProduct\" } ] }"
+                .to_string(),
+            "{\"Statement\":[{\"Sid\":\"share  with\\tpartner\",\"Effect\":\"Allow\",\
+             \"Principal\":{\"AWS\":\"*\"},\"Action\":\"apiportal:GetProduct\"}]}",
+        ),
+        rendered_as(
+            "a statement list of two kept as a list, and the member order kept as written",
+            "{\n \"Statement\": [\n  {\"Action\": [\"apiportal:GetProduct\"],\n   \
+             \"Principal\": {\"AWS\": \"*\"},\n   \"Effect\": \"Allow\"},\n  \
+             {\"Effect\": \"Deny\",\n   \"Principal\": {\"AWS\": \"*\"},\n   \
+             \"Action\": [\"apiportal:GetProduct\", \"apiportal:ListProducts\"]}\n ],\n \
+             \"Version\": \"2012-10-17\"\n}"
+                .to_string(),
+            "{\"Statement\":[{\"Action\":\"apiportal:GetProduct\",\"Principal\":\
+             {\"AWS\":\"*\"},\"Effect\":\"Allow\"},{\"Effect\":\"Deny\",\"Principal\":\
+             {\"AWS\":\"*\"},\"Action\":[\"apiportal:GetProduct\",\
+             \"apiportal:ListProducts\"]}],\"Version\":\"2012-10-17\"}",
         ),
     ]
 }
@@ -227,15 +305,20 @@ fn assert_refused(case: &str, operation: &str, answer: &Answer, status: u16, mes
 }
 
 /// Every document the policy language admits is stored under the product the URI names
-/// and read back exactly, and a later put REPLACES it.
+/// and read back as this service renders it, and a later put REPLACES it.
 #[tokio::test]
 async fn a_put_policy_is_read_back_and_replaced_by_the_next_put() {
     let emulator = Emulator::new();
 
-    for (case, document) in accepted_documents() {
+    for Accepted {
+        case,
+        submitted,
+        reported,
+    } in accepted_documents()
+    {
         let product_id = emulator.product_with_name(case).await;
         let put = emulator
-            .put_sharing_policy_document(&product_id, &document)
+            .put_sharing_policy_document(&product_id, &submitted)
             .await;
         assert_eq!(
             put.status, 200,
@@ -251,8 +334,9 @@ async fn a_put_policy_is_read_back_and_replaced_by_the_next_put() {
         );
         assert_eq!(
             reported_document(&read),
-            document,
-            "case {case:?}: the read must report the document that was put, got {:?}",
+            reported,
+            "case {case:?}: the read must report the service's rendering of the document \
+             that was put, got {:?}",
             read.body
         );
         assert_eq!(
@@ -314,13 +398,14 @@ async fn a_put_policy_is_read_back_and_replaced_by_the_next_put() {
 async fn a_malformed_document_is_refused_and_the_stored_policy_is_kept() {
     let emulator = Emulator::new();
     let product_id = emulator.product_with_name("Payments API").await;
-    let (_, stored) = accepted_documents()
+    let fixture = accepted_documents()
         .into_iter()
         .next()
         .expect("the accepted table carries at least one document");
+    let stored = fixture.reported;
     assert_eq!(
         emulator
-            .put_sharing_policy_document(&product_id, &stored)
+            .put_sharing_policy_document(&product_id, &fixture.submitted)
             .await
             .status,
         200,
@@ -376,7 +461,15 @@ async fn a_deleted_policy_leaves_the_product_unshared_and_the_product_intact() {
     // The rows span what a stored policy can be: every document form the language
     // admits, and — every other row — a policy carrying tags of its own, so the delete
     // is proved to take the whole sub-resource rather than only its document.
-    for (index, (case, document)) in accepted_documents().into_iter().enumerate() {
+    for (
+        index,
+        Accepted {
+            case,
+            submitted,
+            reported,
+        },
+    ) in accepted_documents().into_iter().enumerate()
+    {
         let created = emulator
             .create_product(&json!({"displayName": case, "tags": {"team": "payments"}}))
             .await;
@@ -387,7 +480,7 @@ async fn a_deleted_policy_leaves_the_product_unshared_and_the_product_intact() {
         );
         let product_id = created.string("productId").to_string();
 
-        let mut request = json!({"policyDocument": document});
+        let mut request = json!({"policyDocument": submitted});
         let policy_tags = index % 2 == 0;
         if policy_tags {
             request["tags"] = json!({"tier": "gold"});
@@ -402,7 +495,7 @@ async fn a_deleted_policy_leaves_the_product_unshared_and_the_product_intact() {
         );
         assert_eq!(
             reported_document(&emulator.get_product_sharing_policy(&product_id).await),
-            document,
+            reported,
             "case {case:?}: the fixture policy must be readable before the delete"
         );
 
@@ -451,7 +544,7 @@ async fn a_deleted_policy_leaves_the_product_unshared_and_the_product_intact() {
         // the document this put supplied and none of the removed policy's tags.
         assert_eq!(
             emulator
-                .put_sharing_policy_document(&product_id, &document)
+                .put_sharing_policy_document(&product_id, &submitted)
                 .await
                 .status,
             200,
@@ -460,7 +553,7 @@ async fn a_deleted_policy_leaves_the_product_unshared_and_the_product_intact() {
         let reshared = emulator.get_product_sharing_policy(&product_id).await;
         assert_eq!(
             reported_document(&reshared),
-            document,
+            reported,
             "case {case:?}: the re-shared policy must report the document just put, got {:?}",
             reshared.body
         );

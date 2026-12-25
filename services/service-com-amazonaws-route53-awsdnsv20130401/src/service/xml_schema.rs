@@ -574,14 +574,14 @@ pub fn violation_in(body: &str) -> Option<String> {
                 depth += 1;
                 let local = start.local_name();
                 let name = local.as_ref();
-                if let Some(element) = undefined
+                if let Some(row) = undefined
                     .iter()
-                    .find(|element| element.as_bytes() == name)
+                    .find(|row| row.element.as_bytes() == name)
                 {
                     let ends_at = usize::try_from(reader.buffer_position()).ok()?;
                     return Some(frame(
                         &position_of(body, ends_at)?,
-                        &undefined_element_violated(element),
+                        &undefined_element_violated(row),
                     ));
                 }
                 if let Some(element) = child_past_the_bound(request, &mut counted, depth, name) {
@@ -797,9 +797,30 @@ fn no_more_content_violated(element: &str) -> String {
 }
 
 /// The violation an element the request's API version does not define at all is stated as:
-/// the standard schema-validator clause for content found where the schema declares none.
-fn undefined_element_violated(element: &str) -> String {
-    format!("cvc-complex-type.2.4.a: Invalid content was found starting with element '{element}'.")
+/// the standard schema-validator clause for content found where the schema declares none,
+/// followed by the alternatives that version's schema DOES admit at that position
+/// ([`expected_one_of`]) — the part that tells the caller what it accepts instead.
+fn undefined_element_violated(row: &crate::service::api_version::UndefinedElement) -> String {
+    format!(
+        "cvc-complex-type.2.4.a: Invalid content was found starting with element '{}'. {}",
+        row.element,
+        expected_one_of(row.instead)
+    )
+}
+
+/// The clause a schema validator names the elements it EXPECTED in: each one qualified with
+/// the document namespace of the API version the request was sent at, which is the namespace
+/// that version's schema declares its elements in, in the order the schema declares them.
+///
+/// The ONE place this service words that clause, so the two refusals that name what the schema
+/// expected cannot drift apart.
+fn expected_one_of(elements: &[&str]) -> String {
+    let namespace = crate::service::api_version::document_namespace();
+    let named: Vec<String> = elements
+        .iter()
+        .map(|element| format!("\"{namespace}\":{element}"))
+        .collect();
+    format!("One of '{{{}}}' is expected.", named.join(", "))
 }
 
 /// The violation a container the schema requires content in, spelled with none, is stated
@@ -811,11 +832,9 @@ fn undefined_element_violated(element: &str) -> String {
 /// version's schema declares its elements in.
 fn incomplete_element_violated(row: &IncompleteElement) -> String {
     format!(
-        "cvc-complex-type.2.4.b: The content of element '{}' is not complete. One of \
-         '{{\"{}\":{}}}' is expected.",
+        "cvc-complex-type.2.4.b: The content of element '{}' is not complete. {}",
         row.element,
-        crate::service::api_version::document_namespace(),
-        row.expected
+        expected_one_of(&[row.expected])
     )
 }
 

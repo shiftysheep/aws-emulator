@@ -159,11 +159,12 @@ use sha2::{Digest, Sha256};
 
 use crate::state::{
     backup_not_found_message, file_system_dns_name, fsx_arn, open_zfs_root_volume,
-    open_zfs_root_volume_from_record, resolve_requested_subnets, root_volume_tags,
-    stored_lustre_configuration, stored_open_zfs_configuration, stored_windows_configuration,
-    volume_count_limit_message, FileSystemRecord, IdempotentCreate, PendingTransition,
-    TransitionTarget, VolumeCountLimitReached, FILE_SYSTEM_RESOURCE_TYPE, LIFECYCLE_CREATING,
-    MAX_FILE_SYSTEMS, SERVICE_LIMIT_FILE_SYSTEM_COUNT, SERVICE_LIMIT_VOLUMES_PER_FILE_SYSTEM,
+    open_zfs_root_volume_from_record, placement_has_dedicated_tenancy, resolve_requested_subnets,
+    root_volume_tags, stored_lustre_configuration, stored_open_zfs_configuration,
+    stored_windows_configuration, volume_count_limit_message, FileSystemRecord, IdempotentCreate,
+    PendingTransition, TransitionTarget, VolumeCountLimitReached, DEDICATED_TENANCY_MESSAGE,
+    FILE_SYSTEM_RESOURCE_TYPE, LIFECYCLE_CREATING, MAX_FILE_SYSTEMS,
+    SERVICE_LIMIT_FILE_SYSTEM_COUNT, SERVICE_LIMIT_VOLUMES_PER_FILE_SYSTEM,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -330,6 +331,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(resolved) => resolved,
                 Err(invalid) => return Err(subnet_does_not_exist(&invalid)),
             };
+
+        // And the restored file system is hosted on the same terms a new one is: a placement
+        // in a VPC EC2 reports dedicated instance tenancy for is refused before anything is
+        // allocated, exactly as `CreateFileSystem` refuses it.
+        if placement_has_dedicated_tenancy(ctx, &region, &resolved_subnets).await {
+            return Err(dedicated_tenancy_vpc());
+        }
 
         let mut store = state.lock();
         store.settle_due_transitions();
@@ -612,6 +620,17 @@ fn storage_capacity_refusal(
         })
         .into(),
     )
+}
+
+/// The modelled refusal for a restore whose placement sits in a VPC running DEDICATED
+/// instance tenancy: `BadRequest` (HTTP 400), the error class AWS answers this restriction
+/// with, carrying the sentence it words it in — the same refusal `CreateFileSystem` answers,
+/// from the one place that states it.
+fn dedicated_tenancy_vpc() -> CreateFileSystemFromBackupError {
+    CreateFileSystemFromBackupErrorModeled::BadRequest(BadRequest {
+        message: Some(DEDICATED_TENANCY_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// The modelled refusal for a request naming a backup the account does not have:

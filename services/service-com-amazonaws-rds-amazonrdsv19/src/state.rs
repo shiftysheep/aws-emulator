@@ -326,7 +326,7 @@ pub use events::{
     DESCRIBE_EVENTS_SOURCE_TYPES, EVENT_RETENTION_SECONDS, MAX_EVENTS_PER_REGION,
 };
 pub use export_tasks::{
-    copy_kms_key_not_accessible_message, cross_region_export_bucket_message,
+    check_export_only_size, copy_kms_key_not_accessible_message, cross_region_export_bucket_message,
     cross_region_export_source_message,
     export_key_grant_not_created_message, export_kms_key_not_accessible_message, export_part_id,
     export_role_missing_permissions_message, export_role_not_found_message, export_source_of,

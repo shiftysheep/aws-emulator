@@ -650,8 +650,11 @@ async fn perform<Eng: Send + Sync + 'static>(
     // a reference the role may not read, or that names nothing, leaves the build a
     // specification it cannot be prepared from, which is what the phase that reads it reports.
     let declared_references = super::buildspec::declared_references(
+        &claimed.build,
         super::buildspec::declared_buildspec(&claimed.build),
         &seed.files,
+        claimed.start_millis,
+        &seed.resolved_variables,
     );
     if !declared_references.is_empty() {
         match build_secrets::resolve_buildspec_references(

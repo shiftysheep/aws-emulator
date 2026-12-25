@@ -26,22 +26,11 @@ use service_com_amazonaws_costandusagereportservice_awsorigamiservicegatewayserv
     MAX_REPORTS, MAX_TAGS_PER_REPORT,
 };
 
-use super::report_definition_lifecycle::{error_code, minimal_definition, Cur};
+use super::report_definition_lifecycle::{error_code, error_message, minimal_definition, Cur};
 
 /// The longest name the model allows: `ReportName` is length 0..256
 /// (`smithy_query(shape="ReportName")`).
 const REPORT_NAME_MAX: usize = 256;
-
-/// The `Message` member of an error body, under either spelling.
-///
-/// The model names the member `Message`; the JSON protocols render an error message
-/// member as lowercase `message`. Either one present means the service sent a message,
-/// so both are looked up.
-fn error_message(body: &Value) -> Option<&Value> {
-    ["Message", "message"]
-        .into_iter()
-        .find_map(|key| body.get(key))
-}
 
 /// One refusal: the calls that build the account state, the call that must be refused,
 /// and the error code the model names for that condition.

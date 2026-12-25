@@ -242,6 +242,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A component's `configurationUpdate.merge` is "a serialized JSON string that
+        // contains the configuration object to merge to target devices", so the service
+        // READS it: a document that is not well-formed JSON is no configuration at all and
+        // the request is refused naming the component it was carried for, and an accepted
+        // one is stored as this service's own serialization of the document it parsed
+        // rather than as the caller's bytes ([`st::configuration_merge`]). Decided on the
+        // request alone, before the target is resolved and before anything is recorded, so
+        // a refused request leaves no deployment and no delivery behind.
+        let components =
+            match st::configuration_merge::stored_components(input.components.iter().flatten()) {
+                Ok(components) => components,
+                Err(component_name) => {
+                    return Err(CreateDeploymentErrorModeled::ValidationException(
+                        st::configuration_merge::invalid_merge(&component_name),
+                    )
+                    .into())
+                }
+            };
+
         // A deployment is applied TO a target, so the target has to exist: the record
         // belongs to the IoT control plane, which is asked about it before anything is
         // written here — the deployment and whatever delivers it are both minted below, and
@@ -267,8 +286,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A replayed client token returns the deployment the first request created
         // instead of starting a second one — and delivers nothing a second time.
-        if let Some(id) = store.recall_token(Self::NAME, input.client_token.as_deref(), now) {
-            if let Some(existing) = store.deployments.get(&id) {
+        if let Some(cached) = store.recall_token(Self::NAME, input.client_token.as_deref(), now) {
+            if let Some(existing) = store.deployments.get(&cached.resource) {
                 return Ok(CreateDeploymentOutput {
                     deployment_id: Some(existing.deployment_id.clone()),
                     iot_job_id: existing.iot_job_id.clone(),
@@ -300,16 +319,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deployment_name: input.deployment_name.clone(),
             target_arn: input.target_arn.clone(),
             parent_target_arn: input.parent_target_arn.clone(),
-            components: input
-                .components
-                .as_ref()
-                .map(|components| {
-                    components
-                        .iter()
-                        .map(|(name, spec)| (name.clone(), spec.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            components,
             deployment_policies: input.deployment_policies.clone(),
             iot_job_configuration: input.iot_job_configuration.clone(),
             iot_job_id: iot_job_id.clone(),

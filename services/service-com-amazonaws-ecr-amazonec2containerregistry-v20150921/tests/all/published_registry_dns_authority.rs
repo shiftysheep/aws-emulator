@@ -4,7 +4,7 @@
 //! so the partitions — a registry can live in.
 //!
 //! The rule under test: **`Repository$repositoryUri` is an ADDRESS this emulator answers the
-//! registry that HOLDS the repository at — that registry's own NAME over the socket serving that one
+//! registry that HOLDS the repository at — the `host:port` of the socket serving that one
 //! registry — followed by `/` and the repository's own name as its only path component.** The
 //! member says what the value is for:
 //!

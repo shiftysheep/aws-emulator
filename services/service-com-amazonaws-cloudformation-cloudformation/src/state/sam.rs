@@ -23,7 +23,13 @@
 //!   one resource per event the function is triggered by — an `AWS::Lambda::Permission` for
 //!   each API event, an `AWS::Lambda::EventSourceMapping` for each stream or queue event,
 //!   an `AWS::Events::Rule` for each schedule or event-pattern event, an
-//!   `AWS::SNS::Subscription` for each topic event.
+//!   `AWS::SNS::Subscription` for each topic event, an `AWS::Logs::SubscriptionFilter` for
+//!   each log-group event — plus an
+//!   `AWS::Lambda::EventInvokeConfig` (`<Function>EventInvokeConfig`) where the declaration
+//!   states an `EventInvokeConfig`. Every ASYNCHRONOUS-INVOCATION target such a declaration
+//!   names — the `DeadLetterQueue` and each of those destinations — is also GRANTED on the
+//!   generated role, because Lambda delivers to one acting as the function's execution role
+//!   ([`async_targets`]).
 //! * An `Api` event that names no `RestApiId` is an IMPLICIT API: the transform synthesizes
 //!   ONE `AWS::ApiGateway::RestApi` (`ServerlessRestApi`) whose OpenAPI body carries the
 //!   path and method of every such event in the template, and deploys it — an
@@ -80,6 +86,15 @@
 //! an `Fn::GetAtt`, an `Fn::Sub` variable or a `DependsOn` naming the declaration's own
 //! logical id has to name the expanded one, in every section of the processed template.
 //! Nothing else is renamed, so every other reference reads exactly as the template wrote it.
+//!
+//! The same walk resolves the REFERENCEABLE NAME of each resource the expansion SYNTHESIZED
+//! ([`reference`]): a generated resource's logical id is not something a template can spell —
+//! it carries a content hash, or a name the macro composed — so "Generated AWS CloudFormation
+//! resources" publishes a `<declaration>.<Property>` name for it, and a reference spelled that
+//! way (`<Fn>.Alias`, `<Fn>.Version`, `<MyApi>.Stage`, `<MyApi>.Deployment`) names the
+//! generated resource wherever the template refers to it. Those names exist only as the
+//! macro's input, exactly as an `AWS::Serverless::*` type does, so they are resolved here —
+//! before CloudFormation resolves the processed template's dependencies.
 //!
 //! * An `AWS::Serverless::Connector` is the GRANT between the two resources it names, not a
 //!   resource of its own: the permissions it may ask for come from the profile of its
@@ -147,6 +162,11 @@ mod connector;
 
 /// The AWS AppSync estate an `AWS::Serverless::GraphQLApi` declaration becomes.
 mod graphql_api;
+
+/// The ASYNCHRONOUS-INVOCATION targets a function declares — its dead-letter target and its
+/// `EventInvokeConfig` destinations — the resources they expand into and the grants the
+/// execution role generated for the function needs to write them.
+mod async_targets;
 
 /// `Some(reason)` for a template body whose declared Serverless transform cannot be applied
 /// to it, worded as the failure the operation that submitted it records; `None` for a body
@@ -309,8 +329,29 @@ const PROVISIONED_CONCURRENCY_PROPERTY: &str = "ProvisionedConcurrencyConfig";
 /// The logical-id fragments the generated version and alias carry, between the function's
 /// own logical id and the hash (or the alias's name): "AWS SAM generates … a
 /// `<function-logical-id>Version<sha>` and a `<function-logical-id>Alias<alias-name>`".
+///
+/// They are also the REFERENCEABLE PROPERTY each of those generated resources is named by
+/// ([`reference`]), which the "Generated AWS CloudFormation resources" tables spell the same
+/// way as the logical-id fragment.
 const VERSION_ID_INFIX: &str = "Version";
 const ALIAS_ID_INFIX: &str = "Alias";
+
+/// The referenceable property of the stage, and of the deployment, an API declaration's
+/// expansion synthesizes — the same two names the generated resources' logical ids end with.
+const STAGE_REFERENCE: &str = "Stage";
+const DEPLOYMENT_REFERENCE: &str = "Deployment";
+
+/// The `Events` entry a CLOUDWATCH LOGS subscription is declared as, and the two members it
+/// states: "LogGroupName: … the name of the log group" whose events invoke the function and
+/// "FilterPattern: … the filtering expressions that restrict what gets delivered", both of
+/// which `AWS::Logs::SubscriptionFilter` spells the same way.
+const CLOUDWATCH_LOGS_EVENT: &str = "CloudWatchLogs";
+const LOG_GROUP_NAME_PROPERTY: &str = "LogGroupName";
+const FILTER_PATTERN_PROPERTY: &str = "FilterPattern";
+
+/// The service principal CloudWatch Logs delivers a subscribed group's events as, which is
+/// what the permission beside a generated subscription filter grants the invocation to.
+const LOGS_PRINCIPAL: &str = "logs.amazonaws.com";
 
 /// The resource attributes a reference walk reads: the ways a template names another
 /// resource ([`rename_references`]).
@@ -381,6 +422,28 @@ const CREATED_BY_TAG: (&str, &str) = ("lambda:createdBy", "SAM");
 /// Spelled with the partition rather than `${AWS::Partition}`, which is how the recorded
 /// expansion spells every ARN it writes: the transform runs in one partition and names it.
 const BASIC_EXECUTION_POLICY: &str = "iam::aws:policy/service-role/AWSLambdaBasicExecutionRole";
+
+/// The managed policy the execution role carries BESIDE the basic one for a function the
+/// declaration asks for X-RAY TRACING on: a traced function emits its segments to AWS X-Ray
+/// itself, so the role it executes as has to be allowed to write them — "AWS SAM … adds the
+/// permissions the function needs to its execution role" — and this is the published
+/// write-only access policy for that service.
+///
+/// Spelled with the partition rather than `${AWS::Partition}`, for the reason
+/// [`BASIC_EXECUTION_POLICY`] is. It carries no `service-role/` path: the policy is a
+/// general-purpose AWS managed one rather than a service role's.
+const XRAY_WRITE_POLICY: &str = "iam::aws:policy/AWSXrayWriteOnlyAccess";
+
+/// The property a function's declaration states its tracing mode under ("Tracing: … the
+/// function's X-Ray tracing mode"), and the modes that TRACE.
+///
+/// Source: the `Mode` the property becomes, whose values are AWS Lambda's own
+/// (`smithy_query(query="shape", shape="TracingMode")`: `Active | PassThrough`) — the
+/// function's segments reach AWS X-Ray under either, so either is a function whose role needs
+/// to be able to write them. A declaration stating anything else asks for no tracing, and its
+/// role carries no such policy.
+const TRACING_PROPERTY: &str = "Tracing";
+const TRACING_MODES: &[&str] = &["Active", "PassThrough"];
 
 /// What an ARN begins with, which is what tells an ARN from a NAME in the one `Policies`
 /// entry that can be either ([`managed_policy_arn`]).
@@ -593,9 +656,28 @@ pub fn expand_with_parameters(
 struct Expansion {
     /// The `Resources` section the expansion produced.
     resources: Map<String, Value>,
-    /// Each declaration whose logical id the expansion CHANGED, against the id its
-    /// resource now carries — what [`rename_references`] re-points the references to.
+    /// Each name the expansion re-points, against the logical id of the resource it names —
+    /// what [`rename_references`] re-points the template's references to. Two kinds of name
+    /// land here: the logical id of a declaration the expansion RENAMED (a generated layer
+    /// version's, which carries a content hash), and the REFERENCEABLE NAME of a resource the
+    /// expansion SYNTHESIZED beside a declaration ([`reference`]).
     renamed: BTreeMap<String, String>,
+}
+
+/// The REFERENCEABLE NAME of one resource an expansion synthesized for a declaration:
+/// `<declaration-logical-id>.<property>`.
+///
+/// "Generated AWS CloudFormation resources" gives, for each resource a SAM declaration
+/// expands into, the "referenceable property" a template names it by — `<MyFunction>.Alias`
+/// and `<MyFunction>.Version` for the alias and version an `AutoPublishAlias` publishes,
+/// `<MyApi>.Stage` and `<MyApi>.Deployment` for the stage and deployment an API's expansion
+/// adds — "to reference the generated resource within your AWS SAM template". The generated
+/// resource's own logical id is not something a template can spell (it carries a hash, or a
+/// name the macro composed), so that referenceable name is the ONLY way a template refers to
+/// it, and the macro resolves every such name to the logical id it gave the resource before
+/// the processed template is planned.
+fn reference(logical_id: &str, property: &str) -> String {
+    format!("{logical_id}.{property}")
 }
 
 /// Whether the `Transform` section names the SAM macro, in any of the spellings the section
@@ -650,6 +732,7 @@ fn expanded_resources(
                 expand_function(
                     &mut primary,
                     &mut added,
+                    &mut renamed,
                     (logical_id, declaration, &properties),
                     &events,
                     parameters,
@@ -660,6 +743,7 @@ fn expanded_resources(
                 expand_rest_api(
                     &mut primary,
                     &mut added,
+                    &mut renamed,
                     (logical_id, declaration, &properties),
                     &api_definition_paths(&events, logical_id, true),
                 );
@@ -670,6 +754,7 @@ fn expanded_resources(
                 expand_http_api(
                     &mut primary,
                     &mut added,
+                    &mut renamed,
                     (logical_id, declaration, &properties),
                     &api_definition_paths(&events, logical_id, false),
                 );
@@ -761,8 +846,8 @@ fn expanded_resources(
 
     // The implicit APIs: one REST API for every `Api` event that named no `RestApiId`, one
     // HTTP API for every `HttpApi` event that named no `ApiId`.
-    implicit_api(&mut added, &events, globals, true);
-    implicit_api(&mut added, &events, globals, false);
+    implicit_api(&mut added, &mut renamed, &events, globals, true);
+    implicit_api(&mut added, &mut renamed, &events, globals, false);
 
     // The OBJECT events: each one is written into the bucket resource it names, which is a
     // resource of this same template, so it is done once every declaration has taken its
@@ -974,6 +1059,7 @@ fn api_stages(resources: &Map<String, Value>, globals: &Value) -> Map<String, Va
 fn expand_function(
     primary: &mut Map<String, Value>,
     added: &mut Map<String, Value>,
+    renamed: &mut BTreeMap<String, String>,
     declared: (&String, &Value, &Value),
     events: &[ApiEvent],
     parameters: &BTreeMap<String, String>,
@@ -991,8 +1077,11 @@ fn expand_function(
         function.insert("TracingConfig".to_string(), json!({ "Mode": mode }));
     }
     // "DeadLetterQueue: … TargetArn: the ARN of the queue or topic", which Lambda spells as
-    // a `DeadLetterConfig$TargetArn`.
-    if let Some(target) = properties.get("DeadLetterQueue").and_then(|queue| queue.get("TargetArn"))
+    // a `DeadLetterConfig$TargetArn`. The grant that target takes on the generated role is
+    // added beside it ([`async_targets`]).
+    if let Some(target) = properties
+        .get(async_targets::DEAD_LETTER_QUEUE_PROPERTY)
+        .and_then(|queue| queue.get("TargetArn"))
     {
         function.insert(
             "DeadLetterConfig".to_string(),
@@ -1046,10 +1135,19 @@ fn expand_function(
     );
     auto_published_version(
         added,
+        renamed,
         (logical_id, condition, properties),
         published_code.as_ref(),
         parameters,
     );
+    // The asynchronous-invocation configuration the declaration states is a resource of its
+    // own, held against the alias the expansion publishes or against the unpublished version
+    // ([`async_targets`]).
+    if let Some((configuration_id, configuration)) =
+        async_targets::event_invoke_config(logical_id, properties)
+    {
+        added.insert(configuration_id, conditioned(configuration, condition));
+    }
 
     for event in events.iter().filter(|event| &event.function == logical_id) {
         added.insert(
@@ -1134,6 +1232,41 @@ fn expand_function(
                     ),
                 );
             }
+            // "CloudWatchLogs … Properties: FilterPattern [and] LogGroupName": the events of
+            // the named log group that match the pattern invoke the function, which is an
+            // `AWS::Logs::SubscriptionFilter` on that group delivering to it, plus the
+            // permission that lets CloudWatch Logs make the invocation. Both members are
+            // required of the event source, so one stating either on its own wires nothing.
+            CLOUDWATCH_LOGS_EVENT => {
+                let (Some(group), Some(pattern)) = (
+                    event_properties.get(LOG_GROUP_NAME_PROPERTY),
+                    event_properties.get(FILTER_PATTERN_PROPERTY),
+                ) else {
+                    continue;
+                };
+                let permission_id = format!("{logical}Permission");
+                added.insert(
+                    logical.clone(),
+                    conditioned(
+                        subscription_filter(logical_id, &permission_id, group, pattern),
+                        condition,
+                    ),
+                );
+                added.insert(
+                    permission_id,
+                    conditioned(
+                        resource(
+                            "AWS::Lambda::Permission",
+                            principal_permission(
+                                logical_id,
+                                LOGS_PRINCIPAL,
+                                log_group_source_arn(group),
+                            ),
+                        ),
+                        condition,
+                    ),
+                );
+            }
             // Every other event type (a Cognito trigger) rewrites a resource beside the
             // function rather than adding one of its own; nothing is synthesized for it here.
             // An S3 event is one of those — the bucket's own `NotificationConfiguration` is
@@ -1142,6 +1275,52 @@ fn expand_function(
             _ => {}
         }
     }
+}
+
+/// The subscription filter a `CloudWatchLogs` event source becomes: the named group's
+/// matching events, delivered to the function the event belongs to.
+///
+/// `AWS::Logs::SubscriptionFilter` spells the group and the pattern exactly as the event
+/// source does, and names the function as its `DestinationArn` — read off the resource the
+/// declaration became, the same `Fn::GetAtt` form every other generated reference to it
+/// carries.
+///
+/// The filter is created only once the PERMISSION beside it exists: CloudWatch Logs resolves
+/// the destination's own resource-based policy as the filter is put, and refuses a function it
+/// may not invoke, so the generated filter depends on the generated permission rather than
+/// racing it.
+fn subscription_filter(
+    function: &str,
+    permission_id: &str,
+    group: &Value,
+    pattern: &Value,
+) -> Value {
+    let mut filter = Map::new();
+    filter.insert(LOG_GROUP_NAME_PROPERTY.to_string(), group.clone());
+    filter.insert(FILTER_PATTERN_PROPERTY.to_string(), pattern.clone());
+    filter.insert(
+        "DestinationArn".to_string(),
+        json!({ "Fn::GetAtt": [function, "Arn"] }),
+    );
+    let mut declared = resource("AWS::Logs::SubscriptionFilter", filter);
+    if let Some(members) = declared.as_object_mut() {
+        members.insert(DEPENDS_ON.to_string(), json!([permission_id]));
+    }
+    declared
+}
+
+/// The `SourceArn` the permission for a `CloudWatchLogs` event source is scoped to: the ARN of
+/// the log group whose events are delivered, with the `:*` that covers the streams under it.
+///
+/// The group is whatever the event source states it as — a name, or a reference to a group of
+/// the same template — so it is interpolated rather than pasted: an `Fn::Sub` variable the
+/// function supplies itself, which is how every other ARN this expansion writes around a value
+/// it does not know carries one ([`invoke_permission`]).
+fn log_group_source_arn(group: &Value) -> Value {
+    json!({ "Fn::Sub": [
+        arn("logs:${AWS::Region}:${AWS::AccountId}:log-group:${__LogGroupName__}:*"),
+        { "__LogGroupName__": group.clone() },
+    ]})
 }
 
 /// The version and the alias an `AutoPublishAlias` asks for, beside the function.
@@ -1164,15 +1343,13 @@ fn expand_function(
 /// what the alias property asks for.
 fn auto_published_version(
     added: &mut Map<String, Value>,
+    renamed: &mut BTreeMap<String, String>,
     declared: (&String, Option<&Value>, &Value),
     code: Option<&Value>,
     parameters: &BTreeMap<String, String>,
 ) {
     let (logical_id, condition, properties) = declared;
-    let Some(alias) = properties
-        .get(AUTO_PUBLISH_ALIAS_PROPERTY)
-        .filter(|alias| !alias.is_null())
-    else {
+    let Some(alias) = auto_published_alias(properties) else {
         return;
     };
     let hash = stated_code_sha(properties, parameters).unwrap_or_else(|| {
@@ -1202,6 +1379,10 @@ fn auto_published_version(
         );
     }
     added.insert(version_id.clone(), conditioned(published, condition));
+    // Both generated resources are REFERENCEABLE by name: the version's logical id carries a
+    // hash and the alias's is composed by the macro, so `<Fn>.Version` and `<Fn>.Alias` are
+    // what a template spells to name them ([`reference`]).
+    renamed.insert(reference(logical_id, VERSION_ID_INFIX), version_id.clone());
 
     let mut generated = Map::new();
     generated.insert("Name".to_string(), alias.clone());
@@ -1216,11 +1397,35 @@ fn auto_published_version(
     if let Some(config) = properties.get(PROVISIONED_CONCURRENCY_PROPERTY) {
         generated.insert(PROVISIONED_CONCURRENCY_PROPERTY.to_string(), config.clone());
     }
-    let named = alias.as_str().map(logical_fragment).unwrap_or_default();
     added.insert(
-        format!("{logical_id}{ALIAS_ID_INFIX}{named}"),
+        auto_published_alias_id(logical_id, alias),
         conditioned(resource("AWS::Lambda::Alias", generated), condition),
     );
+    renamed.insert(
+        reference(logical_id, ALIAS_ID_INFIX),
+        auto_published_alias_id(logical_id, alias),
+    );
+}
+
+/// The `AutoPublishAlias` a declaration states, where it states one at all: the alias the
+/// transform publishes a version for and points at it.
+///
+/// A property written as `null` states nothing, so it reads as one the declaration left out.
+fn auto_published_alias(properties: &Value) -> Option<&Value> {
+    properties
+        .get(AUTO_PUBLISH_ALIAS_PROPERTY)
+        .filter(|alias| !alias.is_null())
+}
+
+/// The logical id of the alias generated for `alias`: "AWS SAM generates … a
+/// `<function-logical-id>Alias<alias-name>`".
+///
+/// The ONE place that id is composed, so the resource the expansion adds and every reference
+/// the expansion makes to it ([`async_targets`], whose configuration is held against that
+/// alias) can never name two different resources.
+fn auto_published_alias_id(logical_id: &str, alias: &Value) -> String {
+    let named = alias.as_str().map(logical_fragment).unwrap_or_default();
+    format!("{logical_id}{ALIAS_ID_INFIX}{named}")
 }
 
 /// `value` with every reference to a template PARAMETER replaced by a FINGERPRINT of the
@@ -1357,9 +1562,7 @@ const PARAMETER_DIGEST_SALT: &str = "sam-parameter";
 /// asks for the automatic publication at all — the property has meaning only beside
 /// `AutoPublishAlias`, which is what publishes a version.
 fn auto_published_sha(properties: &Value) -> Option<&Value> {
-    properties
-        .get(AUTO_PUBLISH_ALIAS_PROPERTY)
-        .filter(|alias| !alias.is_null())?;
+    auto_published_alias(properties)?;
     properties
         .get(AUTO_PUBLISH_SHA_PROPERTY)
         .filter(|sha| !sha.is_null())
@@ -1399,11 +1602,20 @@ fn function_code(properties: &Value) -> Option<Value> {
 
 /// The execution role the transform creates for a function that names none: the role Lambda
 /// assumes, carrying the basic execution managed policy, the managed policies the
-/// declaration names, the one each of its event sources needs and one inline policy per
-/// other `Policies` entry.
+/// declaration names, the one each of its event sources needs, one inline policy per
+/// other `Policies` entry and one per ASYNCHRONOUS-INVOCATION target the declaration names
+/// ([`async_targets`]).
 fn execution_role(logical_id: &str, properties: &Value) -> Value {
-    let (declared_managed, inline) = role_policies(logical_id, properties);
+    let (declared_managed, mut inline) = role_policies(logical_id, properties);
+    // Lambda writes a failed event's payload, and an invocation record, ACTING AS this role,
+    // so a target the declaration names is a target this role is granted the write of.
+    inline.extend(async_targets::target_grants(logical_id, properties));
     let mut managed = vec![json!(arn(BASIC_EXECUTION_POLICY))];
+    // ...and the policy a TRACED function's role needs beside it, attached before the ones the
+    // declaration names, exactly as the published expansion of such a function orders them.
+    if traces_with_xray(properties) {
+        managed.push(json!(arn(XRAY_WRITE_POLICY)));
+    }
     managed.extend(declared_managed);
     for policy in event_source_policies(properties) {
         // A policy is either attached or it is not, so two events needing the same one
@@ -1436,6 +1648,20 @@ fn execution_role(logical_id: &str, properties: &Value) -> Value {
         tag_list(properties.get("Tags"), Some(CREATED_BY_TAG)),
     );
     resource("AWS::IAM::Role", role)
+}
+
+/// Whether a function's declaration asks for its invocations to be TRACED, which is what
+/// decides whether the role the transform generates carries [`XRAY_WRITE_POLICY`].
+///
+/// The mode is read as the TEXT it resolved to ([`crate::state::scalar_text`], this service's
+/// one reading of a scalar property), so a declaration that writes it as a quoted scalar is
+/// read the same way as one that writes it plainly; a value no tracing mode names — a mode
+/// that turns tracing off, or one stated through something unresolved — asks for no tracing.
+fn traces_with_xray(properties: &Value) -> bool {
+    properties
+        .get(TRACING_PROPERTY)
+        .and_then(crate::state::scalar_text)
+        .is_some_and(|mode| TRACING_MODES.contains(&mode.as_str()))
 }
 
 /// The managed policies the function's own EVENT SOURCES need on the role it executes as,
@@ -1758,6 +1984,7 @@ fn declared_target_id(event_properties: &Map<String, Value>) -> Option<Value> {
 fn expand_rest_api(
     primary: &mut Map<String, Value>,
     added: &mut Map<String, Value>,
+    renamed: &mut BTreeMap<String, String>,
     declared: (&String, &Value, &Value),
     paths: &Map<String, Value>,
 ) {
@@ -1830,6 +2057,12 @@ fn expand_rest_api(
             condition,
         ),
     );
+    // The deployment's logical id carries the definition's content hash, so `<MyApi>.Deployment`
+    // is what a template spells to name it ([`reference`]).
+    renamed.insert(
+        reference(logical_id, DEPLOYMENT_REFERENCE),
+        deployment_id.clone(),
+    );
     let stage_name = properties
         .get(STAGE_NAME_PROPERTY)
         .cloned()
@@ -1843,10 +2076,12 @@ fn expand_rest_api(
         stage.insert("Tags".to_string(), tag_list(Some(tags), None));
     }
     let suffix = stage_name.as_str().map(logical_fragment).unwrap_or_default();
+    let stage_id = format!("{logical_id}{suffix}Stage");
     added.insert(
-        format!("{logical_id}{suffix}Stage"),
+        stage_id.clone(),
         conditioned(resource("AWS::ApiGateway::Stage", stage), condition),
     );
+    renamed.insert(reference(logical_id, STAGE_REFERENCE), stage_id);
 }
 
 /// Expand one `AWS::Serverless::HttpApi` (or the implicit HTTP API) into the API and its
@@ -1862,6 +2097,7 @@ fn expand_rest_api(
 fn expand_http_api(
     primary: &mut Map<String, Value>,
     added: &mut Map<String, Value>,
+    renamed: &mut BTreeMap<String, String>,
     declared: (&String, &Value, &Value),
     routes: &Map<String, Value>,
 ) {
@@ -1925,10 +2161,12 @@ fn expand_http_api(
         Some(HTTP_DEFAULT_STAGE) | None => HTTP_DEFAULT_STAGE_SUFFIX.to_string(),
         Some(name) => format!("{}Stage", logical_fragment(name)),
     };
+    let stage_id = format!("{logical_id}{suffix}");
     added.insert(
-        format!("{logical_id}{suffix}"),
+        stage_id.clone(),
         conditioned(resource("AWS::ApiGatewayV2::Stage", stage), condition),
     );
+    renamed.insert(reference(logical_id, STAGE_REFERENCE), stage_id);
 }
 
 /// Expand one `AWS::Serverless::WebSocketApi` into the api and the stage it is deployed to.
@@ -2195,6 +2433,7 @@ fn capitalized(fragment: &str) -> String {
 /// routed through, where the template has any.
 fn implicit_api(
     added: &mut Map<String, Value>,
+    renamed: &mut BTreeMap<String, String>,
     events: &[ApiEvent],
     globals: &Value,
     rest: bool,
@@ -2221,6 +2460,7 @@ fn implicit_api(
         expand_rest_api(
             &mut primary,
             added,
+            renamed,
             (&logical_id, &declaration, &properties),
             &paths,
         );
@@ -2228,6 +2468,7 @@ fn implicit_api(
         expand_http_api(
             &mut primary,
             added,
+            renamed,
             (&logical_id, &declaration, &properties),
             &paths,
         );
@@ -2696,15 +2937,35 @@ fn rename_attribute(member: &mut Value, renamed: &BTreeMap<String, String>) {
             }
         }
         Value::String(path) => {
-            // The resource is read the way the crate's one reader of the short form reads
-            // it, so the two can never disagree about which resource a path names.
-            let resource = super::template::resource_of(path).to_string();
-            if let Some(expanded) = renamed.get(resource.as_str()) {
-                let repointed = format!("{expanded}{}", &path[resource.len()..]);
+            if let Some((named, expanded)) = repointed_name(path, renamed) {
+                let repointed = format!("{expanded}{}", &path[named..]);
                 *path = repointed;
             }
         }
         _ => {}
+    }
+}
+
+/// How much of `path` names a resource the expansion re-pointed, and the logical id it now
+/// names: the LONGEST prefix of `path` ending at a dot (or the whole of it) the map carries.
+///
+/// A dotted path names a resource and then the attribute read off it, and a name the expansion
+/// re-points is either a logical id (`Worker`) or the referenceable name of a resource it
+/// synthesized, which carries a dot of its own (`Worker.Alias`, [`reference`]). Which part of
+/// `A.B.C` names the resource is therefore decided by what the expansion published rather than
+/// by the first dot — longest first, so `${Fn.Alias.Arn}` reads its attribute off the alias and
+/// `${Fn.Arn}` off the function. A path the map carries no prefix of names nothing the
+/// expansion touched, and is left exactly as the template wrote it.
+fn repointed_name<'a>(
+    path: &str,
+    renamed: &'a BTreeMap<String, String>,
+) -> Option<(usize, &'a String)> {
+    let mut named = path.len();
+    loop {
+        if let Some(expanded) = renamed.get(&path[..named]) {
+            return Some((named, expanded));
+        }
+        named = path[..named].rfind('.')?;
     }
 }
 
@@ -2737,9 +2998,9 @@ fn rename_substitution(member: &mut Value, renamed: &BTreeMap<String, String>) {
 ///
 /// The variables are read the way the crate's one reader of them reads them
 /// ([`super::template::substitution_names`]): everything between `${` and the next `}`, the
-/// name being what precedes the first dot. A `${!Literal}` is the function's own escape and
-/// names nothing, so it never matches a renamed id; every other run of the string is copied
-/// through byte for byte.
+/// name being the part of it the expansion re-pointed ([`repointed_name`]). A `${!Literal}` is
+/// the function's own escape and names nothing, so it never matches a renamed id; every other
+/// run of the string is copied through byte for byte.
 fn renamed_substitution(
     source: &str,
     renamed: &BTreeMap<String, String>,
@@ -2757,11 +3018,11 @@ fn renamed_substitution(
         let variable = &after[..end];
         let trimmed = variable.trim();
         let name = trimmed.split('.').next().unwrap_or(trimmed);
-        match renamed.get(name) {
-            Some(expanded) if !supplied.iter().any(|variable| variable == name) => {
+        match repointed_name(trimmed, renamed) {
+            Some((named, expanded)) if !supplied.iter().any(|variable| variable == name) => {
                 // The attribute path the variable read the name off is kept as it was.
                 out.push_str(expanded);
-                out.push_str(&trimmed[name.len()..]);
+                out.push_str(&trimmed[named..]);
             }
             _ => out.push_str(variable),
         }
@@ -3329,6 +3590,426 @@ mod auto_publish_tests {
             assert!(
                 generated.is_empty(),
                 "case {resource_type:?}: expected no generated resource, got {generated:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod generated_reference_tests {
+    use super::*;
+
+    /// The logical ids the template below declares.
+    const FUNCTION_ID: &str = "Fn";
+    const REST_API_ID: &str = "Shop";
+    const HTTP_API_ID: &str = "Web";
+
+    /// The resource a `DependsOn` row hangs the reference off, and the output key every other
+    /// row carries it under.
+    const MARKER_ID: &str = "Marker";
+    const OUTPUT_KEY: &str = "Generated";
+
+    /// One way a template names another resource.
+    #[derive(Debug, Clone, Copy)]
+    enum Spelling {
+        Ref,
+        GetAttList,
+        GetAttPath,
+        Sub,
+        DependsOn,
+    }
+
+    /// Every spelling, so each row is asserted through all of them: the rule is about the NAME,
+    /// not about the function that reads it.
+    const SPELLINGS: &[Spelling] = &[
+        Spelling::Ref,
+        Spelling::GetAttList,
+        Spelling::GetAttPath,
+        Spelling::Sub,
+        Spelling::DependsOn,
+    ];
+
+    impl Spelling {
+        /// The reference as a template spells it, naming `name`.
+        fn naming(self, name: &str) -> Value {
+            match self {
+                Spelling::Ref => json!({ REF: name }),
+                Spelling::GetAttList => json!({ "Fn::GetAtt": [name, "Arn"] }),
+                Spelling::GetAttPath => json!({ "Fn::GetAtt": format!("{name}.Arn") }),
+                Spelling::Sub => json!({ FN_SUB: format!("${{{name}}}") }),
+                Spelling::DependsOn => json!(name),
+            }
+        }
+    }
+
+    /// The template the rows are expanded from: a function that publishes an alias and a
+    /// version, a REST API the function's event is routed through, and an HTTP API — each
+    /// declaration whose expansion synthesizes a resource a template can only name by its
+    /// referenceable name.
+    fn document(spelling: Spelling, name: &str) -> Value {
+        let mut sections = json!({
+            "Transform": TRANSFORM,
+            "Resources": {
+                FUNCTION_ID: { "Type": FUNCTION, "Properties": {
+                    "InlineCode": "handler",
+                    "Handler": "index.handler",
+                    "Runtime": "python3.12",
+                    AUTO_PUBLISH_ALIAS_PROPERTY: "live",
+                    EVENTS_PROPERTY: { "Route": { "Type": API_EVENT, "Properties": {
+                        EVENT_PATH_PROPERTY: "/items",
+                        EVENT_METHOD_PROPERTY: "get",
+                        REST_API_ID_PROPERTY: { REF: REST_API_ID },
+                    }}},
+                }},
+                REST_API_ID: { "Type": API, "Properties": { STAGE_NAME_PROPERTY: "live" } },
+                HTTP_API_ID: { "Type": HTTP_API, "Properties": { STAGE_NAME_PROPERTY: "beta" } },
+            },
+        });
+        match spelling {
+            // A `DependsOn` is a resource attribute, so the row that spells one hangs it off a
+            // resource of its own rather than off an output.
+            Spelling::DependsOn => {
+                sections["Resources"][MARKER_ID] = json!({
+                    "Type": "AWS::Logs::LogGroup",
+                    "Properties": { LOG_GROUP_NAME_PROPERTY: "marker" },
+                    DEPENDS_ON: spelling.naming(name),
+                });
+            }
+            _ => {
+                sections["Outputs"] = json!({ OUTPUT_KEY: { "Value": spelling.naming(name) } });
+            }
+        }
+        sections
+    }
+
+    /// The reference as the PROCESSED template reads it back.
+    fn processed(document: &Value, spelling: Spelling) -> Value {
+        let pointer = match spelling {
+            Spelling::DependsOn => format!("/Resources/{MARKER_ID}/{DEPENDS_ON}"),
+            _ => format!("/Outputs/{OUTPUT_KEY}/Value"),
+        };
+        document.pointer(&pointer).cloned().unwrap_or(Value::Null)
+    }
+
+    /// The type of the resource the expansion holds under `logical_id`, or `None` for an id it
+    /// does not hold at all.
+    fn type_of(document: &Value, logical_id: &str) -> Option<String> {
+        document
+            .pointer(&format!("/Resources/{logical_id}/Type"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    }
+
+    /// One row: a referenceable name, and the type of the generated resource it names.
+    struct Row {
+        case: &'static str,
+        name: String,
+        resource_type: &'static str,
+    }
+
+    fn rows() -> Vec<Row> {
+        vec![
+            Row {
+                case: "the alias an AutoPublishAlias publishes",
+                name: reference(FUNCTION_ID, ALIAS_ID_INFIX),
+                resource_type: "AWS::Lambda::Alias",
+            },
+            Row {
+                case: "the version an AutoPublishAlias publishes",
+                name: reference(FUNCTION_ID, VERSION_ID_INFIX),
+                resource_type: "AWS::Lambda::Version",
+            },
+            Row {
+                case: "the stage a REST API's expansion deploys",
+                name: reference(REST_API_ID, STAGE_REFERENCE),
+                resource_type: "AWS::ApiGateway::Stage",
+            },
+            Row {
+                case: "the deployment a REST API's expansion creates",
+                name: reference(REST_API_ID, DEPLOYMENT_REFERENCE),
+                resource_type: "AWS::ApiGateway::Deployment",
+            },
+            Row {
+                case: "the stage an HTTP API's expansion deploys",
+                name: reference(HTTP_API_ID, STAGE_REFERENCE),
+                resource_type: "AWS::ApiGatewayV2::Stage",
+            },
+        ]
+    }
+
+    /// A reference spelled `<declaration>.<Property>` names the resource the expansion
+    /// synthesized for that declaration, in every section and every spelling a template names a
+    /// resource by — and the id it is re-pointed to is one the processed template really
+    /// declares, under the documented type.
+    ///
+    /// The rows differ along which declaration publishes the name and which generated resource
+    /// it stands for; each is asserted through every spelling.
+    #[test]
+    fn a_referenceable_name_resolves_to_the_resource_the_expansion_synthesized() {
+        for row in rows() {
+            let Row {
+                case,
+                name,
+                resource_type,
+            } = row;
+            // The id the name is re-pointed to, read through the plainest spelling.
+            let mut expanded = document(Spelling::Ref, &name);
+            assert!(
+                expand(&mut expanded),
+                "case {case:?}: expected the transform to expand the template"
+            );
+            let resolved = processed(&expanded, Spelling::Ref)
+                .get(REF)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            assert_ne!(
+                resolved, name,
+                "case {case:?}: expected the referenceable name to be re-pointed, got \
+                 {expanded}"
+            );
+            assert_eq!(
+                type_of(&expanded, &resolved).as_deref(),
+                Some(resource_type),
+                "case {case:?}: expected {resolved:?} to be a {resource_type}, got {expanded}"
+            );
+            // The dotted name is the macro's own input: no resource of the processed template
+            // carries it.
+            assert_eq!(
+                type_of(&expanded, &name),
+                None,
+                "case {case:?}: expected no resource named {name:?}, got {expanded}"
+            );
+
+            for spelling in SPELLINGS {
+                let mut expanded = document(*spelling, &name);
+                assert!(
+                    expand(&mut expanded),
+                    "case {case:?}/{spelling:?}: expected the transform to expand the template"
+                );
+                let read = processed(&expanded, *spelling);
+                assert_eq!(
+                    read,
+                    spelling.naming(&resolved),
+                    "case {case:?}/{spelling:?}: expected the reference to name {resolved:?}, \
+                     got {read}"
+                );
+            }
+        }
+    }
+
+    /// A name no expansion published is left exactly as the template wrote it: the rule is
+    /// about the resources the macro synthesized, not about every dotted reference.
+    #[test]
+    fn a_name_the_expansion_published_nothing_for_is_left_as_written() {
+        for name in [
+            // A declaration with no generated resource of that property: an HTTP api deploys
+            // itself, so its expansion holds no deployment.
+            reference(HTTP_API_ID, DEPLOYMENT_REFERENCE),
+            // A property no generated-resources table publishes.
+            reference(FUNCTION_ID, "Role"),
+            // The function's own attribute, which is a plain `Fn::GetAtt` path.
+            reference(FUNCTION_ID, "Arn"),
+            // A declaration the template does not carry.
+            reference("Absent", ALIAS_ID_INFIX),
+        ] {
+            for spelling in SPELLINGS {
+                let mut expanded = document(*spelling, &name);
+                assert!(
+                    expand(&mut expanded),
+                    "case {name:?}/{spelling:?}: expected the transform to expand the template"
+                );
+                let read = processed(&expanded, *spelling);
+                assert_eq!(
+                    read,
+                    spelling.naming(&name),
+                    "case {name:?}/{spelling:?}: expected the reference to be left as written, \
+                     got {read}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cloudwatch_logs_event_tests {
+    use super::*;
+
+    /// The function every row declares, and the key its `Events` map carries the source under.
+    const FUNCTION_ID: &str = "Fn";
+    const EVENT_KEY: &str = "FromLogs";
+
+    /// One row: what the event source states, and whether the expansion wires the group to the
+    /// function.
+    struct Row {
+        case: &'static str,
+        /// The `LogGroupName` the source states, where it states one.
+        group: Option<Value>,
+        /// The `FilterPattern` the source states, where it states one.
+        pattern: Option<Value>,
+        /// Whether the expansion is to synthesize the filter and the permission.
+        wired: bool,
+    }
+
+    fn rows() -> Vec<Row> {
+        vec![
+            Row {
+                case: "a group named outright and a text pattern",
+                group: Some(json!("/aws/lambda/source")),
+                pattern: Some(json!("ERROR")),
+                wired: true,
+            },
+            Row {
+                case: "a group of the same template, named by reference",
+                group: Some(json!({ REF: "Source" })),
+                pattern: Some(json!("{ $.level = \"ERROR\" }")),
+                wired: true,
+            },
+            Row {
+                // "" is a pattern — the one that matches every event — so it wires the
+                // function exactly as any other does.
+                case: "the pattern that matches every event",
+                group: Some(json!({ REF: "Source" })),
+                pattern: Some(json!("")),
+                wired: true,
+            },
+            Row {
+                case: "a source stating no pattern, which the type requires",
+                group: Some(json!({ REF: "Source" })),
+                pattern: None,
+                wired: false,
+            },
+            Row {
+                case: "a source stating no log group, which the type requires",
+                group: None,
+                pattern: Some(json!("ERROR")),
+                wired: false,
+            },
+        ]
+    }
+
+    /// The template one row expands: the log group a reference names, and the function the
+    /// row's event source triggers.
+    fn document(row: &Row) -> Value {
+        let mut source = Map::new();
+        if let Some(group) = row.group.clone() {
+            source.insert(LOG_GROUP_NAME_PROPERTY.to_string(), group);
+        }
+        if let Some(pattern) = row.pattern.clone() {
+            source.insert(FILTER_PATTERN_PROPERTY.to_string(), pattern);
+        }
+        json!({
+            "Transform": TRANSFORM,
+            "Resources": {
+                "Source": { "Type": "AWS::Logs::LogGroup", "Properties": {
+                    LOG_GROUP_NAME_PROPERTY: "/aws/lambda/source",
+                }},
+                FUNCTION_ID: { "Type": FUNCTION, "Properties": {
+                    "InlineCode": "handler",
+                    "Handler": "index.handler",
+                    "Runtime": "python3.12",
+                    EVENTS_PROPERTY: { EVENT_KEY: {
+                        "Type": CLOUDWATCH_LOGS_EVENT,
+                        "Properties": Value::Object(source),
+                    }},
+                }},
+            },
+        })
+    }
+
+    /// A `CloudWatchLogs` event source becomes the subscription filter that delivers the named
+    /// group's matching events to the function, plus the permission that lets CloudWatch Logs
+    /// invoke it — and the filter is created after that permission.
+    ///
+    /// The rows differ along how the group is named (outright, by reference), what the pattern
+    /// is (text, a filter expression, the one that matches everything) and whether the source
+    /// states both members the type requires.
+    #[test]
+    fn a_cloudwatch_logs_event_becomes_a_subscription_filter_and_its_permission() {
+        for row in rows() {
+            let mut expanded = document(&row);
+            assert!(
+                expand(&mut expanded),
+                "case {:?}: expected the transform to expand the template",
+                row.case
+            );
+            let filter_id = format!("{FUNCTION_ID}{EVENT_KEY}");
+            let permission_id = format!("{filter_id}Permission");
+            let filter = expanded
+                .pointer(&format!("/Resources/{filter_id}"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let permission = expanded
+                .pointer(&format!("/Resources/{permission_id}"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if !row.wired {
+                assert!(
+                    filter.is_null() && permission.is_null(),
+                    "case {:?}: expected nothing synthesized for an incomplete source, got \
+                     {expanded}",
+                    row.case
+                );
+                continue;
+            }
+
+            assert_eq!(
+                filter.get("Type").and_then(Value::as_str),
+                Some("AWS::Logs::SubscriptionFilter"),
+                "case {:?}: expected a subscription filter, got {expanded}",
+                row.case
+            );
+            assert_eq!(
+                filter
+                    .pointer(&format!("/Properties/{LOG_GROUP_NAME_PROPERTY}"))
+                    .cloned(),
+                row.group.clone(),
+                "case {:?}: expected the filter on the group the source names, got {filter}",
+                row.case
+            );
+            assert_eq!(
+                filter
+                    .pointer(&format!("/Properties/{FILTER_PATTERN_PROPERTY}"))
+                    .cloned(),
+                row.pattern.clone(),
+                "case {:?}: expected the pattern the source states, got {filter}",
+                row.case
+            );
+            assert_eq!(
+                filter.pointer("/Properties/DestinationArn").cloned(),
+                Some(json!({ "Fn::GetAtt": [FUNCTION_ID, "Arn"] })),
+                "case {:?}: expected the function as the filter's destination, got {filter}",
+                row.case
+            );
+            // The destination's policy is resolved as the filter is put, so the filter waits
+            // for the grant beside it.
+            assert_eq!(
+                filter.get(DEPENDS_ON).cloned(),
+                Some(json!([permission_id])),
+                "case {:?}: expected the filter to depend on its permission, got {filter}",
+                row.case
+            );
+
+            assert_eq!(
+                permission.get("Type").and_then(Value::as_str),
+                Some("AWS::Lambda::Permission"),
+                "case {:?}: expected the invoke permission, got {expanded}",
+                row.case
+            );
+            assert_eq!(
+                permission.pointer("/Properties/Principal").cloned(),
+                Some(json!(LOGS_PRINCIPAL)),
+                "case {:?}: expected CloudWatch Logs as the grantee, got {permission}",
+                row.case
+            );
+            assert_eq!(
+                permission.pointer("/Properties/SourceArn").cloned(),
+                Some(json!({ FN_SUB: [
+                    arn("logs:${AWS::Region}:${AWS::AccountId}:log-group:${__LogGroupName__}:*"),
+                    { "__LogGroupName__": row.group.clone() },
+                ]})),
+                "case {:?}: expected the grant scoped to the subscribed group, got {permission}",
+                row.case
             );
         }
     }

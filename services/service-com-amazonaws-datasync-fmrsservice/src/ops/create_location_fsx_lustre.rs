@@ -10,6 +10,11 @@
 //! `LocationUri`, and a request that names none takes the file system's root directory,
 //! which `Subdirectory`'s own documentation states is the default.
 //!
+//! Nothing is stored before the file system the request references is resolved against the
+//! service that OWNS file systems ([`crate::state::fsx_file_system`]): a reference Amazon FSx
+//! reports it does not hold is refused with the one modelled client error, because a location
+//! on a file system nobody created could never be read or written by a transfer.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -173,6 +178,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
+
+        // The pre-flight DataSync performs before it stores the location: the file system the
+        // request references is a resource of Amazon FSx, so a reference that service reports
+        // it does not hold is one no transfer could ever mount, and the create is refused
+        // before anything is stored. Amazon FSx answers the question
+        // ([`crate::state::fsx_file_system::file_system_is_absent`]) and an answer it did not
+        // give establishes nothing.
+        if crate::state::fsx_file_system::file_system_is_absent(
+            ctx.callback(),
+            &region,
+            &input.fsx_filesystem_arn,
+        )
+        .await
+        {
+            return Err(CreateLocationFsxLustreErrorModeled::InvalidRequestException(
+                crate::state::fsx_file_system::absent_file_system_refusal(
+                    &input.fsx_filesystem_arn,
+                ),
+            )
+            .into());
+        }
 
         // The mount path in force: the one the request asked for, or the file system's
         // root directory, which is what `Subdirectory` documents a request that leaves it

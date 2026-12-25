@@ -9,14 +9,14 @@
 //! The rule under test: a write that names an Amazon SES identity as the sender of a
 //! pool's email — `EmailConfiguration.SourceArn` on `CreateUserPool` and
 //! `UpdateUserPool`, `AccountTakeoverRiskConfiguration.NotifyConfiguration.SourceArn`
-//! on `SetRiskConfiguration` — is served only once Amazon SES answers that the ARN
-//! names an email identity of this account, that the identity's
-//! sending-authorization policies let Amazon Cognito send through it for this pool,
-//! and that Amazon SES has verified it for sending. Each of the three answers is
-//! refused with the error class that operation models for it, and a refused write
-//! stores NOTHING: no pool for a create, the email configuration the pool already
-//! held for an update, and the risk configuration the level already held for a
-//! risk-configuration write.
+//! on `SetRiskConfiguration` — is served once Amazon SES answers that the ARN names an
+//! email identity of this account and that Amazon SES has verified that identity for
+//! sending; where it has NOT verified it, the identity's own sending-authorization
+//! policies decide which refusal the write owes, as does an account holding no such
+//! identity. Each answer is refused with the error class that operation models for it,
+//! and a refused write stores NOTHING: no pool for a create, the email configuration
+//! the pool already held for an update, and the risk configuration the level already
+//! held for a risk-configuration write.
 //!
 //! The rows span what the rule generalises over rather than one recorded request: the
 //! SERVICE the ARN names, the ACCOUNT it names, whether the account holds the
@@ -251,13 +251,14 @@ async fn poll_until_verified(router: &MultiServiceRouter, identity: &str) {
 /// What Amazon SES answers about one sender, which is what decides the refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
-    /// The identity authorizes Amazon Cognito and is verified: the write is served.
+    /// Amazon SES has verified the identity for sending: the write is served.
     Usable,
     /// The value names no email identity of this account.
     ForeignArn,
-    /// The account's identity grants Amazon Cognito no send through it.
+    /// Amazon SES has not verified the identity and nothing of this account's grants
+    /// Amazon Cognito a send through it.
     WithholdsSending,
-    /// It authorizes Amazon Cognito and Amazon SES has not verified it.
+    /// Its policies authorize Amazon Cognito and Amazon SES has not verified it.
     Unverified,
 }
 
@@ -313,6 +314,11 @@ async fn senders(router: &MultiServiceRouter) -> Vec<SenderCase> {
     )
     .await;
     poll_until_verified(router, "sender@example.com").await;
+    // An ADDRESS identity Amazon SES goes on to verify that carries no
+    // sending-authorization policy at all: an identity of this account that Amazon SES
+    // reports as verified for sending needs none.
+    create_identity(router, "open@example.com").await;
+    poll_until_verified(router, "open@example.com").await;
 
     vec![
         SenderCase {
@@ -360,6 +366,11 @@ async fn senders(router: &MultiServiceRouter) -> Vec<SenderCase> {
         SenderCase {
             case: "an authorized address identity Amazon SES has verified",
             source_arn: identity_arn("sender@example.com"),
+            verdict: Verdict::Usable,
+        },
+        SenderCase {
+            case: "a verified address identity with no sending-authorization policy",
+            source_arn: identity_arn("open@example.com"),
             verdict: Verdict::Usable,
         },
     ]

@@ -16,9 +16,11 @@
 //!   caller sent;
 //! * every asset's `ETag` is a hash of the bytes returned, so a repeat request
 //!   is byte-identical and carries the same `ETag`;
-//! * every asset reports the media type of the document it IS, and its
-//!   `Cache-Control` and `PricingBucket` come from the catalog in engine state,
-//!   not from the handler;
+//! * every asset is delivered under the media type its source names — a stored
+//!   object of the asset bucket under that bucket's stored type, a computed body
+//!   under its own catalog record's type — and its `Cache-Control` and
+//!   `PricingBucket` come from the catalog in engine state, not from the
+//!   handler;
 //! * an address the catalog does not carry is a `ResourceNotFoundException`,
 //!   and a parameter outside a documented rule is a `ValidationException`.
 
@@ -121,19 +123,14 @@ pub(crate) fn header(response: &http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// The media type a STORED asset at `path` is served with: the type of the
-/// document it IS — the glyph protobuf for a `.pbf` range, the PNG sheet or the
-/// JSON index for the two files of a sprite sheet. Named through the catalog's
-/// constants rather than written out here; the spellings themselves are pinned
-/// by `asset_media_types.rs`.
-fn stored_asset_media_type(path: &str) -> &'static str {
-    if path.ends_with(".pbf") {
-        assets::GLYPH_CONTENT_TYPE
-    } else if path.ends_with(".png") {
-        assets::SPRITE_SHEET_CONTENT_TYPE
-    } else {
-        assets::SPRITE_INDEX_CONTENT_TYPE
-    }
+/// The media type a STORED asset is served with: the asset bucket's own stored
+/// type, which every object of it — a glyph range, the PNG sheet, the JSON
+/// index — is delivered under. Read from the catalog rather than written out
+/// here; the spelling itself is pinned by `asset_media_types.rs`.
+fn stored_asset_media_type(emulator: &Emulator) -> String {
+    let catalog = emulator.catalog();
+    let media_type = catalog.lock().asset_delivery.content_type.clone();
+    media_type
 }
 
 /// The wire error code of a failed response: restJson1 carries it in
@@ -318,8 +315,8 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
             }
 
             // The sprite sheet and its index, followed to GetSprites. The two
-            // files are two different documents, so each is delivered with the
-            // media type of the document it is.
+            // files are two different documents, and both are delivered as
+            // objects of the asset bucket, under its stored media type.
             let sprite = document["sprite"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a style must declare a sprite URL"));
@@ -327,7 +324,7 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
                 let path = path_of(&format!("{sprite}{suffix}"));
                 let response = emulator.get(&path).await;
                 assert_ok(&format!("{case} sprite {suffix}"), &response);
-                let expected = stored_asset_media_type(&path);
+                let expected = stored_asset_media_type(&emulator);
                 assert_eq!(
                     header(&response, "content-type"),
                     expected,
@@ -1219,13 +1216,15 @@ async fn the_sprite_index_describes_the_sheet_it_is_paired_with() {
                 assert_ok(&case, &index);
                 assert_eq!(
                     header(&sheet, "content-type"),
-                    assets::SPRITE_SHEET_CONTENT_TYPE,
-                    "case {case:?}: the sheet is a PNG and reports the PNG media type"
+                    stored_asset_media_type(&emulator),
+                    "case {case:?}: the sheet is an object of the asset bucket and reports its \
+                     stored media type"
                 );
                 assert_eq!(
                     header(&index, "content-type"),
-                    assets::SPRITE_INDEX_CONTENT_TYPE,
-                    "case {case:?}: the index is a JSON document and reports the JSON media type"
+                    stored_asset_media_type(&emulator),
+                    "case {case:?}: the index is an object of the asset bucket and reports its \
+                     stored media type"
                 );
                 assert_eq!(
                     header(&sheet, "etag"),
@@ -1329,8 +1328,9 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
-                assets::GLYPH_CONTENT_TYPE,
-                "case {case:?}: a glyph range reports the glyph protobuf's media type"
+                stored_asset_media_type(&emulator),
+                "case {case:?}: a glyph range is delivered under the asset bucket's stored media \
+                 type"
             );
             assert_eq!(
                 header(&response, "etag"),
@@ -1947,8 +1947,8 @@ fn stored_asset_paths() -> Vec<String> {
 
 /// A stored asset is served out of the object store, so every one of them —
 /// every glyph range and every sprite file — carries the delivery headers of the
-/// object version it was read from, while reporting the media type of the
-/// document it is.
+/// object version it was read from, and is delivered under that bucket's stored
+/// media type.
 ///
 /// The version id identifies the stored content: it is the same on a repeat read
 /// of one asset, the same for two assets whose bytes are the same, and different
@@ -1967,8 +1967,8 @@ async fn stored_assets_carry_the_object_store_delivery_headers() {
         assert_ok(&path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            stored_asset_media_type(&path),
-            "case {path:?}: a stored asset reports the media type of the document it is, got {:?}",
+            stored_asset_media_type(&emulator),
+            "case {path:?}: a stored asset reports the asset bucket's stored media type, got {:?}",
             header(&response, "content-type")
         );
         assert_eq!(

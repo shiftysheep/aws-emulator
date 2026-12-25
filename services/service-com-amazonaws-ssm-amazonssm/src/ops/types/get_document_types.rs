@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#GetDocumentRequest")]
+/// The read's input, declared from the OVERLAY model (`smithy-model/local-additions.json`,
+/// see `smithy-model/LOCAL-ADDITIONS.md`): the `Name`'s target is the one shape of this input
+/// whose published expression is not the one the service applies — the service ADDRESSES a
+/// document by a name of up to 200 characters where the snapshot's `DocumentARN` stops at 128 —
+/// so declaring this input from the overlay carries both halves of that member's behaviour:
+/// which names it admits, and which expression a refusal of one states. The sibling reads are
+/// declared the same way (`types/describe_document_types.rs`,
+/// `types/list_document_versions_types.rs`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#GetDocumentRequest",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetDocumentInput {
     pub name: String,

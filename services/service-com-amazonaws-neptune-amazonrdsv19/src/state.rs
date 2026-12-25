@@ -45,11 +45,13 @@ pub use event_categories::{
     EVENT_CATEGORIES,
 };
 pub use serverless_platform_versions::{
-    default_serverless_v2_platform_version, page_catalog, resolve_platform_version_max_records,
-    serverless_platform_version_description, serverless_platform_version_to_shape,
+    check_serverless_v2_scaling, default_serverless_v2_platform_version, page_catalog,
+    resolve_platform_version_max_records, serverless_platform_version_description,
+    serverless_platform_version_to_shape, serverless_v2_configured_capacity_range,
     serverless_v2_platform_versions, ServerlessPlatformVersion,
     DEFAULT_PLATFORM_VERSION_MAX_RECORDS, PLATFORM_VERSION_DISABLED, PLATFORM_VERSION_ENABLED,
-    PLATFORM_VERSION_MAX_RECORDS_BOUNDS, SERVERLESS_V2_PLATFORM_VERSIONS,
+    PLATFORM_VERSION_MAX_RECORDS_BOUNDS, SERVERLESS_V2_FLOOR_ABOVE_CEILING_MESSAGE,
+    SERVERLESS_V2_PLATFORM_VERSIONS,
 };
 
 use crate::ops::types::{

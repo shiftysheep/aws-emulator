@@ -101,17 +101,47 @@ impl Supplied {
     /// The caller's bytes are authoritative, so this REPLACES whatever a definition
     /// document of the same value left behind — including the absence of an entry,
     /// where the caller's own bytes are already the canonical encoding.
+    ///
+    /// Bounded by [`MAX_SUPPLIED_DOCUMENTS`], exactly as every other path that remembers a
+    /// document is: this is reached once per document the walk is GIVEN, so what one
+    /// definition can ask to be remembered is capped rather than left to grow with the
+    /// documents a run meets. An entry the map ALREADY holds is replaced whatever the count
+    /// is — the caller's bytes stay authoritative for a document already remembered — and
+    /// only a NEW one is refused once the bound is reached.
     pub(super) fn supplied(&mut self, text: &str) {
         let Ok(value) = serde_json::from_str::<Value>(text) else {
             return;
         };
         let canonical = value.to_string();
         self.poisoned.remove(&canonical);
-        self.texts.remove(&canonical);
-        if canonical == text {
+        let held = self.texts.remove(&canonical).is_some();
+        if canonical == text || (!held && self.texts.len() >= MAX_SUPPLIED_DOCUMENTS) {
             return;
         }
         self.texts.insert(canonical, text.to_string());
+    }
+
+    /// Remember that the run a call reached answered NO BYTES AT ALL, so the document that
+    /// answer holds — the null document — is reported as the nothing it answered.
+    ///
+    /// The answer's bytes are authoritative for the same reason a caller's are
+    /// ([`Supplied::supplied`]): they are a document this walk was GIVEN rather than one it
+    /// built, and a `Task` state whose `Resource` names a Lambda function reports the run's
+    /// own answer. So this REPLACES whatever a definition document of the same value left
+    /// behind.
+    ///
+    /// Bounded by [`MAX_SUPPLIED_DOCUMENTS`], exactly as the definition's own documents
+    /// are: a walk makes one call per `Task` state it enters, so without a bound a
+    /// definition that loops could grow this without end. An entry the map ALREADY holds is
+    /// replaced whatever the count is, and only a NEW one is refused at the bound.
+    pub(super) fn answered_nothing(&mut self, value: &Value) {
+        let canonical = value.to_string();
+        self.poisoned.remove(&canonical);
+        let held = self.texts.remove(&canonical).is_some();
+        if canonical.is_empty() || (!held && self.texts.len() >= MAX_SUPPLIED_DOCUMENTS) {
+            return;
+        }
+        self.texts.insert(canonical, String::new());
     }
 
     /// Remember every DATA document the DEFINITION writes, state by state: the
@@ -298,4 +328,61 @@ impl Drop for GivenDocuments {
 /// record of them is not in scope ([`GivenDocuments`]).
 pub(super) fn reported_document(value: &Value) -> String {
     GIVEN.with(|given| given.borrow().echo(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a run that answered NO BYTES AT ALL produced the null document, and a walk
+    /// that was answered by one reports that document as the nothing it answered rather
+    /// than as the four characters this process writes a null in
+    /// ([`Supplied::answered_nothing`]) — exactly as the execution's own input is reported
+    /// in the caller's own bytes.
+    #[test]
+    fn a_run_that_answered_nothing_reports_the_nothing_it_answered() {
+        let mut supplied = Supplied::default();
+        supplied.answered_nothing(&Value::Null);
+        let reported = supplied.echo(&Value::Null);
+        assert_eq!(
+            reported, "",
+            "expected the null document to be reported as the nothing the run answered, got \
+             {reported:?}"
+        );
+        // And nothing else the walk carries is reported as that: the entry is the one
+        // document the answer held.
+        for document in [
+            Value::String(String::new()),
+            ::serde_json::json!({ "echo": 7 }),
+            ::serde_json::json!([1, 2, 3]),
+        ] {
+            let reported = supplied.echo(&document);
+            assert_eq!(
+                reported,
+                document.to_string(),
+                "expected {document} to be reported as the walk produced it, got {reported:?}"
+            );
+        }
+    }
+
+    /// And a document NOTHING answered is reported in the encoding the walk produced it in,
+    /// which is what every document a definition BUILDS is reported in — one row per shape
+    /// of document the walk carries.
+    #[test]
+    fn a_document_no_answer_carried_is_reported_as_it_was_produced() {
+        let supplied = Supplied::default();
+        for document in [
+            Value::Null,
+            Value::String(String::new()),
+            ::serde_json::json!({ "echo": 7 }),
+            ::serde_json::json!([1, 2, 3]),
+        ] {
+            let reported = supplied.echo(&document);
+            assert_eq!(
+                reported,
+                document.to_string(),
+                "expected {document} to be reported as the walk produced it, got {reported:?}"
+            );
+        }
+    }
 }

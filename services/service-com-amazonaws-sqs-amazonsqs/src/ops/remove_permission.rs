@@ -180,6 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the audit record below, the way the real service's trail does.
         let akid = ::emulator_server::extract_akid(&ctx.parts().headers);
 
+        // "The identification of the permission you want to remove" is a parameter the call
+        // cannot be served without, and text holding no character carries it no more than
+        // leaving it out did (`sqs::absent_required_parameter`): the refusal names the
+        // parameter the request did not carry rather than judging a value it never supplied.
+        if input.label.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::missing_parameter(
+                sqs::PERMISSION_LABEL_PARAMETER,
+            ));
+        }
+
         let store = sqs::service_state(&*self.engine).ok_or_else(|| {
             RemovePermissionErrorModeled::UnsupportedOperation(sqs::store_unavailable())
         })?;
@@ -222,21 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .queue_mut(&region, &name)
             .expect("the queue was resolved out of this same store");
 
-        // A label is refused for its own form before it is looked for, so a value that
-        // could never have been granted is answered the same way whatever the queue's
-        // policy holds.
-        if let Some(message) = sqs::permission_label_refusal(&input.label) {
-            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                message,
-            ));
-        }
         if !queue.revoke_permission(&input.label, ::std::time::SystemTime::now()) {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                sqs::invalid_parameter_message(
-                    &input.label,
-                    sqs::PERMISSION_LABEL_PARAMETER,
-                    sqs::LABEL_NOT_FOUND,
-                ),
+                sqs::permission_label_message(&input.label, sqs::LABEL_NOT_FOUND),
             ));
         }
 

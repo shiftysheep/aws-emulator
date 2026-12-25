@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDiscoveryStatuses
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDiscoveryStatuses`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDiscoveryStatuses::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the state of API discovery for each source the account's
+//! discovery configuration names — `STOPPED` until a start reaches it, `PROVISIONING`
+//! while a started source is coming up and `RUNNING` once it has — one page at a time,
+//! and refuses with `ResourceNotFoundException` while the account holds no configuration.
+//! Reads only: nothing but the transitions the clock already made due is written here.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +150,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDiscoveryStatuses` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDiscoveryStatusesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDiscoveryStatuses"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListDiscoveryStatusesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        // The token names the source the previous page stopped on, so a resumed listing
+        // continues strictly after it — and keeps working when a put has since removed
+        // that source from the configuration.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(discovery_source) => Some(discovery_source),
+                None => {
+                    return Err(ListDiscoveryStatusesErrorModeled::BadRequestException(
+                        BadRequestException {
+                            message: "The value of nextToken is not valid: it is not a token \
+                                      this service issued."
+                                .to_string(),
+                        },
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // A listing is always bounded: the model bounds `maxResults` to 1..100, so the
+        // boundary validator has already refused a value outside it; an absent one pages
+        // at the service's own default.
+        let page_size = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map_or(crate::state::DEFAULT_MAX_RESULTS, |max_results| {
+                max_results.clamp(1, crate::state::DEFAULT_MAX_RESULTS)
+            });
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        // The only write a reporting operation makes: the transitions the clock has
+        // already made due, which were owed at this instant whether or not anybody read
+        // anything.
+        store.settle(now);
+
+        // A discovery status is the state of discovery for one source of the account's
+        // configuration, so an account that never wrote one has no configuration whose
+        // sources could be reported.
+        let Some(configuration) = store.discovery_configuration.as_ref() else {
+            return Err(
+                ListDiscoveryStatusesErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::DISCOVERY_CONFIGURATION_NOT_FOUND_MESSAGE
+                            .to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let matching: Vec<DiscoveryStatus> = configuration
+            .discovery_statuses()
+            .into_iter()
+            .filter(|status| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| status.discovery_source.as_str() > after)
+            })
+            // `discoverySource` selects the one source's status: "the AWS service that is
+            // the SOURCE of discovered APIs", and a configuration that does not name it
+            // has no status to report for it.
+            .filter(|status| {
+                input
+                    .discovery_source
+                    .as_deref()
+                    .is_none_or(|source| status.discovery_source == source)
+            })
+            .collect();
+
+        let truncated = matching.len() > page_size;
+        let items: Vec<DiscoveryStatus> = matching.into_iter().take(page_size).collect();
+
+        Ok(ListDiscoveryStatusesOutput {
+            // A token only when sources remain after this page.
+            next_token: if truncated {
+                items
+                    .last()
+                    .map(|status| crate::state::encode_page_token(&status.discovery_source))
+            } else {
+                None
+            },
+            items,
+        })
     }
 }

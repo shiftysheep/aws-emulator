@@ -208,9 +208,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|fleet_id| state.fleets.get_mut(fleet_id))
         else {
+            // The template this operation states an absent fleet in: the service NAMES the
+            // fleet first and ends on the fixed `does not exist`, with no full stop — the
+            // same sentence shape it states an absent game session in. The one variable
+            // part is the identifier the CALLER supplied, carried verbatim, since either
+            // of the two forms `FleetIdOrArn` accepts selects the same fleet and the
+            // caller has only what it sent to recognise in the refusal.
             return Err(UpdateFleetAttributesErrorModeled::NotFoundException(
                 NotFoundException {
-                    message: Some(format!("The fleet {} was not found.", input.fleet_id)),
+                    message: Some(format!("Fleet {} does not exist", input.fleet_id)),
                 },
             )
             .into());

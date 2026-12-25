@@ -263,15 +263,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The last date and time that the monitor was modified" — so the timestamp
         // moves for a request that changed the record, and a request whose
         // additions and removals leave the lists as they were is a no-op. A result
-        // this monitor cannot hold is refused before anything is applied, so the
-        // record (and `modifiedAt`) is exactly as it was.
+        // this monitor cannot hold is refused before anything is applied — too many
+        // entries, too few, or entries naming places a monitor of this monitor's
+        // Region cannot measure flows between — so the record (and `modifiedAt`) is
+        // exactly as it was.
         let changed = match monitor.apply_update(&input) {
             Ok(changed) => changed,
-            Err((member, reason)) => {
-                return Err(UpdateMonitorErrorModeled::ValidationException(
-                    crate::state::field_validation(member, reason),
-                )
-                .into())
+            Err(refusal) => {
+                return Err(UpdateMonitorErrorModeled::ValidationException(refusal).into())
             }
         };
         if changed {

@@ -190,28 +190,28 @@ impl PermissionFilter<'_> {
 /// it — so an identity whose role was revoked between two pages does not cut the listing
 /// short. The token is `Some` only when an admitted entry is left after the page, so the
 /// last page of a listing carries none.
+///
+/// That is [`crate::state::cut_page`]'s rule, which every paginated read of this service
+/// cuts its page by; this is how the permission listing states it: the sequence is the
+/// stored identities the request asked about, ordered by [`PermissionHolder`]'s own `Ord`,
+/// with the position rendered by [`PermissionHolder::token`] and the page carrying the
+/// `PermissionEntry` each identity holds.
 pub fn page(
     permissions: &BTreeMap<PermissionHolder, String>,
     filter: &PermissionFilter<'_>,
     resume_at: Option<&PermissionHolder>,
     page_size: usize,
 ) -> (Vec<PermissionEntry>, Option<String>) {
-    let mut entries = Vec::new();
-    let mut next_token = None;
-    for (holder, role) in permissions {
-        if resume_at.is_some_and(|start| holder < start) {
-            continue;
-        }
-        if !filter.admits(holder) {
-            continue;
-        }
-        if entries.len() == page_size {
-            next_token = Some(holder.token());
-            break;
-        }
-        entries.push(holder.to_entry(role));
-    }
-    (entries, next_token)
+    crate::state::cut_page(
+        permissions
+            .iter()
+            .filter(|(holder, _)| filter.admits(holder)),
+        resume_at,
+        page_size,
+        |(holder, _)| Some(*holder),
+        |(holder, _)| holder.token(),
+        |(holder, role)| holder.to_entry(role.as_str()),
+    )
 }
 
 /// Apply one `UpdateInstruction` to a workspace's permissions.

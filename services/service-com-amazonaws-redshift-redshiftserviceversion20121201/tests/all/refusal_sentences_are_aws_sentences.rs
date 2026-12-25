@@ -69,11 +69,12 @@ async fn a_marker_no_page_handed_out_is_refused_with_the_cursor_it_carried() {
         ("a cursor of several kilobytes", "b792c425a18119e9".repeat(256)),
     ];
 
-    // One pager serves every paginated read, so the rule is asserted across the
-    // operations it cuts pages for.
+    // The pager serves every paginated read, so the rule is asserted across the
+    // operations it refuses a cursor for. `DescribeClusters` pages under its own
+    // window, where such a cursor is served as the sequence's empty end
+    // (`crate::describe_clusters_identifier_filter`).
     for action in [
         "DescribeReservedNodes",
-        "DescribeClusters",
         "DescribeClusterVersions",
         "DescribeSnapshotCopyGrants",
         "DescribeEventSubscriptions",

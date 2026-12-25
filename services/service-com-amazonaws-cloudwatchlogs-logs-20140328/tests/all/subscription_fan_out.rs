@@ -94,6 +94,11 @@ pub(crate) fn past_deletion() -> Duration {
     DELETION_DELAY + Duration::from_millis(400)
 }
 
+/// How far out a case arms a transition when it needs a stream to STAY inside it
+/// ([`Emulator::hold_stream_creating`]): a century, so the status the case is about is the status
+/// its requests land in whatever the host's speed.
+const A_CENTURY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 /// CloudWatch Logs, Kinesis and CloudWatch on ONE shared engine, reached over the wire —
 /// the same assembly `core/router` performs, with three services mounted. The in-process
 /// callback a delivery travels over is the router's own, so a record that is not written by
@@ -101,6 +106,7 @@ pub(crate) fn past_deletion() -> Duration {
 /// CloudWatch's own metric store cannot be read back through CloudWatch.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -142,10 +148,32 @@ impl Emulator {
         }
         router.register_service(
             service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// Hold the stream `stream` inside the `CREATING` its create armed, by arming that transition
+    /// a century out in the store the stream's own service reads.
+    ///
+    /// A read of a stream's lifecycle is answered once the transition the clock owes it has fallen
+    /// due, so a case about a stream that is still being created arms that transition far enough
+    /// out that nothing settles it — whatever the host's speed, and without waiting for anything.
+    pub(crate) fn hold_stream_creating(&self, case: &str, stream: &str) {
+        let held = self
+            .engine
+            .state::<service_com_amazonaws_kinesis_kinesis_20131202::state::ComAmazonawsKinesisKinesis20131202State>();
+        let mut store = held.lock();
+        let stored = store
+            .streams
+            .get_mut(
+                &service_com_amazonaws_kinesis_kinesis_20131202::state::RegionalName::new(
+                    REGION, stream,
+                ),
+            )
+            .unwrap_or_else(|| panic!("case {case}: the create stored the stream {stream}"));
+        stored.active_at = std::time::SystemTime::now() + A_CENTURY;
     }
 
     /// One `awsQuery` IAM action that must succeed — how a suite on an [`Emulator::with_iam`]

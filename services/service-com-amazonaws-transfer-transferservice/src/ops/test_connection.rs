@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.callback(),
             &state,
             &st::request_region(ctx.parts()),
-            connector.url.as_deref(),
+            &st::sftp_target::Target::of(&connector),
             sftp_config,
         )
         .await;

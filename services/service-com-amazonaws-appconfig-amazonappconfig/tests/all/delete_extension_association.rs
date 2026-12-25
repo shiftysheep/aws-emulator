@@ -92,7 +92,6 @@ async fn listed_ids(router: &MultiServiceRouter, case: &str) -> Vec<String> {
 /// One application, with an environment and a configuration profile under it, and the
 /// three ARNs an extension may be associated to.
 struct Tree {
-    application: String,
     application_arn: String,
     environment_arn: String,
     profile_arn: String,
@@ -108,7 +107,6 @@ async fn tree(router: &MultiServiceRouter, name: &str) -> Tree {
         profile_arn: arn(&format!(
             "application/{application}/configurationprofile/{profile}"
         )),
-        application,
     }
 }
 
@@ -266,9 +264,9 @@ async fn deleting_an_association_takes_it_out_of_state_and_leaves_the_rest() {
             tags: None,
         },
         Row {
-            case: "an account extension by id, on an application named by its id, tagged",
+            case: "an account extension by id, on an application by ARN, tagged",
             extension: |fixtures| fixtures.created_id.clone(),
-            resource: |tree| tree.application.clone(),
+            resource: |tree| tree.application_arn.clone(),
             version: None,
             parameters: Some(json!({ "mandatory": "yes", "optional": "also set" })),
             tags: Some(json!({ "only": "tag" })),

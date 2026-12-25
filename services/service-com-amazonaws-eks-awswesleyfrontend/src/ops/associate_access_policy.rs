@@ -177,20 +177,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         };
-        // The state this reports is the ACCESS ENTRY's, which `InvalidRequestException`
-        // models no member for, so this payload names no resource either (see
-        // `invalid_parameter` above). The authentication-mode gate further down
-        // reports the CLUSTER's own configuration, so that one names the cluster.
-        let invalid_request = |message: String| {
-            AssociateAccessPolicyError::from(
-                AssociateAccessPolicyErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(message),
-                        ..Default::default()
-                    },
-                ),
-            )
-        };
         // Both resource lookups report the same modelled failure with the same
         // generic, memberless payload (see [`state::resource_not_found`]): which of
         // the two is missing is not something the caller is told apart.
@@ -248,16 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found());
         };
 
-        // "If you set the value to `EC2_LINUX` or `EC2_WINDOWS`, you can't specify
-        // values for `kubernetesGroups`, or associate an `AccessPolicy` to the access
-        // entry" (`CreateAccessEntryRequest$type`). The entry exists and the request
-        // is well formed — it is the state of the entry that forbids this, which is
-        // what `InvalidRequestException` reports.
-        if state::is_self_managed_node_entry_type(&entry.entry_type) {
-            return Err(invalid_request(format!(
-                "An access policy cannot be associated to an access entry of type {}.",
-                entry.entry_type
-            )));
+        // An access policy is associated to the Kubernetes identity the entry confers,
+        // and only a `STANDARD` entry carries one the caller composes: every other type
+        // stands for a node or a Pod Amazon EKS admits itself, whose permissions are the
+        // server's. So this operation applies to `STANDARD` entries alone and states the
+        // one sentence this API words that for ([`state::ACCESS_ENTRY_NOT_STANDARD`]),
+        // the same sentence `UpdateAccessEntry` states for the same rule.
+        if let Some(why) = state::access_entry_not_standard_refusal(&entry.entry_type) {
+            return Err(invalid_parameter(why.to_string()));
         }
 
         // "The ARN of the AccessPolicy that you're associating. For a list of ARNs,

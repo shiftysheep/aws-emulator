@@ -33,7 +33,9 @@ use super::account_wide_read_authorization::{
     REGION,
 };
 use super::denied_launch_probe_encoded_message::{assumed, role_with, sentence_and_blob};
-use super::ec2_query::{element as opt_element, elements, error_code, error_message};
+use super::ec2_query::{
+    assert_refusal_pointer, element as opt_element, elements, error_code, error_message,
+};
 
 /// EC2's error code for a caller that may not perform the action it asked for.
 const UNAUTHORIZED_OPERATION: &str = "UnauthorizedOperation";
@@ -580,15 +582,16 @@ async fn a_group_create_probe_is_decided_by_the_vpc_the_policy_admits() {
             (403, UNAUTHORIZED_OPERATION),
             "case {case:?} / another VPC: expected the unauthorized refusal, got {status} {body}"
         );
-        assert_eq!(
-            error_message(&body),
-            format!(
+        assert_refusal_pointer(
+            &format!("{case} / another VPC"),
+            &error_message(&body),
+            &format!(
                 "{NOT_AUTHORIZED_SENTENCE} User: {principal} is not authorized to perform: \
                  {CREATE_GROUP_ACTION} on resource: {} {}.",
                 vpc_arn(&fixtures.other_vpc),
                 no_allow(CREATE_GROUP_ACTION)
             ),
-            "case {case:?} / another VPC: expected IAM's refusal wording, got {body}"
+            REGION,
         );
     }
 
@@ -648,10 +651,11 @@ async fn a_read_answers_no_condition_key_about_the_resources_it_names() {
         !refused.contains(&fixtures.admitted_vpc),
         "case {case:?}: a refused read discloses no VPC of the account, got {refused}"
     );
-    assert_eq!(
-        error_message(&refused),
-        refusal_message(&principal, "ec2:DescribeVpcs", Expect::NoAllow),
-        "case {case:?}: expected IAM's refusal wording, got {refused}"
+    assert_refusal_pointer(
+        case,
+        &error_message(&refused),
+        &refusal_message(&principal, "ec2:DescribeVpcs", Expect::NoAllow),
+        REGION,
     );
 
     // The control: the same grant without the clause serves the very same read.

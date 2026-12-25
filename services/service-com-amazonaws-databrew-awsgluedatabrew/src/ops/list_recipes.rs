@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRecipes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRecipes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRecipes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE version of every recipe this account holds — the version the request's
+//! `RecipeVersion` alias addresses, which is the recipe's latest-published version when
+//! the request names none — so a recipe no publish has frozen a version of is absent
+//! from that default view rather than reported with its draft.
 //!
 //! ## Shape of an operation
 //!
@@ -87,9 +83,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `ListRecipesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#ListRecipes")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that
+// holds no state — a mounting fault, never a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#ListRecipes",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListRecipesErrorModeled {
+    InternalServerException(InternalServerException),
     ValidationException(ValidationException),
 }
 
@@ -142,20 +145,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRecipes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRecipesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListRecipesErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        // "Return only those recipes with a version identifier of LATEST_WORKING or
+        // LATEST_PUBLISHED ... Valid values: LATEST_WORKING | LATEST_PUBLISHED" (model:
+        // `ListRecipesRequest$RecipeVersion`), so this listing addresses a recipe by
+        // ALIAS alone: a numeric version names one version of one recipe rather than a
+        // view every recipe has, and is refused here rather than answered with an empty
+        // page. The modelled length bounds are already enforced before this handler runs.
+        if let Some(requested) = &input.recipe_version {
+            let names_a_view = requested == crate::state::LATEST_WORKING
+                || requested == crate::state::LATEST_PUBLISHED;
+            if !names_a_view {
+                return Err(ListRecipesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "RecipeVersion must be {} or {}: {requested} is not supported \
+                             by this operation",
+                            crate::state::LATEST_WORKING,
+                            crate::state::LATEST_PUBLISHED
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let resume_after = crate::state::page_resume_after(input.next_token.as_deref()).map_err(
+            |message| {
+                ListRecipesErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+            },
+        )?;
+        let page_size = crate::state::page_size(input.max_results);
+
+        // One item per recipe, at the version the alias addresses — the same view a read
+        // of that recipe answers for the same alias, which is why an omitted identifier
+        // reports "all of the LATEST_PUBLISHED recipe versions" (model:
+        // `ListRecipesRequest$RecipeVersion`) and leaves out a recipe that holds no
+        // published version at all: it has no version of that view to report, while its
+        // working draft is what `LATEST_WORKING` asks for.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRecipes"))
+        // Pages straight out of the stored map's range: only this page's records are
+        // visited and converted, so the response and the work are bounded by the clamped
+        // page size rather than by the store.
+        let requested = input.recipe_version.as_deref();
+        let page = crate::state::page_map_filter_map(
+            &state.lock().recipes,
+            resume_after.as_deref(),
+            page_size,
+            |recipe| recipe.version_view_to_wire(requested),
+        );
+
+        Ok(ListRecipesOutput {
+            recipes: page.items,
+            next_token: page.next_token,
+        })
     }
 }

@@ -125,21 +125,16 @@ pub const LONE_DISASSOCIATE_MESSAGE: &str =
      update in the request";
 
 /// How a request that acts on a replication group whose own change is still in flight is
-/// refused: the sentence DynamoDB states a conflict with work still running with — the
-/// in-use prefix every such refusal of this service carries — with the detail naming the
-/// REPLICA UPDATE that is running and the Region it is running on, rather than the table at
-/// large.
+/// refused: AWS's sentence for a resource a change is already running on — "You tried to
+/// update a resource that was already being updated" (the `ResourceInUseException` doc).
 ///
-/// The detail follows the shape AWS states a conflict with one ASPECT of a table being
-/// updated in — "Table IOPS are currently being updated. Table: `<name>`", the sentence a
-/// capacity move in flight earns — so a client that tells a retryable replica-update race
-/// from a table-wide busy state reads the aspect and the resource out of the same positions.
-pub fn replica_update_in_flight_message(table: &str, region: &str) -> String {
-    format!(
-        "Attempt to change a resource which is still in use: Table replicas are currently being \
-         updated. Table: {table}, Replica: {region}"
-    )
-}
+/// The text is WHOLLY FIXED: it states the rule and reports nothing of the request — not the
+/// table, not the Region, not which member of the group is moving. A refusal that echoed any
+/// of them would publish a message shape clients could come to depend on and that the service
+/// never produces; the aspect-naming form ("Table IOPS are currently being updated. Table:
+/// `<name>`") belongs to the refusals that do carry one, and a group change is not among them.
+pub const REPLICATION_GROUP_IN_USE_MESSAGE: &str =
+    "The resource which you are attempting to change is in use.";
 
 /// One replica of a table: the Region its regional table lives in, the settings that
 /// Region overrides, and where the change in flight stands.
@@ -1146,10 +1141,11 @@ impl Table {
     /// What it is for: a second `UpdateTable` that acts on the replication group while a
     /// change to that group is still in flight conflicts with THAT change rather than with
     /// the table at large ("You tried to update a resource that was already being updated" —
-    /// the `ResourceInUseException` doc), so the refusal names the replica update that is
-    /// still running and the Region it is running on ([`crate::ops::update_table`]). The
+    /// the `ResourceInUseException` doc), so the request is refused with AWS's fixed sentence
+    /// for a resource a change is already running on
+    /// ([`REPLICATION_GROUP_IN_USE_MESSAGE`], used by [`crate::ops::update_table`]). The
     /// members are walked in the order the group holds them, so two callers racing on one
-    /// group are told about the same member.
+    /// group are answered about the same member.
     pub fn replication_change_in_flight(&self, now: SystemTime) -> Option<&str> {
         self.replicas
             .iter()

@@ -35,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_costandusagereportservice_awsorigamiservicegatewayservice as cur;
 
-use super::report_definition_lifecycle::error_code;
+use super::report_definition_lifecycle::{error_code, error_message};
 
 /// The Region every call here is signed for: the Cost and Usage Report control plane is
 /// addressed in it, and so is the Amazon S3 front door.
@@ -294,11 +294,11 @@ fn definition(name: &str, bucket: &str, prefix: &str, region: &str) -> Value {
     })
 }
 
-/// The `Message` of an error body, under either casing the envelope may use.
+/// The `Message` of an error body, under either casing the envelope may use: the one
+/// member-reading rule this target shares, with this suite's own "no message" marker.
 fn message(body: &Value) -> &str {
-    body["Message"]
-        .as_str()
-        .or_else(|| body["message"].as_str())
+    error_message(body)
+        .and_then(Value::as_str)
         .unwrap_or("<no Message>")
 }
 

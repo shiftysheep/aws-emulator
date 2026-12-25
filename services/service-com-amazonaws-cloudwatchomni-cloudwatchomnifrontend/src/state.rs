@@ -1742,11 +1742,12 @@ pub use space_admission::space_already_exists_message;
 
 pub use resource_not_found::{
     alert_not_found_message, dashboard_not_found_message, experiment_not_found_message,
-    lookup_not_found_message, slo_not_found_message, view_not_found_message,
-    ACCESS_GRANT_NOT_FOUND_MESSAGE, ACCESS_PROFILE_NOT_FOUND_MESSAGE,
+    experiment_run_not_found_message, lookup_not_found_message, slo_not_found_message,
+    view_not_found_message, ACCESS_GRANT_NOT_FOUND_MESSAGE, ACCESS_PROFILE_NOT_FOUND_MESSAGE,
     DASHBOARD_NOT_FOUND_RESOURCE, DOMAIN_NOT_FOUND_MESSAGE, EXPERIMENT_NOT_FOUND_RESOURCE,
-    LOOKUP_NOT_FOUND_RESOURCE, QUERY_SESSION_NOT_FOUND_MESSAGE, SLO_NOT_FOUND_RESOURCE,
-    SPACE_NOT_FOUND_MESSAGE, VIEW_NOT_FOUND_RESOURCE,
+    EXPERIMENT_RUN_NOT_FOUND_RESOURCE, LOOKUP_NOT_FOUND_RESOURCE,
+    QUERY_SESSION_NOT_FOUND_MESSAGE, SLO_NOT_FOUND_RESOURCE, SPACE_NOT_FOUND_MESSAGE,
+    VIEW_NOT_FOUND_RESOURCE,
 };
 
 /// The SLO record, the rules an SLO definition and an SLO-based alert rule are admitted
@@ -1781,11 +1782,59 @@ mod experiment;
 pub use experiment::{
     decode_experiment_page_token, encode_experiment_page_token, experiment_arn,
     experiment_config_rejection, experiment_details, log_group_lookup_denied_message,
-    mint_experiment_id, results_log_group_lookup_is_withheld, StoredExperiment,
-    DEFAULT_EXPERIMENT_PAGE_SIZE, EXPERIMENT_ARN_RESOURCE_TYPE, EXPERIMENT_ID_PREFIX,
-    EXPERIMENT_ID_SUFFIX_LENGTH, EXPERIMENT_QUOTA, EXPERIMENT_RESOURCE_TYPE,
-    EXPERIMENT_RUNS_AT_CREATION, RESULTS_LOG_GROUP_INVALID, RESULTS_LOG_GROUP_LOOKUP_ACTION,
-    RESULTS_LOG_GROUP_PREFIX,
+    mint_experiment_id, results_log_group_lookup_is_withheld, same_experiment_config,
+    target_config_of, StoredExperiment, DEFAULT_EXPERIMENT_PAGE_SIZE, DELETED_RUN_MEMORY,
+    EXPERIMENT_ARN_RESOURCE_TYPE, EXPERIMENT_ID_PREFIX, EXPERIMENT_ID_SUFFIX_LENGTH,
+    EXPERIMENT_QUOTA, EXPERIMENT_RESOURCE_TYPE, RESULTS_LOG_GROUP_INVALID,
+    RESULTS_LOG_GROUP_LOOKUP_ACTION, RESULTS_LOG_GROUP_PREFIX,
+    UPDATE_EXPERIMENT_MEMBER_REQUIRED,
+};
+
+/// The runs an experiment holds, the reading of the experiment that is taken off them and
+/// the state rules a write to a configured experiment is judged by. It lives beside the
+/// experiment record because a run belongs to one experiment, which is deleted with it.
+mod experiment_run;
+
+pub use experiment_run::{
+    baseline_run_not_found_message, baseline_run_rejection, experiment_run_details, ReportedRun,
+    ReportedCaseWrites, StoredCase, StoredExperimentRun, EXPERIMENT_HAS_ACTIVE_RUNS,
+    EXPERIMENT_RUN_RESOURCE_TYPE, REPORTED_CALL_MEMORY, RUN_ACTIVE, RUN_REFERENCED,
+    RUN_ROLE_CONTROL, RUN_ROLE_TARGET, RUN_STATUS_COMPLETED, RUN_STATUS_DID_NOT_FINISH,
+    RUN_STATUS_RUNNING, RUN_STATUS_STOPPING,
+};
+
+/// What a REPORT of results into a run is judged by — the definition the creating call carries,
+/// the state the run has to be in, and the status the service derives for each reported case.
+/// It lives beside the run record because every one of those is a reading of that record.
+mod experiment_run_report;
+
+pub use experiment_run_report::{
+    control_run_not_found_message, derived_case_status, gate_needs_control, is_scored,
+    meets_threshold, reported_run_rejection, resolve_control_run, result_item_rejection,
+    results_rejection, same_reported_run, CASES_PER_RUN_QUOTA, CASE_STATUS_COMPLETED,
+    CASE_STATUS_FAILED, CASE_STATUS_NOT_RUN, CASE_STATUS_NOT_SCORED, CASE_STATUS_PASSED,
+    CASE_STATUS_TARGET_ERROR, CASE_STATUS_TIMED_OUT, CONTROL_TARGET_UNSUPPORTED,
+    RUN_CONTROL_REQUIRED, RUN_DEFINITION_MISMATCH, RUN_DEFINITION_REQUIRED,
+    RUN_EVALUATORS_REQUIRED, RUN_ID_DELETED, RUN_QUOTA, RUN_SOURCE_REPORTED,
+    RUN_TARGET_KIND_MISMATCH, RUN_TERMINAL,
+};
+
+/// What a run's cases make of it: the case summary and the evaluator metrics every read of a
+/// run reports, and the verdict its rule's gates decide when it ends. A reading of the cases
+/// the run holds, like the readings an experiment takes off its runs.
+mod experiment_run_outcome;
+
+pub use experiment_run_outcome::{
+    case_summary, evaluator_metrics, run_verdict, RunOutcome, VERDICT_DID_NOT_FINISH,
+    VERDICT_FAILED, VERDICT_PASSED, VERDICT_REASON_STOPPED,
+};
+
+/// The records a completed run writes to its experiment's results log group, rendered off the
+/// stored run so a reader of that group and a reader of the API are told the same thing.
+mod experiment_run_log;
+
+pub use experiment_run_log::{
+    case_record, run_log_stream, run_record, CASE_RECORD_TYPE, RUN_RECORD_TYPE,
 };
 
 /// The lookup table record, the reading that turns CSV content into the table it describes,
@@ -1795,10 +1844,11 @@ pub use experiment::{
 mod lookup_table;
 
 pub use lookup_table::{
-    lookup_arn, lookup_bounds_refusal, mint_lookup_id, query_results_as_lookup_body,
-    read_lookup_body, LookupContent, StoredLookup, LOOKUP_ARN_RESOURCE_TYPE,
-    LOOKUP_BODY_HEADER_REQUIRED, LOOKUP_IDENTIFIER_LENGTH, LOOKUP_QUOTA, LOOKUP_RESOURCE_TYPE,
-    LOOKUP_SOURCE_REQUIRED, MAX_LOOKUP_BYTES_TOTAL, MAX_LOOKUP_COLUMNS, MAX_LOOKUP_COLUMN_NAME,
+    lookup_arn, lookup_bounds_refusal, lookup_bytes_refusal, lookup_content_from_query,
+    mint_lookup_id, query_results_as_lookup_body, read_lookup_body, LookupContent, StoredLookup,
+    LOOKUP_ARN_RESOURCE_TYPE, LOOKUP_BODY_HEADER_REQUIRED, LOOKUP_IDENTIFIER_LENGTH, LOOKUP_QUOTA,
+    LOOKUP_RESOURCE_TYPE, LOOKUP_SOURCE_AT_MOST_ONE, LOOKUP_SOURCE_REQUIRED,
+    MAX_LOOKUP_BYTES_TOTAL, MAX_LOOKUP_COLUMNS, MAX_LOOKUP_COLUMN_NAME,
 };
 pub use view_definition::{
     view_definition_rejection, INVALID_VIEW_DEFINITION, VIEW_DEFINITION_MUST_BE_A_SELECT_QUERY,

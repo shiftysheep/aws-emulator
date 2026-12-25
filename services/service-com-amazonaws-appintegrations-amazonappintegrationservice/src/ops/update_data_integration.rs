@@ -162,8 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A name names at most one DataIntegration in this account — the invariant
         // `CreateDataIntegration` keeps with its `DuplicateResourceException` — so a
         // rename onto a name another resource holds is refused rather than breaking it.
-        // This operation models no duplicate error, so it is reported as the
-        // `InvalidRequestException` ("the request is not valid") it does model.
+        // The sentence is the create's, the one this service answers that breach with
+        // ([`crate::state::data_integration_name_already_exists`]); this operation models
+        // no duplicate error, so it is reported as the `InvalidRequestException` ("the
+        // request is not valid") it does model.
         if let Some(name) = input.name.as_deref() {
             if state
                 .data_integrations
@@ -172,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(UpdateDataIntegrationErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        message: Some(format!("A data integration named {name} already exists.")),
+                        message: Some(crate::state::data_integration_name_already_exists(name)),
                     },
                 )
                 .into());

@@ -196,7 +196,8 @@ struct Declared {
     name: &'static str,
     /// The introspection kind the definition's keyword declares.
     kind: &'static str,
-    /// The definition's own description, which is the type's description.
+    /// The description the definition is WRITTEN with in the SDL. AppSync keeps none for a
+    /// type a document declares, so it is what no report of the type carries.
     description: Option<&'static str>,
     /// The fields the type reports, for a kind that carries fields — the whole list, in
     /// document order, so an extension's contribution is pinned rather than sampled.
@@ -475,13 +476,13 @@ async fn a_created_schema_is_the_types_its_document_declares() {
                 declared.name,
                 r#type["name"]
             );
-            assert_eq!(
-                r#type["description"].as_str(),
-                declared.description,
-                "case {:?} type {:?}: expected the definition's description {:?}, got {:?}",
+            // AppSync keeps no description for a type a document declares, whatever
+            // description the declaration was written with.
+            assert!(
+                r#type["description"].is_null(),
+                "case {:?} type {:?}: expected no description, got {:?}",
                 row.label,
                 declared.name,
-                declared.description,
                 r#type["description"]
             );
             assert_eq!(
@@ -499,7 +500,8 @@ async fn a_created_schema_is_the_types_its_document_declares() {
                 r#type["arn"]
             );
             // The SDL reported is the service's rendering of that one type, so it
-            // declares the name the type is addressed by.
+            // declares the name the type is addressed by — and carries no description of
+            // the type, which AppSync keeps none of.
             let sdl = r#type["definition"].as_str().unwrap_or_default();
             assert!(
                 sdl.contains(declared.name),
@@ -507,6 +509,15 @@ async fn a_created_schema_is_the_types_its_document_declares() {
                 row.label,
                 declared.name
             );
+            if let Some(description) = declared.description {
+                assert!(
+                    !sdl.contains(description),
+                    "case {:?} type {:?}: expected the rendering to carry no description of \
+                     the type, got {sdl:?}",
+                    row.label,
+                    declared.name
+                );
+            }
 
             // The JSON representation is computed from the stored definitions, so it
             // carries the kind the keyword declared and the fields the document wrote —

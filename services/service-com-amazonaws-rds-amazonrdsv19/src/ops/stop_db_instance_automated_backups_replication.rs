@@ -10,22 +10,26 @@
 //! reporting them, and the source instance's automated backup stops reporting the replication
 //! ([`crate::state::ReplicatedInstanceBackupRecord`]).
 //!
-//! The member names the resource this call is about, so it is RESOLVED before anything about
-//! state is asked: the ARN carries the source instance's Region and identifier, and a value
-//! naming no DB instance of that Region is a resource that does not exist — the modelled
-//! `DBInstanceNotFoundFault` (HTTP 404), worded with the identifier the ARN carries and the
-//! Region it points at ([`crate::state::source_db_instance_not_found_message`]), exactly as the
-//! START leg words the same member. Both legs read one member one way, so one ARN cannot be a
-//! missing instance to one of them and a state to the other.
+//! The member names the resource this call is about, and what the ARN carries is a Region and
+//! an identifier. The lookup it asks for is the CROSS-REGION one: an ARN pointing at a Region
+//! other than the one the call was made to names a source this Region can only read remotely,
+//! and a value naming no DB instance of THAT Region is a resource that does not exist — the
+//! modelled `DBInstanceNotFoundFault` (HTTP 404), worded with the identifier the ARN carries
+//! and the Region it points at ([`crate::state::source_db_instance_not_found_message`]),
+//! exactly as the START leg words the same member.
 //!
-//! Only THEN is the state asked, and the state this leg asks after is the REGION THE CALL WAS
-//! MADE TO: is that instance replicating automated backups into this Region? The destination
-//! Region's own record carries the source instance's Region and identifier, so the record is
-//! read from the ARN alone
+//! An ARN naming the Region OF THE CALL asks for no such lookup at all: automated backups are
+//! replicated to a DIFFERENT Region, so an instance of this Region holds no replication into
+//! it whether or not it exists, and the only question left is the one below.
+//!
+//! The state this leg asks after is the REGION THE CALL WAS MADE TO: is that instance
+//! replicating automated backups into this Region? The destination Region's own record carries
+//! the source instance's Region and identifier, so the record is read from the ARN alone
 //! ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::replicated_instance_backup_from`]), and a
-//! Region holding no replication in force from an instance that DOES exist has nothing to stop
-//! — never enabled, already stopped, or replicating into another Region — which is the modelled
-//! `InvalidDBInstanceStateFault` (HTTP 400) worded over the ARN the request carried
+//! Region holding no replication in force from the instance the ARN names has nothing to stop
+//! — never enabled, already stopped, replicating into another Region, or named by an ARN of
+//! this very Region — which is the modelled `InvalidDBInstanceStateFault` (HTTP 400) worded
+//! over the ARN the request carried
 //! ([`crate::state::backup_replication_not_to_this_region_message`]).
 //!
 //! ## Shape of an operation
@@ -199,14 +203,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.settle_due_transitions(&source.region);
         }
 
-        // The source instance is RESOLVED before any gate over state: the request names the
-        // resource this call is about by an ARN, and an ARN naming no DB instance of the Region
-        // it points at names a resource that does not exist, which the operation models
-        // `DBInstanceNotFoundFault` for. It is read through the one reading of that member
-        // against stored state this service has ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::source_db_instance`]),
-        // so this leg and the START leg cannot disagree about one ARN, and worded
-        // Region-qualified because the ARN is what carries the Region the lookup went to.
-        if store.source_db_instance(&source).is_none() {
+        // The source instance is resolved in ANOTHER Region, and only there: the lookup this
+        // leg makes is the CROSS-REGION one the ARN's own Region asks for, which is the lookup
+        // the START leg makes too, so an ARN naming no DB instance of a Region other than the
+        // one the call was made to names a resource that does not exist — the modelled
+        // `DBInstanceNotFoundFault`, worded Region-qualified because the ARN is what carries
+        // the Region the lookup went to
+        // ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::source_db_instance`]).
+        //
+        // An ARN naming the Region OF THE CALL asks for no such lookup: backups are replicated
+        // to a DIFFERENT Region, so an instance of this Region can hold no replication INTO it
+        // and the question left is the one this operation exists to answer — whether this
+        // Region holds a replication from what the ARN names — which is settled below over the
+        // replication state rather than over an instance's existence here. That is why a stop
+        // issued in the source Region answers the state fault while one issued in a
+        // destination Region answers the not-found fault.
+        if source.region != destination && store.source_db_instance(&source).is_none() {
             return Err(
                 StopDBInstanceAutomatedBackupsReplicationErrorModeled::DBInstanceNotFoundFault(
                     DBInstanceNotFoundFault {
@@ -223,11 +235,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What this operation acts on is the replication INTO the Region of the call: the
         // destination's own record carries the source instance's Region and identifier, so a
         // Region that holds no replication in force from the instance the ARN names has none to
-        // stop — a replication never enabled, one already stopped and one issued in the wrong
-        // destination Region read alike as "nothing to stop", the modelled
-        // `InvalidDBInstanceStateFault`, worded over the ARN the request carried. That fault is
-        // the answer for an instance that EXISTS and is in no state to be stopped; one that does
-        // not exist was refused above.
+        // stop — a replication never enabled, one already stopped, one issued in the wrong
+        // destination Region and one named by an ARN of this very Region read alike as
+        // "nothing to stop", the modelled `InvalidDBInstanceStateFault`, worded over the ARN
+        // the request carried. That fault is the answer whenever this Region replicates
+        // nothing from what the ARN names; a source of ANOTHER Region that does not exist
+        // there was refused above.
         let replicating = store
             .replicated_instance_backup_from(&destination, &source)
             .filter(|backup| backup.is_replicating())

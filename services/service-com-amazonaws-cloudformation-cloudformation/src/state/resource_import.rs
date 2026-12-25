@@ -319,6 +319,50 @@ pub fn reconciled_properties(
     Value::Object(live)
 }
 
+/// The refusal for an entry naming a resource type an import can bring under a stack's
+/// management NOTHING of.
+///
+/// "Only resource types that support import operations can be imported": a type an import can
+/// identify no resource of has no resource anywhere for a change set to adopt — a custom
+/// resource, a record CloudFormation serves itself, a stack's own synchronisation, and the
+/// policy types whose resource is a DOCUMENT another resource's service holds rather than a
+/// resource a client can name ([`super::import_identifiers`], the one reading of which types
+/// those are: it reports no identifier for them, which is why `GetTemplateSummary` summarises
+/// no import of one either). So the change set is refused before it exists rather than created
+/// as a plan whose execution could adopt nothing.
+///
+/// This service's own wording for the condition, as [`RESOURCES_TO_IMPORT_REQUIRED`] and
+/// [`not_in_the_template`] are: no recorded refusal of this emulator's fixes the sentence, and
+/// its one job is to name the entry the request is wrong about — the logical id the import
+/// listed and the type it named.
+pub fn unimportable_resource_type(logical_resource_id: &str, resource_type: &str) -> String {
+    format!(
+        "Resource with logical id {logical_resource_id} is of type {resource_type}, which does \
+         not support import operations"
+    )
+}
+
+/// `Err(message)` for an entry of `ResourcesToImport` naming a type no resource of which can be
+/// imported ([`unimportable_resource_type`]).
+///
+/// The entries are checked in the order the request names them, so one request reads one way,
+/// and BEFORE their identifier mappings are judged ([`validate_resource_identifiers`]): a type
+/// that publishes no identifier at all would hold such a mapping to nothing, so what is wrong
+/// with the entry is the type rather than the keys it supplied.
+pub fn validate_importable_types(
+    resources: &[crate::ops::types::ResourceToImport],
+) -> Result<(), String> {
+    for imported in resources {
+        if super::import_identifiers::identifier_sets(&imported.resource_type).is_empty() {
+            return Err(unimportable_resource_type(
+                &imported.logical_resource_id,
+                &imported.resource_type,
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `Err(message)` for an entry of `ResourcesToImport` whose `ResourceIdentifier` is not keyed
 /// by one of its resource type's own identifiers.
 ///
@@ -332,9 +376,11 @@ pub fn reconciled_properties(
 /// ([`super::import_identifiers`], which `GetTemplateSummary` reports to a client as
 /// `ResourceIdentifierSummary$ResourceIdentifiers`): the keys supplied must be exactly the
 /// properties of ONE of the sets the type publishes, because each set identifies one resource
-/// TOGETHER and an alternative set is another whole way of naming one. A type that publishes
-/// no identifier at all — a resource that exists only inside the stack that declares it — has
-/// no set to hold a mapping to, so nothing is established about such an entry here.
+/// TOGETHER and an alternative set is another whole way of naming one.
+///
+/// A type that publishes NO identifier at all is refused before this, by the check that holds
+/// an import to the types that support one ([`validate_importable_types`]), so no entry
+/// reaching here names one.
 ///
 /// The entries are checked in the order the request names them, so one request reads one way.
 pub fn validate_resource_identifiers(

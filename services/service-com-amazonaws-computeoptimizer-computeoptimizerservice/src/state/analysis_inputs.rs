@@ -107,10 +107,18 @@ impl AnalysisInputs {
         effective_preferences_in(&self.preferences, resource_arn, resource_type, account_id)
     }
 
-    /// The look-back period in force for a resource of `resource_type` owned by `account_id`
-    /// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::effective_look_back_period`]).
-    pub fn effective_look_back_period(&self, resource_type: &str, account_id: &str) -> String {
-        effective_look_back_period_in(&self.preferences, resource_type, account_id)
+    /// The look-back period in force for one resource — the resource `resource_arn` names, of
+    /// `resource_type`, owned by `account_id`
+    /// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::effective_look_back_period`],
+    /// the same reading of the ONE resolution).
+    pub fn effective_look_back_period(
+        &self,
+        resource_arn: &str,
+        resource_type: &str,
+        account_id: &str,
+    ) -> String {
+        self.effective_preferences_for(resource_arn, resource_type, account_id)
+            .look_back_period
     }
 
     /// Whether the savings members net of Savings Plans and Reserved Instances discounts are
@@ -205,20 +213,6 @@ pub(super) fn records_for_account_in<'a>(
         .collect();
     applicable.sort_by_key(|(rank, _)| *rank);
     applicable.into_iter().map(|(_, record)| record).collect()
-}
-
-/// The look-back period in force for a resource of `resource_type` owned by `account_id`: the
-/// value the most specific record of `preferences` that sets it carries, or
-/// [`DEFAULT_LOOK_BACK_PERIOD`] when none does.
-pub(super) fn effective_look_back_period_in(
-    preferences: &BTreeMap<PreferenceKey, PreferenceRecord>,
-    resource_type: &str,
-    account_id: &str,
-) -> String {
-    records_for_account_in(preferences, resource_type, account_id)
-        .into_iter()
-        .find_map(|record| record.look_back_period.clone())
-        .unwrap_or_else(|| DEFAULT_LOOK_BACK_PERIOD.to_string())
 }
 
 /// The preferences in force for one resource of `resource_type` owned by `account_id`, resolved

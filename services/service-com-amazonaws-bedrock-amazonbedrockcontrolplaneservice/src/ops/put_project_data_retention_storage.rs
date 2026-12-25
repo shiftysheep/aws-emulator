@@ -21,6 +21,10 @@
 //! absent, and an ARCHIVED project is one whose stored configuration stays readable and stops
 //! being writable.
 //!
+//! Last the PROVIDER's permission: a scope no applicable approval for a storage-capable
+//! trusted access program of the provider reaches is a `ConflictException`, whatever the
+//! request asked to store.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -295,6 +299,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(
                         crate::state::ARCHIVED_PROJECT_RETENTION_STORAGE_NOT_WRITABLE.to_string(),
                     ),
+                },
+            )
+            .into());
+        }
+
+        // "Requires applicable project, account, or organization approval for a
+        // storage-capable trusted access program of the provider, with no applicable
+        // revocation. Otherwise, the operation returns ConflictException." The approval is the
+        // PROVIDER's to grant rather than anything this request or a stored preference decides
+        // ("enrollment is not required to save the configuration"), so a scope no approval
+        // reaches cannot have a configuration saved for it however well-formed the request is.
+        // Asked AFTER the project's own questions, in the order the operation states them.
+        if !store.retention_storage_approval_applies(&project_arn, &input.model_provider) {
+            return Err(PutProjectDataRetentionStorageErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::retention_storage_not_approved_message(
+                        &input.model_provider,
+                    )),
                 },
             )
             .into());

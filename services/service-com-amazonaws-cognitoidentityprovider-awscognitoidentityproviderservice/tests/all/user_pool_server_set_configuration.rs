@@ -366,11 +366,12 @@ fn configuration_cases() -> Vec<ConfigurationCase> {
             },
         },
         ConfigurationCase {
-            case: "attribute updates that wait on verification of both contact attributes",
+            case: "attribute updates that wait on verification of the email attribute",
             members: || {
                 json!({
+                    "AutoVerifiedAttributes": ["email"],
                     "UserAttributeUpdateSettings": {
-                        "AttributesRequireVerificationBeforeUpdate": ["email", "phone_number"],
+                        "AttributesRequireVerificationBeforeUpdate": ["email"],
                     },
                     "AccountRecoverySetting": {
                         "RecoveryMechanisms": [{ "Name": "verified_phone_number", "Priority": 1 }],
@@ -379,10 +380,11 @@ fn configuration_cases() -> Vec<ConfigurationCase> {
             },
             expected: || {
                 overriding(vec![
+                    ("AutoVerifiedAttributes", json!(["email"])),
                     (
                         "UserAttributeUpdateSettings",
                         json!({
-                            "AttributesRequireVerificationBeforeUpdate": ["email", "phone_number"],
+                            "AttributesRequireVerificationBeforeUpdate": ["email"],
                         }),
                     ),
                     (
@@ -469,6 +471,7 @@ async fn an_update_restores_the_blocks_it_names_none_of_and_keeps_the_pools_tags
             "UserAttributeUpdateSettings": {
                 "AttributesRequireVerificationBeforeUpdate": ["email"],
             },
+            "AutoVerifiedAttributes": ["email"],
             "VerificationMessageTemplate": { "DefaultEmailOption": "CONFIRM_WITH_LINK",
                                              "EmailMessageByLink": "Confirm here: {##Click here##}" },
             "UserPoolTags": { "owner": "platform" },

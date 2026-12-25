@@ -339,7 +339,7 @@ async fn a_completed_upload_registers_the_blob_it_assembled() {
 
     // (case, the layer content)
     let rows: Vec<(&str, Vec<u8>)> = vec![
-        ("a one-byte layer", vec![7]),
+        ("a two-byte layer", vec![7, 11]),
         ("a small text layer", b"a layer of text".to_vec()),
         (
             "a layer spanning the whole byte range",

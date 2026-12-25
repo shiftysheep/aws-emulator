@@ -4,8 +4,9 @@
 //! Connect discovery document, and the paths the two documents a relying party
 //! bootstraps from are published at.
 //!
-//! A pool's `iss` claim names the pool ([`UserPool::issuer`]) and the documents under it
-//! are served at every address this emulator answers on, so a document is rendered under
+//! A pool's `iss` claim is the base its documents are served under
+//! ([`UserPool::issuer`]), and those documents are served at every address this emulator
+//! answers on, so a document is rendered under
 //! the base the request being answered dereferenced it at
 //! ([`UserPool::document_base_addressed_at`]) — the `issuer` it states included. The
 //! documents here and the routes that serve them read the same paths: a locator this pool
@@ -94,8 +95,9 @@ impl UserPool {
     /// set the document points it at is the one that verifies the tokens this pool mints, and
     /// the signing algorithm it advertises is read from the token signer itself, so the
     /// document cannot announce an algorithm the pool does not sign with. A token's own `iss`
-    /// claim names the POOL ([`UserPool::issuer`]) and the pool answers for either spelling of
-    /// its issuer ([`UserPool::publishes_issuer`]), so a party configured from this document
+    /// claim names the base this pool's documents are served under ([`UserPool::issuer`]) and
+    /// the pool answers for the documented spelling of its issuer as well
+    /// ([`UserPool::publishes_issuer`]), so a party configured from this document
     /// still resolves the tokens to this pool.
     ///
     /// Every LOCATOR in it is an address this emulator answers on, because a relying party

@@ -3,19 +3,19 @@
 //! The ADDRESS Amazon ECR reports for a repository a STACK provisioned, read the way a
 //! container client reads it.
 //!
-//! The rule under test: **a reported `Repository` publishes `repositoryUri` as the authority
-//! of the registry holding it, one `/`, and exactly that repository's own
-//! `repositoryName` — and the first four DNS labels of that authority are the registry's own:
-//! the registry id the same body reports in `registryId`, the fixed labels `dkr` and `ecr`,
-//! and the Region of the call, followed by at least one further non-empty label.** The member
+//! The rule under test: **a reported `Repository` publishes `repositoryUri` as an address this
+//! emulator answers the registry holding it at, one `/`, and exactly that repository's own
+//! `repositoryName`; the registry holding it is the one the same body reports in `registryId`.**
+//! The member
 //! is "The URI for the repository. You can use this URI for container image `push` and `pull`
 //! operations"
 //! (`smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")`),
-//! so a consumer splits it on the first `/`, DIALS what precedes it and reads the account and
-//! the Region back out of its labels — which is how a task definition's `image`, a build's push
-//! target or a policy condition is derived from the value. The suffix the labels stand over is
-//! the zone the address this emulator answers that registry at is announced in, so the value is
-//! an address a client of this process reaches as well as the registry's own name.
+//! so a consumer splits it on the first `/` and DIALS what precedes it — which is how a task
+//! definition's `image`, a build's push
+//! target or a policy condition is derived from the value. Nothing on the machine this emulator
+//! runs on resolves the registry DNS name AWS publishes, so what the authority carries is the
+//! address of the socket serving that registry, and the account and the Region are read off the
+//! members reported beside it.
 //!
 //! The rows differ along what the rule generalises over: WHO created the repository (a client
 //! calling `CreateRepository` itself, the parent stack's own resource, a child stack's
@@ -163,15 +163,15 @@ fn published(case: &str, outputs: &[WireOutput], key: &str) -> String {
         })
 }
 
-/// The AUTHORITY of a reported `repositoryUri`, asserted to be the registry's own — read off
-/// the response the way a container client reads the value: split on the first `/`, the labels
-/// of what precedes it walked for the registry they name, and the path taken as the repository
-/// asked for.
+/// The AUTHORITY of a reported `repositoryUri`, asserted to be an address this emulator answers
+/// that registry at — read off the response the way a container client reads the value: split on
+/// the first `/`, what precedes it taken as the address to dial, and the path taken as the
+/// repository asked for.
 ///
-/// The registry id is the one the SAME body reports, so the two members cannot disagree, and
-/// the labels past the Region are only required to carry a name: the zone they stand over is
-/// the one the address this emulator answers that registry at is announced in, which keeps its
-/// serving port. (`ecs_task_definition_image_round_trip.rs` reads the authority of a declared
+/// The registry id is read off the SAME body, because that is where the owning account is
+/// reported; the authority itself is held to a `host:port` of the interface this emulator binds
+/// its listeners on, which is the one address a client of this machine reaches it at.
+/// (`ecs_task_definition_image_round_trip.rs` reads the authority of a declared
 /// container IMAGE, which a template writes in the host form AWS publishes, so it holds that
 /// value to a portless host; the two readings answer different questions and are deliberately
 /// not one helper.)
@@ -180,7 +180,7 @@ fn assert_published_registry_authority(case: &str, held: &Value) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a repositoryUri, got {held}"));
     let name = held["repositoryName"].as_str().unwrap_or_default();
-    // The registry the body itself names, which the authority has to agree with.
+    // The registry the body itself names, beside the address.
     let registry_id = held["registryId"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a registryId beside the URI, got {held}"));
@@ -200,28 +200,16 @@ fn assert_published_registry_authority(case: &str, held: &Value) -> String {
         "case {case:?}: expected exactly the repository's own name after the authority, got \
          {uri:?}"
     );
-    let labels: Vec<&str> = authority.split('.').collect();
     assert!(
-        labels.len() > 4,
-        "case {case:?}: expected the registry id, `dkr`, `ecr`, the Region and the zone that \
-         registry is served in in {authority:?}"
-    );
-    assert_eq!(
-        (labels[0], labels[1], labels[2], labels[3]),
-        (registry_id, "dkr", "ecr", REGION),
-        "case {case:?}: expected the registry's own labels, \
-         <registryId>.dkr.ecr.<region>.<suffix>, in {authority:?}"
-    );
-    assert!(
-        labels[4..].iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected every label past the Region to carry a name, got {authority:?}"
+        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
+        "case {case:?}: expected a `host:port` of the interface this emulator binds its listeners \
+         on, which is the address a client of this machine reaches, in {uri:?}"
     );
     authority.to_string()
 }
 
-/// RULE: every repository Amazon ECR reports publishes its `repositoryUri` at the authority of
-/// the registry holding it — the registry id the body reports, `dkr`, `ecr` and the Region of
-/// the call, over the zone that registry is served in — followed by exactly the repository's
+/// RULE: every repository Amazon ECR reports publishes its `repositoryUri` at an address this
+/// emulator answers the registry holding it at, followed by exactly the repository's
 /// own name, whoever created it: a client, a stack, or a stack a stack created.
 #[tokio::test]
 async fn every_reported_repository_uri_names_the_registry_holding_it() {

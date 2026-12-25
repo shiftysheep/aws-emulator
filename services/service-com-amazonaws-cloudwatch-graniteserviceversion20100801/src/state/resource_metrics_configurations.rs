@@ -13,7 +13,9 @@
 //! ([`collects_detailed_metrics`], read off the ONE shared ARN parse `service_common::arn`), read
 //! by every operation that reports, writes or removes such a configuration: a request naming any
 //! other resource is refused with [`UNSUPPORTED_RESOURCE_TYPE`] rather than answered about a
-//! configuration that could never exist.
+//! configuration that could never exist, and one whose resource part names no resource type at
+//! all with [`MISSING_RESOURCE_TYPE`] — the two diagnoses one judgement takes in order
+//! ([`resource_arn_fault`]).
 
 use super::ComAmazonawsCloudwatchGraniteserviceversion20100801State as State;
 use crate::ops::types::ResourceMetricsConfiguration;
@@ -25,6 +27,18 @@ use crate::ops::types::ResourceMetricsConfiguration;
 /// One sentence for every such operation, so a reader, a writer and a removal cannot word the
 /// same refusal differently.
 pub const UNSUPPORTED_RESOURCE_TYPE: &str = "Unsupported resource type";
+
+/// What a resource metrics configuration operation refuses an ARN whose resource part names no
+/// resource TYPE at all with — the same request-validation class, in the words that name the
+/// half of the ARN the caller has to repair.
+///
+/// A resource part is `<type><separator><id>`
+/// (`::service_common::arn::Arn::resource_type`), so a part carrying no separator — or one
+/// starting with it — states an id without ever saying what KIND of resource it is. That is a
+/// different diagnosis from a part that does name a type this service collects no detailed
+/// metrics for ([`UNSUPPORTED_RESOURCE_TYPE`]), and the two need different repairs: supply the
+/// missing type, versus name a resource of a covered kind.
+pub const MISSING_RESOURCE_TYPE: &str = "ARN is missing resource type";
 
 /// How a resource metrics configuration operation states that the ARN it was given resolved to
 /// nothing: fixed text naming what was looked for and not found, with the ARN exactly as the
@@ -142,6 +156,40 @@ pub fn collects_detailed_metrics(value: &str) -> bool {
                 && ::service_common::arn::resource_id_of_type(value, resource_type)
                     .is_some_and(|id| !id.is_empty())
         })
+}
+
+/// Whether the resource part of the ARN `value` names a resource TYPE at all: a type token,
+/// followed by the separator that ends it.
+///
+/// AWS writes a resource part as `<type>/<id>` or `<type>:<id>`
+/// (`::service_common::arn::Arn::resource_type`), so a part with neither separator carries only
+/// an id and names no type, and one that begins with a separator names an empty one. Either way
+/// the request never says what KIND of resource it is about, which is what
+/// [`MISSING_RESOURCE_TYPE`] reports.
+#[must_use]
+pub fn names_a_resource_type(value: &str) -> bool {
+    ::service_common::arn::parse(value).is_some_and(|arn| {
+        arn.resource
+            .split_once(['/', ':'])
+            .is_some_and(|(resource_type, _)| !resource_type.is_empty())
+    })
+}
+
+/// How a resource metrics configuration operation refuses the ARN `value` as a VALUE, or `None`
+/// when that ARN names a resource of a kind this service collects detailed metrics for.
+///
+/// The ONE judgement every such operation makes before it reads or writes anything, so a reader,
+/// a writer and a removal cannot diagnose the same ARN differently. The two diagnoses are taken
+/// in the order the ARN is read in: a resource part that states no type is answered about the
+/// type it is MISSING ([`MISSING_RESOURCE_TYPE`]), and only a part that does state one is judged
+/// on whether this service collects that kind's detailed metrics
+/// ([`UNSUPPORTED_RESOURCE_TYPE`]).
+#[must_use]
+pub fn resource_arn_fault(value: &str) -> Option<&'static str> {
+    if ::service_common::arn::parse(value).is_some() && !names_a_resource_type(value) {
+        return Some(MISSING_RESOURCE_TYPE);
+    }
+    (!collects_detailed_metrics(value)).then_some(UNSUPPORTED_RESOURCE_TYPE)
 }
 
 impl State {

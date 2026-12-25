@@ -6,24 +6,22 @@
 //! transition has finished answers once the transition the clock already owes has fallen
 //! due — never later than one transition span — so a client whose waiter looks again
 //! only on its own cadence still observes the terminal state.** It is the rule
-//! `DescribeTable` already follows for a creation ("DynamoDB immediately returns a response
-//! with a TableStatus of CREATING. After the table is created, DynamoDB sets the TableStatus
-//! to ACTIVE") and `DescribeExport` for an export task, read here over the two transitions a
-//! client is BLOCKED by:
+//! `DescribeBackup` follows for a backup — "the backup is created asynchronously", and only
+//! an `AVAILABLE` backup is a source `RestoreTableFromBackup` accepts, so `DescribeBackup` is
+//! what a client polls before restoring — and `DescribeExport` for an export task.
 //!
-//! * a removal — "the specified table is in the DELETING state until DynamoDB completes the
-//!   deletion", and `TableStatus` has no terminal deleted value, so the completed delete is
-//!   observed by `DescribeTable` answering `ResourceNotFoundException` with the sentence AWS
-//!   words for it, after which the name is free again;
-//! * a backup — "the backup is created asynchronously", and only an `AVAILABLE` backup is a
-//!   source `RestoreTableFromBackup` accepts, so `DescribeBackup` is what a client polls
-//!   before restoring.
+//! A TABLE's own lifecycle is the exception, and the second row here: its transient statuses
+//! gate other operations, so they are reported AS THEY STAND (see `DescribeTable`) and the
+//! terminal state is reached by POLLING. "The specified table is in the DELETING state until
+//! DynamoDB completes the deletion", and `TableStatus` has no terminal deleted value, so a
+//! client polls until `DescribeTable` answers `ResourceNotFoundException` with the sentence
+//! AWS words for it — after which the name is free again, which is what this suite asserts.
 //!
-//! The FIRST poll after the accepted call is what each row asserts on, with no wait of its
-//! own before it, because that is what a waiter's first probe is: nothing here sleeps for a
-//! span, asserts on the wall clock, or depends on how fast the host runs. The rows span what
-//! the resource carried — the capacity mode, the secondary and vector indexes, and whether it
-//! held items — since the rule is about the lifecycle rather than about the contents.
+//! Each row asserts on the poll a waiter's probe is, with no wait of its own before it:
+//! nothing here sleeps for a span, asserts on the wall clock, or depends on how fast the
+//! host runs. The rows span what the resource carried — the capacity mode, the secondary and
+//! vector indexes, and whether it held items — since the rule is about the lifecycle rather
+//! than about the contents.
 //!
 //! The span itself is still observable where the state stands as it is:
 //! `tests/all/transitional_status_span.rs` reads it off a retried `DeleteTable` and
@@ -33,7 +31,7 @@
 
 use serde_json::{json, Value};
 
-use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
+use crate::emulator::{describe_when_active, emulator, error_code, message, ok, table_when_gone};
 
 /// The vector attribute name the widest row declares: the longest the model admits
 /// (`smithy_query(query="shape", shape="VectorAttributeName")`: len 1..255), so the row that
@@ -124,7 +122,7 @@ async fn serving_table(
 }
 
 #[tokio::test]
-async fn the_first_poll_after_an_accepted_delete_reports_the_table_gone() {
+async fn polling_after_an_accepted_delete_reports_the_table_gone() {
     for (position, shape) in shapes().into_iter().enumerate() {
         let case = shape.case;
         let router = emulator();
@@ -138,23 +136,17 @@ async fn the_first_poll_after_an_accepted_delete_reports_the_table_gone() {
             "case {case:?}: the accepted delete reports the table DELETING, got {accepted}"
         );
 
-        // The FIRST poll, sent with no wait before it, is answered once the removal the
-        // clock owes has fallen due: the completed delete is the not-found, worded as AWS
+        // The poll a teardown waiter runs: the table is reported `DELETING` while the
+        // removal is still owed, and the completed delete is the not-found, worded as AWS
         // words it with the name the request carried.
-        let (status, polled) = call(&router, "DescribeTable", json!({"TableName": &name})).await;
+        let polled = table_when_gone(&router, case, &name).await;
         assert_eq!(
+            (error_code(&polled).as_str(), message(&polled).as_str()),
             (
-                status,
-                error_code(&polled).as_str(),
-                message(&polled).as_str()
-            ),
-            (
-                400,
                 "ResourceNotFoundException",
                 format!("Requested resource not found: Table: {name} not found").as_str()
             ),
-            "case {case:?}: the first poll after the delete must report the table gone, got \
-             {status} with {polled}"
+            "case {case:?}: polling after the delete must report the table gone, got {polled}"
         );
 
         // ...and the removal really happened: the name holds nothing and is free to take

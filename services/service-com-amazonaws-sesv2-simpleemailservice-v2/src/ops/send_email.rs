@@ -348,10 +348,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(MISSING_RECIPIENT_HEADER));
         }
 
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        store.settle(now);
-
         // The identity the request NOMINATES for each address it names: "the ARN of the
         // identity that is associated with the sending authorization policy that permits you
         // to use the email address specified in the FromEmailAddress parameter", and the same
@@ -364,6 +360,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .feedback_forwarding_email_address_identity_arn
                 .as_deref(),
         };
+
+        // Each pairing of an address with the identity the request nominates for it is
+        // something the REQUEST asserts — the named identity's policy is what permits that
+        // address — so a pairing whose address the named identity would not authorise
+        // contradicts itself and is refused as the caller's input, off the request's own
+        // values and with nothing of the account read for it
+        // ([`crate::state::send_alignment_defect`]). Settled here, ahead of the account's
+        // tenants, switches and identities below, so a caller that paired the two wrongly is
+        // told to fix its request rather than pointed at an identity to verify.
+        if let Some(defect) = crate::state::send_alignment_defect(
+            &from,
+            authorities,
+            input.feedback_forwarding_email_address.as_deref(),
+        ) {
+            return Err(bad_request(defect));
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle(now);
 
         // "The name of the tenant through which this email will be sent": the member NAMES
         // a tenant of the caller's account, so it is resolved against the account's tenant

@@ -7,7 +7,7 @@
 //! service for the words (`Service::override_refusal`). The
 //! envelope, the clause and every requirement sentence are the shared AWS rendering
 //! (`service_common::validation_message`), so nothing about them is spelled twice; this
-//! module decides only the four things that are this service's own:
+//! module decides only the six things that are this service's own:
 //!
 //! * the member is named as the REQUEST names it — the model's own member name
 //!   ([`modelled_member_path`]), not the lowerCamel spelling the framework's walk builds
@@ -26,7 +26,16 @@
 //!   total;
 //! * the clauses of ONE member are stated with that member's `@pattern` ahead of every
 //!   bound on the same value ([`stated_order`]), rather than in the order the walk happens
-//!   to run its checks in.
+//!   to run its checks in;
+//! * a constraint declared on the ELEMENT shape of a collection member is a requirement OF
+//!   THAT MEMBER, so it is stated at the member and not at the element the walk found it at
+//!   ([`element_aggregate`]): one entry naming the collection, carrying the element shape's
+//!   whole declared set and no `Code`, however many of its elements offended and however
+//!   many of their constraints each broke. Those aggregates are stated behind the clauses of
+//!   the members the request carries itself ([`stated_fields`]);
+//! * an enumerated type's admissible values are LISTED in the order the layer in front of
+//!   this service walks its own table of them ([`stated_value_set`]), rather than in the
+//!   order the model declares the type's members.
 //!
 //! # The body such a refusal is carried in
 //!
@@ -51,11 +60,14 @@
 //! whatever still reaches it — a request whose routing key names no modelled operation —
 //! so the wording is single-homed either way.
 
+use std::collections::HashSet;
 use std::marker::PhantomData;
 
-use ::service_common::validation::{refusing_violations, unanchored};
+use ::service_common::validation::{list_of_element, refusing_violations, unanchored};
 use ::service_common::validation_message::{
-    aws_validation_refusal_withholding_violations_with, in_pattern_first_order, requirement,
+    collection_clause, declares_map_member, element_constraint_set, element_set_requirement,
+    envelope_over, hashed_enum_order, in_hashed_enum_order, in_pattern_first_order, requirement,
+    stated_clauses,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -69,6 +81,46 @@ use crate::ops::types::{ValidationException, ValidationExceptionField};
 /// `client`). Restated here because this module serializes that error itself rather than
 /// returning it through an operation's error channel.
 const VALIDATION_EXCEPTION_STATUS: u16 = 400;
+
+/// Every INPUT shape this service declares, as the generated schema statics.
+///
+/// What they are read for: a constraint this model declares on the ELEMENTS of a collection
+/// member is stated at that MEMBER, carrying the element shape's WHOLE declared constraint
+/// set ([`element_aggregate`]) — and that set is a property of the model rather than of the
+/// request, because a violation carries only the constraints a value actually broke.
+/// Codegen attaches a collection member's element constraints to that member's own schema,
+/// so the sets are read off these shapes; the same shapes say which of those members is a
+/// MAP, which a path cannot (the walk spells a map entry's key where a list element's
+/// position goes).
+///
+/// ALL of them, not the ones one refusal happens to name: the rule holds for every
+/// constrained collection of every operation, and the refusal does not say which operation
+/// it came from. `grep -h 'const INPUT_SCHEMA' src/ops/*.rs` names exactly these statics.
+const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::BATCH_CREATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+    crate::ops::types::CREATE_CAMPAIGN_INPUT_SCHEMA,
+    crate::ops::types::CREATE_SOCIAL_CONNECTION_AUTHORIZATION_URL_INPUT_SCHEMA,
+    crate::ops::types::DEACTIVATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+    crate::ops::types::DELETE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+    crate::ops::types::DELETE_CAMPAIGN_INPUT_SCHEMA,
+    crate::ops::types::DELETE_SOCIAL_CONNECTION_INPUT_SCHEMA,
+    crate::ops::types::GET_CAMPAIGN_ASSET_ACTIVATION_TASK_INPUT_SCHEMA,
+    crate::ops::types::GET_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA,
+    crate::ops::types::GET_CAMPAIGN_ASSET_INPUT_SCHEMA,
+    crate::ops::types::GET_CAMPAIGN_INPUT_SCHEMA,
+    crate::ops::types::GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA,
+    crate::ops::types::LIST_CAMPAIGNS_INPUT_SCHEMA,
+    crate::ops::types::LIST_CAMPAIGN_ASSETS_INPUT_SCHEMA,
+    crate::ops::types::LIST_SOCIAL_CONNECTIONS_INPUT_SCHEMA,
+    crate::ops::types::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+    crate::ops::types::START_CAMPAIGN_ASSET_ACTIVATION_TASK_INPUT_SCHEMA,
+    crate::ops::types::START_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA,
+    crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_CAMPAIGN_INPUT_SCHEMA,
+];
 
 /// The member path as the REQUEST names it, from the path a violation carries.
 ///
@@ -102,17 +154,37 @@ fn raised(segment: &str) -> String {
     }
 }
 
-/// `violation` restated about the member as the REQUEST names it
-/// ([`modelled_member_path`]).
+/// `violation` restated the way this service states it: about the member as the REQUEST
+/// names it ([`modelled_member_path`]), and with an enumerated type's value set listed in
+/// the order this service lists one ([`stated_value_set`]).
 ///
-/// The only thing changed is the path: the clause, its requirement and the envelope around
-/// it stay the shared rendering's, so a member named this way cannot drift into a second
-/// wording of the same constraint.
+/// Nothing else is changed: the clause, its requirement and the envelope around it stay the
+/// shared rendering's, so a member named this way cannot drift into a second wording of the
+/// same constraint. Applied ONCE per violation, since the listing order is a permutation
+/// rather than a normal form.
 fn as_named(violation: &Violation) -> Violation {
     Violation {
         path: modelled_member_path(&violation.path),
-        ..violation.clone()
+        ..in_hashed_enum_order(violation)
     }
+}
+
+/// An enumerated type's admissible values in the order this service LISTS them, which is
+/// not the order the model declares its members in.
+///
+/// The values are held by the layer in front of these services in a table keyed on each
+/// value's own text, and listed by walking that table rather than the type's declaration:
+/// ascending bucket, the bucket being the low bits of the value's string hash, and a bucket
+/// holding two values read from the head each was pushed onto
+/// ([`service_common::validation_message::hashed_enum_order`], the one derivation of it).
+/// The order is computed from the declared values themselves, so it belongs to the
+/// enumerated TYPE: one type is listed alike wherever it is carried, at whatever depth and
+/// on whatever operation, and a type the model gains needs no row anywhere.
+fn stated_value_set(declared: &[String]) -> Vec<String> {
+    hashed_enum_order(declared)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether the clause for `violation` states no value at all.
@@ -126,7 +198,8 @@ fn withholds_value(violation: &Violation) -> bool {
 }
 
 /// What this service answers a boundary constraint refusal with: the modelled
-/// `ValidationException` code, and the AWS envelope over one clause per violation.
+/// `ValidationException` code, and the AWS envelope over one clause per member it states
+/// ([`stated_fields`]).
 ///
 /// `None` for anything that is not a constraint refusal — an unauthenticated caller keeps
 /// the framework's own 403 — and for a refusal carrying no violation at all.
@@ -134,7 +207,7 @@ pub fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    constraint_message(&stated_order(violations)).map(|message| Refused {
+    constraint_message(violations).map(|message| Refused {
         code: ValidationException::shape_name().to_string(),
         message,
     })
@@ -161,50 +234,176 @@ fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
 }
 
 /// The `Message` a refusal of `violations` carries: the AWS envelope
-/// (`<N> validation error(s) detected: `) over one clause per violation, each naming the
-/// member as the request names it and stating what it had to satisfy.
+/// (`<N> validation error(s) detected: `) over the clause of each member it states, in the
+/// order it states them ([`stated_fields`]).
 ///
 /// `None` for a refusal carrying no violation at all.
-fn constraint_message(violations: &[&Violation]) -> Option<String> {
-    let named = Refusal::Invalid(violations.iter().copied().map(as_named).collect());
-    aws_validation_refusal_withholding_violations_with(&named, unanchored, withholds_value)
-        .map(|refused| refused.message)
+fn constraint_message(violations: &[Violation]) -> Option<String> {
+    envelope_over(&stated_clauses_of(&stated_fields(violations)))
+}
+
+/// The clause of each member a refusal states, in the order it states them — what the
+/// `Message` envelope is rendered over.
+fn stated_clauses_of(fields: &[StatedField]) -> Vec<String> {
+    fields.iter().map(|field| field.clause.clone()).collect()
+}
+
+/// One member of the request a refusal reports, as BOTH halves of the answer report it: the
+/// `FieldList` entry and the clause the `Message` envelope states for it.
+///
+/// Carried together, and built once, so an entry and the clause at that position in the
+/// sentence can never report different things.
+#[derive(Debug)]
+struct StatedField {
+    /// The member as the REQUEST names it ([`modelled_member_path`]).
+    name: String,
+    /// What that member had to satisfy.
+    requirement: String,
+    /// The `ValidationExceptionFieldCode` naming the constraint class, where the model
+    /// declares one for it ([`field_code`]).
+    code: Option<String>,
+    /// The clause the `Message` envelope states this member with.
+    clause: String,
+}
+
+/// Every member a refusal of `violations` states, in the order it states them.
+///
+/// A constraint declared on the ELEMENT shape of a collection member is a requirement of
+/// that MEMBER, so a value one of its elements broke is stated at the member
+/// ([`element_aggregate`]) and not at the element: ONE entry naming the collection, however
+/// many of its elements the walk reported and however many of their constraints each broke.
+/// Every other violation keeps the member the walk reported it at, down to the member of a
+/// structure element.
+///
+/// The members the request itself carries are stated FIRST, in the order the walk found them
+/// ([`stated_order`]), and the collection aggregates behind them: a collection's clause is
+/// not about one position of the walk's traversal, so it is appended once the per-member
+/// clauses are stated rather than taking the place of the first element that offended.
+fn stated_fields(violations: &[Violation]) -> Vec<StatedField> {
+    let mut members: Vec<Violation> = Vec::new();
+    let mut collections: Vec<StatedField> = Vec::new();
+    let mut aggregated: HashSet<String> = HashSet::new();
+    for violation in stated_order(violations) {
+        match element_aggregate(violation) {
+            Some(aggregate) => {
+                // One entry per collection member, so two offending elements — and one
+                // element outside two of its constraints — are one validation error.
+                if aggregated.insert(aggregate.name.clone()) {
+                    collections.push(aggregate);
+                }
+            }
+            None => members.push(as_named(violation)),
+        }
+    }
+    // The clause of each of those members is the shared rendering's, taken for the whole
+    // list at once so a clause here cannot drift from the one an ungrouped refusal states.
+    let clauses = stated_clauses(
+        &Refusal::Invalid(members.clone()),
+        unanchored,
+        withholds_value,
+    );
+    let mut fields: Vec<StatedField> = members
+        .iter()
+        .zip(clauses)
+        .map(|(violation, clause)| StatedField {
+            name: violation.path.clone(),
+            requirement: stated_requirement(violation),
+            code: field_code(&violation.kind).map(str::to_string),
+            clause,
+        })
+        .collect();
+    fields.append(&mut collections);
+    fields
+}
+
+/// The entry a constraint broken by one ELEMENT of a collection member earns, stated at
+/// that MEMBER — and `None` for every violation that is not a scalar element's.
+///
+/// What the entry states is the element shape's WHOLE declared constraint set, nested inside
+/// `Member must satisfy constraint: [ … ]`
+/// ([`service_common::validation_message::element_set_requirement`]), and not the one
+/// constraint the value happened to break: the requirement is what every element of that
+/// member has to satisfy, which is a fact of the model
+/// ([`service_common::validation_message::element_constraint_set`], read off
+/// [`INPUT_SCHEMAS`]) rather than of the one value that missed it. Every element also has to
+/// be THERE — the model declares none of these lists `@sparse` — so the set closes with that
+/// requirement, stated the same way a member the request never carried states it.
+///
+/// No `Code`: each code the model declares names ONE constraint class (an expression, a
+/// length, a set of accepted values), and the aggregate is about the member's whole set
+/// rather than about the class one element broke, so an entry carrying one would report a
+/// class the refusal does not single out.
+fn element_aggregate(violation: &Violation) -> Option<StatedField> {
+    let collection = scalar_element_collection(&violation.path)?;
+    let declared = element_constraint_set(INPUT_SCHEMAS, collection)?;
+    let requirements: Vec<String> = declared
+        .into_iter()
+        .map(stated_kind_requirement)
+        .chain(std::iter::once(requirement(
+            ViolationKind::MissingRequiredMember,
+        )))
+        .collect();
+    let name = modelled_member_path(collection);
+    let requirement = element_set_requirement(&requirements);
+    // No value: the clause is about the member's elements rather than about the one the
+    // caller sent, which is the same half a collection's own `@length` clause drops.
+    let clause = collection_clause(&name, None, &requirement);
+    Some(StatedField {
+        name,
+        requirement,
+        code: None,
+        clause,
+    })
+}
+
+/// The collection member a violation's path names a scalar ELEMENT of, and `None` for a path
+/// that names none.
+///
+/// The spelling alone cannot decide it: the walk gives a list element its 1-based position
+/// and a MAP entry the key the caller chose, then the same step into the collection after
+/// either, so a key written in digits is spelled exactly like a position. Which of the two a
+/// member is, is a property of the model, and that is what is read
+/// ([`service_common::validation_message::declares_map_member`] over [`INPUT_SCHEMAS`]) —
+/// otherwise the clause a caller gets would be decided by the text of their own key.
+fn scalar_element_collection(path: &str) -> Option<&str> {
+    let collection = list_of_element(path)?;
+    (!declares_map_member(INPUT_SCHEMAS, collection)).then_some(collection)
 }
 
 /// The modelled `ValidationException` for the constraints the framework found a request
 /// violated: the envelope as `Message`, the class of failure as `Reason`, and one
-/// `FieldList` entry per violation.
+/// `FieldList` entry per member it states.
 ///
-/// Every violation contributes an entry, because `FieldList` carries "every field that
+/// Every failing member contributes an entry, because `FieldList` carries "every field that
 /// failed, not just the first": the member as the request names it, the requirement it
 /// broke, and the `ValidationExceptionFieldCode` naming that constraint class
 /// ([`field_code`]). The entries and the clauses of `Message` are both taken from ONE
-/// ordered list ([`stated_order`]), so the code at an index and the clause at that position
-/// in the sentence always report the same violation. `Reason` is [`crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED`]
+/// ordered list ([`stated_fields`]), so the code at an index and the clause at that position
+/// in the sentence always report the same member. `Reason` is [`crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED`]
 /// — every violation the boundary walk reports is attributable to a member of the request,
 /// which is what that reason states.
 ///
 /// `None` when there is nothing to state, so the generated walk answers instead.
 pub fn boundary_exception(violations: &[Violation]) -> Option<ValidationException> {
-    let ordered = stated_order(violations);
-    let message = constraint_message(&ordered)?;
+    let stated = stated_fields(violations);
+    let message = envelope_over(&stated_clauses_of(&stated))?;
     Some(ValidationException {
         message,
         reason: Some(crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
-        field_list: Some(ordered.into_iter().map(field).collect()),
+        field_list: Some(stated.iter().map(field).collect()),
     })
 }
 
 /// One failing member of the request, as `ValidationExceptionField` reports it.
-fn field(violation: &Violation) -> ValidationExceptionField {
+fn field(stated: &StatedField) -> ValidationExceptionField {
     ValidationExceptionField {
-        name: modelled_member_path(&violation.path),
+        name: stated.name.clone(),
         // No `FieldId`: that member names a template FIELD inside `FieldValues`
         // (`ValidationExceptionField$FieldId` targets `TemplateFieldId`), and a modelled
         // constraint is broken by a member of the request itself.
         field_id: None,
-        message: stated_requirement(violation),
-        code: field_code(&violation.kind).map(str::to_string),
+        message: stated.requirement.clone(),
+        code: stated.code.clone(),
     }
 }
 
@@ -213,10 +412,26 @@ fn field(violation: &Violation) -> ValidationExceptionField {
 ///
 /// The sentence is the shared rendering's ([`requirement`]), so the words a `FieldList`
 /// entry states and the words the `Message` states for one constraint are the same words.
+/// `violation` is one already restated as this service states it ([`as_named`]), so an
+/// enumerated type's value set is listed in the order it carries.
 fn stated_requirement(violation: &Violation) -> String {
     requirement(match &violation.kind {
         ViolationKind::Pattern(pattern) => ViolationKind::Pattern(unanchored(pattern)),
         kind => kind.clone(),
+    })
+}
+
+/// [`stated_requirement`] for a constraint CLASS read off the MODEL — the form the set of
+/// requirements a collection member's elements have to satisfy is built from, which comes
+/// off the model rather than off a violation and so is listed here rather than by
+/// [`as_named`].
+fn stated_kind_requirement(kind: ViolationKind) -> String {
+    requirement(match kind {
+        ViolationKind::Pattern(pattern) => ViolationKind::Pattern(unanchored(&pattern)),
+        ViolationKind::EnumValue(declared) => {
+            ViolationKind::EnumValue(stated_value_set(&declared))
+        }
+        kind => kind,
     })
 }
 
@@ -374,8 +589,10 @@ mod tests {
                     value: Some("sandbox".to_string()),
                     sensitive: false,
                 },
+                // The set as this service LISTS it, which is not the order the model
+                // declares the type's members in (see `stated_value_set`).
                 "1 validation error detected: Value at 'Catalog' failed to satisfy constraint: \
-                 Member must satisfy enum value set: [AWS, Sandbox]",
+                 Member must satisfy enum value set: [Sandbox, AWS]",
             ),
             (
                 "a page size above the declared ceiling",
@@ -472,12 +689,17 @@ mod tests {
             ),
         ];
         for (case, reported, kind, expected) in rows {
-            let entry = field(&Violation {
+            let stated = stated_fields(&[Violation {
                 path: reported.to_string(),
                 kind,
                 value: None,
                 sensitive: false,
-            });
+            }]);
+            let entry = field(
+                stated
+                    .first()
+                    .unwrap_or_else(|| panic!("case {case:?}: expected a stated entry")),
+            );
             let actual = entry.code.as_deref();
             assert_eq!(
                 actual, expected,

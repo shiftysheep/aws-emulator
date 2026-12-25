@@ -25,13 +25,12 @@
 //!   `InvalidFilter`, naming the attribute and the value
 //!   ([`crate::state::instance_patch_states::instance_patch_state_filter_rejection`]);
 //! * a `MaxResults` outside the modelled range, which the centralized boundary walk
-//!   already refuses before this handler runs.
-//!
-//! A `NextToken` is not. The token this read hands out is the node id the next page starts
-//! at, so a token is a POSITION among this group's reports: one this read did not hand out
-//! names no position among them, which is a position past every one of them, so the read
-//! reports the empty remainder it reaches — the same reading as the sibling read of the patch
-//! states of named nodes ([`crate::ops::describe_instance_patch_states`]).
+//!   already refuses before this handler runs;
+//! * a `NextToken` this read did not hand out. The token it hands out is the node id the
+//!   next page starts at, so a token is a POSITION among this group's reports: a value no
+//!   node id could be is not one of them, and names no position to resume from, so the
+//!   read refuses it with the modelled `InvalidNextToken` — the code alone, with no
+//!   sentence — rather than serving a page the caller was never offered.
 //!
 //! ## Shape of an operation
 //!
@@ -224,19 +223,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // The token this read hands out is the node id the next page starts at, so a token is
-        // a position among this group's reports. A token that is not shaped like a node id
-        // names no position among them, which is a position PAST them all: the read reports
-        // the empty remainder it reaches rather than refusing the call, the way the sibling
-        // read of the patch states of NAMED nodes does
-        // (`crate::ops::describe_instance_patch_states`).
+        // a position among this group's reports. A value no node id could be is not a token
+        // this read handed out, and a token this service did not issue names no position to
+        // resume from: it is refused with the modelled error for exactly that
+        // ([`crate::state::UNISSUED_NEXT_TOKEN`] — the code alone, with no sentence), the way
+        // every paginated read of this service that resumes on an id refuses one.
         let resume_from = match input.next_token.as_deref() {
             None | Some("") => None,
             Some(token) if managed_node_id_is_well_formed(token) => Some(token),
             Some(_) => {
-                return Ok(DescribeInstancePatchStatesForPatchGroupOutput {
-                    instance_patch_states: Some(Vec::new()),
-                    next_token: None,
-                })
+                return Err(
+                    DescribeInstancePatchStatesForPatchGroupErrorModeled::InvalidNextToken(
+                        InvalidNextToken {
+                            message: crate::state::UNISSUED_NEXT_TOKEN,
+                        },
+                    )
+                    .into(),
+                )
             }
         };
 

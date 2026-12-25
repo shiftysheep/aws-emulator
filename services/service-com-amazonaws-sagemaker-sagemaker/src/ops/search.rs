@@ -1441,8 +1441,24 @@ fn job_entity(job: &crate::state::Job) -> Job {
         job_status: Some(job.status.clone()),
         secondary_status: Some(job.secondary_status.clone()),
         tags: tag_list(&job.tags),
-        // An end time, a status history and a failure reason all belong to a run that
-        // ended; a job accepted here is still `InProgress`.
+        // The instants the job ended and the secondary statuses it has been in, exactly as
+        // `DescribeJob` reports them (`crate::state::Job::end_time` /
+        // `secondary_status_periods`): a job nobody stopped has no end time and the one
+        // status it was accepted in.
+        end_time: job.end_time().map(crate::state::timestamp),
+        secondary_status_transitions: Some(
+            job.secondary_status_periods()
+                .into_iter()
+                .map(|period| JobSecondaryStatusTransition {
+                    status: period.status,
+                    start_time: crate::state::timestamp(period.start_time),
+                    end_time: period.end_time.map(crate::state::timestamp),
+                    status_message: None,
+                })
+                .collect(),
+        ),
+        // Nothing has FAILED: a job the caller stopped ended because it asked, which the
+        // terminal status itself states.
         ..Default::default()
     }
 }
@@ -1788,6 +1804,11 @@ fn settle_due(
                     settled.push(job.arn.clone());
                 }
             }
+        }
+        "Job" => {
+            // The `Stopping` -> `Stopped` move a stopped model-customization job is owed,
+            // settled through the same pass `DescribeJob` and `ListJobs` settle it with.
+            settled.extend(store.settle_jobs(now));
         }
         "HubContent" => {
             // An import the clock has finished is `Available` to this search exactly as it

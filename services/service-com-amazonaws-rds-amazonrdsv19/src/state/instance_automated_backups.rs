@@ -313,8 +313,9 @@ impl DbInstanceRecord {
     ///
     /// Every member is read from the instance the backup is OF, so a describe of the
     /// instance and a describe of its automated backup cannot disagree, and the restore
-    /// window is the window a point-in-time restore of the instance may target
-    /// ([`Self::restorable_window`]) — the same window, read once.
+    /// window is the span this backup HOLDS data from
+    /// ([`Self::covered_backup_window`]) — the window the retention period states, reaching
+    /// back no further than the instance the backup was taken of.
     ///
     /// The `RestoreWindow` carries NO earliest or latest time while the instance has no
     /// window to report: one still coming up is "waiting for the first automated snapshot to
@@ -324,7 +325,7 @@ impl DbInstanceRecord {
     /// client a restore target exists that nothing covers.
     pub fn automated_backup_to_wire(&self) -> DBInstanceAutomatedBackup {
         let window = self
-            .restorable_window()
+            .covered_backup_window()
             .map(|(earliest, latest)| RestoreWindow {
                 earliest_time: Some(earliest),
                 latest_time: Some(latest),

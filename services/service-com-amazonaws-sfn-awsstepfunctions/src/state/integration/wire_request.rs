@@ -162,12 +162,14 @@ fn members_throughout(call: &Call) -> Option<&'static [&'static str]> {
 /// the members it declares, rather than having everything below the first level dropped
 /// as members no shape of it carries.
 ///
-/// AWS CodeBuild's `StartBuild` is another: its input nests the source, artifacts, cache,
-/// logs, registry-credential, fleet and build-status overrides and the environment
-/// variables it starts the build with, and every shape in its closure is a structure, a
-/// list, an enum or a scalar — there is no map keyed by a caller's own keys anywhere in
-/// it, the environment variables being a list of three-member structures
-/// (`smithy_query(query="closure",operation="StartBuild",model_path="services/
+/// AWS CodeBuild's `StartBuild` is another, beside the `StartBuildBatch` that starts a batch
+/// of them: their inputs nest the source, artifacts, cache,
+/// logs, registry-credential, fleet, build-status and batch-configuration overrides and the
+/// environment variables they start the build with, and every shape in those closures is a
+/// structure, a list, an enum or a scalar — there is no map keyed by a caller's own keys
+/// anywhere in either, the environment variables being a list of three-member structures
+/// (`smithy_query(query="closure",operation="StartBuild,StartBuildBatch",
+/// model_path="services/
 /// service-com-amazonaws-codebuild-codebuild-20161006/smithy-model/
 /// com-amazonaws-codebuild-codebuild-20161006.json")`). So a request document that writes
 /// that call the way an AWS SDK request document keys its members —
@@ -191,6 +193,7 @@ fn members_throughout(call: &Call) -> Option<&'static [&'static str]> {
 const MEMBERS_THROUGHOUT: &[(&str, &[&str])] = &[
     ("ecs:RunTask", &[]),
     ("codebuild:StartBuild", &[]),
+    ("codebuild:StartBuildBatch", &[]),
     (
         "batch:SubmitJob",
         &[

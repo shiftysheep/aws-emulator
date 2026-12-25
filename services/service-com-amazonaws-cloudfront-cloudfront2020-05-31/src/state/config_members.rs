@@ -84,7 +84,13 @@
 //!   ([`RESERVED_ORIGIN_CUSTOM_HEADERS`]) beside the namespace it keeps for its own
 //!   ([`RESERVED_ORIGIN_CUSTOM_HEADER_PREFIXES`]);
 //! * `TrustedKeyGroups$Items` are "the identifiers of key groups" whose public keys verify a
-//!   signed URL, so each one resolves against the key groups the account holds.
+//!   signed URL, so each one resolves against the key groups the account holds;
+//! * a reference member documented to carry an Amazon Resource Name is READ as one before it
+//!   is resolved: `CacheBehavior$RealtimeLogConfigArn` is "the Amazon Resource Name (ARN) of
+//!   the real-time log configuration that is attached to this cache behavior", so a value
+//!   that is no ARN at all ([`super::is_readable_arn`]) names no configuration and never
+//!   could, and it is refused as the invalid parameter it carries
+//!   ([`invalid_or_absent_parameter`]) rather than as a configuration that is absent.
 //!
 //! The parent module holds the records these configurations are stored on; nothing here
 //! mutates anything.
@@ -176,6 +182,29 @@ pub fn invalid_parameter(parameter: &str) -> ConfigMemberRefusal {
     ConfigMemberRefusal::InvalidArgument(crate::ops::types::InvalidArgument {
         message: Some(invalid_parameter_message(parameter)),
     })
+}
+
+/// The refusal a member that had to carry the NAME of something and carries a value naming
+/// nothing at all takes: the modelled `InvalidArgument`, naming the PARAMETER that carried it
+/// and stating that its value is neither readable nor the name of anything
+/// ([`invalid_or_absent_parameter_message`]).
+///
+/// The companion of [`invalid_parameter`] for a member whose value is an IDENTIFIER of
+/// another resource: the caller's two ways out are the same sentence's two halves — write the
+/// identifier in the form the member takes, or create the resource it would then name.
+pub fn invalid_or_absent_parameter(parameter: &str) -> ConfigMemberRefusal {
+    ConfigMemberRefusal::InvalidArgument(crate::ops::types::InvalidArgument {
+        message: Some(invalid_or_absent_parameter_message(parameter)),
+    })
+}
+
+/// The sentence CloudFront refuses a PARAMETER whose value it can neither read nor resolve
+/// with: fixed text around the name of the member, and nothing of the value it carried.
+///
+/// The form the service words a reference it cannot follow in — the member names something
+/// and the value names nothing — stated once so every member refused that way reads alike.
+pub fn invalid_or_absent_parameter_message(parameter: &str) -> String {
+    format!("The parameter {parameter} is invalid or does not exist.")
 }
 
 /// The refusal a member whose value CloudFront can read and will not take carries: the modelled
@@ -1404,6 +1433,18 @@ impl BehaviorMembers<'_> {
         {
             return Some(ConfigMemberRefusal::NoSuchFieldLevelEncryptionConfig(
                 no_such_field_level_encryption_config(),
+            ));
+        }
+        if realtime_log_config.is_some_and(|arn| !super::is_readable_arn(arn)) {
+            // "The Amazon Resource Name (ARN) of the real-time log configuration that is
+            // attached to this cache behavior": a value that cannot be READ as an ARN at all
+            // — a bare configuration name among them — names no configuration and never
+            // could, so it is the parameter that is wrong rather than a configuration that is
+            // absent, and it is answered before the registry is asked. The other four
+            // references of a behaviour attach by `Id`, which this API publishes no ARN form
+            // for, so none of them is read this way.
+            return Some(invalid_or_absent_parameter(
+                super::REALTIME_LOG_CONFIG_ARN_PARAMETER,
             ));
         }
         if realtime_log_config.is_some_and(|arn| store.realtime_log_config_by_arn(arn).is_none()) {

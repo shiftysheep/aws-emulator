@@ -2546,8 +2546,9 @@ fn reports_request_id(engine: Engine) -> bool {
 /// `Resource` named the function, which reports these very bytes as the failure's cause —
 /// reads the member order and the separators the runtime wrote ([`separators`]), so both
 /// are stated here rather than left to this process's own JSON library. The order is the
-/// runtime's: the message, the class, the invocation the run answered where that runtime
-/// names it, then the handler's stack.
+/// RUNTIME's own ([`class_before_message`]): a node runtime writes the class first and a
+/// Python one the message, each followed by the invocation the run answered where that
+/// runtime names it and then the handler's stack.
 fn error_document(
     message: &str,
     error_type: Option<&str>,
@@ -2559,15 +2560,22 @@ fn error_document(
         .iter()
         .map(|frame| ::serde_json::Value::String(frame.clone()))
         .collect();
-    let mut members: Vec<(&str, ::serde_json::Value)> = vec![(
-        "errorMessage",
-        ::serde_json::Value::String(message.to_string()),
-    )];
-    if let Some(error_type) = error_type {
-        members.push((
-            "errorType",
-            ::serde_json::Value::String(error_type.to_string()),
-        ));
+    let described = ::serde_json::Value::String(message.to_string());
+    let classed = error_type.map(|error_type| ::serde_json::Value::String(error_type.to_string()));
+    let mut members: Vec<(&str, ::serde_json::Value)> = Vec::with_capacity(4);
+    match class_before_message(engine) {
+        true => {
+            if let Some(classed) = classed {
+                members.push(("errorType", classed));
+            }
+            members.push(("errorMessage", described));
+        }
+        false => {
+            members.push(("errorMessage", described));
+            if let Some(classed) = classed {
+                members.push(("errorType", classed));
+            }
+        }
     }
     if reports_request_id(engine) {
         members.push((
@@ -2580,6 +2588,24 @@ fn error_document(
         ::serde_json::Value::Array(frames),
     ));
     object_text(&members, separators(engine)).into_bytes()
+}
+
+/// Whether the function's own runtime writes the error's CLASS before its message in the
+/// document it serializes for a handler that raised.
+///
+/// The order is the runtime's own, because the document is TEXT that runtime wrote: a node
+/// runtime builds the three members `errorType`, `errorMessage` and `trace` in that order
+/// and marshals them through `JSON.stringify`, which writes an object's members in the order
+/// they were set; a Python one marshals a mapping whose first key is `errorMessage`,
+/// followed by `errorType`, the invocation's `requestId` and the `stackTrace`. What reads
+/// the document back — a caller of `Invoke`, and a Step Functions `Task` state reporting
+/// these very bytes as its cause — reads that order, so it is a fact of the runtime rather
+/// than of this process's JSON library.
+fn class_before_message(engine: Engine) -> bool {
+    match engine {
+        Engine::Python => false,
+        Engine::Node => true,
+    }
 }
 
 /// How a runtime's own JSON serializer writes the two separators of a document: what it
@@ -3649,6 +3675,60 @@ mod tests {
                 parsed.get(*absent).is_none(),
                 "case {engine:?}: {absent} is another runtime's member, got {parsed}"
             );
+        }
+    }
+
+    /// RULE: the error document an invocation that failed answers with is TEXT the
+    /// function's own runtime serialized, so its members are in the order THAT runtime
+    /// writes them: a node runtime builds `errorType`, `errorMessage` and `trace` in that
+    /// order and `JSON.stringify` writes an object's members in the order they were set,
+    /// while a Python one marshals a mapping whose first key is `errorMessage`, followed by
+    /// `errorType`, the invocation's `requestId` and the `stackTrace`. A reader of those
+    /// bytes — a caller of `Invoke`, and a Step Functions `Task` state reporting them as its
+    /// cause — reads that order.
+    ///
+    /// The rows span what the rule generalises over: the RUNTIME the function is configured
+    /// for, which is the only thing the order is a fact of, and the class and message the
+    /// handler raised, which it is not.
+    #[test]
+    fn the_error_document_orders_its_members_the_way_the_runtime_does() {
+        // (case, the engine, the members in the order that runtime writes them)
+        let cases: &[(&str, Engine, &[&str])] = &[
+            (
+                "a node runtime, which names the class first",
+                Engine::Node,
+                &["errorType", "errorMessage", "trace"],
+            ),
+            (
+                "a Python runtime, which names the message first",
+                Engine::Python,
+                &["errorMessage", "errorType", "requestId", "stackTrace"],
+            ),
+        ];
+        let raised: &[(&str, &str)] = &[
+            ("Error", "boom"),
+            ("TypeError", "handler is not a function"),
+            ("KeyError", "'absent'"),
+        ];
+        for (case, engine, expected) in cases {
+            for (error_type, message) in raised {
+                let document = error_document(
+                    message,
+                    Some(error_type),
+                    "11111111-2222-3333-4444-555555555555",
+                    &["  at handler".to_string()],
+                    *engine,
+                );
+                let text = String::from_utf8(document).expect("the document is text");
+                let parsed: ::serde_json::Map<String, ::serde_json::Value> =
+                    ::serde_json::from_str(&text).expect("the error document is a JSON object");
+                let members: Vec<&str> = parsed.keys().map(String::as_str).collect();
+                assert_eq!(
+                    members, *expected,
+                    "case {case:?} raising {error_type}: expected the runtime's own member \
+                     order, got {text}"
+                );
+            }
         }
     }
 

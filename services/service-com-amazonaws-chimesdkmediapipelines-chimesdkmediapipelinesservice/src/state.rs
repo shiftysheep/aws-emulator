@@ -536,8 +536,13 @@ pub fn conflict(message: impl Into<String>) -> ConflictException {
     }
 }
 
-/// The `message` a refused pagination token is reported with.
-pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The next-token value is not a valid pagination token.";
+/// The `message` a pagination token this service did not ISSUE is reported with.
+///
+/// The model states no text for it, so this is RECORDED behaviour: one fixed sentence with no
+/// variable parts — it quotes neither the token the request carried nor the collection it was
+/// offered for — serving every listing of this service, exactly as [`NOT_FOUND_MESSAGE`]
+/// serves every absent-resource refusal.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The provided NextToken is not recognized";
 
 /// The message a tagging call that would take a resource past
 /// [`MAX_TAGS_PER_RESOURCE`] tags is refused with; `requested` is how many tags the
@@ -554,6 +559,11 @@ pub fn too_many_tags_message(resource_arn: &str, requested: usize) -> String {
 /// A pagination token this service did not issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidPageToken;
+
+/// The secret one store's pagination tokens are authenticated under, re-exported from the
+/// tree's one statement of that rule so a test of this service names it without reaching past
+/// this module.
+pub use ::service_common::page_tokens::PageTokenKey;
 
 /// The store already holds [`MAX_CAPTURE_PIPELINES`] pipelines, so it refused to
 /// grow. A create reports it as the modelled `ResourceLimitExceededException`.
@@ -774,20 +784,36 @@ pub fn role_not_invocable_message(role_arn: &str) -> String {
 /// the opaque token a caller echoes back in `next-token`.
 ///
 /// The cursor is the creation SEQUENCE and not the last item's id, so deleting the
-/// item a token names does not strand the pages after it. Rendered as fixed-width
-/// hex so the token is a flat, protocol-safe string with no internal structure a
-/// caller could rely on.
-fn encode_page_token(after_seq: u64) -> String {
-    format!("{after_seq:016x}")
+/// item a token names does not strand the pages after it, and it is rendered as
+/// fixed-width hex so the token carries no internal structure a caller could rely on.
+///
+/// The cursor travels AUTHENTICATED under the secret this store drew for its own tokens
+/// ([`PageTokenKey`]): the position a continuation token names travels inside it, with no
+/// page kept on the side, so a token checked only for its SHAPE would let a caller name a
+/// position this listing never offered — a stale, truncated or foreign value would be served
+/// a page (plausibly page one) instead of the refusal such a value earns. The authenticator
+/// is what no caller can produce, so the only values a listing resumes from are the ones it
+/// minted.
+///
+/// The authenticated bytes are rendered as HEXADECIMAL, which is this service's own spelling
+/// for a token (the cursor alone was rendered that way before it travelled authenticated):
+/// the value is carried in an `@httpQuery` parameter, and hex uses no character a query
+/// string gives a meaning of its own, so a caller hands the token back exactly as it was
+/// issued.
+fn encode_page_token(key: &PageTokenKey, after_seq: u64) -> String {
+    ::hex::encode(key.mint(&format!("{after_seq:016x}")))
 }
 
-/// Recover the cursor from a token [`encode_page_token`] produced; `Err` for
-/// anything else, which the caller reports as a `BadRequestException`.
-fn decode_page_token(token: &str) -> Result<u64, InvalidPageToken> {
-    if token.len() != 16 {
+/// Recover the cursor from a token [`encode_page_token`] produced under THIS store's key;
+/// `Err` for every other value — one this key did not authenticate included — which the
+/// caller reports as a `BadRequestException`.
+fn decode_page_token(key: &PageTokenKey, token: &str) -> Result<u64, InvalidPageToken> {
+    let authenticated = ::hex::decode(token).map_err(|_| InvalidPageToken)?;
+    let cursor = key.cursor_of(&authenticated).ok_or(InvalidPageToken)?;
+    if cursor.len() != 16 {
         return Err(InvalidPageToken);
     }
-    u64::from_str_radix(token, 16).map_err(|_| InvalidPageToken)
+    u64::from_str_radix(&cursor, 16).map_err(|_| InvalidPageToken)
 }
 
 /// One persisted media capture pipeline: everything `CreateMediaCapturePipeline`
@@ -1193,6 +1219,14 @@ pub struct ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState 
     /// The id counter, seeded from the clock on first use and advanced through
     /// `splitmix64` once per minted id, so no id is ever a function of a request.
     id_seed: u64,
+    /// The secret this store's pagination tokens are authenticated under, drawn from the
+    /// system's randomness when the store is created and never reported ([`PageTokenKey`],
+    /// whose own `Debug` renders nothing of it).
+    ///
+    /// One key per store, so a token another store minted — another emulator process, a
+    /// restarted one — names no position here either. Every listing of this service shares
+    /// it, as they share the one creation SEQUENCE a cursor is a position in.
+    page_token_key: PageTokenKey,
 }
 
 impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
@@ -1352,6 +1386,7 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
         max_results: Option<i32>,
     ) -> Result<(Vec<&CapturePipeline>, Option<String>), InvalidPageToken> {
         page_by_sequence(
+            &self.page_token_key,
             self.capture_pipelines
                 .iter()
                 .map(|pipeline| (pipeline.seq, pipeline)),
@@ -1387,7 +1422,12 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
             )
             .collect();
         every_kind.sort_by_key(|(seq, _)| *seq);
-        page_by_sequence(every_kind.into_iter(), next_token, max_results)
+        page_by_sequence(
+            &self.page_token_key,
+            every_kind.into_iter(),
+            next_token,
+            max_results,
+        )
     }
 
     /// One page of the Kinesis Video Stream pools, in creation order.
@@ -1397,6 +1437,7 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
         max_results: Option<i32>,
     ) -> Result<(Vec<&StreamPool>, Option<String>), InvalidPageToken> {
         page_by_sequence(
+            &self.page_token_key,
             self.stream_pools.iter().map(|pool| (pool.seq, pool)),
             next_token,
             max_results,
@@ -1789,6 +1830,7 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
         max_results: Option<i32>,
     ) -> Result<(Vec<&InsightsConfiguration>, Option<String>), InvalidPageToken> {
         page_by_sequence(
+            &self.page_token_key,
             self.insights_configurations
                 .iter()
                 .map(|configuration| (configuration.seq, configuration)),
@@ -1923,7 +1965,12 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
 /// Every listing this service serves pages through here, so the cursor rule is stated once
 /// and the collections cannot drift apart on it. `items` must be in ascending sequence
 /// order, which is the order each collection is held in.
+///
+/// `key` is the issuing store's own secret: a `next_token` it did not authenticate names no
+/// position at all and is refused ([`decode_page_token`]), rather than restarting the walk
+/// somewhere the listing never offered.
 fn page_by_sequence<T, I>(
+    key: &PageTokenKey,
     items: I,
     next_token: Option<&str>,
     max_results: Option<i32>,
@@ -1931,8 +1978,11 @@ fn page_by_sequence<T, I>(
 where
     I: Iterator<Item = (u64, T)>,
 {
-    let after = match next_token.filter(|token| !token.is_empty()) {
-        Some(token) => Some(decode_page_token(token)?),
+    // A token the request STATES is decoded, the empty one included: the member's `@length`
+    // admits it, and an empty value is no more a position this listing offered than any other
+    // value a caller assembled. Only an ABSENT `next-token` asks for the first page.
+    let after = match next_token {
+        Some(token) => Some(decode_page_token(key, token)?),
         None => None,
     };
     let remaining: Vec<(u64, T)> = items
@@ -1944,7 +1994,7 @@ where
     let more = remaining.len() > limit;
     let page: Vec<(u64, T)> = remaining.into_iter().take(limit).collect();
     let token = if more {
-        page.last().map(|(seq, _)| encode_page_token(*seq))
+        page.last().map(|(seq, _)| encode_page_token(key, *seq))
     } else {
         None
     };

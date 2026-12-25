@@ -125,7 +125,15 @@ async fn a_definition_read_back_and_re_submitted_unchanged_is_a_fixed_point() {
     for (index, row) in fixed_point_rows().into_iter().enumerate() {
         let case = row.case;
         let job = format!("fixed-point-{index}");
-        let mut create = json!({ "Name": job, "Role": ROLE_ARN, "Command": row.command });
+        let mut create = json!({
+            "Name": job,
+            "Role": ROLE_ARN,
+            "Command": row.command,
+            // The automatic release channel serves only a job that can be retried
+            // (`Job$GlueVersion`, "before you start"), and one row states that channel; the
+            // retry budget is no part of what this suite varies, so every row carries it.
+            "MaxRetries": 1,
+        });
         if let Some(stated) = row.stated {
             create["GlueVersion"] = json!(stated);
         }
@@ -153,6 +161,7 @@ async fn a_definition_read_back_and_re_submitted_unchanged_is_a_fixed_point() {
                         "Role": ROLE_ARN,
                         "Command": command.clone(),
                         "GlueVersion": glue_version.clone(),
+                        "MaxRetries": 1,
                     },
                 }),
             )

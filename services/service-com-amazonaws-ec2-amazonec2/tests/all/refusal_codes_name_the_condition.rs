@@ -220,12 +220,23 @@ async fn a_launch_that_names_a_preference_beside_a_target_is_refused_as_a_combin
         ));
         if *preference == CAPACITY_RESERVATION_PREFERENCE_ONLY {
             // The one preference the pair is documented for: the launch is served, and the
-            // instance reports the preference it asked for.
+            // instance reports the TARGET it named — "the action returns the
+            // `capacityReservationTarget` response element if the instance explicily targets a
+            // specific Capacity Reservation or Capacity Reservation group"
+            // (`CapacityReservationSpecificationResponse`), which is the half of that one fact
+            // a targeted launch reports, the preference being the other.
             let served = ok(preference, &router, "RunInstances", &params).await;
             assert_eq!(
+                elements(&served, "capacityReservationId"),
+                vec![capacity_reservation_id.clone()],
+                "case {preference:?}: expected the launch to be served targeting \
+                 {capacity_reservation_id}, got {served}"
+            );
+            assert_eq!(
                 elements(&served, "capacityReservationPreference"),
-                vec![(*preference).to_string()],
-                "case {preference:?}: expected the launch to be served, got {served}"
+                Vec::<String>::new(),
+                "case {preference:?}: a launch that targets a reservation must report no \
+                 preference, got {served}"
             );
             continue;
         }

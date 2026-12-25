@@ -37,6 +37,12 @@ const OPERATION: &str = "ListAPIKeys";
 /// merely its reuse.
 const FORMAT_NOT_VALID: &str = "The parameter contains formatting that is not valid.";
 
+/// The longest `NextMarker` the model allows
+/// (`smithy_query(query="operation",operation="ListAPIKeys")` → `length 1..256`,
+/// `pattern \S`), which is the width a row of the table stays inside so the HANDLER is
+/// what refuses it rather than the member's own constraint.
+const MAX_MARKER_LENGTH: usize = 256;
+
 /// Mint `count` API keys in `scope` through `CreateAPIKey`, each over its own token
 /// domain set so each mint answers a key of its own, and answer the key values in
 /// the order they were minted.
@@ -121,8 +127,8 @@ async fn a_marker_this_service_never_issued_is_refused() {
         // 1..256`, pattern `\S`), so the handler is what refuses each of them: an
         // opaque token of the kind another service's paginator carries, a bare
         // decimal, a cursor one digit too narrow and one too wide, a cursor of the
-        // right width carrying something other than digits, a key value, and a
-        // position no cursor was ever issued at.
+        // right width carrying something other than digits, as much of a key value as the
+        // marker's own length admits, and a position no cursor was ever issued at.
         let refused: Vec<(&str, String)> = vec![
             ("an opaque base64-ish token", "bm90LWEtcmVhbC1tYXJrZXI".to_string()),
             ("a bare decimal position", "1".to_string()),
@@ -130,10 +136,13 @@ async fn a_marker_this_service_never_issued_is_refused() {
             ("a cursor one digit too wide", "000000000000000000001".to_string()),
             ("a cursor of the right width with a letter in it", "0000000000000000000a".to_string()),
             ("a cursor of the right width with a sign in it", "-0000000000000000001".to_string()),
-            ("a key value", minted[0].clone()),
+            (
+                "the leading characters of a key value",
+                minted[0].chars().take(MAX_MARKER_LENGTH).collect(),
+            ),
             ("a position no cursor was issued at", "00000000000000009999".to_string()),
             ("the position before the first key", "00000000000000000000".to_string()),
-            ("the longest marker the model allows", "m".repeat(256)),
+            ("the longest marker the model allows", "m".repeat(MAX_MARKER_LENGTH)),
         ];
 
         for (case, marker) in refused {

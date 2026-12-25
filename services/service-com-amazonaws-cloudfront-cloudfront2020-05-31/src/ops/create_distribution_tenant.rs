@@ -244,6 +244,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_argument(reason));
         }
 
+        // WHICH certificate a customization names is RESOLVED against the services that hold
+        // certificates, because that certificate is what this tenant's viewers terminate TLS
+        // under: it has to be one CloudFront can present — in the one Region CloudFront
+        // presents a Certificate Manager certificate from, reported ISSUED by the service
+        // that holds it, and covering every domain this call binds. A certificate that is
+        // none of those is refused HERE, before the account's control of the domains is
+        // judged: no proof of a domain makes it servable under a certificate CloudFront
+        // cannot present, which is why the certificate is the earlier of the two answers.
+        // Read before this service's store is locked, because it locks the holding services'
+        // stores.
+        let now = SystemTime::now();
+        if let Some(message) = crate::state::unusable_customization_certificate(
+            &*self.engine,
+            input.customizations.as_ref(),
+            &domain_names,
+            now,
+        ) {
+            return Err(CreateDistributionTenantErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(message.to_string()),
+            })
+            .into());
+        }
+
         // WHICH web ACL a customization names is RESOLVED against WAF — the service that
         // holds web ACLs — before this service's store is locked, so a tenant is never
         // created reporting a protection nothing holds. The refusal is the one sentence this
@@ -270,7 +293,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default();
 
         // ---- The store ------------------------------------------------------------
-        let now = SystemTime::now();
         // "When you first create a distribution tenant and you don't specify a connection
         // group, CloudFront will automatically create a default connection group for you" —
         // and a connection group publishes the address of the listener it is served on, so
@@ -433,14 +455,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // requested — the caller is told the REQUIREMENT it has not met
         // ([`crate::state::MISSING_CERTIFICATE_FOR_DOMAIN_MESSAGE`], which enumerates those
         // three sources); with a certificate attached, that certificate validates nothing for
-        // this domain, so the refusal is about the DOMAIN.
+        // this domain, so the refusal is about the DOMAIN and states the requirement the
+        // domain has not met ([`crate::state::UNVALIDATED_DOMAIN_MESSAGE`]).
         if input.managed_certificate_request.is_none()
             && store
                 .unproven_domain(domain_names.iter().map(String::as_str))
                 .is_some()
         {
             let refusal = if names_a_certificate {
-                crate::state::invalid_domain_name()
+                crate::state::unvalidated_domain()
             } else {
                 crate::state::missing_certificate_for_domain()
             };

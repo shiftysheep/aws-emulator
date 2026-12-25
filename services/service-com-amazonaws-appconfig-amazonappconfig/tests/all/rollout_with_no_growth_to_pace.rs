@@ -153,6 +153,15 @@ impl Paced {
         }
     }
 
+    /// How long after it started this row's rollout delivers the share that reaches every
+    /// target: one delivery into the LAST interval of its growth
+    /// (`state::growth_delivery`), which for a rollout that reaches them all in its first
+    /// step is its one owed transition.
+    fn every_target_reached_in(&self) -> Duration {
+        let interval = self.rollout() / self.steps;
+        interval * (self.steps - 1) + state::growth_delivery::delivery_span(interval)
+    }
+
     /// The state the deployment is in once the stage that follows the rollout has begun: the
     /// declared bake window holds it, and a strategy that declares none has it complete.
     fn after_the_rollout(&self) -> &'static str {
@@ -206,10 +215,11 @@ fn a_rollout_with_no_growth_to_pace_is_not_held_for_the_declared_window() {
             row.window_in_minutes
         );
 
-        // Just before it is over the deployment is still rolling out, short of every
-        // target: the rollout is a transition AppConfig performs AFTER the call that asked
-        // for the deployment, so the caller still sees it under way.
-        let before = row.at(started_at, expected - SLACK);
+        // Just before the share that reaches every target is delivered, the deployment is
+        // still rolling out and short of every target: the rollout is a transition AppConfig
+        // performs AFTER the call that asked for the deployment, so the caller still sees it
+        // under way.
+        let before = row.at(started_at, row.every_target_reached_in() - SLACK);
         assert_eq!(
             before.state,
             state::DEPLOYMENT_DEPLOYING,

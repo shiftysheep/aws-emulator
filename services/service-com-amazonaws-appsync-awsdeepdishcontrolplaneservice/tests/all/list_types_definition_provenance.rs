@@ -165,8 +165,11 @@ async fn a_listing_reports_the_rendering_of_the_definition_an_update_installed()
 
     for row in &held {
         // A type of another kind is seeded first, so the document the listing reports
-        // afterwards can only come from the definition the update stated.
-        let seeded = format!("scalar {}\n", row.name);
+        // afterwards can only come from the definition the update stated. The seed carries
+        // a directive, so the rendering of a row that is itself a scalar still differs from
+        // it (a description the seed could carry would not: AppSync keeps none for a type a
+        // caller states).
+        let seeded = format!("scalar {} @aws_api_key\n", row.name);
         let created = create_type(&router, &api_id, &seeded, state::SDL_FORMAT).await;
         assert_eq!(
             created.status, 200,
@@ -193,7 +196,7 @@ async fn a_listing_reports_the_rendering_of_the_definition_an_update_installed()
         assert_listed_rendering(&router, &api_id, row, row.stated, &case).await;
 
         // Nor is the seeded definition what the listing still reports.
-        let seeded = format!("scalar {}\n", row.name);
+        let seeded = format!("scalar {} @aws_api_key\n", row.name);
         let collected = listing(&router, &api_id, state::SDL_FORMAT, &case).await;
         let definition = definition_of(reported(&collected, row.name, &case));
         assert_ne!(

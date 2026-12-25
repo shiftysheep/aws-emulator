@@ -118,3 +118,190 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::{ApiSelectionConfiguration, DisplayContent};
+    use crate::state::{
+        product_api_page_arn, product_arn, product_page_arn, Product, ProductPage, SharingPolicy,
+        API_SELECTION_MODE_CUSTOM,
+    };
+
+    const REGION: &str = "us-west-2";
+    const PRODUCT_ID: &str = "p000000001";
+    const PAGE_ID: &str = "pg00000001";
+
+    /// A tag set as the store holds one.
+    type TagSet = BTreeMap<String, String>;
+
+    /// One row of the resolution table: the case, the ARN a request carries, and the tag
+    /// set it must resolve to.
+    type ResolutionRow = (&'static str, String, Option<TagSet>);
+
+    /// A one-entry tag set, so each fixture resource carries a set distinguishable from
+    /// every other one's.
+    fn tag(key: &str, value: &str) -> TagSet {
+        BTreeMap::from([(key.to_string(), value.to_string())])
+    }
+
+    /// A store holding one product that carries a page and a sharing policy — every
+    /// tag-carrying resource kind this store holds — each with a tag set of its own.
+    fn store_with_every_tagged_resource() -> ComAmazonawsApiportalApiportalcontrolserviceState {
+        let mut product = Product::new(
+            PRODUCT_ID.to_string(),
+            product_arn(REGION, PRODUCT_ID),
+            "tagged".to_string(),
+            None,
+            ApiSelectionConfiguration {
+                api_selection_mode: API_SELECTION_MODE_CUSTOM.to_string(),
+                rule_filters: None,
+            },
+            tag("team", "payments"),
+            0,
+        );
+        product.insert_page(ProductPage::new(
+            PAGE_ID.to_string(),
+            product_page_arn(REGION, PRODUCT_ID, PAGE_ID),
+            DisplayContent {
+                title: "Overview".to_string(),
+                body: "body".to_string(),
+            },
+            tag("team", "docs"),
+            0,
+        ));
+        product.sharing_policy = Some(SharingPolicy {
+            policy_document: "{}".to_string(),
+            tags: tag("tier", "gold"),
+        });
+        let mut store = ComAmazonawsApiportalApiportalcontrolserviceState::default();
+        store.insert_product(product);
+        store
+    }
+
+    /// The ARN a tagging request carries resolves to the tag set of the resource it
+    /// names — every tag-carrying resource kind this store holds, the sharing-policy
+    /// sub-resource included — and to nothing for an ARN naming no record it holds.
+    ///
+    /// The rows differ in which resource kind the ARN names and in which part of it
+    /// names nothing: the page, the product, the sub-resource, a kind the store holds
+    /// none of, and another service entirely.
+    #[test]
+    fn a_tagging_arn_resolves_to_the_tag_set_of_the_resource_it_names() {
+        let store = store_with_every_tagged_resource();
+        let product = product_arn(REGION, PRODUCT_ID);
+        let page = product_page_arn(REGION, PRODUCT_ID, PAGE_ID);
+        let policy = format!("{product}/sharingpolicy");
+
+        let rows: Vec<ResolutionRow> = vec![
+            (
+                "the product itself",
+                product.clone(),
+                Some(tag("team", "payments")),
+            ),
+            (
+                "one of the product's pages",
+                page.clone(),
+                Some(tag("team", "docs")),
+            ),
+            (
+                "the sharing policy the product carries",
+                policy.clone(),
+                Some(tag("tier", "gold")),
+            ),
+            (
+                "a page of that product the store does not hold",
+                product_page_arn(REGION, PRODUCT_ID, "pg00000099"),
+                None,
+            ),
+            (
+                "a product the store does not hold",
+                product_arn(REGION, "zzzzzzzzzz"),
+                None,
+            ),
+            (
+                "the sharing policy of a product the store does not hold",
+                format!("{}/sharingpolicy", product_arn(REGION, "zzzzzzzzzz")),
+                None,
+            ),
+            (
+                "a product API page, a resource kind this store holds none of",
+                product_api_page_arn(REGION, PRODUCT_ID, "ap00000001"),
+                None,
+            ),
+            (
+                "an ARN of another service entirely",
+                "arn:aws:s3:::an-example-bucket-name".to_string(),
+                None,
+            ),
+        ];
+
+        for (case, resource_arn, expected) in rows {
+            let actual = store.tags_for_resource(&resource_arn).cloned();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: {resource_arn} must resolve to {expected:?}, got {actual:?}"
+            );
+        }
+
+        // A product this store DOES hold that carries no policy: the sub-resource is
+        // what the ARN names, so it resolves to no tag set even though the product does.
+        let mut unshared = store_with_every_tagged_resource();
+        unshared
+            .products
+            .get_mut(PRODUCT_ID)
+            .expect("the fixture product")
+            .sharing_policy = None;
+        let actual = unshared.tags_for_resource(&policy).cloned();
+        assert_eq!(
+            actual, None,
+            "case {:?}: {policy} must resolve to no tag set, got {actual:?}",
+            "the sharing-policy ARN of a product that carries no policy"
+        );
+        assert!(
+            unshared.tags_for_resource(&product).is_some(),
+            "case {:?}: the owning product must still resolve",
+            "the sharing-policy ARN of a product that carries no policy"
+        );
+    }
+
+    /// A tag written through one resource's ARN lands on that resource's own record and
+    /// leaves every other resource's tag set exactly as it was — one row per resource
+    /// kind the tagging surface addresses.
+    #[test]
+    fn a_tag_written_through_one_arn_leaves_every_other_tag_set_untouched() {
+        let product = product_arn(REGION, PRODUCT_ID);
+        let page = product_page_arn(REGION, PRODUCT_ID, PAGE_ID);
+        let policy = format!("{product}/sharingpolicy");
+
+        for (case, written_to) in [
+            ("the product", product.clone()),
+            ("one of its pages", page.clone()),
+            ("the sharing policy it carries", policy.clone()),
+        ] {
+            let mut store = store_with_every_tagged_resource();
+            store
+                .tags_for_resource_mut(&written_to)
+                .unwrap_or_else(|| panic!("case {case:?}: {written_to} must resolve to a tag set"))
+                .insert("stage".to_string(), "blue".to_string());
+
+            for (other, resource_arn, stored) in [
+                ("the product", &product, tag("team", "payments")),
+                ("one of its pages", &page, tag("team", "docs")),
+                ("the sharing policy it carries", &policy, tag("tier", "gold")),
+            ] {
+                let mut expected = stored;
+                if resource_arn == &written_to {
+                    expected.insert("stage".to_string(), "blue".to_string());
+                }
+                let actual = store.tags_for_resource(resource_arn).cloned();
+                assert_eq!(
+                    actual,
+                    Some(expected.clone()),
+                    "case {case:?}: after writing a tag through {case}'s ARN, {other} must \
+                     carry {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+}

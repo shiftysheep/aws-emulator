@@ -35,25 +35,32 @@ impl Interpreter<'_> {
     ///
     /// A Map Run one of its branches is working on counts as work handed over too: the run
     /// has its items to finish, so the state around it has no result
-    /// ([`ParkedFrame::held`]).
-    pub(super) fn handed_over(&self) -> (usize, usize, bool, bool, usize) {
+    /// ([`ParkedFrame::held`]). So does a `Wait` state a branch is HELD at: its span is
+    /// still ahead of that branch, so the branch has produced nothing
+    /// ([`ParkedWait`]).
+    pub(super) fn handed_over(&self) -> (usize, usize, bool, bool, usize, bool) {
         (
             self.waiting.len(),
             self.refreshed.len(),
             self.parked.is_some(),
             self.parked_map_run.is_some(),
             self.held_runs,
+            self.parked_wait.is_some(),
         )
     }
 
     /// Whether this walk has suspended at work handed over SINCE `baseline`
     /// ([`Interpreter::handed_over`]).
-    pub(super) fn suspended_since(&self, baseline: (usize, usize, bool, bool, usize)) -> bool {
-        let (waiting, refreshed, parked, map_run, held_runs) = baseline;
+    pub(super) fn suspended_since(
+        &self,
+        baseline: (usize, usize, bool, bool, usize, bool),
+    ) -> bool {
+        let (waiting, refreshed, parked, map_run, held_runs, parked_wait) = baseline;
         self.waiting.len() > waiting
             || self.refreshed.len() > refreshed
             || (!parked && self.parked.is_some())
             || (!map_run && self.parked_map_run.is_some())
+            || (!parked_wait && self.parked_wait.is_some())
             || self.held_runs > held_runs
     }
 
@@ -358,6 +365,10 @@ impl Interpreter<'_> {
         // And which branch PARKED at a job, for the one record a walk parks at.
         let mut parked_branch: Option<usize> = None;
         let parked_before = self.parked.is_some();
+        // And which branch stopped at a `Wait` state whose span is still ahead, for the one
+        // record a walk holds one in.
+        let mut waiting_branch: Option<usize> = None;
+        let wait_parked_before = self.parked_wait.is_some();
         // Where this state's own suspensions begin, so what a failure of it aborts is its
         // own branches' work and never an enclosing state's.
         let waiting_before = self.waiting.len();
@@ -446,6 +457,12 @@ impl Interpreter<'_> {
             if parked_branch.is_none() && !parked_before && self.parked.is_some() {
                 parked_branch = Some(index);
             }
+            // A branch that stopped at a `Wait` state whose span is still ahead is held at
+            // that state: the span is what is in flight, so this branch is the one it
+            // belongs to ([`ParkedWait::frames`]).
+            if waiting_branch.is_none() && !wait_parked_before && self.parked_wait.is_some() {
+                waiting_branch = Some(index);
+            }
             // A branch that SUSPENDED at a Distributed `Map` whose children have not
             // finished is held by that Map Run from here on: the run is the work in flight,
             // so this branch is the one it belongs to ([`ParkedFrame::held`]).
@@ -517,6 +534,91 @@ impl Interpreter<'_> {
             }
         }
         self.cancel_after = enclosing_cancel;
+        // ONE record carries ONE execution on, so a branch held at a `Wait` state cannot be
+        // carried on by the clock while this state is ALSO holding work of another kind: a
+        // worker's reply to a sibling's task, or the job a sibling parked at, is what
+        // re-enters the state then, and that answer would re-walk the waiting branch rather
+        // than carrying it on. Such a branch is carried on HERE instead, from the wait with
+        // its span behind it ([`Interpreter::elapsed_wait`]) — the states before the wait
+        // are not walked again and their events stay exactly where they are — so the branch
+        // reaches its own end inside this very turn, as every span a run that parks at no
+        // wait at all passes does.
+        //
+        // The loop is for a branch whose continuation reaches a FURTHER `Wait` of its own,
+        // and is bounded by the interpretation's own work allowance: every turn either
+        // stops at once or walks states, and every transition a walk makes spends that
+        // allowance ([`MAX_INTERPRET_WORK`]), which a run that has spent it ends on.
+        while !wait_parked_before
+            && self.parked_wait.is_some()
+            && (!suspended.is_empty() || parked_branch.is_some() || held.iter().any(Option::is_some))
+        {
+            let (Some(parked), Some(index)) = (self.parked_wait.take(), waiting_branch) else {
+                break;
+            };
+            let Some((states, _)) = plan.branches.get(index) else {
+                break;
+            };
+            waiting_branch = None;
+            self.elapsed_wait = Some(parked.state_name.clone());
+            let from = self.steps.len();
+            let map_runs_from = self.map_runs.len();
+            let waiting_from = self.waiting.len();
+            let refreshed_from = self.refreshed.len();
+            self.inside.push((state_name.to_string(), index));
+            let branch = self.nested_walk(
+                states,
+                &parked.state_name,
+                parked.raw_input.clone(),
+                parked.at,
+                &Scope::default(),
+                false,
+            );
+            self.inside.pop();
+            units.push(Unit {
+                steps: (from..self.steps.len()).collect(),
+                map_runs_from,
+            });
+            if self.waiting.len() > waiting_from || self.refreshed.len() > refreshed_from {
+                suspended.push((
+                    index,
+                    waiting_from..self.waiting.len(),
+                    refreshed_from..self.refreshed.len(),
+                ));
+            }
+            if parked_branch.is_none() && !parked_before && self.parked.is_some() {
+                parked_branch = Some(index);
+            }
+            if waiting_branch.is_none() && self.parked_wait.is_some() {
+                waiting_branch = Some(index);
+            }
+            if branch.suspended {
+                end = end.max(branch.end);
+                continue;
+            }
+            match branch.outcome {
+                Ok(value) => {
+                    match measure_payload(&value, UNNAMED_PRODUCER) {
+                        Ok(bytes) => results_bytes = results_bytes.saturating_add(bytes),
+                        Err(failure) => return (Err(failure), end.max(branch.end)),
+                    }
+                    if results_bytes > MAX_PAYLOAD_BYTES {
+                        return (
+                            Err(named(DATA_LIMIT_ERROR, result_too_large(UNNAMED_PRODUCER))),
+                            end.max(branch.end),
+                        );
+                    }
+                    end = end.max(branch.end);
+                    if let Some(slot) = done.get_mut(index) {
+                        *slot = Some(value);
+                    }
+                }
+                Err(failure) => {
+                    if failed.as_ref().is_none_or(|(_, when)| branch.end < *when) {
+                        failed = Some((failure, branch.end));
+                    }
+                }
+            }
+        }
         // The branches ran CONCURRENTLY, so the events they recorded are interleaved in
         // the history rather than blocked one branch at a time.
         if let Some(moved) = self.interleave_branch_events(&mut units) {
@@ -533,6 +635,12 @@ impl Interpreter<'_> {
             // started is ABANDONED, which is what stops it.
             if let Some(parked) = self.parked.take() {
                 self.abandoned.push(parked);
+            }
+            // And a branch of it held at a `Wait` state is not carried on either: the
+            // execution around it ends here, so nothing re-enters that state — the states
+            // after the wait are the ones the failure stopped ([`ParkedWait`]).
+            if !wait_parked_before {
+                self.parked_wait = None;
             }
             self.abort_units(when, &units, Some(&mut failure));
             // And the work its branches had handed over is STOPPED: a task one of them
@@ -552,7 +660,11 @@ impl Interpreter<'_> {
             self.abort_held_map_runs(&held, when);
             return (Err(failure), stopped);
         }
-        if !suspended.is_empty() || parked_branch.is_some() || held.iter().any(Option::is_some) {
+        if !suspended.is_empty()
+            || parked_branch.is_some()
+            || waiting_branch.is_some()
+            || held.iter().any(Option::is_some)
+        {
             // The frame this state contributes to each suspended record: which branch
             // the record is in, and what the others produced, so the continuation
             // re-enters this state without re-running any of them. The frame is the
@@ -590,6 +702,15 @@ impl Interpreter<'_> {
             }
             if let Some(branch) = parked_branch {
                 if let Some(parked) = self.parked.as_mut() {
+                    parked.frames.insert(0, frame(branch));
+                }
+            }
+            // The `Wait` state a branch of this state is held at is re-entered by the
+            // clock, one level in: the frame is what the continuation picks this state up
+            // at, exactly as it is for a task or a job a branch handed over
+            // ([`ParkedWait::frames`]).
+            if let Some(branch) = waiting_branch {
+                if let Some(parked) = self.parked_wait.as_mut() {
                     parked.frames.insert(0, frame(branch));
                 }
             }

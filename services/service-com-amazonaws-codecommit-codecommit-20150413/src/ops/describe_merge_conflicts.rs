@@ -25,8 +25,8 @@
 //!   it conflicts at — including one no side of the merge holds at all — is
 //!   `FileDoesNotExistException`: there is no conflict there to describe. Where the merge
 //!   conflicts NOWHERE there is no conflicting path at all, so the answer is the merge
-//!   itself — its two tips and their base, with no conflict metadata and no hunks —
-//!   rather than a refusal naming the file.
+//!   itself — its two tips and their base, with NO `conflictMetadata` member at all and
+//!   no hunks — rather than a refusal naming the file.
 //! * `maxMergeHunks` is this operation's page size (the model's `paginated` trait names it
 //!   so), so `nextToken` resumes after the last hunk reported.
 //!
@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "DescribeMergeConflicts";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_MERGE_CONFLICTS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_MERGE_CONFLICTS_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::MERGE_CONFLICTS_REPORT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -571,18 +571,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             Ok(DescribeMergeConflictsOutput {
                 // A merge with no conflict has no conflicting path to describe,
-                // so the report carries no metadata about one: no path, no side,
-                // and no facet in disagreement.
-                conflict_metadata: if conflict_free {
-                    ConflictMetadata::default()
-                } else {
+                // so the report carries no metadata about one at all: no path, no
+                // side, and no facet in disagreement — the member is absent rather
+                // than an object counting no conflicts.
+                conflict_metadata: (!conflict_free).then(|| {
                     conflict_metadata(repository, &file_path, base, in_source, in_destination)
+                }),
+                report: MergeConflictsReport {
+                    merge_hunks,
+                    next_token,
+                    destination_commit_id: evaluation.destination_commit_id.clone(),
+                    source_commit_id: evaluation.source_commit_id.clone(),
+                    base_commit_id: Some(evaluation.base_commit_id.clone()),
                 },
-                merge_hunks,
-                next_token,
-                destination_commit_id: evaluation.destination_commit_id.clone(),
-                source_commit_id: evaluation.source_commit_id.clone(),
-                base_commit_id: Some(evaluation.base_commit_id.clone()),
             })
         })
     }

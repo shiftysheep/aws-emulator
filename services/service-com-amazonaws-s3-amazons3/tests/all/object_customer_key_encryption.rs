@@ -104,6 +104,18 @@ const WRONG_SECRET_KEY_MESSAGE: &str =
     "Requests specifying Server Side Encryption with Customer provided keys must provide the \
      correct secret key.";
 
+/// The sentence Amazon S3 answers a COMPLETION whose customer-provided key is well formed and
+/// is not the one the upload was initiated under. A completion is the one call here that does
+/// not read the stored object's bytes for the caller: "this parameter is required only when the
+/// object was created using a checksum algorithm"
+/// (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`), so what such a request is told is
+/// that the parameters this call needs for the parts' checksums are not the right ones — 400
+/// `InvalidRequest` rather than the 403 a READ of the assembled object earns (recorded Amazon S3
+/// behaviour).
+const COMPLETION_PARAMETERS_MESSAGE: &str =
+    "The object was stored using a form of Server Side Encryption. Correct SSE-C request \
+     parameters are required for this request when specifying checksums for each part.";
+
 /// The GENERIC authorization sentence, which the refusal above is NOT: "AccessDenied — Access
 /// Denied" (Amazon S3 "Error responses", list of error codes) is what a caller lacking the
 /// object's grant is told, and the two have completely different fixes — so a client, or an
@@ -651,17 +663,17 @@ async fn a_multipart_upload_under_a_customer_key_is_carried_out_with_that_key() 
     .await;
     assert_eq!(
         wrong_completion.error_code(),
-        ACCESS_DENIED,
-        "case \"a completion under another key\": expected the {ACCESS_DENIED} code, got {:?} \
+        INVALID_REQUEST,
+        "case \"a completion under another key\": expected the {INVALID_REQUEST} code, got {:?} \
          with status {}",
         wrong_completion.error_code(),
         wrong_completion.status
     );
     assert_eq!(
         wrong_completion.error_message(),
-        WRONG_SECRET_KEY_MESSAGE,
-        "case \"a completion under another key\": expected AWS's sentence for a wrong secret \
-         key, got {:?}",
+        COMPLETION_PARAMETERS_MESSAGE,
+        "case \"a completion under another key\": expected AWS's sentence for a completion \
+         whose SSE-C parameters are not the upload's own, got {:?}",
         wrong_completion.error_message()
     );
 
@@ -1799,12 +1811,12 @@ struct BlockedRow {
 /// `CreateMultipartUpload`, both authorized under the same `s3:PutObject` action), the FORM of
 /// the object key, the key material and the size of the payload — none of which the rule depends
 /// on — and the bucket's state spans the three ways the type comes to be blocked: named on its
-/// own, named beside the other published `EncryptionType` value, and named by nothing at all.
+/// own, named by a rule that states no default algorithm beside it, and named by nothing at all.
 #[tokio::test]
 async fn a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_type() {
     let router = router();
-    // Two buckets a configuration names the customer-key type blocked on — alone, and beside
-    // the published value that blocks nothing — and one nothing has configured, which carries
+    // Two buckets a configuration names the customer-key type blocked on — beside a default
+    // algorithm, and by a rule that states none — and one nothing has configured, which carries
     // the same block as its own setting.
     let never_configured = "sse-c-blocked-default";
     let configured = "sse-c-blocked-configured";
@@ -1812,23 +1824,21 @@ async fn a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_t
     bucket(&router, never_configured).await;
     bucket(&router, configured).await;
     bucket(&router, configured_both).await;
-    for (name, blocked) in [
-        (configured, vec![BLOCKED_ENCRYPTION_TYPE]),
+    for (name, rule) in [
+        (
+            configured,
+            Rule::by_default(ALGORITHM).blocking(&[BLOCKED_ENCRYPTION_TYPE]),
+        ),
         (
             configured_both,
-            vec![PERMITTED_ENCRYPTION_TYPE, BLOCKED_ENCRYPTION_TYPE],
+            Rule::bucket_key_only(false).blocking(&[BLOCKED_ENCRYPTION_TYPE]),
         ),
     ] {
-        let blocking = put_encryption(
-            &router,
-            name,
-            &[Rule::by_default(ALGORITHM).blocking(&blocked)],
-        )
-        .await;
+        let blocking = put_encryption(&router, name, &[rule]).await;
         assert_eq!(
             blocking.status, 200,
-            "bucket {name:?}: the configuration blocking {blocked:?} must be accepted, got {} \
-             with body {:?}",
+            "bucket {name:?}: the configuration blocking the customer-key type must be \
+             accepted, got {} with body {:?}",
             blocking.status,
             text(&blocking)
         );
@@ -1860,7 +1870,7 @@ async fn a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_t
             body: Vec::new(),
         },
         BlockedRow {
-            case: "a multipart initiation into a bucket blocking both published types",
+            case: "a multipart initiation into a bucket blocking the type with no default",
             bucket: configured_both,
             write: BlockedWrite::Initiation,
             object_key: "ssec-multipart-object.bin",

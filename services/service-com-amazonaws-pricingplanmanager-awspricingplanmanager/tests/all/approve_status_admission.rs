@@ -12,8 +12,8 @@
 //! modelled business-rule refusal (`ValidationException`, HTTP 400 — "The request failed a
 //! business rule validation … or the subscription might not be in the required state for
 //! this operation") and never the HTTP 409 conflict, which this service reserves for a
-//! request that carries the record's CURRENT version and is refused by the record's own
-//! state — a change already pending on it. The refusal writes nothing, and it names the
+//! state of the STORED record no correction of the request gets past — a change already
+//! pending on it. The refusal writes nothing, and it names the
 //! status the record stands in and the status the approval is admitted in, in the one
 //! sentence every mutator of a subscription refuses a wrong state with.
 //!
@@ -28,7 +28,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The HTTP harness, the body builder and the ARN builders are the sibling suites' — the ONE
 // harness of this crate's integration tests — so this suite adds no second copy of them.
-use super::precondition_failure_is_one_mapping::ETAG_MISMATCH_MESSAGE;
+use super::precondition_failure_is_one_mapping::etag_mismatch_message;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, key_value_store, web_acl,
 };
@@ -382,10 +382,9 @@ async fn approval_is_admitted_only_in_the_status_the_model_acts_on() {
 
 /// A record's STATE and the VERSION a request was sent against are two different reasons to
 /// refuse an approval: the same record, at the same instant, states each in its own
-/// sentence and in its own class — the state refusal names the statuses the approval is
-/// admitted in, the version refusal tells the caller to retrieve the latest version and
-/// retry — so a client reading the refusal can tell a tag it can refresh from a state it
-/// cannot.
+/// sentence — the state refusal names the statuses the approval is admitted in, the version
+/// refusal quotes the tag it rejected and tells the caller to retrieve the current one — so
+/// a client reading the refusal can tell a tag it can refresh from a state it cannot.
 ///
 /// The rows differ along the status the record stands in, so the rule holds wherever the
 /// approval is refused on state rather than on the version it was sent against.
@@ -425,15 +424,15 @@ async fn a_wrong_state_and_a_wrong_token_are_different_refusals() {
         );
         assert_eq!(
             stale.message(label),
-            ETAG_MISMATCH_MESSAGE,
-            "case {label:?}: the version refusal states the version that has to be re-read, \
+            etag_mismatch_message(rejected),
+            "case {label:?}: the version refusal states the tag that has to be re-read, \
              got {:?}",
             stale.body
         );
         assert_eq!(
             (stale.status, stale.error_code.as_deref()),
-            (409, Some("ConflictException")),
-            "case {label:?}/a stale token: expected 409 ConflictException, got {} {:?}",
+            (400, Some("ValidationException")),
+            "case {label:?}/a stale token: expected 400 ValidationException, got {} {:?}",
             stale.status,
             stale.body
         );

@@ -388,7 +388,7 @@ async fn a_non_contiguous_part_names_the_byte_the_upload_expects_next() {
 ///
 /// The rows differ along what the rule generalises over: how the claim misses (the digest
 /// of other bytes, the digest of a prefix of the bytes received, a digest nothing hashes
-/// to) and how many digests the request offers.
+/// to) and how many times the request writes the digest it claims.
 #[tokio::test]
 async fn a_digest_that_does_not_match_is_refused_with_the_verdict_alone() {
     /// The one sentence ECR answers a digest mismatch with, whatever was claimed.
@@ -404,8 +404,8 @@ async fn a_digest_that_does_not_match_is_refused_with_the_verdict_alone() {
         ("the digest of a prefix of the bytes received", vec![layer_digest(&held[..32])]),
         ("a digest nothing hashes to", vec![absent.clone()]),
         (
-            "two digests, neither of them the calculated one",
-            vec![absent.clone(), layer_digest(&layer_bytes(9, 8))],
+            "the same claim written twice over",
+            vec![absent.clone(), absent.clone()],
         ),
     ];
 

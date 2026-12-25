@@ -32,6 +32,7 @@ use service_com_amazonaws_athena_amazonathena::state::{
     APACHE_SPARK_ENGINE_VERSION, CALCULATION_STATE_COMPLETED, CALCULATION_STATE_FAILED,
     DRIVER_STDERR_LOG_TYPE, DRIVER_STDOUT_LOG_TYPE, LOG_RECORD_LINE_MEMBER,
     LOG_RECORD_STREAM_MEMBER, PYSPARK_ENGINE_VERSION, SPARK_DRIVER_WORKER_TYPE,
+    SPARK_LOGGER_PACKAGE, SPARK_LOG_LEVEL_INFO,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -331,6 +332,35 @@ impl Pairing {
         }
         panic!(
             "case {case:?}: expected an event carrying {line:?} under {prefix:?} of {group}, \
+             last read {last:?}"
+        )
+    }
+
+    /// Poll until some event `group` holds under `prefix` carries `marker` somewhere in its
+    /// `log` member, answering every event the group then holds there.
+    ///
+    /// The CONDITION a reader of the group waits on when it keys on WHAT a record says rather
+    /// than on one whole line of it ([`Self::awaited_line`] waits on a line it knows in full).
+    async fn awaited_records_naming(
+        &self,
+        case: &str,
+        group: &str,
+        prefix: &str,
+        marker: &str,
+    ) -> Vec<(String, String)> {
+        let mut last = Vec::new();
+        for _ in 0..POLL_LOOKS {
+            last = self.events(case, group, prefix).await;
+            if last
+                .iter()
+                .any(|(_, message)| carried_line(case, message).contains(marker))
+            {
+                return last;
+            }
+            ::tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        panic!(
+            "case {case:?}: expected an event naming {marker:?} under {prefix:?} of {group}, \
              last read {last:?}"
         )
     }
@@ -851,4 +881,129 @@ async fn a_cells_own_console_output_reaches_the_sessions_driver_streams() {
         driver_stream(Some(PREFIX), WORK_GROUP, &session, DRIVER_STDERR_LOG_TYPE),
         "case {case:?}: a traceback goes to the driver's error stream, got {delivered:?}"
     );
+}
+
+/// One row of [`a_sessions_driver_logs_the_spark_frameworks_own_records`].
+struct EngineLoggingRow {
+    /// What this row is, named in every assertion it makes.
+    case: &'static str,
+    /// The workgroup this row's session runs in.
+    work_group: &'static str,
+    /// The group its driver output is delivered to, this row's own.
+    log_group: &'static str,
+    /// The stream prefix its configuration names, where it names one.
+    prefix: Option<&'static str>,
+    /// The engine version its workgroup selected.
+    engine_version: &'static str,
+    /// The Apache Spark release that version names, which a record has to report.
+    release: &'static str,
+}
+
+/// RULE: the records a session's driver writes as it comes up are the Apache Spark framework's
+/// OWN logging — each one a log4j record naming the `org.apache.spark` logger of the component
+/// it happened in — delivered to the session's `SPARK_DRIVER` streams, so a client that tails
+/// those streams and keys on the engine's loggers reads the session's start-up.
+#[tokio::test]
+async fn a_sessions_driver_logs_the_spark_frameworks_own_records() {
+    // The rows differ along what the rule generalises over: the engine version the workgroup
+    // selected (both of Athena's Spark lines, each naming a different release) and whether the
+    // configuration names a stream prefix.
+    let rows: &[EngineLoggingRow] = &[
+        EngineLoggingRow {
+            case: "a session on the Apache Spark line, its streams under a prefix",
+            work_group: "engine-logging-spark",
+            log_group: "/aws/athena/engine-logging-spark",
+            prefix: Some("drv-"),
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
+            release: "3.5",
+        },
+        EngineLoggingRow {
+            case: "a session on the PySpark line, its streams under no prefix",
+            work_group: "engine-logging-pyspark",
+            log_group: "/aws/athena/engine-logging-pyspark",
+            prefix: None,
+            engine_version: PYSPARK_ENGINE_VERSION,
+            release: "3",
+        },
+    ];
+
+    let aws = Pairing::new();
+    // Every row's session is started FIRST and asserted afterwards, so the waits below overlap
+    // instead of one row's wait following another's.
+    let mut started = Vec::new();
+    for row in rows {
+        let case = row.case;
+        aws.given_log_group(case, row.log_group, None).await;
+        let mut monitoring = json!({
+            "CloudWatchLoggingConfiguration": {
+                "Enabled": true,
+                "LogGroup": row.log_group,
+            }
+        });
+        if let (Some(configured), Some(prefix)) = (
+            monitoring["CloudWatchLoggingConfiguration"].as_object_mut(),
+            row.prefix,
+        ) {
+            configured.insert("LogStreamNamePrefix".to_string(), json!(prefix));
+        }
+        aws.given_spark_work_group(case, row.work_group, row.engine_version, Some(monitoring))
+            .await;
+        started.push(aws.started_session(case, row.work_group, None).await);
+    }
+
+    for (row, session) in rows.iter().zip(started.iter()) {
+        let case = row.case;
+        let prefix = session_prefix(row.prefix, row.work_group, session);
+        let events = aws
+            .awaited_records_naming(case, row.log_group, &prefix, SPARK_LOGGER_PACKAGE)
+            .await;
+        // Every record of the ENGINE's is a log4j record: stamped, levelled, and named with the
+        // logger of the Spark component it happened in — and it reaches one of the session's own
+        // driver streams.
+        let driver_streams: Vec<String> = [DRIVER_STDOUT_LOG_TYPE, DRIVER_STDERR_LOG_TYPE]
+            .iter()
+            .map(|log_type| driver_stream(row.prefix, row.work_group, session, log_type))
+            .collect();
+        let mut engine_records = Vec::new();
+        for (stream, message) in &events {
+            let line = carried_line(case, message);
+            if !line.contains(SPARK_LOGGER_PACKAGE) {
+                continue;
+            }
+            assert!(
+                driver_streams.contains(stream),
+                "case {case:?}: an engine record was delivered to {stream:?}, which is not one \
+                 of this session's driver streams {driver_streams:?}"
+            );
+            let logger = line
+                .split_once(&format!(" {SPARK_LOG_LEVEL_INFO} "))
+                .and_then(|(_, rest)| rest.split_once(": "))
+                .map(|(logger, _)| logger.to_string())
+                .unwrap_or_default();
+            assert!(
+                logger.starts_with(&format!("{SPARK_LOGGER_PACKAGE}.")),
+                "case {case:?}: expected a record levelled and named with an \
+                 {SPARK_LOGGER_PACKAGE} logger, got {line:?}"
+            );
+            engine_records.push(line);
+        }
+        assert!(
+            !engine_records.is_empty(),
+            "case {case:?}: expected the engine's own records under {prefix:?} of {}, got \
+             {events:?}",
+            row.log_group
+        );
+        // And what those records state is this session's own: the release its workgroup
+        // selected, and the application the driver was submitted as.
+        let whole = engine_records.join("\n");
+        for stated in [
+            format!("Running Spark version {}", row.release),
+            format!("Submitted application: {session}"),
+        ] {
+            assert!(
+                whole.contains(&stated),
+                "case {case:?}: expected a record stating {stated:?}, got {whole:?}"
+            );
+        }
+    }
 }

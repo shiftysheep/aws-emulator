@@ -291,12 +291,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.package_description,
             source: input.package_source,
             // The content this create imports has been READ by this call
-            // ([`crate::state::imported_content`]), so the copy is accounted for by the time
-            // the answer below is written: the call reports the import it accepted
-            // (`COPYING`), and the record is owed the status that copy left it in from the
-            // instant this call answers — so the next read of the package, through whichever
-            // read path, reports the revision in place
-            // ([`crate::state::PACKAGE_COPY`]).
+            // ([`crate::state::imported_content`]), and the copy of it the service performs
+            // is outstanding from here: the call reports the import it accepted
+            // (`COPYING`), and the record is owed the status that copy leaves it in once
+            // the window that copy takes has passed ([`crate::state::PACKAGE_COPY`]) — so a
+            // caller acting inside it still reads the package copying, and the first read
+            // past it, through whichever read path, reports the revision in place.
             status: PACKAGE_STATUS_COPYING.to_string(),
             owed: Some(OwedStatus {
                 status: PACKAGE_STATUS_AVAILABLE.to_string(),

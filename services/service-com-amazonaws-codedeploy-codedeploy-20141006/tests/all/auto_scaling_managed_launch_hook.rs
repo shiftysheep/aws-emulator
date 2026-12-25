@@ -201,6 +201,20 @@ async fn a_group_wired_to_auto_scaling_groups_needs_the_managed_hook_permissions
             Some("autoscaling:DeleteLifecycleHook"),
         ),
         (
+            "a role granted the hook's two writes but not the release of its wait",
+            Box::new(|_| {
+                vec![statement(
+                    "Allow",
+                    &[
+                        "autoscaling:PutLifecycleHook",
+                        "autoscaling:DeleteLifecycleHook",
+                    ],
+                    &["*"],
+                )]
+            }),
+            Some("autoscaling:CompleteLifecycleAction"),
+        ),
+        (
             "a role whose wildcard grant is denied the put outright",
             Box::new(|_| {
                 vec![
@@ -211,18 +225,19 @@ async fn a_group_wired_to_auto_scaling_groups_needs_the_managed_hook_permissions
             Some("autoscaling:PutLifecycleHook"),
         ),
         (
-            "a role granted both calls on everything",
+            "a role granted every hook call on everything",
             Box::new(|_| vec![statement("Allow", &["autoscaling:*"], &["*"])]),
             None,
         ),
         (
-            "a role granted both calls on that Auto Scaling group alone",
+            "a role granted every hook call on that Auto Scaling group alone",
             Box::new(|arn| {
                 vec![statement(
                     "Allow",
                     &[
                         "autoscaling:PutLifecycleHook",
                         "autoscaling:DeleteLifecycleHook",
+                        "autoscaling:CompleteLifecycleAction",
                     ],
                     &[arn],
                 )]

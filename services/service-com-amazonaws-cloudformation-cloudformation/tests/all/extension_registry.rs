@@ -624,6 +624,16 @@ const IMMUTABLE_PUBLISHED_TYPES: &[&str] = &[
     "AWS::Scheduler::ScheduleGroup",
 ];
 
+/// The resource types the workspace records NO handler package for, whose version the registry
+/// therefore reports `NON_PROVISIONABLE` and with no source repository: "the resource type
+/// doesn't include create, read, and delete handlers, and therefore can't actually be
+/// provisioned". A LEGACY type CloudFormation provisions with its own code inside the stack is
+/// one of those — a stack that declares an access key still gets its key, and no handler
+/// package is published for the type — and
+/// `a_published_resource_type_with_no_provider_is_non_provisionable` below holds the whole
+/// class to the same answer. Written out rather than derived, like the list above.
+const NON_PROVISIONABLE_PUBLISHED_TYPES: &[&str] = &["AWS::IAM::AccessKey"];
+
 /// Every resource type this emulator implements is in the registry as the
 /// Amazon-Web-Services-published public extension it is, without anybody registering it.
 #[tokio::test]
@@ -635,7 +645,9 @@ async fn every_implemented_resource_type_is_an_aws_published_public_extension() 
         // block declares no `update` handler ([`IMMUTABLE_PUBLISHED_TYPES`]), and
         // `FULLY_MUTABLE` for every other implemented type, whose provider this emulator
         // creates, reads, updates and deletes through.
-        let provisioning = if IMMUTABLE_PUBLISHED_TYPES.contains(type_name) {
+        let provisioning = if NON_PROVISIONABLE_PUBLISHED_TYPES.contains(type_name) {
+            provisioning_type::NON_PROVISIONABLE
+        } else if IMMUTABLE_PUBLISHED_TYPES.contains(type_name) {
             provisioning_type::IMMUTABLE
         } else {
             provisioning_type::FULLY_MUTABLE
@@ -678,10 +690,10 @@ async fn every_implemented_resource_type_is_an_aws_published_public_extension() 
                  from {body:?}"
             );
         }
-        // Every registry record reports when its version entered the registry and where
-        // the extension's source lives; `drift_and_resource_reads.rs` is what pins the
-        // VALUES those two carry for a published extension.
-        for tag in ["TimeCreated", "LastUpdated", "SourceUrl"] {
+        // Every registry record reports when its version entered the registry;
+        // `drift_and_resource_reads.rs` is what pins the VALUES those two carry for a
+        // published extension.
+        for tag in ["TimeCreated", "LastUpdated"] {
             let actual = xml_text(&body, tag);
             assert!(
                 actual.is_some(),
@@ -689,6 +701,16 @@ async fn every_implemented_resource_type_is_an_aws_published_public_extension() 
                  {actual:?} from {body:?}"
             );
         }
+        // Where the extension's source lives is reported for a type a resource provider
+        // stands behind, and stays absent for one with no handler package at all: such a type
+        // has no provider repository to name.
+        let source = xml_text(&body, "SourceUrl");
+        assert_eq!(
+            source.is_some(),
+            !NON_PROVISIONABLE_PUBLISHED_TYPES.contains(type_name),
+            "case {type_name:?}: expected a <SourceUrl> exactly for a type a provider stands \
+             behind, got {source:?} from {body:?}"
+        );
     }
 }
 

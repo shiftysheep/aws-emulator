@@ -260,12 +260,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(StartExportTaskError::invalid_parameter_value)?;
         let export_only = input.export_only.clone().unwrap_or_default();
-        crate::state::check_request_list_len(
-            "ExportOnly",
-            export_only.len(),
-            crate::state::MAX_CLUSTER_LIST_ENTRIES,
-        )
-        .map_err(StartExportTaskError::invalid_parameter_value)?;
+        // `ExportOnly` is an unconstrained `StringList` in the model, and what Amazon RDS
+        // bounds it by is the SIZE of the list rather than the number of entries it was split
+        // into ([`crate::state::check_export_only_size`]): a list of many short selectors is
+        // served, and one past the published cap is refused as the parameter value it is,
+        // before anything is stored, so no export task is left behind.
+        crate::state::check_export_only_size(&export_only)
+            .map_err(StartExportTaskError::invalid_parameter_value)?;
         // `ExportOnly` publishes the forms one entry may take — "database",
         // "database.table", "database.schema", "database.schema.table" — so a value outside
         // them names nothing exportable, which is the modelled `InvalidExportOnlyFault`.

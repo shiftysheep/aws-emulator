@@ -664,19 +664,17 @@ async fn disabling_the_service_takes_its_v2_resources_with_it() {
 }
 
 /// Every V2 resource lives inside the account's V2 subscription, so an account that holds
-/// none is refused for that precondition rather than answered with an empty resource.
+/// none is refused for the state of that service resource — the modelled `ConflictException`
+/// (409) — rather than answered with an empty resource or told the resource it named is
+/// missing.
 #[tokio::test]
 async fn the_v2_resources_need_the_v2_subscription() {
     let harness = Harness::new();
     let cases: &[(&str, u16, &str)] = &[
-        (
-            "CreateAutomationRuleV2",
-            409,
-            "ConflictException",
-        ),
+        ("CreateAutomationRuleV2", 409, "ConflictException"),
         ("ListAutomationRulesV2", 409, "ConflictException"),
-        ("CreateAggregatorV2", 404, "ResourceNotFoundException"),
-        ("GetAutomationRuleV2", 404, "ResourceNotFoundException"),
+        ("CreateAggregatorV2", 409, "ConflictException"),
+        ("GetAutomationRuleV2", 409, "ConflictException"),
     ];
     for (operation, expected_status, expected_code) in cases {
         let (status, body) = match *operation {
@@ -696,7 +694,8 @@ async fn the_v2_resources_need_the_v2_subscription() {
                     .get_rule_in(
                         REGION,
                         &format!(
-                            "arn:aws:securityhub:{REGION}:{ACCOUNT_ID}:automation-rulev2/nothing"
+                            "arn:aws:securityhub:{REGION}:{ACCOUNT_ID}:automation-rulev2/\
+                             6f1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"
                         ),
                     )
                     .await

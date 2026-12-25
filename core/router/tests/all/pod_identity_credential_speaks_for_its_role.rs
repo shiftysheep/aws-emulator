@@ -34,6 +34,7 @@ use service_com_amazonaws_eksauth_eksauthfrontend::state as eks_auth_store;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{form_encode, opt_element};
+use crate::withdrawal_propagation::answered_once_withdrawn;
 
 /// The Region every call below is signed for, and the one the cluster is registered in.
 const REGION: &str = "us-east-1";
@@ -456,13 +457,13 @@ async fn exchanged(
     (status, body, presented)
 }
 
-/// Present `credential` to `endpoint` and answer the status with the error class and sentence
-/// the answer carried, or `None` for a body that is no error document.
+/// Present `credential` to `endpoint` and answer the status with the body it came back with,
+/// which [`refusal`] reads the error class and sentence out of.
 async fn presented_to(
     router: &MultiServiceRouter,
     endpoint: Endpoint,
     credential: &Presented,
-) -> (u16, Option<(String, String)>) {
+) -> (u16, String) {
     let built = http::Request::builder()
         .method("POST")
         .uri(format!("https://{}/", endpoint.host))
@@ -471,8 +472,7 @@ async fn presented_to(
         .header("x-amz-target", endpoint.target)
         .body(b"{}".to_vec())
         .expect("a well-formed awsJson request");
-    let (status, body) = dispatched(router, built, endpoint.signing_name, credential).await;
-    (status, refusal(&body))
+    dispatched(router, built, endpoint.signing_name, credential).await
 }
 
 /// The error class and sentence an awsJson error document carries, with the namespace an SDK
@@ -492,7 +492,8 @@ fn refusal(body: &str) -> Option<(String, String)> {
 /// refuse the request as a credential that speaks for nobody.
 async fn assert_resolves(router: &MultiServiceRouter, case: &str, credential: &Presented) {
     for endpoint in ENDPOINTS {
-        let (status, refusal) = presented_to(router, endpoint, credential).await;
+        let (status, body) = presented_to(router, endpoint, credential).await;
+        let refusal = refusal(&body);
         assert_ne!(
             refusal.as_ref().map(|(class, _)| class.as_str()),
             Some(UNKNOWN_CREDENTIAL),
@@ -504,9 +505,19 @@ async fn assert_resolves(router: &MultiServiceRouter, case: &str, credential: &P
 
 /// Insist that every endpoint refused `credential` as one that resolves to NO principal, in the
 /// class and the fixed sentence that stage carries.
+///
+/// The going of the role reaches a credential already issued for it one propagation span after
+/// the delete, so each endpoint is re-read until that class is the answer
+/// ([`crate::withdrawal_propagation::answered_once_withdrawn`]) rather than once: before it, the
+/// credential still resolves and the call earns whatever the role's now-absent documents leave.
 async fn assert_withdrawn(router: &MultiServiceRouter, case: &str, credential: &Presented) {
     for endpoint in ENDPOINTS {
-        let (status, refusal) = presented_to(router, endpoint, credential).await;
+        let (status, body) = answered_once_withdrawn(
+            || presented_to(router, endpoint, credential),
+            |_, answered| answered.contains(UNKNOWN_CREDENTIAL),
+        )
+        .await;
+        let refusal = refusal(&body);
         assert_eq!(
             refusal,
             Some((
@@ -550,7 +561,8 @@ async fn every_vended_pod_identity_credential_resolves_to_its_role() {
             // The session speaks for the role, so the role's own allow-all document decides
             // what the pod may do: the call is served rather than denied.
             for endpoint in ENDPOINTS {
-                let (status, refusal) = presented_to(&router, endpoint, &credential).await;
+                let (status, body) = presented_to(&router, endpoint, &credential).await;
+                let refusal = refusal(&body);
                 assert_eq!(
                     (status, refusal.as_ref()),
                     (200, None),

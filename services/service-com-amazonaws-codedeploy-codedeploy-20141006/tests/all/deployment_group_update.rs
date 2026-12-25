@@ -393,9 +393,22 @@ async fn an_update_replaces_only_the_members_it_names() {
         let request = update_request(&application, GROUP, patch);
         emulator.given_auto_scaling_groups_of(&request).await;
         let answered = emulator.ok("UpdateDeploymentGroup", request).await;
-        assert!(
-            answered["hooksNotCleanedUp"].is_null(),
-            "case {case:?}: expected no hooks left behind to be reported at all, got {answered:?}"
+        // `hooksNotCleanedUp` reports on the managed-hook removal the update
+        // PERFORMED: a row that re-wires the group's `autoScalingGroups` takes the
+        // launch hook off the Auto Scaling group the baseline named, and one that
+        // stops asking for a termination hook takes that hook off it, so each
+        // answers the member as the empty list — nothing was left behind — while
+        // every other row detaches no hook and answers no data at all.
+        let detaches_a_hook = patch.get("autoScalingGroups").is_some()
+            || patch.get("terminationHookEnabled") == Some(&json!(false));
+        let expected_hooks = if detaches_a_hook {
+            json!([])
+        } else {
+            Value::Null
+        };
+        assert_eq!(
+            answered["hooksNotCleanedUp"], expected_hooks,
+            "case {case:?}: expected hooksNotCleanedUp {expected_hooks:?}, got {answered:?}"
         );
 
         let after = read_group(&emulator, &application, GROUP).await;

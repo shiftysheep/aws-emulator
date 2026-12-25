@@ -79,6 +79,10 @@ struct Case {
     queried: bool,
     /// Whether the group contains a service configuration.
     configured: bool,
+    /// The configuration type the group is associated with a service through, which
+    /// every later configuration of it has to keep; `None` for a group that holds
+    /// no configuration at all.
+    configuration_type: Option<&'static str>,
     /// Whether the group's configuration is one explicit membership is served for.
     static_membership: bool,
 }
@@ -114,6 +118,7 @@ fn cases() -> Vec<Case> {
             values: vec![longest, TAG_QUERY.to_string()],
             queried: true,
             configured: false,
+            configuration_type: None,
             static_membership: false,
         },
         Case {
@@ -129,6 +134,7 @@ fn cases() -> Vec<Case> {
             values: vec![mid, STACK_QUERY.to_string()],
             queried: true,
             configured: false,
+            configuration_type: None,
             static_membership: false,
         },
         Case {
@@ -144,6 +150,7 @@ fn cases() -> Vec<Case> {
             ],
             queried: false,
             configured: true,
+            configuration_type: Some(FIREWALL_RULE_GROUP),
             static_membership: false,
         },
         Case {
@@ -159,6 +166,7 @@ fn cases() -> Vec<Case> {
             ],
             queried: false,
             configured: true,
+            configuration_type: Some(REGISTRY_APPLICATION),
             static_membership: false,
         },
         Case {
@@ -174,16 +182,8 @@ fn cases() -> Vec<Case> {
             ],
             queried: false,
             configured: true,
+            configuration_type: Some(HOST_MANAGEMENT),
             static_membership: true,
-        },
-        Case {
-            label: "a group holding neither a query nor a configuration",
-            name: "Formless.Group_6".to_string(),
-            request: json!({ "Name": "Formless.Group_6" }),
-            values: vec!["Formless.Group_6".to_string()],
-            queried: false,
-            configured: false,
-            static_membership: false,
         },
     ]
 }
@@ -218,7 +218,11 @@ fn form_dependent_calls(case: &Case, identifier: &str) -> [(&'static str, &'stat
             "/put-group-configuration",
             json!({
                 "Group": identifier,
-                "Configuration": [{ "Type": HOST_MANAGEMENT }]
+                // A configuration update keeps the service item the group is
+                // associated through, so each row puts its own type back.
+                "Configuration": [{
+                    "Type": case.configuration_type.unwrap_or(HOST_MANAGEMENT)
+                }]
             }),
             // A group that is not queried takes a configuration, whether or not
             // it already holds one.

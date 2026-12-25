@@ -6,8 +6,8 @@
 //! Regions are stored with it, and the call answers the ARN this service minted for the
 //! aggregator beside what it aggregates. Aggregation is ONE account-wide setting, so an
 //! account that already aggregates is refused with the modelled `ConflictException` and
-//! nothing is stored; an account that holds no hub V2 subscription has nothing to
-//! aggregate findings for, which is the modelled `ResourceNotFoundException`.
+//! nothing is stored; an account that holds no hub V2 subscription for an aggregator to
+//! live in is refused with that same modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -200,13 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
-        // The aggregator aggregates the findings of the account's V2 service, so an account
-        // that has not enabled it has nothing to aggregate.
+        // The aggregator aggregates the findings of the account's V2 service and lives
+        // INSIDE its subscription, which is not what this call addresses: an account that
+        // enabled nothing for an aggregator to live in is refused for the state of the
+        // service resource — the modelled `ConflictException` — rather than told a resource
+        // it never named is missing.
         if !store.hubs_v2.contains_key(&hub) {
-            return Err(CreateAggregatorV2ErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::HUB_V2_NOT_FOUND_MESSAGE.to_string()),
-                    code: Some("ResourceNotFoundException".to_string()),
+            return Err(CreateAggregatorV2ErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::hub_v2_not_enabled_message(&hub.0)),
+                    code: Some("ConflictException".to_string()),
                 },
             )
             .into());

@@ -75,6 +75,18 @@ fn with_the_modelled_refusal_shape(
     }
 }
 
+/// `resp` as this plane answers it, for a request served OUTSIDE the framework's own sequence:
+/// the constraint refusal [`super::quoted_values`] renders itself, which never passes through
+/// the wrapper below and would otherwise keep the boundary renderer's own shape.
+///
+/// The same rule [`with_the_modelled_refusal_shape`] states, asked of a caller that knows which
+/// operation it is serving rather than reading it off the scope — so the shape a refusal of one
+/// operation is named under is decided in one place however that refusal was rendered.
+#[must_use]
+pub(crate) fn answered_for(operation: &str, resp: RtResponse) -> RtResponse {
+    answered(resp, modelled_refusal_shape(operation))
+}
+
 /// The layer every modelled operation of this plane is served through: the fleet's wrapper,
 /// which puts the served operation in scope for the whole run (read back by
 /// [`with_the_modelled_refusal_shape`]) and answers what the run rendered through it.

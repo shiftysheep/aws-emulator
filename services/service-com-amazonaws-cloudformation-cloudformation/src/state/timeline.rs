@@ -193,6 +193,55 @@ pub struct StepTimes {
     pub finished_at: Option<SystemTime>,
 }
 
+/// WHICH resources of a walk have a step whose end is owed by an answer rather than by the
+/// clock, one set per DIRECTION the step goes in.
+///
+/// A step that brings a resource UP ends when the wait condition the operation is waiting at
+/// is signalled and when the service that owns the resource reports it ready; a step that
+/// takes one AWAY ends when the delete that was accepted for it is answered — by that same
+/// service, or by a custom resource's own provider. The two are kept apart because ONE walk
+/// can hold both for one logical id: a deployment that REPLACES a resource creates the new
+/// physical resource and deletes the one it replaced, and each of those steps ends on its own
+/// answer.
+#[derive(Debug, Clone, Default)]
+pub struct Gates {
+    /// The resources whose step bringing them up is gated, by `logical_id`.
+    pub coming_up: BTreeSet<String>,
+    /// The resources whose step taking them away is gated, by `logical_id`.
+    pub removals: BTreeSet<String>,
+}
+
+impl Gates {
+    /// Whether `step` is gated, read off the half of this that the step's own direction names.
+    fn holds(&self, step_logical_id: &str, deleting: bool) -> bool {
+        match deleting {
+            true => self.removals.contains(step_logical_id),
+            false => self.coming_up.contains(step_logical_id),
+        }
+    }
+}
+
+/// When each GATED step of a walk was released, in the same two halves [`Gates`] names them
+/// in: the instant the answer that ends it arrived. A step absent from its half has not been
+/// released, so it has not finished and neither has anything waiting behind it.
+#[derive(Debug, Clone, Default)]
+pub struct GateReleases {
+    /// When each gated step bringing a resource up finished, by `logical_id`.
+    pub coming_up: BTreeMap<String, SystemTime>,
+    /// When each gated step taking one away finished, by `logical_id`.
+    pub removals: BTreeMap<String, SystemTime>,
+}
+
+impl GateReleases {
+    /// When `step` was released, from the half of this its own direction names.
+    fn of(&self, step: &Step) -> Option<SystemTime> {
+        match step.deleting {
+            true => self.removals.get(step.logical_id.as_str()).copied(),
+            false => self.coming_up.get(step.logical_id.as_str()).copied(),
+        }
+    }
+}
+
 /// The walk one stack operation performed over a stack's resources, and the events it owes
 /// for it.
 #[derive(Debug, Clone)]
@@ -217,16 +266,17 @@ pub struct Timeline {
 /// Plan the walk `transitions` recorded, or `None` when the operation acted on nothing.
 ///
 /// `dependencies` is the direct dependency relation of the template the operation deploys
-/// ([`super::template::direct_dependencies`]); `gated` names the resources whose completion
-/// is owed by a signal rather than by the clock (the wait conditions the operation is
-/// waiting at); and `window` is the span the operation's own clock owes, which the walk is
-/// laid out inside.
+/// ([`super::template::direct_dependencies`]); `gated` names the resources whose step ends on
+/// an answer rather than on the clock ([`Gates`]: the wait conditions the operation is waiting
+/// at and the resources an owning service has not reported ready, beside the removals nothing
+/// has answered yet); and `window` is the span the operation's own clock owes, which the walk
+/// is laid out inside.
 pub fn plan(
     started_at: SystemTime,
     window: Duration,
     transitions: &[ResourceTransition],
     dependencies: &BTreeMap<String, BTreeSet<String>>,
-    gated: &BTreeSet<String>,
+    gated: &Gates,
     operation_id: Option<String>,
     client_request_token: Option<String>,
 ) -> Option<Timeline> {
@@ -255,7 +305,7 @@ pub fn plan(
 /// records for a resource whose step has already ended opens another, which is what a
 /// deployment that replaces a resource does (it creates one and deletes the one it
 /// replaced), so no record the walk made is dropped or merged into the wrong transition.
-fn steps_of(transitions: &[ResourceTransition], gated: &BTreeSet<String>) -> Vec<Step> {
+fn steps_of(transitions: &[ResourceTransition], gated: &Gates) -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::new();
     for transition in transitions {
         let event = PlannedEvent::of(transition);
@@ -266,20 +316,22 @@ fn steps_of(transitions: &[ResourceTransition], gated: &BTreeSet<String>) -> Vec
         if let Some(step) = open {
             if !event.in_progress() {
                 // What ENDS the step: a wait condition the operation is waiting at is not
-                // finished by the clock but by the signals it waits for.
-                step.gated = gated.contains(&transition.logical_id);
+                // finished by the clock but by the signals it waits for, and a removal it
+                // accepted not until whoever was asked answers it.
+                step.gated = gated.holds(&transition.logical_id, step.deleting);
             }
             step.events.push(event);
             continue;
         }
+        let deleting = transition.status.starts_with(DELETE);
         steps.push(Step {
             logical_id: transition.logical_id.clone(),
             resource_type: transition.resource_type.clone(),
-            gated: !event.in_progress() && gated.contains(&transition.logical_id),
+            gated: !event.in_progress() && gated.holds(&transition.logical_id, deleting),
             events: vec![event],
             after: BTreeSet::new(),
             waits_for: Vec::new(),
-            deleting: transition.status.starts_with(DELETE),
+            deleting,
             cleanup: is_cleanup_phase(&transition.status),
             pass: 0,
         });
@@ -496,13 +548,13 @@ fn level_span(steps: &[Step], order: &[usize], window: Duration) -> Duration {
 impl Timeline {
     /// When each step of the walk is scheduled and when it finishes.
     ///
-    /// `released` is the instant each gated step's signals arrived, by logical id: a gated
+    /// `released` is the instant each gated step's answer arrived ([`GateReleases`]): a gated
     /// step absent from it has not been released, so it has not finished and neither has
     /// anything waiting behind it.
     ///
     /// ONE pass, in the order the steps resolve in ([`resolution_order`]), so every step is
     /// computed from steps already computed — whatever order the walk recorded them in.
-    pub fn times(&self, released: &BTreeMap<String, SystemTime>) -> Vec<StepTimes> {
+    pub fn times(&self, released: &GateReleases) -> Vec<StepTimes> {
         let mut times: Vec<StepTimes> = vec![StepTimes::default(); self.steps.len()];
         // When every step of each pass had finished, as the walk reaches each later pass.
         let mut pass_end: BTreeMap<usize, Option<SystemTime>> = BTreeMap::new();
@@ -524,11 +576,9 @@ impl Timeline {
             let finished_at = scheduled_at.and_then(|scheduled_at| {
                 let owed = scheduled_at + self.unit;
                 if step.gated {
-                    // Its signals are what end it, and it is not finished before the walk
-                    // reached it however early they arrived.
-                    released
-                        .get(step.logical_id.as_str())
-                        .map(|at| (*at).max(owed))
+                    // Its answer is what ends it, and it is not finished before the walk
+                    // reached it however early that answer arrived.
+                    released.of(step).map(|at| at.max(owed))
                 } else {
                     Some(owed)
                 }
@@ -550,7 +600,7 @@ impl Timeline {
     ///
     /// This is what an operation's own conclusion is held to: the operation cannot be
     /// reported as complete before the resources it acted on were.
-    pub fn ends_at(&self, released: &BTreeMap<String, SystemTime>) -> Option<SystemTime> {
+    pub fn ends_at(&self, released: &GateReleases) -> Option<SystemTime> {
         self.times(released)
             .into_iter()
             .filter_map(|times| times.finished_at)
@@ -569,7 +619,7 @@ impl Timeline {
     ///
     /// A walk some of whose events have already been recorded is left alone: those instants
     /// are in the log, and scaling what is left could place a later step before them.
-    pub fn compress_into(&mut self, at: SystemTime, released: &BTreeMap<String, SystemTime>) {
+    pub fn compress_into(&mut self, at: SystemTime, released: &GateReleases) {
         if self
             .steps
             .iter()
@@ -601,7 +651,7 @@ impl Timeline {
     /// the operation that left it in its status.
     pub fn finished_instants(
         &self,
-        released: &BTreeMap<String, SystemTime>,
+        released: &GateReleases,
     ) -> BTreeMap<String, SystemTime> {
         let mut instants: BTreeMap<String, SystemTime> = BTreeMap::new();
         for (step, times) in self.steps.iter().zip(self.times(released)) {

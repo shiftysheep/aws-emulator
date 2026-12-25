@@ -137,12 +137,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // The runs of the experiment go with it ("The runs' stored results and cases are
-        // also deleted"), and the store records no run of an experiment yet — every
-        // operation that would record one is still scaffolded — so nothing of this
-        // experiment outlives the record itself, and no run can be RUNNING to conflict
-        // with the delete. The guard for that conflict belongs here, beside the records,
-        // once a run can be recorded.
+        // "Fails with a ConflictException while a run is RUNNING or STOPPING; stop the runs
+        // first" — the runs of the experiment go with it ("The runs' stored results and cases
+        // are also deleted"), so a run still in flight blocks the delete, read from the runs
+        // the record holds. The refused call deletes nothing.
+        if store
+            .experiments
+            .get(&input.experiment_id)
+            .is_some_and(|stored| stored.has_active_run())
+        {
+            drop(store);
+            audit(ctx, "refused_experiment_has_active_runs");
+            return Err(DeleteExperimentErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::EXPERIMENT_HAS_ACTIVE_RUNS.to_string(),
+                    conflict_type: None,
+                    resource_id: Some(input.experiment_id.clone()),
+                    resource_type: Some(crate::state::EXPERIMENT_RESOURCE_TYPE.to_string()),
+                    error_code: None,
+                },
+            )
+            .into());
+        }
+
+        // The experiment's runs are held WITH the record ("The runs' stored results and
+        // cases are also deleted"), so releasing the record releases them with it and
+        // nothing of this experiment outlives it.
         let released = store.experiments.remove(&input.experiment_id).is_some();
         // The token the create was made under names this experiment and nothing else, so
         // it is released with the record rather than left naming an id the store no longer

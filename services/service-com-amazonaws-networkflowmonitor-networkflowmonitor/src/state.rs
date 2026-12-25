@@ -28,19 +28,23 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     AccessDeniedException, ConflictException, FilterParameter, InternalServerException,
-    MonitorLocalResource, MonitorRemoteResource, ResourceNotFoundException,
+    MonitorLocalResource, MonitorRemoteResource, QueryField, ResourceNotFoundException,
     ServiceQuotaExceededException, TargetId, TargetResource, UpdateMonitorInput, ValidationException,
 };
 
 mod create_tokens;
+mod monitor_regions;
 mod page_tokens;
 mod performance_monitors;
 mod query_handles;
+mod query_schema;
 mod update_tokens;
 mod query_window;
+pub use query_schema::*;
 pub use query_window::*;
 
 pub use create_tokens::*;
+pub use monitor_regions::*;
 pub use page_tokens::*;
 pub use performance_monitors::*;
 pub use query_handles::*;
@@ -396,6 +400,12 @@ pub struct Monitor {
     pub monitor_status: MonitorStatus,
     /// The `scopeArn` this monitor was created under.
     pub scope_arn: String,
+    /// The Region this monitor lives in: the one its create request was made in,
+    /// which is also its ARN's Region segment. The monitor measures flows from
+    /// hosts in this Region, so it is the Region its resource lists are held
+    /// against on every write path ([`cross_region_resources`]) — the monitor
+    /// counterpart of [`Scope::region`].
+    pub region: String,
     /// `localResources`.
     pub local_resources: Vec<MonitorLocalResource>,
     /// `remoteResources` — empty when the create request carried none.
@@ -454,15 +464,18 @@ impl Monitor {
     /// A request that would leave a stored list outside the bounds the create's
     /// members carry is refused: past [`MAX_MONITOR_RESOURCES`], or below
     /// [`MIN_MONITOR_LOCAL_RESOURCES`] for the local list, whose model minimum the
-    /// update path has to keep for itself. The answer is the member to name in a
-    /// `ValidationException` and the reason, and NOTHING is applied, so a refused
-    /// update leaves the record exactly as it was. The request's own list lengths
-    /// are refused earlier, by [`request_overflow`], before this monitor is touched
-    /// or the request is fingerprinted.
+    /// update path has to keep for itself — and so is one that would leave the
+    /// lists naming places a monitor of this Region cannot measure flows between
+    /// ([`cross_region_resources`], decided over the lists this update would leave
+    /// behind rather than over the entries it names). The answer is the modelled
+    /// `ValidationException` to refuse the request with, and NOTHING is applied,
+    /// so a refused update leaves the record exactly as it was. The request's own
+    /// list lengths are refused earlier, by [`request_overflow`], before this
+    /// monitor is touched or the request is fingerprinted.
     pub fn apply_update(
         &mut self,
         input: &UpdateMonitorInput,
-    ) -> Result<bool, (&'static str, String)> {
+    ) -> Result<bool, ValidationException> {
         let local_to_add = input.local_resources_to_add.as_deref().unwrap_or_default();
         let local_to_remove = input
             .local_resources_to_remove
@@ -476,14 +489,30 @@ impl Monitor {
 
         let local = merged_entries(&self.local_resources, local_to_remove, local_to_add);
         if local.len() > MAX_MONITOR_RESOURCES {
-            return Err(("localResourcesToAdd", too_many_resources(local.len())));
+            return Err(field_validation(
+                "localResourcesToAdd",
+                too_many_resources(local.len()),
+            ));
         }
         if local.len() < MIN_MONITOR_LOCAL_RESOURCES {
-            return Err(("localResourcesToRemove", no_local_resources_left()));
+            return Err(field_validation(
+                "localResourcesToRemove",
+                no_local_resources_left(),
+            ));
         }
         let remote = merged_entries(&self.remote_resources, remote_to_remove, remote_to_add);
         if remote.len() > MAX_MONITOR_RESOURCES {
-            return Err(("remoteResourcesToAdd", too_many_resources(remote.len())));
+            return Err(field_validation(
+                "remoteResourcesToAdd",
+                too_many_resources(remote.len()),
+            ));
+        }
+
+        // The Region rule of this monitor's own Region, over the lists this update
+        // would leave behind: a monitor cannot be GROWN into a pair of lists the
+        // create that minted it could not have stored.
+        if let Some(refusal) = cross_region_resources(&local, &remote, &self.region) {
+            return Err(refusal);
         }
 
         // "The last date and time that the monitor was modified": the record
@@ -2075,14 +2104,16 @@ pub fn results_unavailable(query: &Query) -> Option<ValidationException> {
 }
 
 /// The listing a page token belongs to, so a token minted by one list is not
-/// accepted by another: a `ListMonitors` token carries this tag.
+/// accepted by another: a `ListMonitors` token carries this tag. The filters that
+/// were in force are the rest of what it belongs to ([`page_scope`]).
 pub const MONITORS_PAGE_TAG: &str = "monitors/1:";
 
 /// The same, for `ListScopes`: its own tag, so a token one listing issued never
 /// resumes the other's walk.
 ///
-/// A tag names the listing a cursor belongs to; what makes a token one this store
-/// ISSUED is that this store's key opens the seal the tag travels inside
+/// A tag names the listing a cursor belongs to, and the filters in force name which
+/// of that listing's sequences it was taken in ([`page_scope`]); what makes a token
+/// one this store ISSUED is that this store's key opens the seal they travel inside
 /// ([`page_token`]).
 pub const SCOPES_PAGE_TAG: &str = "scopes/1:";
 

@@ -4006,6 +4006,18 @@ pub fn arn_region(arn: &str) -> String {
         .to_string()
 }
 
+/// The account field of `arn`, or this emulator's own account when `arn` carries none.
+///
+/// A resource ARN names the account that holds the resource, not whoever signed the current
+/// request, so a reference an execution completes from its own state machine's ARN is
+/// completed through this ([`asl::Interpreter::task_state`]).
+pub fn arn_account(arn: &str) -> String {
+    arn.split(':')
+        .nth(4)
+        .filter(|account| !account.is_empty())
+        .map_or_else(|| ::engine::emulator_account_id().to_string(), str::to_string)
+}
+
 /// The first key of `members` that is not one of `allowed`.
 ///
 /// The ONE reading of a CLOSED set of members in this crate: the sets a `Map` state's

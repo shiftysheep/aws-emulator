@@ -108,6 +108,38 @@ pub const EXPORT_FILTER_OPERATORS: [&str; 2] = ["CO", "EQ"];
 /// instant an export was last updated.
 pub const EXPORT_SORT_ATTRIBUTES: [&str; 1] = ["LastUpdatedDateTime"];
 
+/// The `ImportExportFileFormat` member the definition files of a bot or a bot locale are
+/// written in (`smithy_query(query="shape",shape="ImportExportFileFormat")`: LexJson | TSV
+/// | CSV).
+///
+/// Which of the three members an export may be asked for is decided by the KIND of resource
+/// the specification names, not by the operation: "the TSV format is required to export a
+/// custom vocabulary only; otherwise use LexJson format"
+/// (`smithy_query(query="doc",shape="UpdateExportResponse",member="fileFormat")`), and a
+/// test set is the delimited file this service reads one back from
+/// ([`super::read_test_set_records`]). A format outside the set its specification admits is
+/// refused ([`export_format_not_supported`]) rather than used to write an archive no
+/// client of that resource could read.
+pub const EXPORT_FILE_FORMAT_LEX_JSON: &str = "LexJson";
+/// See [`EXPORT_FILE_FORMAT_LEX_JSON`]: the one format a custom vocabulary is exported in.
+pub const EXPORT_FILE_FORMAT_TSV: &str = "TSV";
+/// See [`EXPORT_FILE_FORMAT_LEX_JSON`]: the one format a test set is exported in.
+pub const EXPORT_FILE_FORMAT_CSV: &str = "CSV";
+
+/// What `CreateExport` states when the `fileFormat` asked for is not one the resource the
+/// specification names is exported in.
+///
+/// The modelled `ValidationException` (HTTP 400), stated as the format the REQUEST asked
+/// for and the specification member it was asked for — the member's own shape name, which
+/// is how the model declares it — around the fixed text `Export format `, ` is not
+/// supported for ` and ` export specification.`
+#[must_use]
+pub fn export_format_not_supported(file_format: &str, specification: &str) -> String {
+    format!(
+        "Export format {file_format} is not supported for {specification} export specification."
+    )
+}
+
 /// A transition an export still owes — the exports' name for [`PendingJobStatus`], which
 /// both job slices of this store share.
 pub type PendingExportStatus = PendingJobStatus;
@@ -130,6 +162,16 @@ pub struct Export {
     /// that instant's snapshot of the exported resource whenever it is downloaded, and
     /// refcounted, so announcing or serving it copies nothing.
     pub archive: ::bytes::Bytes,
+    /// The same archive encrypted under the password currently in force for this job, or
+    /// `None` while no password is
+    /// ([`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::protect_export_archive`]).
+    /// "If you don't supply a password, Amazon Lex generates a zip file that is not
+    /// protected by a password. This is the archive that is available at the pre-signed S3
+    /// URL" (`UpdateExport`), so what a download serves is this copy where there is one
+    /// ([`Export::served_archive`]) and the plain one otherwise. The password itself is a
+    /// secret the caller supplied and is NOT held: it is spent encrypting these bytes by
+    /// the call that carried it.
+    pub protected_archive: Option<::bytes::Bytes>,
     /// The instant this export falls out of the window the service keeps one for
     /// ([`EXPORT_RETENTION`]), after which it is no longer one of the account's exports.
     pub kept_until: Instant,
@@ -153,6 +195,7 @@ impl Export {
         resource_specification: ExportResourceSpecification,
         file_format: String,
         archive: ::bytes::Bytes,
+        protected_archive: Option<::bytes::Bytes>,
         now: SystemTime,
     ) -> Self {
         let mut export = Self {
@@ -164,6 +207,7 @@ impl Export {
             creation_date_time: now,
             last_updated_date_time: now,
             archive,
+            protected_archive,
             kept_until: Instant::now() + EXPORT_RETENTION,
             pending_status: None,
         };
@@ -184,6 +228,27 @@ impl Export {
     #[must_use]
     pub fn completed(&self) -> bool {
         self.export_status == EXPORT_STATUS_COMPLETED
+    }
+
+    /// The bytes a download of this job's archive serves: the copy encrypted under the
+    /// password in force where a password is, and the plain archive otherwise. Refcounted,
+    /// so this copies nothing.
+    #[must_use]
+    pub fn served_archive(&self) -> ::bytes::Bytes {
+        self.protected_archive
+            .clone()
+            .unwrap_or_else(|| self.archive.clone())
+    }
+
+    /// How many bytes of archive this job holds, which is what the store's archive budget
+    /// is counted in ([`EXPORT_ARCHIVES_HELD_BYTES`]).
+    #[must_use]
+    pub fn archive_bytes_held(&self) -> usize {
+        self.archive.len()
+            + self
+                .protected_archive
+                .as_ref()
+                .map_or(0, ::bytes::Bytes::len)
     }
 
     /// Apply the status transition the clock has already made due, if any — the same
@@ -393,7 +458,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         let mut held: usize = self
             .exports
             .values()
-            .map(|export| export.archive.len())
+            .map(Export::archive_bytes_held)
             .sum();
         if held <= EXPORT_ARCHIVES_HELD_BYTES {
             return 0;
@@ -410,10 +475,34 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
                 break;
             }
             if let Some(export) = self.exports.remove(&export_id) {
-                held = held.saturating_sub(export.archive.len());
+                held = held.saturating_sub(export.archive_bytes_held());
                 dropped += 1;
             }
         }
         dropped
+    }
+
+    /// Put `protected` in force as the archive a download of the export `export_id` names
+    /// serves, or take the protection off it where the call supplied no password, and
+    /// answer the record as it now stands — `None` when the store holds no such export.
+    ///
+    /// `UpdateExport` "updates the password used to protect an export zip archive. The
+    /// password is not required. If you don't supply a password, Amazon Lex generates a zip
+    /// file that is not protected by a password", so the call that carries no password
+    /// leaves the job serving its plain archive again. The archives held are re-fitted
+    /// afterwards, because the protected copy is more bytes this store holds, and the record
+    /// is read back AFTER that fit — so a job the fit dropped to make room is answered as the
+    /// export this store no longer holds rather than reported as updated.
+    pub fn protect_export_archive(
+        &mut self,
+        export_id: &str,
+        protected: Option<::bytes::Bytes>,
+        now: SystemTime,
+    ) -> Option<Export> {
+        let export = self.exports.get_mut(export_id)?;
+        export.protected_archive = protected;
+        export.last_updated_date_time = now;
+        self.fit_export_archives();
+        self.exports.get(export_id).cloned()
     }
 }

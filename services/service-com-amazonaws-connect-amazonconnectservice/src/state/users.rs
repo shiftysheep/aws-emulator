@@ -147,6 +147,12 @@ pub struct UserRecord {
     pub tags: BTreeMap<String, String>,
     pub last_modified_time: SystemTime,
     pub last_modified_region: String,
+    /// The contacts this agent has dismissed from their Contact Control Panel, keyed by
+    /// contact id with the instant each one was cleared at — what `DismissUserContact`
+    /// records, and what tells a contact this panel no longer shows from one it still does
+    /// (see [`super::user_contacts`]). Bounded by
+    /// [`super::DISMISSED_CONTACTS_PER_USER`].
+    pub dismissed_contacts: BTreeMap<String, SystemTime>,
 }
 
 impl UserRecord {

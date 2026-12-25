@@ -280,7 +280,11 @@ fn configuration_refused(
 /// naming no secret of this account is the modelled 404 for "a resource
 /// referenced by the operation does not exist"; a secret whose KMS key Secrets
 /// Manager will not decrypt under is the modelled `DecryptionFailure`, which
-/// tells the caller the secret's key rather than the request is at fault;
+/// tells the caller the secret's key rather than the request is at fault; a
+/// secret holding something that is not a key in the format its vendor issues is
+/// this plane's own refusal of the request, which carries its sentence and
+/// nothing besides, exactly as the same refusal of a value the request handed
+/// over does ([`configuration_refused`]);
 /// anything else is this emulator failing to reach Secrets Manager, which is a
 /// server failure rather than a statement about the request.
 fn secret_problem(
@@ -299,6 +303,9 @@ fn secret_problem(
                 message: crate::state::SECRET_UNDECRYPTABLE_MESSAGE.to_string(),
             })
             .into()
+        }
+        crate::state::PaymentSecretProblem::KeyFormat(message) => {
+            crate::scaffolded::Scaffolded::validation(message)
         }
         crate::state::PaymentSecretProblem::Unavailable(detail) => {
             ::tracing::warn!(

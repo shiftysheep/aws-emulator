@@ -5,10 +5,13 @@
 //! [`crate::state`], under the detector that owns it. An id outside the alphabet the
 //! member is constrained to is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no record — one no create minted, one minted under another detector and
-//! one a `DeleteThreatEntitySet` took away — is refused with the family's own
-//! absence wording under the not-found class
-//! ([`crate::state::entity_set_not_found`]). It is a
+//! that names no record — one no create minted and one minted under another detector —
+//! is refused with the family's own absence wording under the not-found class
+//! ([`crate::state::entity_set_not_found`]). A set whose `DeleteThreatEntitySet` has
+//! been accepted is still REPORTED, carrying the deletion's own status
+//! (`DELETE_PENDING`, then the terminal `DELETED` the clock owes it), because
+//! deleting an entity set is asynchronous and this read is how a caller follows it.
+//! It is a
 //! REPORTING operation: the only write it makes is materialising what the CLOCK
 //! already owed — the status change a transition was due
 //! ([`crate::state::settle_entity_sets`]) — which was due at that instant
@@ -206,8 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller a store a later reader would not have seen.
         detector.settle_threat_entity_sets(now);
         // An id the detector holds no record for is one absence however it came to
-        // name no set: a value no create minted, one minted under another detector
-        // and one a delete took away.
+        // name no set: a value no create minted and one minted under another
+        // detector. A set whose delete has been ACCEPTED is not that absence — its
+        // record is retained to be reported, and reporting the deletion's own status
+        // is what lets a caller follow an asynchronous delete through to its terminal
+        // one.
         let Some(set) = detector.threat_entity_sets.get(&input.threat_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names

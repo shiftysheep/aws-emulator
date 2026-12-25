@@ -34,11 +34,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::now_secs;
 
-use crate::catalog_drilldown::{array, ok, router, text, whole_catalog};
+use crate::catalog_drilldown::{array, every_record, ok, router, text, whole_catalog};
 
 /// Seconds in a day, for the distance a stored availability instant keeps from the clock.
 const DAY: i64 = 24 * 60 * 60;
@@ -63,44 +62,6 @@ const ENGAGEMENT_TYPES: &[&str] = &[
     "BUY_NOW",
     "TRY_FOR_FREE",
 ];
-
-/// Every record of the catalog as a detail view reports it: each listing under its own id and
-/// each product the listing associates under its own.
-///
-/// Rows for the tables below: the whole catalog, so the rules are checked over every tier of
-/// it rather than over the record a flow happens to arrive at first.
-async fn every_record(router: &MultiServiceRouter) -> BTreeMap<String, Value> {
-    let mut records: BTreeMap<String, Value> = BTreeMap::new();
-    for summary in whole_catalog(router).await {
-        let listing_id = text(&summary, "listingId");
-        let listing = ok(
-            router,
-            "getListing",
-            &json!({ "listingId": listing_id.clone() }),
-        )
-        .await;
-        for entity in array(&listing, "associatedEntities") {
-            let Some(product) = entity.get("product") else {
-                continue;
-            };
-            let product_id = text(product, "productId");
-            let detail = ok(
-                router,
-                "getProduct",
-                &json!({ "productId": product_id.clone() }),
-            )
-            .await;
-            records.insert(format!("getProduct {product_id}"), detail);
-        }
-        records.insert(format!("getListing {listing_id}"), listing);
-    }
-    assert!(
-        records.len() > 25,
-        "case setup: the catalog must hold many records to read, got {}",
-        records.len()
-    );
-    records
-}
 
 /// Whether `value` is in the format `content_type` declares, which is what
 /// `Resource$contentType` ("[t]he format of the resource content, such as a URL, email

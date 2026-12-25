@@ -58,7 +58,7 @@ pub(super) fn message(violations: &[Violation]) -> String {
         .iter()
         .map(|violation| (violation.clone(), None))
         .collect();
-    message_quoting(&stated, super::served_operation::served_input())
+    message_quoting(&stated, super::served_operation::served_input(), None)
 }
 
 /// [`message`] for the seam that holds the input shape the violations were found against — and
@@ -83,12 +83,21 @@ pub(super) fn message(violations: &[Violation]) -> String {
 pub(super) fn message_quoting(
     violations: &[(Violation, Option<String>)],
     input: Option<&'static Schema>,
+    stated_configuration: Option<&'static str>,
 ) -> String {
     if let Some(stated) = violations
         .iter()
         .find_map(|(violation, _)| codebuild_sentence(violation, input))
     {
         return stated;
+    }
+    // A rule CodeBuild states about the CONFIGURATION the request asks for, rather than about
+    // one value, is the answer next: such a rule is judged before the model's own bounds (see
+    // [`super::source_versions`]), so it is stated instead of the envelope over the bounds the
+    // walk reported. `None` wherever that question cannot be asked — the seam that is handed the
+    // violations alone, and every request whose configuration breaks no such rule.
+    if let Some(stated) = stated_configuration {
+        return stated.to_string();
     }
     // One clause per violation, with an identical clause stated once: a constraint that two
     // elements of one list broke is ONE validation error about one member, so the clause
@@ -163,14 +172,12 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         ViolationKind::EnumValue(_) if is_cache_type(violation) => {
             Some(INVALID_CACHE_TYPE_MESSAGE.to_string())
         }
-        // The compute a START overrides for one run, outside its enum: CodeBuild names the kind
-        // of value it could not read and nothing of the request. Keyed to the OVERRIDE member,
-        // because the compute a project is stored with is judged at the front door and keeps
-        // the shared envelope naming the member, quoting the value and listing the set
-        // ([`COMPUTE_TYPE_OVERRIDE_PATH`]).
-        ViolationKind::EnumValue(_)
-            if path == COMPUTE_TYPE_OVERRIDE_PATH && is_compute_type(violation) =>
-        {
+        // The COMPUTE a build runs on, outside its enum: CodeBuild names the kind of value it
+        // could not read and nothing of the request. Keyed to the enumerated type, so the
+        // compute is refused alike wherever one is asked for — the environment a project is
+        // created or updated with, the override one start carries for one run, and the machines
+        // a fleet is built from.
+        ViolationKind::EnumValue(_) if is_compute_type(violation) => {
             Some(INVALID_COMPUTE_TYPE_MESSAGE.to_string())
         }
         // The TYPE an environment variable is given, outside its enum: CodeBuild names the
@@ -188,8 +195,9 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         ViolationKind::MissingRequiredMember | ViolationKind::MinLength(_) => {
             empty_identifier_list_sentence(violation, &path, input)
                 .map(str::to_string)
+                .or_else(|| environment_variable_name_sentence(violation, &path).map(str::to_string))
                 .or_else(|| service_judged_member_sentence(violation, &path, input))
-                .or_else(|| required_nested_member_sentence(&violation.kind, &path))
+                .or_else(|| required_nested_member_sentence(violation, &path))
                 .or_else(|| name_length_sentence(&violation.kind, &path, input))
         }
         // An input list of resource identifiers longer than the model lets a request
@@ -212,10 +220,14 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         {
             Some(TOO_MANY_TAGS_MESSAGE.to_string())
         }
-        // A resource NAME longer than the model's maximum for that kind of name: the other
-        // side of the one length window CodeBuild words itself, stated by the same sentence
-        // as the short name below ([`name_length_sentence`]).
-        ViolationKind::MaxLength(_) => name_length_sentence(&violation.kind, &path, input),
+        // A CONFIGURATION list of a project past the maximum the model lets it hold: CodeBuild
+        // names what the list holds and that maximum
+        // ([`configuration_list_maximum_sentence`]); otherwise a resource NAME longer than the
+        // model's maximum for that kind of name, the other side of the one length window
+        // CodeBuild words itself, stated by the same sentence as the short name below
+        // ([`name_length_sentence`]).
+        ViolationKind::MaxLength(max) => configuration_list_maximum_sentence(violation, &path, *max)
+            .or_else(|| name_length_sentence(&violation.kind, &path, input)),
         // A wait CodeBuild times out — how long a build may RUN, or how long it may sit
         // QUEUED — outside the window the model pins on the member that states it; and, at
         // the one other numeric member this service words itself, a PAGE SIZE outside the
@@ -238,22 +250,23 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
 }
 
 /// The sentence CodeBuild states for a required member of a nested configuration structure
-/// the request left out.
+/// the request gave no value for.
 ///
 /// An input of this service carries its configuration in structures of its own — the build
 /// ENVIRONMENT, the SOURCE, the ARTIFACTS, the CACHE — and the model marks some members of
-/// each one `@required`. CodeBuild refuses a request that omits one by naming that member and
-/// the structure it belongs to, rather than reporting the constraint envelope's "must not be
-/// null", which says only that something was absent. Both halves come from the MEMBER PATH
-/// the model gives the member, so every required member of every such structure is refused
-/// alike — the ones one request happens to omit and the ones a model update adds — and
-/// nothing of the request is interpolated.
+/// each one `@required`. CodeBuild refuses a request that gives one of them nothing by naming
+/// that member and the structure it belongs to, rather than reporting the constraint
+/// envelope's "must not be null", which says only that something was absent. Both halves come
+/// from the MEMBER PATH the model gives the member, so every required member of every such
+/// structure is refused alike — the ones one request happens to leave out and the ones a model
+/// update adds — and nothing of the request is interpolated.
 ///
 /// `None` for every other violation, which keeps the shared constraint envelope: a violation
-/// of another kind, a TOP-LEVEL member of the input (which belongs to no nested structure),
-/// and a member nested inside a COLLECTION, whose sentence is not recorded.
-fn required_nested_member_sentence(kind: &ViolationKind, path: &str) -> Option<String> {
-    if !matches!(kind, ViolationKind::MissingRequiredMember) {
+/// that is not the member being given nothing ([`names_no_value`]), a TOP-LEVEL member of the
+/// input (which belongs to no nested structure), and a member nested inside a COLLECTION,
+/// whose sentence is not recorded.
+fn required_nested_member_sentence(violation: &Violation, path: &str) -> Option<String> {
+    if !names_no_value(violation, path) {
         return None;
     }
     let (structure, member) = path.rsplit_once('.')?;
@@ -264,6 +277,90 @@ fn required_nested_member_sentence(kind: &ViolationKind, path: &str) -> Option<S
     }
     required_member_message(member, structure)
 }
+
+/// The sentence CodeBuild states for an environment variable a request gave no NAME.
+///
+/// A build's environment variables are addressed by name, so a variable carrying none names no
+/// variable a build could set, whichever way the request gave it nothing ([`names_no_value_at`]).
+/// CodeBuild refuses such a list by naming the structure and the member it needs
+/// (`crate::state::ENVIRONMENT_VARIABLE_NAME_REQUIRED_MESSAGE`), rather than through the
+/// constraint envelope, which would report the POSITION in the list the variable arrived at.
+///
+/// Keyed to the member the model carries such a list on
+/// ([`ENVIRONMENT_VARIABLE_LIST_MEMBERS`]) and to the member of the element the model names the
+/// variable by, so the sentence is stated wherever such a variable arrives — the environment a
+/// project is created or updated with, and the override a start carries for one run — and
+/// nothing of the request is interpolated. `None` for every other violation, which keeps the
+/// shared constraint envelope: another member of the variable, a name the request did give a
+/// value, and an element of another list.
+fn environment_variable_name_sentence(violation: &Violation, path: &str) -> Option<&'static str> {
+    let element = path.strip_suffix(&format!(
+        ".{COLLECTION_STEP}.{ENVIRONMENT_VARIABLE_NAME_MEMBER}"
+    ))?;
+    let list = element.rsplit('.').next()?;
+    (ENVIRONMENT_VARIABLE_LIST_MEMBERS.contains(&list) && names_no_value_at(violation))
+        .then_some(crate::state::ENVIRONMENT_VARIABLE_NAME_REQUIRED_MESSAGE)
+}
+
+/// The members this service's inputs carry a list of ENVIRONMENT VARIABLES on, whether on the
+/// input itself or on a structure it nests.
+///
+/// The variables a project's build environment declares (`environmentVariables`) and the ones a
+/// start overrides them with for one run (`environmentVariablesOverride`), which is every member
+/// of a request the model types with the environment-variable list;
+/// `tests::every_environment_variable_list_member_is_typed_as_one` pins that against the model.
+const ENVIRONMENT_VARIABLE_LIST_MEMBERS: [&str; 2] =
+    ["environmentVariables", "environmentVariablesOverride"];
+
+/// The member of an environment variable the model names the variable BY
+/// (`smithy_query(query="shape", shape="EnvironmentVariable")`).
+const ENVIRONMENT_VARIABLE_NAME_MEMBER: &str = "name";
+
+/// Whether `violation` says the member it was reported at was given NO VALUE AT ALL, judged from
+/// the violation alone.
+///
+/// A request gives a member nothing in two ways: it OMITS the member, which the walk reports as
+/// the member being absent, or it carries the member with a value that names nothing — the empty
+/// string — which the walk reports against the minimum length the model pins on it. The two are
+/// one condition, because a value that names nothing is no value. A COLLECTION the walk reported
+/// short is not an empty value: the walk renders its value as the element count, never as the
+/// empty string ([`collection_size`]).
+fn names_no_value_at(violation: &Violation) -> bool {
+    match &violation.kind {
+        ViolationKind::MissingRequiredMember => true,
+        ViolationKind::MinLength(_) => violation.value.as_deref() == Some(""),
+        _ => false,
+    }
+}
+
+/// Whether `violation` says the member at `path` was given NO VALUE AT ALL, read as the
+/// required-member sentence is keyed ([`names_no_value_at`] is the same question asked of the
+/// violation alone).
+///
+/// The empty value is read only at the members the model both marks `@required` and bounds at a
+/// minimum length of one ([`REQUIRED_NON_EMPTY_MEMBERS`]): a member the model leaves OPTIONAL is
+/// carried rather than absent, so the length envelope stands for it.
+fn names_no_value(violation: &Violation, path: &str) -> bool {
+    match &violation.kind {
+        ViolationKind::MissingRequiredMember => true,
+        _ => names_no_value_at(violation) && REQUIRED_NON_EMPTY_MEMBERS.contains(&path),
+    }
+}
+
+/// The members of the structures this service's inputs NEST that the model both marks
+/// `@required` and bounds at a minimum length of one, as a violation path spells them: the
+/// input's own member, then the structure's.
+///
+/// A request carrying one of them with the empty string names no value for a member the service
+/// cannot do without, which is why it is answered with the required-member sentence rather than
+/// with the length envelope ([`names_no_value`]).
+///
+/// Derived from the MODEL rather than from the members one recording exercises — see
+/// `tests::every_required_non_empty_nested_member_is_declared`, which rebuilds the set from the
+/// model that ships beside this crate and fails on a member that is missing from it or no
+/// longer declared that way.
+const REQUIRED_NON_EMPTY_MEMBERS: [&str; 2] =
+    ["environment.image", "registryCredentialOverride.credential"];
 
 /// What CodeBuild states as the reason a nested configuration structure was given no value
 /// for a member it requires, carried by the modelled `InvalidInputException`.
@@ -1200,6 +1297,56 @@ fn over_long_list_message(
     over_long_list_sentence(named, max, size)
 }
 
+/// The sentence CodeBuild states for a CONFIGURATION list of a project carrying more than the
+/// model lets it hold.
+///
+/// A project's configuration is made of lists the model bounds — the secondary sources it builds
+/// beside the primary one among them — and CodeBuild refuses one past its bound by naming WHAT
+/// the list holds and the maximum, rather than reporting the constraint envelope's clause, which
+/// quotes the whole list the request sent back at the caller. Keyed to the member path such a
+/// list arrives at ([`NAMED_CONFIGURATION_LIST_MAXIMUMS`]) and to the bound the WALK took from
+/// the model, so nothing of the request reaches the sentence and a model that moves the bound
+/// moves it here too.
+///
+/// `None` for every other violation, which keeps the shared constraint envelope: a member that
+/// is no such list, a list whose sentence is not recorded, and a value that is no COLLECTION at
+/// all — the element count is what tells one from a string the model bounds above
+/// ([`collection_size`]).
+fn configuration_list_maximum_sentence(
+    violation: &Violation,
+    path: &str,
+    max: i64,
+) -> Option<String> {
+    collection_size(violation)?;
+    NAMED_CONFIGURATION_LIST_MAXIMUMS
+        .iter()
+        .find(|(member, _)| *member == path)
+        .map(|(_, held)| configuration_list_maximum_message(held, max))
+}
+
+/// The configuration lists of a project CodeBuild states a maximum of its own for, keyed by the
+/// member path a violation about one is reported at, with the noun naming what the list holds.
+///
+/// One entry: the SECONDARY SOURCES a project builds beside its primary one. Keyed to the member
+/// rather than to one input, so the sentence is stated for the two requests that write a
+/// project's configuration alike — the create and the update carry that list under the one
+/// member name the model gives it. The `*Override` members of the two starts carry the same list
+/// SHAPE for one run under names of their own and are not recorded, so they keep the shared
+/// envelope, as do this service's other bounded configuration lists.
+const NAMED_CONFIGURATION_LIST_MAXIMUMS: [(&str, &str); 1] =
+    [("secondarySources", "secondary sources")];
+
+/// What CodeBuild states as the reason a project's configuration carries more of something than
+/// it may, carried by the modelled `InvalidInputException`.
+///
+/// The text is fixed but for the two halves taken from the model: `held` names what the list
+/// holds ([`NAMED_CONFIGURATION_LIST_MAXIMUMS`]) and `max` is the `@length` maximum the model
+/// puts on it. Nothing of the request is interpolated — neither the list nor how many entries it
+/// carried. Recorded behaviour — the model states no message for the error.
+fn configuration_list_maximum_message(held: &str, max: i64) -> String {
+    format!("Invalid input: the maximum number of {held} is {max}")
+}
+
 /// The over-long lists CodeBuild names by the KIND of identifier they hold rather than
 /// resource-generically, keyed as [`EMPTY_IDENTIFIER_LIST_SENTENCES`] is: the input shape, the
 /// member that carries the list, and the noun naming that kind.
@@ -1293,8 +1440,10 @@ const INVALID_CACHE_TYPE_MESSAGE: &str = "Invalid cache: unknown cache type";
 /// `true` when `violation` is a value outside the model's `ComputeType` value set — the compute
 /// a build runs on.
 ///
-/// Keyed to the enumerated type for the reason [`is_sort_order`] is, and asked only of the
-/// member that OVERRIDES the compute for one run ([`COMPUTE_TYPE_OVERRIDE_PATH`]).
+/// Keyed to the enumerated type for the reason [`is_sort_order`] is, so every member the model
+/// types with it is refused alike: the compute a project's environment is created or updated
+/// with, the override a build or a batch build carries for one run, and the compute a fleet of
+/// reserved machines is built from.
 fn is_compute_type(violation: &Violation) -> bool {
     is_value_of(violation, crate::ops::types::COMPUTE_TYPE_VALUES)
 }
@@ -1303,21 +1452,11 @@ fn is_compute_type(violation: &Violation) -> bool {
 /// define, carried by the modelled `InvalidInputException`.
 ///
 /// The sentence is FIXED: it names the kind of value that could not be read and quotes neither
-/// the rejected value, the member path nor the set the type admits, so it is the same on both
-/// operations that override the compute and for every value outside the type. Recorded
+/// the rejected value, the member path nor the set the type admits, so it is the same wherever
+/// a request asks for a compute — the environment a project is created or updated with and the
+/// override a start carries for one run — and for every value outside the type. Recorded
 /// behaviour — the model states no message for the error.
 const INVALID_COMPUTE_TYPE_MESSAGE: &str = "Invalid compute type provided";
-
-/// The validation path of the input member that overrides, for ONE run, the compute a build
-/// runs on.
-///
-/// Both operations that start a run name it this way (`StartBuild` and `StartBuildBatch`, each
-/// targeting `ComputeType`), so the sentence above covers both. The compute a PROJECT is stored
-/// with (`environment.computeType`, the same type under another member) is judged at the front
-/// door and keeps the shared constraint envelope — the member named, the value quoted as the
-/// request wrote it and the set the model declares listed — which is recorded behaviour of that
-/// member, so the two are told apart by the member the value arrived on.
-const COMPUTE_TYPE_OVERRIDE_PATH: &str = "computeTypeOverride";
 
 /// `true` when `violation` is a value outside the model's `EnvironmentVariableType` value set
 /// — the TYPE an environment variable of a build environment is given.
@@ -1874,75 +2013,146 @@ mod tests {
     use super::super::tests::{constrains_its_elements, model_shapes, simple_name, MAX_MEMBER_DEPTH};
     use aws_smithy_schema_server::constraints::EnumTrait;
 
-    /// RULE: a required member of a structure an input NESTS is refused naming that member and
-    /// the structure it belongs to — the ARTIFACTS destination the other way round, naming the
+    /// RULE: a required member of a structure an input NESTS that a request gives no value —
+    /// left out, or carried with a value naming nothing — is refused naming that member and the
+    /// structure it belongs to, the ARTIFACTS destination the other way round, naming the
     /// destination first; a member of the input ITSELF, a member nested deeper or inside a
-    /// collection, and a violation of any other kind keep the shared envelope.
+    /// collection, a member the model leaves optional, a value that is short rather than empty
+    /// and a violation of any other kind keep the shared envelope.
     ///
     /// The rows differ along what the rule generalises over: which structure the member belongs
-    /// to, how its name is spelled (one word, two), and the paths and kinds the rule leaves to
-    /// the envelope.
+    /// to, how its name is spelled (one word, two), HOW the request gave it nothing (absent, or
+    /// the empty string), and the paths, values and kinds the rule leaves to the envelope.
     #[test]
     fn a_required_member_of_a_nested_structure_is_named_with_its_structure() {
-        // (case, the violation's kind, the member path, the sentence expected)
-        let rows: [(&str, ViolationKind, &str, Option<&str>); 9] = [
+        // (case, the violation's kind, the value it holds, the member path, the sentence
+        // expected)
+        /// One row: the case, the violation's kind, the value it holds, the member path, and the
+        /// sentence expected.
+        type Row = (
+            &'static str,
+            ViolationKind,
+            Option<&'static str>,
+            &'static str,
+            Option<&'static str>,
+        );
+        let rows: [Row; 15] = [
             (
                 "the build environment's type",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "environment.type",
                 Some("Type is required for environment"),
             ),
             (
                 "the build environment's image",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "environment.image",
                 Some("Image is required for environment"),
             ),
             (
                 "a member whose name is two words",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "environment.computeType",
                 Some("ComputeType is required for environment"),
             ),
             (
                 "the input source's type",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "source.type",
                 Some("Type is required for source"),
             ),
             (
                 "the output artifacts' type",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "artifacts.type",
                 Some("Artifacts type is required"),
             ),
             (
                 "the same structure under an override member",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "artifactsOverride.type",
                 Some("Artifacts type is required"),
+            ),
+            // A required member the request CARRIES with a value naming nothing is the same
+            // request: it gives that member no value either.
+            (
+                "the build environment's image sent empty",
+                ViolationKind::MinLength(1),
+                Some(""),
+                "environment.image",
+                Some("Image is required for environment"),
+            ),
+            (
+                "a registry credential sent empty on a start's override",
+                ViolationKind::MinLength(1),
+                Some(""),
+                "registryCredentialOverride.credential",
+                Some("Credential is required for registryCredentialOverride"),
             ),
             (
                 "a member of the input itself",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "environment",
                 None,
             ),
             (
                 "a member nested deeper than one structure",
                 ViolationKind::MissingRequiredMember,
+                None,
                 "environment.registryCredential.credential",
                 None,
             ),
             (
-                "a value the walk refused for another reason",
+                "a member nested deeper than one structure sent empty",
                 ViolationKind::MinLength(1),
+                Some(""),
+                "environment.registryCredential.credential",
+                None,
+            ),
+            // A value the request DID name, short of the model's minimum rather than empty,
+            // keeps the shared envelope: the member was given a value.
+            (
+                "a value short of the minimum but not empty",
+                ViolationKind::MinLength(2),
+                Some("a"),
+                "environment.image",
+                None,
+            ),
+            // A member the model leaves OPTIONAL is carried, not absent, so the empty value it
+            // was given keeps the shared envelope.
+            (
+                "an optional nested member sent empty",
+                ViolationKind::MinLength(1),
+                Some(""),
+                "vpcConfig.vpcId",
+                None,
+            ),
+            // A COLLECTION the walk reported short holds its element count, never the empty
+            // string, so no list is read as a member given nothing.
+            (
+                "an empty list under a nested structure",
+                ViolationKind::MinLength(1),
+                Some("0 items"),
+                "buildBatchConfig.restrictions",
+                None,
+            ),
+            (
+                "a value the walk refused for another reason",
+                ViolationKind::Pattern("^[A-Za-z0-9]+$".to_string()),
+                Some(""),
                 "environment.image",
                 None,
             ),
         ];
-        for (case, kind, path, expected) in rows {
-            let stated = required_nested_member_sentence(&kind, path);
+        for (case, kind, value, path, expected) in rows {
+            let stated = required_nested_member_sentence(&length_violation(path, kind, value), path);
             assert_eq!(
                 stated.as_deref(),
                 expected,
@@ -3305,7 +3515,7 @@ mod tests {
     /// refused at the front door with the envelope.
     #[test]
     fn an_enumerated_refusal_is_keyed_to_the_type_and_to_the_input() {
-        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 19] = [
+        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 21] = [
             (
                 "a batch-build listing filtering on a state no build reaches",
                 enum_violation(
@@ -3461,7 +3671,7 @@ mod tests {
             (
                 "the compute a build overrides the project's with",
                 enum_violation(
-                    COMPUTE_TYPE_OVERRIDE_PATH,
+                    "computeTypeOverride",
                     "BUILD_GENERAL1_TINY",
                     crate::ops::types::COMPUTE_TYPE_VALUES,
                 ),
@@ -3471,7 +3681,7 @@ mod tests {
             (
                 "the same compute overridden for a batch build",
                 enum_violation(
-                    COMPUTE_TYPE_OVERRIDE_PATH,
+                    "computeTypeOverride",
                     "build_general1_small",
                     crate::ops::types::COMPUTE_TYPE_VALUES,
                 ),
@@ -3479,14 +3689,34 @@ mod tests {
                 Some(INVALID_COMPUTE_TYPE_MESSAGE),
             ),
             (
-                "the compute a PROJECT is stored with, the same value set",
+                "the compute a PROJECT is created with, the same value set",
                 enum_violation(
                     "environment.computeType",
                     "BUILD_GENERAL1_TINY",
                     crate::ops::types::COMPUTE_TYPE_VALUES,
                 ),
                 Some("CreateProject"),
-                None,
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
+            ),
+            (
+                "the compute an UPDATE gives the project's environment",
+                enum_violation(
+                    "environment.computeType",
+                    "",
+                    crate::ops::types::COMPUTE_TYPE_VALUES,
+                ),
+                Some("UpdateProject"),
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
+            ),
+            (
+                "the compute a FLEET of reserved machines is built from",
+                enum_violation(
+                    "computeType",
+                    "BUILD_GENERAL1_TINY",
+                    crate::ops::types::COMPUTE_TYPE_VALUES,
+                ),
+                Some("CreateFleet"),
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
             ),
         ];
 
@@ -3546,6 +3776,307 @@ mod tests {
             "the members worded destination-first must be the ones typed as an artifacts \
              destination; keyed {keyed:?}, the model says {typed:?}"
         );
+    }
+
+    /// RULE applied to the whole model: the members whose EMPTY value is read as the member
+    /// being given nothing are exactly the members of a structure an input nests that the model
+    /// both marks `@required` and bounds at a minimum length of one — so no optional member is
+    /// claimed for that sentence, and none the model adds is missed.
+    #[test]
+    fn every_required_non_empty_nested_member_is_declared() {
+        /// How the model writes the trait marking a member the shape cannot do without.
+        const REQUIRED_TRAIT: &str = "smithy.api#required";
+        /// How the model writes the trait bounding a value's length.
+        const LENGTH_TRAIT: &str = "smithy.api#length";
+
+        let shapes = model_shapes();
+        // The minimum length the model pins on `member`, read from the member itself and then
+        // from the shape it targets, which is where this model states it (`NonEmptyString`).
+        let minimum = |member: &serde_json::Value| -> Option<i64> {
+            let on_member = member["traits"][LENGTH_TRAIT]["min"].as_i64();
+            on_member.or_else(|| {
+                let target = shapes.get(member["target"].as_str()?)?;
+                (target["type"] == "string")
+                    .then(|| target["traits"][LENGTH_TRAIT]["min"].as_i64())
+                    .flatten()
+            })
+        };
+        let inputs: BTreeSet<&str> = super::super::INPUT_SCHEMAS
+            .iter()
+            .map(|input| input.shape_id().shape_name())
+            .collect();
+        let mut declared: BTreeSet<String> = BTreeSet::new();
+        for (shape_id, shape) in &shapes {
+            if shape["type"] != "structure" || !inputs.contains(simple_name(shape_id)) {
+                continue;
+            }
+            let serde_json::Value::Object(members) = &shape["members"] else {
+                continue;
+            };
+            for (member, carried) in members {
+                // The ONE structure the input itself carries: a member of a collection, or one
+                // nested deeper, is not stated this way at all.
+                let nested = carried["target"]
+                    .as_str()
+                    .and_then(|target| shapes.get(target))
+                    .filter(|structure| structure["type"] == "structure");
+                let Some(serde_json::Value::Object(own)) = nested.map(|structure| &structure["members"])
+                else {
+                    continue;
+                };
+                for (name, declared_member) in own {
+                    let required = !declared_member["traits"][REQUIRED_TRAIT].is_null();
+                    if required && minimum(declared_member).is_some_and(|min| min >= 1) {
+                        declared.insert(format!("{member}.{name}"));
+                    }
+                }
+            }
+        }
+        let keyed: BTreeSet<String> = REQUIRED_NON_EMPTY_MEMBERS
+            .iter()
+            .map(|member| (*member).to_string())
+            .collect();
+        assert_eq!(
+            keyed, declared,
+            "the members whose empty value is no value must be the required ones the model \
+             bounds below at one; keyed {keyed:?}, the model says {declared:?}"
+        );
+    }
+
+    /// RULE: a configuration list of a project past its maximum is refused by naming what the
+    /// list holds and the maximum the model puts on it, with nothing of the request in the
+    /// sentence; another member past a maximum, and a value that is no collection, keep the
+    /// shared envelope.
+    ///
+    /// The rows differ along what the rule generalises over: the operation the list arrived on
+    /// (the create, the update), the number of entries the request carried, and the members the
+    /// rule leaves to the envelope. The bound in the sentence is the one the MODEL declares for
+    /// that list (`smithy_query(query="shape", shape="ProjectSources")`: `@length(0..12)`), which
+    /// the walk carries on the violation.
+    #[test]
+    fn a_configuration_list_past_its_maximum_names_what_it_holds() {
+        /// The maximum the model puts on a project's secondary sources, as the walk carries it.
+        const DECLARED_MAXIMUM: i64 = 12;
+
+        // (case, the member path, the maximum, the entries counted, the sentence expected)
+        let rows: [(&str, &str, i64, usize, Option<&str>); 6] = [
+            (
+                "thirteen secondary sources",
+                "secondarySources",
+                DECLARED_MAXIMUM,
+                13,
+                Some("Invalid input: the maximum number of secondary sources is 12"),
+            ),
+            (
+                "many more secondary sources",
+                "secondarySources",
+                DECLARED_MAXIMUM,
+                40,
+                Some("Invalid input: the maximum number of secondary sources is 12"),
+            ),
+            // The versions of those sources are bounded too, and their refusal is not recorded:
+            // the shared envelope stands for them.
+            (
+                "the versions of those sources",
+                "secondarySourceVersions",
+                DECLARED_MAXIMUM,
+                13,
+                None,
+            ),
+            (
+                "a start's override of the sources",
+                "secondarySourcesOverride",
+                DECLARED_MAXIMUM,
+                13,
+                None,
+            ),
+            (
+                "the secondary output destinations",
+                "secondaryArtifacts",
+                DECLARED_MAXIMUM,
+                13,
+                None,
+            ),
+            (
+                "a member that is no list at all",
+                "name",
+                150,
+                0,
+                None,
+            ),
+        ];
+        for (case, path, max, size, expected) in rows {
+            // A COLLECTION is what the walk renders as its element count; the one row that is no
+            // collection carries a value instead.
+            let value = (size > 0).then(|| format!("{size}{ITEMS_SUFFIX}"));
+            let violation = length_violation(
+                path,
+                ViolationKind::MaxLength(max),
+                value.as_deref().or(Some("a-name")),
+            );
+            let stated = configuration_list_maximum_sentence(&violation, path, max);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE applied to the whole model: the members the environment-variable sentence is keyed
+    /// to are exactly the members of a request the model types AS a list of environment
+    /// variables — so the sentence can neither be claimed for some other list nor be missed on a
+    /// member the model adds.
+    #[test]
+    fn every_environment_variable_list_member_is_typed_as_one() {
+        /// The list the model declares a set of environment variables as
+        /// (`smithy_query(query="shape", shape="EnvironmentVariables")`).
+        const VARIABLE_LIST: &str = "EnvironmentVariables";
+
+        let shapes = model_shapes();
+        let inputs: BTreeSet<&str> = super::super::INPUT_SCHEMAS
+            .iter()
+            .map(|input| input.shape_id().shape_name())
+            .collect();
+        // Every shape a REQUEST carries the list on: an input itself, and a structure an input
+        // nests (a project's build environment is where the list sits on a create or update).
+        let mut carried: BTreeSet<&str> = inputs.clone();
+        for (shape_id, shape) in &shapes {
+            if shape["type"] != "structure" || !inputs.contains(simple_name(shape_id)) {
+                continue;
+            }
+            let serde_json::Value::Object(members) = &shape["members"] else {
+                continue;
+            };
+            for declared in members.values() {
+                if let Some(target) = declared["target"].as_str() {
+                    if shapes.get(target).is_some_and(|shape| shape["type"] == "structure") {
+                        carried.insert(simple_name(target));
+                    }
+                }
+            }
+        }
+        let mut typed: BTreeSet<String> = BTreeSet::new();
+        for (shape_id, shape) in &shapes {
+            if shape["type"] != "structure" || !carried.contains(simple_name(shape_id)) {
+                continue;
+            }
+            let serde_json::Value::Object(members) = &shape["members"] else {
+                continue;
+            };
+            for (member, declared) in members {
+                let list = declared["target"]
+                    .as_str()
+                    .is_some_and(|target| simple_name(target) == VARIABLE_LIST);
+                if list {
+                    typed.insert(member.clone());
+                }
+            }
+        }
+        let keyed: BTreeSet<String> = ENVIRONMENT_VARIABLE_LIST_MEMBERS
+            .iter()
+            .map(|member| (*member).to_string())
+            .collect();
+        assert_eq!(
+            keyed, typed,
+            "the members the sentence is keyed to must be the ones typed as a list of \
+             environment variables; keyed {keyed:?}, the model says {typed:?}"
+        );
+        // And the member the sentence names the variable by is one the element structure
+        // declares, requires and bounds below.
+        let element = shapes
+            .iter()
+            .find(|(shape_id, _)| simple_name(shape_id) == "EnvironmentVariable")
+            .map(|(_, shape)| shape)
+            .expect("the model declares the element structure of that list");
+        let name = &element["members"][ENVIRONMENT_VARIABLE_NAME_MEMBER];
+        assert!(
+            !name.is_null() && !name["traits"]["smithy.api#required"].is_null(),
+            "the member the sentence names must be a required member of the variable, the model \
+             says {name:?}"
+        );
+    }
+
+    /// RULE: an environment variable a request gave no name — left out, or carried with a value
+    /// naming nothing — is refused by naming the structure and the member CodeBuild needs,
+    /// wherever such a variable arrives; another member of the variable, a name the request did
+    /// give a value, and an element of another list keep the shared envelope.
+    ///
+    /// The rows differ along what the rule generalises over: WHERE the list arrived (a project's
+    /// environment, a start's override), WHICH element of it the name is missing from, HOW the
+    /// request gave it nothing, and the paths, values and kinds the rule leaves to the envelope.
+    #[test]
+    fn a_variable_given_no_name_is_refused_naming_the_member_it_needs() {
+        let stated = crate::state::ENVIRONMENT_VARIABLE_NAME_REQUIRED_MESSAGE;
+        // (case, the violation's kind, the value it holds, the path, the sentence expected)
+        /// One row: the case, the violation's kind, the value it holds, the path it was reported
+        /// at, and the sentence expected.
+        type Row = (
+            &'static str,
+            ViolationKind,
+            Option<&'static str>,
+            &'static str,
+            Option<&'static str>,
+        );
+        let rows: [Row; 7] = [
+            (
+                "a name sent empty on a project's environment",
+                ViolationKind::MinLength(1),
+                Some(""),
+                "environment.environmentVariables.1.member.name",
+                Some(stated),
+            ),
+            (
+                "a name left out of a project's environment",
+                ViolationKind::MissingRequiredMember,
+                None,
+                "environment.environmentVariables.0.member.name",
+                Some(stated),
+            ),
+            (
+                "a name sent empty on a start's override",
+                ViolationKind::MinLength(1),
+                Some(""),
+                "environmentVariablesOverride.3.member.name",
+                Some(stated),
+            ),
+            (
+                "a name the request did give a value",
+                ViolationKind::Pattern("^[A-Za-z]+$".to_string()),
+                Some("PICKED"),
+                "environment.environmentVariables.1.member.name",
+                None,
+            ),
+            (
+                "the variable's value rather than its name",
+                ViolationKind::MissingRequiredMember,
+                None,
+                "environment.environmentVariables.1.member.value",
+                None,
+            ),
+            (
+                "a name of an element of another list",
+                ViolationKind::MinLength(1),
+                Some(""),
+                "secondarySources.1.member.name",
+                None,
+            ),
+            (
+                "the list itself left out",
+                ViolationKind::MissingRequiredMember,
+                None,
+                "environment.environmentVariables",
+                None,
+            ),
+        ];
+        for (case, kind, value, path, expected) in rows {
+            let violation = length_violation(path, kind, value);
+            let stated = environment_variable_name_sentence(&violation, &member_path_of(path));
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
     }
 
     /// RULE applied to the whole model: the two blocks the bucket-owner-access sentence names
@@ -3759,7 +4290,7 @@ mod tests {
                 .map(|(_, set)| *set);
             for submitted in ["BOGUS", "FILE_NAME", "created_time", "", "NAME "] {
                 let violation = enum_violation(SORT_KEY_PATH, submitted, &declared);
-                let stated = message_quoting(&[(violation, None)], Some(input));
+                let stated = message_quoting(&[(violation, None)], Some(input), None);
                 let expected = match stated_set {
                     Some(set) => format!(
                         "1 validation error detected: Value '{submitted}' at 'sortBy' failed to \
@@ -3792,7 +4323,7 @@ mod tests {
             ),
         ] {
             let violation = enum_violation(SORT_KEY_PATH, "BOGUS", declared);
-            let stated = message_quoting(&[(violation, None)], None);
+            let stated = message_quoting(&[(violation, None)], None, None);
             let expected = format!(
                 "1 validation error detected: Value 'BOGUS' at 'sortBy' failed to satisfy \
                  constraint: Member must satisfy enum value set: {set}"
@@ -3865,7 +4396,7 @@ mod tests {
                     submitted,
                     crate::ops::types::SORT_ORDER_TYPE_VALUES,
                 );
-                let stated = message_quoting(&[(violation, None)], Some(input));
+                let stated = message_quoting(&[(violation, None)], Some(input), None);
                 // The bracketed set is the two directions the model declares, in the order
                 // this service states a value set in ([`stated_value_set`]): both hash to one
                 // bucket of the front door's table, which is read from the head each value was

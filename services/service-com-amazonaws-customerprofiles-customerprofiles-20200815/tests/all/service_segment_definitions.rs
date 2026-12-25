@@ -41,10 +41,9 @@ fn expected_arn(domain: &str, name: &str) -> String {
 }
 
 /// The service's own label and sentence for every definition it provisions, as the crate's
-/// catalog states them — the text the wire must report for each one. The sentence is itself
-/// optional: an entry whose label the service's own observation establishes and whose
-/// sentence it does not carries none, and the member is then not reported at all.
-fn provisioned_metadata(name: &str) -> (&'static str, Option<&'static str>) {
+/// catalog states them — the text the wire must report for each one. Every definition the
+/// service provisions carries both, so every entry answers with a label AND a sentence.
+fn provisioned_metadata(name: &str) -> (&'static str, &'static str) {
     service_segment_definition_metadata(name)
         .unwrap_or_else(|| panic!("case {name:?}: expected the service to provision it"))
 }
@@ -169,9 +168,8 @@ async fn list_every_item(
 /// provisions, and the listing reports each of them of the `CLASSIC` kind, with the empty
 /// tag map, the domain's own creation instant and the ARN its operations are bound to,
 /// labelled with the service's own `DisplayName` for it and described by the service's own
-/// `Description` sentence wherever one is established for it — never with the definition's
-/// internal name as its label, and never with a sentence of this emulator's own for an entry
-/// the service's own text is not known for.
+/// `Description` sentence — never with the definition's internal name as its label, and
+/// never with a sentence of this emulator's own.
 #[tokio::test]
 async fn a_new_domain_lists_the_definitions_the_service_provisions() {
     let emulator = Emulator::new();
@@ -206,7 +204,7 @@ async fn a_new_domain_lists_the_definitions_the_service_provisions() {
         );
         assert_eq!(
             item.get("Description").and_then(Value::as_str),
-            expected_sentence,
+            Some(expected_sentence),
             "case {case:?}: expected {expected_sentence:?} as the sentence, got {item:?}"
         );
         assert_eq!(
@@ -304,9 +302,7 @@ async fn each_provisioned_definition_is_readable_by_name() {
 /// that text, one per definition the catalog holds (its source is an observation of the
 /// service — the catalog in `src/state/service_segment_definitions.rs` records what
 /// establishes an entry); asserting them here pins the text on the wire rather than against
-/// the crate's own constant. A row whose sentence is `None` is a definition the service
-/// provisions whose own sentence is not established: the member is then absent rather than
-/// carrying text of this emulator's own.
+/// the crate's own constant.
 #[tokio::test]
 async fn the_provisioned_definitions_report_the_display_metadata_of_the_service() {
     let emulator = Emulator::new();
@@ -316,18 +312,26 @@ async fn the_provisioned_definitions_report_the_display_metadata_of_the_service(
         (
             "_default_lifetime_value_high",
             "High lifetime value",
-            Some(
-                "Customers whose total order value meets or exceeds the high lifetime value \
-                 threshold.",
-            ),
+            "Customers whose total order value meets or exceeds the high lifetime value \
+             threshold.",
         ),
-        ("_default_lifetime_value_low", "Low lifetime value", None),
+        (
+            "_default_lifetime_value_low",
+            "Low lifetime value",
+            "Customers whose total order value is at or below the low lifetime value \
+             threshold.",
+        ),
         (
             "_default_lifetime_value_medium",
             "Medium lifetime value",
-            None,
+            "Customers whose total order value falls between the high and low lifetime value \
+             thresholds.",
         ),
-        ("_default_repeat_caller", "Repeat caller", None),
+        (
+            "_default_repeat_caller",
+            "Repeat caller",
+            "Customers who have called multiple times.",
+        ),
     ];
     assert_eq!(
         rows.len(),
@@ -349,7 +353,7 @@ async fn the_provisioned_definitions_report_the_display_metadata_of_the_service(
                 item.get("DisplayName").and_then(Value::as_str),
                 item.get("Description").and_then(Value::as_str)
             ),
-            (Some(label), sentence),
+            (Some(label), Some(sentence)),
             "case {case:?}: expected the service's own label and sentence in the listing, \
              got {item:?}"
         );
@@ -365,8 +369,18 @@ async fn the_provisioned_definitions_report_the_display_metadata_of_the_service(
                 read.get("DisplayName").and_then(Value::as_str),
                 read.get("Description").and_then(Value::as_str)
             ),
-            (Some(label), sentence),
+            (Some(label), Some(sentence)),
             "case {case:?}: expected the same label and sentence from the reader, got {read:?}"
+        );
+        // The sentence is the service's own text, inside the bound
+        // `SegmentDefinitionItem$Description` models for it (sensitiveString1To4000,
+        // @length 1..4000), and is never the definition's own name or its label.
+        assert!(
+            (1..=4000).contains(&sentence.chars().count())
+                && sentence != name
+                && sentence != label,
+            "case {case:?}: expected a sentence of the modelled length that is neither the \
+             name nor the label, got {sentence:?}"
         );
     }
 }
@@ -427,21 +441,22 @@ async fn a_created_definition_is_listed_beside_the_provisioned_ones() {
                  at its place in name order beside the created one, got {listed:?}"
             );
 
-            // Each position the provisioned set occupies holds that definition, labelled by
-            // the service — never the created definition standing in for it.
+            // Each position the provisioned set occupies holds that definition, labelled and
+            // described by the service — never the created definition standing in for it.
             for (position, (name, item)) in items.iter().enumerate() {
                 if name == created {
                     continue;
                 }
-                let (label, _) = provisioned_metadata(name);
+                let (label, sentence) = provisioned_metadata(name);
                 assert_eq!(
                     (
                         expected.get(position).map(String::as_str),
-                        item.get("DisplayName").and_then(Value::as_str)
+                        item.get("DisplayName").and_then(Value::as_str),
+                        item.get("Description").and_then(Value::as_str)
                     ),
-                    (Some(name.as_str()), Some(label)),
+                    (Some(name.as_str()), Some(label), Some(sentence)),
                     "case {case:?} at page size {page_size}: expected {name:?} at position \
-                     {position} labelled {label:?}, got {item:?}"
+                     {position} labelled {label:?} and described {sentence:?}, got {item:?}"
                 );
             }
         }
@@ -508,6 +523,18 @@ async fn a_created_definition_is_listed_beside_the_provisioned_ones() {
             item.get("SegmentDefinitionArn").and_then(Value::as_str),
             Some(expected_arn("otherseg", name).as_str()),
             "case {name:?} in \"another domain\": expected the ARN of ITS domain, got {item:?}"
+        );
+        // The display metadata is the service's own fixed text, so it is the SAME in every
+        // domain while the ARN is the one of this domain.
+        let (label, sentence) = provisioned_metadata(name);
+        assert_eq!(
+            (
+                item.get("DisplayName").and_then(Value::as_str),
+                item.get("Description").and_then(Value::as_str)
+            ),
+            (Some(label), Some(sentence)),
+            "case {name:?} in \"another domain\": expected the service's own label and \
+             sentence, got {item:?}"
         );
     }
 }

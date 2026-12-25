@@ -112,7 +112,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// Mounting this service also STATES, in the Amazon Chime family's shared ARN-keyed tag
+    /// directory, which resource KINDS it mints at all: that is a fact about the service
+    /// rather than about what a caller has done with it, and the family's generic `/tags`
+    /// routes are served by whichever member a request addressed, which cannot read this
+    /// service's store. Without the statement that member takes every ARN of one of these
+    /// kinds at its word until the first create of that kind has run, and reports a resource
+    /// nothing was ever created at as a live, untagged one — while this service's own endpoint
+    /// refuses the very same ARN. Which ARNs of those kinds are LIVE is the other half, and it
+    /// is the creates and deletes that state it (`crate::state::tagging_arn`).
     pub fn new(engine: Arc<Eng>) -> Self {
+        if let Some(directory) = crate::state::chime_tags(&*engine) {
+            crate::state::publish_owned_resource_kinds(&directory);
+        }
         Self {
             entry: RequestIdEnvelopeDefinition::reporting(
                 crate::ServiceDefinition::new(engine),

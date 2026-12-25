@@ -10,9 +10,9 @@
 //!
 //! > The value a custom domain name publishes
 //! > (`DomainNameConfiguration$ApiGatewayDomainName`, "the domain name associated with the
-//! > regional endpoint for this custom domain name") is the ADDRESS of the endpoint that
-//! > serves it \u2014 the `host:port` a client handed the value dials \u2014 and the front door at that
-//! > address terminates TLS under the Certificate Manager certificate the record's
+//! > regional endpoint for this custom domain name") is the NAME of the endpoint that
+//! > serves it \u2014 standing for the `host:port` a client that resolved it dials \u2014 and the front
+//! > door at that address terminates TLS under the Certificate Manager certificate the record's
 //! > current `DomainNameConfigurations` name (`DomainNameConfiguration$CertificateArn`) at a
 //! > version no lower than their `SecurityPolicy`, then serves the request from BEHIND that
 //! > terminator exactly as the plaintext front door does: the `ApiMapping` whose
@@ -58,7 +58,9 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
     DOMAIN_NAME_STATUS_AVAILABLE, ENFORCED_SECURITY_POLICY,
 };
 
-use crate::api_lifecycle::{publishes_an_endpoint_address, served_domain_name_authority};
+use crate::api_lifecycle::{
+    names_an_endpoint_host, publishes_an_endpoint_address, served_domain_name_authority,
+};
 use crate::custom_domain_certificate_presentation::{
     at_or_above_the_floor, authority, client_config, mint, Minted,
 };
@@ -205,17 +207,17 @@ async fn created_domain(
     );
     let published = member(&created, "apiGatewayDomainName");
     assert!(
-        publishes_an_endpoint_address(&published),
-        "case {case:?}: expected the address of the endpoint's own socket as the published \
-         value, got {published:?}"
+        names_an_endpoint_host(&published),
+        "case {case:?}: expected the endpoint's own DNS name as the published value, got \
+         {published:?}"
     );
-    // What a client handed that value connects to is the socket this emulator serves the record
-    // at, which is what every case below dials — so the value published IS that address.
+    // What a client handed that name reaches is the socket this emulator serves the record
+    // at, which is what every case below dials — so the name stands for that address.
     let served_at = served_domain_name_authority(engine, DOMAIN);
-    assert_eq!(
-        published, served_at,
-        "case {case:?}: expected the published value to be the address this emulator serves the \
-         record at, got {published:?}"
+    assert!(
+        publishes_an_endpoint_address(&served_at),
+        "case {case:?}: expected the published name to stand for a dialable address, got \
+         {served_at:?}"
     );
     (published, served_at)
 }

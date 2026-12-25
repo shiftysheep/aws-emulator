@@ -545,11 +545,12 @@ async fn an_integration_arn_that_is_no_integrations_arn_is_refused_before_the_lo
 async fn a_marker_no_cursor_of_this_service_could_be_is_refused_before_the_page_is_cut() {
     let emulator = Emulator::new();
 
-    // Every paginated read shares one pager, so the rule is asserted across the
-    // operations whose pages are cut by it.
+    // Every paginated read recorded refusing such a cursor shares one pager, so the
+    // rule is asserted across the operations whose pages are cut by it.
+    // `DescribeClusters` pages under its own window, where such a cursor is served
+    // as the sequence's empty end (`crate::describe_clusters_identifier_filter`).
     let paginated = [
         "DescribeReservedNodes",
-        "DescribeClusters",
         "DescribeClusterParameterGroups",
         "DescribeUsageLimits",
         "DescribeSnapshotCopyGrants",

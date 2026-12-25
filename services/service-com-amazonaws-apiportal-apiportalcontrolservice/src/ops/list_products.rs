@@ -195,9 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(ListProductsErrorModeled::BadRequestException(
                         BadRequestException {
-                            message: "The value of nextToken is not valid: it is not a token \
-                                      this service issued."
-                                .to_string(),
+                            message: crate::state::NEXT_TOKEN_NOT_ISSUED_MESSAGE.to_string(),
                         },
                     )
                     .into())

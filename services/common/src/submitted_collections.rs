@@ -213,20 +213,54 @@ pub fn in_hashed_value_order(values: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Whether a grouped map clause closes the nested set with the PRESENCE requirement an entry
+/// of a map that is not `@sparse` carries (`Member must not be null`, the framework's own
+/// sentence for that class), asked about the constraints the value shape DECLARES.
+///
+/// A property of the SERVICE, because it is its recorded fact: the recordings of some services
+/// show that requirement after the declared set and those of others do not, and those of ONE
+/// service may show it after some value shapes' sets and not after others — which is why the
+/// question is asked about the declared constraints rather than answered by a flag.
+pub type StatedPresence = fn(&[ViolationKind]) -> bool;
+
+/// No value shape's set carries the presence requirement: the [`StatedPresence`] of a service
+/// whose recordings state the declared constraints alone, and the one every entry point that
+/// takes no [`StatedValueSet`] states.
+#[must_use]
+pub fn no_stated_presence(_declared: &[ViolationKind]) -> bool {
+    false
+}
+
+/// Every value shape's set carries it, for a service whose recordings show it after the
+/// declared constraints of every map value.
+#[must_use]
+pub fn presence_after_every_set(_declared: &[ViolationKind]) -> bool {
+    true
+}
+
+/// Only the set of a value shape judged by BOUNDS or an EXPRESSION carries it, for a service
+/// whose recordings show it there and show an enumerated type's value set stated as the model
+/// declares it and nothing besides.
+#[must_use]
+pub fn presence_beside_declared_bounds(declared: &[ViolationKind]) -> bool {
+    !declared
+        .iter()
+        .any(|kind| matches!(kind, ViolationKind::EnumValue(_)))
+}
+
 /// What a service states about the SET a grouped map clause nests, beyond the constraints the
 /// value shape declares — which are read off the model and are nobody's choice.
 ///
 /// Both answers belong to the SERVICE because both are its recorded fact: the ORDER an
-/// enumerated type's values are listed in ([`ValueSetOrder`]), and whether the set ends with
-/// the PRESENCE requirement a non-sparse map's values carry (`Member must not be null`, the
-/// framework's own sentence for that class) — which the recordings of some services show after
-/// the declared set and those of others do not.
+/// enumerated type's values are listed in ([`ValueSetOrder`]), and which value shapes' sets end
+/// with the PRESENCE requirement a non-sparse map's values carry ([`StatedPresence`]).
 #[derive(Clone, Copy)]
 pub struct StatedValueSet {
     /// How this service lists an enumerated type's admissible values ([`ValueSetOrder`]).
     pub values: ValueSetOrder,
-    /// Whether the set ends with the value's own presence requirement.
-    pub states_presence: bool,
+    /// Which value shapes' sets end with the value's own presence requirement
+    /// ([`StatedPresence`]).
+    pub states_presence: StatedPresence,
 }
 
 impl StatedValueSet {
@@ -236,7 +270,7 @@ impl StatedValueSet {
     pub fn declared() -> Self {
         Self {
             values: in_declared_value_order,
-            states_presence: false,
+            states_presence: no_stated_presence,
         }
     }
 
@@ -251,7 +285,18 @@ impl StatedValueSet {
     #[must_use]
     pub fn stating_presence(self) -> Self {
         Self {
-            states_presence: true,
+            states_presence: presence_after_every_set,
+            ..self
+        }
+    }
+
+    /// The same set, ending with that requirement only where the value shape is judged by
+    /// BOUNDS or an EXPRESSION ([`presence_beside_declared_bounds`]) — for a service whose
+    /// recordings show it there and show an enumerated type's value set stated alone.
+    #[must_use]
+    pub fn stating_presence_beside_bounds(self) -> Self {
+        Self {
+            states_presence: presence_beside_declared_bounds,
             ..self
         }
     }
@@ -1340,13 +1385,14 @@ fn member_clause(
     let keys: HashSet<String> = entries.iter().map(|(key, _)| key.clone()).collect();
     let pairs = order(entries)?;
     let mut requirements: Vec<String> = declared
-        .into_iter()
-        .map(|kind| stated_requirement(kind, pattern, set.values))
+        .iter()
+        .map(|kind| stated_requirement(kind.clone(), pattern, set.values))
         .collect();
     // The value's OWN requirement, after the ones its shape declares: an entry of a map that is
     // not `@sparse` carries a value, which is a requirement of the ENTRY rather than of the
-    // shape and is therefore not among the declared constraints.
-    if set.states_presence {
+    // shape and is therefore not among the declared constraints. WHICH value shapes state it is
+    // the service's recorded fact ([`StatedPresence`]), asked about those declared constraints.
+    if (set.states_presence)(&declared) {
         requirements.push(requirement(ViolationKind::MissingRequiredMember));
     }
     let requirement = map_value_set_requirement(&requirements);

@@ -12,8 +12,9 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudcontrol-cloudapiservice.json");
 
 // `skip_validation = ["PatchDocument"]`: a patch document's declared length is applied by
-// this service itself, for the reason given on `CreateResourceInput$DesiredState`; what
-// judges the document's CONTENT is the RFC 6902 reader and the resource type's schema.
+// this service itself (`crate::state::patch_document_refusal`, BOTH bounds of it, unlike the
+// structured-data MODEL members), for the reason given on `CreateResourceInput$DesiredState`;
+// what judges the document's CONTENT is the RFC 6902 reader and the resource type's schema.
 // `skip_validation` drops only this member's constraint traits, so
 // `Identifier`, `TypeName` and the rest keep theirs and the member stays `@required`.
 #[smithy_macros::smithy(

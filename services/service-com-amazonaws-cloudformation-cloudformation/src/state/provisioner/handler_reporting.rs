@@ -419,6 +419,29 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The providers of Amazon Redshift's two cluster-GROUP types map none of that service's
+        // parameter-value refusals — a `ParameterGroupFamily` it publishes no engine version
+        // for is one, a subnet identifier the account holds no subnet for is another — so the
+        // plugin reports the exception it was handed under its class for a service that failed.
+        // Recorded behaviour, read from the reason of the failed resource of a stack declaring
+        // such a parameter group (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__redshift.cfn-redshift-clusterparametergroup-invalid-family-rejected`)
+        // and of one declaring such a subnet group (the same corpus, check `cloudformation__ec2\
+        // __redshift.cfn-redshift-clustersubnetgroup-invalid-subnet-rejected`), whose reasons
+        // both close `HandlerErrorCode: GeneralServiceException`; and decided — as everywhere
+        // here — by the CODE that service answered rather than by its message, so every refusal
+        // it answers under that code is reported this way whichever value earned it. Their
+        // refusals carrying another code keep the class their own codes fall in, the group that
+        // already exists and the group that is not there among them, and the CLUSTER's own
+        // provider is not named here: it reports the class its code falls in, which is what
+        // makes this per type rather than per service.
+        if matches!(
+            self,
+            Self::RedshiftClusterParameterGroup | Self::RedshiftClusterSubnetGroup
+        ) && code == REDSHIFT_INVALID_PARAMETER_VALUE
+        {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // The `AWS::SSM::Parameter` provider maps none of AWS Systems Manager's request-value
         // refusals — a parameter value outside the length band Parameter Store holds one to is
         // one — so the plugin reports it under the same class for a service that failed, which

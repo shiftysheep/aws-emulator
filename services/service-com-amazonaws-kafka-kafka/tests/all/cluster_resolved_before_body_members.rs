@@ -6,15 +6,18 @@
 //! `kafka_harness`).
 //!
 //! The RULE this suite asserts, over a table rather than one recorded request:
-//! such an operation RESOLVES that cluster before it judges anything the request
-//! BODY carries — so a request whose `{ClusterArn}` resolves to no cluster of
-//! this endpoint is refused on the absent resource whatever the body contains,
-//! and the very same request against a cluster the endpoint DOES hold is refused
-//! (or served) about the body member instead. Only the SHAPE of the path
-//! reference itself (a value that is not a cluster ARN at all,
-//! `cluster_arn_refusal.rs`) and WHICH members the request carries are decided
-//! earlier, because neither names a cluster to resolve or a resource to resolve
-//! it against.
+//! such an operation RESOLVES that cluster before it judges the VALUE of
+//! anything the request BODY carries — so a request whose `{ClusterArn}`
+//! resolves to no cluster of this endpoint is refused on the absent resource
+//! whatever values the body carries, and the very same request against a cluster
+//! the endpoint DOES hold is refused (or served) about the body member instead.
+//! What is decided EARLIER is only what is a function of the request alone: the
+//! SHAPE of every ARN the request carries — the path reference's
+//! (`cluster_arn_refusal.rs`) and that of any body member the operation reads as
+//! an ARN (`BatchAssociateScramSecret`'s `secretArnList`,
+//! `scram_secret_reference_order.rs`) — and WHICH members the request carries,
+//! because none of those names a resource to resolve or a resource to resolve it
+//! against.
 //!
 //! An operation whose model binds `NotFoundException` answers the absence as
 //! HTTP 404 with the service's one fixed not-found sentence; one whose model
@@ -76,13 +79,20 @@ enum Resolved {
 }
 
 /// How the operation refuses a path reference it resolves no cluster for, which
-/// is decided by whether its model binds `NotFoundException`.
+/// is decided by whether its model binds `NotFoundException` — unless the
+/// request is not READABLE in the first place, which is decided from the request
+/// alone and so answers before the cluster is looked up at all.
 enum Absent {
     /// HTTP 404 `NotFoundException`, the service's one fixed not-found sentence.
     NotFound,
     /// HTTP 400 `BadRequestException`, the service's generic parameter sentence:
     /// the operation models no `NotFoundException`.
     Parameter,
+    /// HTTP 400 `BadRequestException` about the BODY member this names, in the
+    /// sentence it names: the row's body carries a reference the operation
+    /// cannot read as the kind of ARN that member requires, so the absent
+    /// cluster is never reached.
+    Unreadable(&'static str, &'static str),
 }
 
 /// One row: an operation that names its cluster in the `{ClusterArn}` path
@@ -107,10 +117,17 @@ fn rows(current_version: &str) -> Vec<Row> {
         method,
         suffix: "/scram-secrets",
         body: json!({ "secretArnList": list }),
-        absent: Absent::NotFound,
-        // The association refuses a batch carrying an entry that is not a
-        // Secrets Manager secret ARN; the disassociation answers every entry
-        // that names no association of the cluster per item, in its one 200.
+        // The association reads every entry as a Secrets Manager secret
+        // reference, which is a function of the request alone: a batch carrying
+        // one it cannot read is refused on that entry before the addressed
+        // cluster is resolved. The disassociation reads none — every entry that
+        // names no association of the cluster is answered per item in its one 200
+        // — so for it the cluster is what answers.
+        absent: if method == "POST" {
+            Absent::Unreadable("secretArnList", SECRET_ARN_INVALID_MESSAGE)
+        } else {
+            Absent::NotFound
+        },
         resolved: if method == "POST" {
             Resolved::Refused("secretArnList")
         } else {
@@ -164,11 +181,11 @@ fn rows(current_version: &str) -> Vec<Row> {
         ("BatchAssociateScramSecret", "POST"),
         ("BatchDisassociateScramSecret", "PATCH"),
     ] {
-        // Every entry below IS an ARN, so each references some resource and the
-        // cluster is what the request is answered about: another service's
-        // resource, this service's own, and a Secrets Manager ARN naming no
-        // secret. An entry that is no ARN at all is decided from the request
-        // alone and has its own suite (`scram_secret_reference_order.rs`).
+        // Every entry below IS an ARN, so each references some resource — and
+        // none of them a Secrets Manager secret: another service's resource, this
+        // service's own, and a Secrets Manager ARN naming no secret. An entry
+        // that is no ARN at all is the same reading and has its own table
+        // (`scram_secret_reference_order.rs`).
         rows.push(scram(
             operation,
             method,
@@ -235,11 +252,14 @@ fn assert_blames(reply: &Reply, case: &str, member: &str) {
     );
 }
 
-/// RULE: the cluster the `{ClusterArn}` path label names is resolved FIRST, so a
-/// well-formed cluster ARN this endpoint resolves no cluster for is answered
-/// about that absent cluster whatever the request body carries — and the
+/// RULE: the cluster the `{ClusterArn}` path label names is resolved before the
+/// VALUE of any body member is judged, so a well-formed cluster ARN this endpoint
+/// resolves no cluster for is answered about that absent cluster — and the
 /// identical request against a cluster the endpoint DOES hold is answered about
-/// the body member instead.
+/// the body member instead. What comes even earlier is only what the request
+/// alone decides: a body member the operation reads as an ARN is refused on its
+/// SHAPE before the cluster is looked up, since such a value names nothing to
+/// look anything up by.
 #[tokio::test]
 async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member() {
     let emulator = Emulator::new();
@@ -290,7 +310,9 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
         for row in rows("K3AEGXETSR30VB") {
             let case = format!("{target}: {}", row.case);
             let reply = send(&emulator, cluster_arn, &row).await;
-            match row.absent {
+            // Which member the refusal blames: the one that named the cluster,
+            // except where the request was not readable in the first place.
+            let blamed = match row.absent {
                 Absent::NotFound => {
                     assert_eq!(
                         (reply.status, reply.error_code()),
@@ -306,6 +328,7 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
                         "case {case}: expected the service's fixed not-found sentence, got {:?}",
                         reply.error_message()
                     );
+                    "clusterArn"
                 }
                 Absent::Parameter => {
                     assert_eq!(
@@ -322,11 +345,28 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
                         "case {case}: expected the service's generic parameter sentence, got {:?}",
                         reply.error_message()
                     );
+                    "clusterArn"
                 }
-            }
-            // Whatever the class, the refusal is about the member that named the
-            // cluster rather than about the body.
-            assert_blames(&reply, &case, "clusterArn");
+                Absent::Unreadable(member, message) => {
+                    assert_eq!(
+                        (reply.status, reply.error_code()),
+                        (400, "BadRequestException"),
+                        "case {case}: expected the 400 of a request this operation cannot read, \
+                         got {} {}",
+                        reply.status,
+                        reply.body
+                    );
+                    assert_eq!(
+                        reply.error_message(),
+                        message,
+                        "case {case}: expected the fixed sentence for an unreadable {member}, got \
+                         {:?}",
+                        reply.error_message()
+                    );
+                    member
+                }
+            };
+            assert_blames(&reply, &case, blamed);
             // And it carries nothing of the request: the sentences above are
             // fixed end to end.
             for leaked in [cluster_arn, REGION, ACCOUNT] {

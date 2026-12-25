@@ -16,18 +16,19 @@
 //! address ([`crate::service::cluster_endpoint`]). A call that named no cluster reached this
 //! emulator's own endpoint rather than a cluster's, and is answered the account's set.
 //!
-//! Paging honours `MaxResults` and `NextToken`: the token is an opaque, versioned
-//! encoding of the LISTING it was issued for — both things that decide which routing
-//! controls are reported, the cluster endpoint the call reached and the `ControlPanelArn`
-//! filter — plus the routing control the next page starts at, so issuing a page writes no
-//! state and the pages walk the whole set without repeats or omissions. The cursor names a
-//! POSITION in that order, so a page resumes at the first routing control whose ARN is not
-//! below the one the cursor names — which keeps the walk going even when the control plane
-//! deleted that control between two pages. A `ControlPanelArn` no control panel was minted
-//! for is a `ResourceNotFoundException`; a token this service did not issue — one it cannot
-//! decode, one in a form this build does not know, or one issued for another listing
-//! (another cluster endpoint, or another `ControlPanelArn`) — is a `ValidationException`
-//! (400). The status a refusal is stated at is this API's
+//! Paging honours `MaxResults` and `NextToken`: the token is an opaque cursor carrying the
+//! LISTING it was issued for — both things that decide which routing controls are reported,
+//! the cluster endpoint the call reached and the `ControlPanelArn` filter — plus the routing
+//! control the next page starts at, authenticated under this store's own page-token key
+//! ([`crate::state::listing_page_token`]), so issuing a page writes no state and the pages
+//! walk the whole set without repeats or omissions. The cursor names a POSITION in that
+//! order, so a page resumes at the first routing control whose ARN is not below the one the
+//! cursor names — which keeps the walk going even when the control plane deleted that
+//! control between two pages. A `ControlPanelArn` no control panel was minted for is a
+//! `ResourceNotFoundException`; a token this service did not issue — one this store's key
+//! did not authenticate, so a value a caller assembled or one another store minted, or one
+//! issued for another listing (another cluster endpoint, or another `ControlPanelArn`) — is
+//! a `ValidationException` (400). The status a refusal is stated at is this API's
 //! ([`crate::service::error_status`]).
 //!
 //! WHETHER the filter names a control panel at all is settled before that lookup, by
@@ -132,87 +133,6 @@ use crate::service::cluster_endpoint::AddressedCluster;
 /// routing controls objects that you want to return with this call. The default
 /// value is 500."
 const DEFAULT_MAX_RESULTS: usize = 500;
-
-/// Version tag carried inside every `NextToken` this operation issues, so a token
-/// in a form this build does not understand is refused rather than mis-read.
-const CURSOR_VERSION: &str = "v2";
-
-/// The LISTING a cursor is bound to, written as the cluster endpoint the call reached: the
-/// addressed cluster's own id, and the empty string for a call that named no cluster and is
-/// therefore answered the account's whole set.
-///
-/// A cluster id is a path segment of the published address and an `Arn` cannot contain `|`
-/// either, so this field never collides with the ones beside it in the encoding; and no
-/// cluster's id is empty ([`AddressedCluster::of`]), so a cluster endpoint and the
-/// account-wide one cannot write the same scope.
-fn cursor_scope(addressed: Option<AddressedCluster<'_>>) -> &str {
-    addressed.map_or("", AddressedCluster::id)
-}
-
-/// Encode the cursor for the next page as an opaque `PageToken`.
-///
-/// The cursor is the triple (the LISTING the page was issued for — the cluster endpoint the
-/// call reached ([`cursor_scope`]) and the `ControlPanelArn` filter — and the ARN of the
-/// routing control the next page starts at), hex-encoded so a caller treats it as the
-/// opaque token the model describes rather than parsing it. The encoding carries no
-/// integrity protection and is not meant to: what a token may do is decided when it is read
-/// back, where [`decode_cursor`] re-checks the version tag and re-binds the token to the
-/// listing THIS request asks for. Encoding it means paging keeps no server-side token
-/// table: a LIST call writes nothing at all.
-///
-/// Both halves of the listing are bound, because both decide which routing controls are
-/// reported at all: a position in one cluster's walk is not a position in another's, nor in
-/// the account's, so a cursor read back against a different set would omit every control of
-/// it that sorts below that position.
-///
-/// The cursor names the next ITEM rather than an offset into the listing, because the
-/// set it walks is the control plane's registry: a routing control created or deleted
-/// between two pages would shift every offset after it, but it cannot shift the ARN this
-/// page is to resume at. Reading it back ([`resume_offset`]) therefore treats that ARN as
-/// a position in the order rather than as an entry that has to still be there.
-fn encode_cursor(
-    addressed: Option<AddressedCluster<'_>>,
-    control_panel_arn: Option<&str>,
-    resume_at: &str,
-) -> String {
-    hex::encode(format!(
-        "{CURSOR_VERSION}|{}|{}|{resume_at}",
-        cursor_scope(addressed),
-        control_panel_arn.unwrap_or_default()
-    ))
-}
-
-/// The routing control ARN `token` resumes at, or `None` when it is not a token this
-/// operation issued for this same listing — the same cluster endpoint AND the same
-/// `ControlPanelArn` filter.
-///
-/// Neither a cluster id nor an `Arn` can contain `|` (the latter's pattern is
-/// `^[A-Za-z0-9:./_-]*$`), so the four encoded fields split unambiguously.
-fn decode_cursor(
-    token: &str,
-    addressed: Option<AddressedCluster<'_>>,
-    control_panel_arn: Option<&str>,
-) -> Option<String> {
-    let raw = hex::decode(token).ok()?;
-    let decoded = String::from_utf8(raw).ok()?;
-    let mut fields = decoded.split('|');
-    let (version, scope, panel, resume_at) = (
-        fields.next()?,
-        fields.next()?,
-        fields.next()?,
-        fields.next()?,
-    );
-    if version != CURSOR_VERSION || fields.next().is_some() {
-        return None;
-    }
-    if scope != cursor_scope(addressed) {
-        return None;
-    }
-    if panel != control_panel_arn.unwrap_or_default() {
-        return None;
-    }
-    Some(resume_at.to_string())
-}
 
 /// Where in `controls` the page a cursor naming `resume_at` starts.
 ///
@@ -358,31 +278,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let controls = plane.routing_controls_in(addressed, filter);
 
+        // The secret this store's page tokens are authenticated under, taken off the store
+        // before the records are borrowed.
+        let key = plane.page_token_key();
+
         let offset = match input.next_token.as_deref() {
             None => 0,
             // Only a token this operation did not issue for THIS listing is refused — the
             // listing being the cluster endpoint the call reached and the filter it
-            // carries, the two things that decide the set. One it decodes carries a
+            // carries, the two things that decide the set. One it reads back carries a
             // position in that listing, and every listing has a resume point for a
             // position — the control the cursor names while it is still registered, the
             // next one still listed once it is gone.
             Some(token) => {
-                let resume_at = decode_cursor(token, addressed, filter).ok_or_else(|| {
-                    ListRoutingControlsError::from(
-                        ListRoutingControlsErrorModeled::ValidationException(
-                            crate::service::handler_refusal::member_value_unparsable(
-                                "NextToken",
-                                "NextToken is not a token this call issued for the \
-                                 requested cluster endpoint and ControlPanelArn"
-                                    .to_string(),
-                                "Member must be a NextToken returned by a previous \
-                                 ListRoutingControls call to the same cluster endpoint \
-                                 with the same ControlPanelArn"
-                                    .to_string(),
-                            ),
-                        ),
-                    )
-                })?;
+                let resume_at =
+                    crate::state::listing_resume_position(&key, addressed, filter, token)
+                        .ok_or_else(|| {
+                            ListRoutingControlsError::from(
+                                ListRoutingControlsErrorModeled::ValidationException(
+                                    crate::service::handler_refusal::member_value_unparsable(
+                                        "NextToken",
+                                        "NextToken is not a token this call issued for the \
+                                         requested cluster endpoint and ControlPanelArn"
+                                            .to_string(),
+                                        "Member must be a NextToken returned by a previous \
+                                         ListRoutingControls call to the same cluster endpoint \
+                                         with the same ControlPanelArn"
+                                            .to_string(),
+                                    ),
+                                ),
+                            )
+                        })?;
                 resume_offset(&controls, &resume_at)
             }
         };
@@ -424,9 +350,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `NextToken` only when controls remain after this page, naming the one the
         // next page starts at.
         let reached = offset + routing_controls.len();
-        let next_token = controls
-            .get(reached)
-            .map(|resume_at| encode_cursor(addressed, filter, &resume_at.routing_control_arn));
+        let next_token = controls.get(reached).map(|resume_at| {
+            crate::state::listing_page_token(
+                &key,
+                addressed,
+                filter,
+                &resume_at.routing_control_arn,
+            )
+        });
 
         Ok(ListRoutingControlsOutput {
             routing_controls,
@@ -438,6 +369,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shared page-token module this operation's cursors are rendered and read back
+    /// with: a test mints under a key of its own, as the store does under its own.
+    use service_common::page_tokens::{page_token, scope_digest, PageTokenKey,
+        AUTHENTICATOR_BYTES};
 
     /// The control plane that publishes the cluster endpoints this API answers at, which is
     /// where the form of a published address is decided.
@@ -465,6 +401,9 @@ mod tests {
     /// crossed with no filter and with two different control panels.
     #[test]
     fn a_cursor_decodes_only_for_the_listing_it_was_issued_for() {
+        // One store's key, as a listing's tokens are minted and read back under the key of
+        // the store that issued them.
+        let key = PageTokenKey::new();
         let alpha = recovery_control_config::state::cluster_endpoint_path(
             "arn:aws:route53-recovery-control::000000000000:cluster/alpha-1111",
         );
@@ -493,7 +432,12 @@ mod tests {
         for (issuing_case, issuing_parts, issuing_cluster) in &addresses {
             let issuing = AddressedCluster::of(issuing_parts);
             for issuing_panel in panels {
-                let token = encode_cursor(issuing, issuing_panel, resume_at);
+                let token = crate::state::listing_page_token(
+                    &key,
+                    issuing,
+                    issuing_panel,
+                    resume_at,
+                );
                 for (reading_case, reading_parts, reading_cluster) in &addresses {
                     let reading = AddressedCluster::of(reading_parts);
                     for reading_panel in panels {
@@ -502,7 +446,12 @@ mod tests {
                                 == reading_panel.unwrap_or_default();
                         let expected =
                             same_listing.then(|| resume_at.to_string());
-                        let decoded = decode_cursor(&token, reading, reading_panel);
+                        let decoded = crate::state::listing_resume_position(
+                            &key,
+                            reading,
+                            reading_panel,
+                            &token,
+                        );
                         assert_eq!(
                             decoded, expected,
                             "case a token issued at {issuing_case:?} filtered by \
@@ -515,40 +464,67 @@ mod tests {
         }
     }
 
-    /// RULE: a token in a form this build does not issue carries no listing to re-bind, so
-    /// it is no token of this call either, whichever listing reads it.
+    /// RULE: a value this store did not authenticate carries no listing to re-bind, so it
+    /// is no token of this call either, whichever listing reads it.
     #[test]
     fn a_token_in_another_form_is_no_token_of_any_listing() {
+        let key = PageTokenKey::new();
         let alpha = recovery_control_config::state::cluster_endpoint_path(
             "arn:aws:route53-recovery-control::000000000000:cluster/alpha-1111",
         );
         let parts = addressed_at(&alpha);
         let resume_at =
             "arn:aws:route53-recovery-control::000000000000:controlpanel/panel-one/routingcontrol/c1";
+        // A genuine token of the account-wide unfiltered listing, so a row can present one
+        // that is a character away from it.
+        let genuine = crate::state::listing_page_token(&key, None, None, resume_at);
+        // The same token with one BIT of its AUTHENTICATOR flipped: a value as close to one
+        // this store issued as a value can be, whatever the rendering.
+        let mut tampered =
+            ::aws_smithy_types::base64::decode(&genuine).expect("a minted token is base64");
+        tampered[0] ^= 1;
+        let changed = ::aws_smithy_types::base64::encode(&tampered);
+        // A value with the SHAPE of a minted token — an authenticator's width of bytes, then
+        // a cursor in the form this operation's cursors carry — assembled by the caller
+        // rather than minted: the case only the authenticator can refuse.
+        let mut assembled = vec![0_u8; AUTHENTICATOR_BYTES];
+        assembled.extend_from_slice(
+            format!("{}\u{1f}{resume_at}", scope_digest("\u{1f}")).as_bytes(),
+        );
         // (case, the token a client presented)
         let rows = [
-            ("not hex at all", "not-a-token".to_string()),
+            ("not an encoded token at all", "not-a-token".to_string()),
             (
-                "a version tag this build does not know",
-                hex::encode(format!("v0|alpha-1111||{resume_at}")),
+                "a value with the shape of a minted token, assembled by the caller",
+                ::aws_smithy_types::base64::encode(&assembled),
             ),
             (
-                "a cursor carrying no listing scope field",
-                hex::encode(format!("{CURSOR_VERSION}||{resume_at}")),
+                "a token minted under another store's key",
+                crate::state::listing_page_token(&PageTokenKey::new(), None, None, resume_at),
             ),
+            ("a genuine token with one bit of its authenticator flipped", changed),
             (
-                "a cursor carrying more fields than the encoding has",
-                hex::encode(format!("{CURSOR_VERSION}|alpha-1111||{resume_at}|extra")),
+                "an authenticated cursor carrying no listing at all",
+                page_token(&key, resume_at),
             ),
         ];
         for (case, token) in rows {
             for addressed in [None, AddressedCluster::of(&parts)] {
-                let decoded = decode_cursor(&token, addressed, None);
+                let decoded =
+                    crate::state::listing_resume_position(&key, addressed, None, &token);
                 assert!(
                     decoded.is_none(),
                     "case {case:?} read at {addressed:?}: expected no cursor, got {decoded:?}"
                 );
             }
         }
+        // And the genuine token of that listing still names its position, so the rows above
+        // are refused for what they are and not because nothing decodes.
+        let decoded = crate::state::listing_resume_position(&key, None, None, &genuine);
+        assert_eq!(
+            decoded.as_deref(),
+            Some(resume_at),
+            "case a genuine token of this listing: expected {resume_at:?}, got {decoded:?}"
+        );
     }
 }

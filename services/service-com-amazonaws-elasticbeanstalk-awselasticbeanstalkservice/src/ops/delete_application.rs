@@ -2,8 +2,10 @@
 
 //! @op DeleteApplication
 //! Implemented: deletes the application and its versions from the store, terminating its
-//! environments when `TerminateEnvByForce` asks for it, and succeeding as a no-op when no
-//! application exists under the name. This is the ONLY file to touch for
+//! environments when `TerminateEnvByForce` asks for it — which releases the capacity each
+//! of those environments ran on in the services that own it, exactly as
+//! `TerminateEnvironment` does (`crate::state::ReleasedCapacity`) — and succeeding as a
+//! no-op when no application exists under the name. This is the ONLY file to touch for
 //! this operation.
 //!
 //! ## Shape of an operation
@@ -151,7 +153,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // Everything this call settles under the store's lock ([`Self::begin`]),
+        // which is given back before the capacity of the environments it
+        // terminated is released in the services that own it: that reaches those
+        // services in process, and no state of this service is read while it runs.
+        let released = self.begin(&input)?;
+        // "TerminateEnvByForce: when set to true, running environments will be
+        // terminated before deleting the application" — a terminated environment
+        // runs nothing, so the Amazon Web Services resources Elastic Beanstalk
+        // created for it are deleted where they live, exactly as
+        // `TerminateEnvironment` deletes them: a client watching Auto Scaling sees
+        // each group go and a client watching Amazon EC2 sees its instances shut
+        // down ([`crate::state::ReleasedCapacity`]).
+        for release in released {
+            release.release(&*self.engine, ctx).await;
+        }
+        Ok(DeleteApplicationOutput)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteApplication<Eng> {
+    /// BEGIN the delete: everything this call settles under this service's store,
+    /// which is all of it that happens before the capacity of the environments a
+    /// forced delete terminated is released in the services that own it.
+    ///
+    /// Answers what that release needs, one entry per environment this call
+    /// terminated, read off each record while the store is held — so the guard is
+    /// given back with the call and nothing is held across the awaits that follow.
+    fn begin(
+        &self,
+        input: &DeleteApplicationInput,
+    ) -> Result<Vec<crate::state::ReleasedCapacity>, DeleteApplicationError> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteApplicationError::internal_failure("the Elastic Beanstalk store is unavailable")
         })?;
@@ -168,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a no-op success — it creates nothing, touches no environment, and
             // answers the same way however many times it is repeated, which is
             // what makes a re-run teardown converge instead of aborting.
-            return Ok(DeleteApplicationOutput);
+            return Ok(Vec::new());
         }
 
         // A deletion this application is already running is not started a second
@@ -179,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.application_name)
             .is_some_and(crate::state::Application::is_deleting)
         {
-            return Ok(DeleteApplicationOutput);
+            return Ok(Vec::new());
         }
 
         // "You cannot delete an application that has a running environment" —
@@ -194,6 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .map(|environment| environment.environment_id.clone())
             .collect();
+        let mut released: Vec<crate::state::ReleasedCapacity> = Vec::new();
         if !running.is_empty() {
             if input.terminate_env_by_force != Some(true) {
                 // The guard is about the application's own state, not about
@@ -215,6 +248,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     if environment.status != crate::state::STATUS_TERMINATING {
                         environment.begin_termination(&request_id);
                         starting.push(environment.event_subject());
+                        // What this termination has to release in the services
+                        // that own those resources, read off the inventory while
+                        // the store is held: the Auto Scaling group that launches
+                        // the environment's instances and the Amazon EC2 launch
+                        // template it launches them from.
+                        released.extend(crate::state::ReleasedCapacity::of(environment));
                     }
                 }
             }
@@ -261,6 +300,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
-        Ok(DeleteApplicationOutput)
+        Ok(released)
     }
 }

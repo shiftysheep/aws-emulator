@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The members a destination configuration cannot leave out once it turns a feature ON.
+//! The members a destination configuration cannot leave out: the ones a feature it turns ON
+//! cannot be built without, and the ones that are the only way to say what it delivers to.
 //!
 //! The model declares each of these members optional and states the requirement in PROSE
 //! instead, because the requirement is conditional: the member is required only when another
-//! member of the same block says the feature is in use, which no `@required` trait can
+//! member of the same block says the feature is in use, or only when the ALTERNATIVE member
+//! that would serve the same purpose is absent, neither of which a `@required` trait can
 //! express. So every one of them passes the request boundary, and it is the DESTINATION that
 //! cannot be built from what was supplied:
 //!
+//! * "Specify either this `ClusterEndpoint` or the `DomainARN` field"
+//!   (`AmazonopensearchserviceDestinationConfiguration$ClusterEndpoint`, and the same sentence
+//!   on the Elasticsearch shape) — a destination that indexes into an Amazon OpenSearch
+//!   Service domain has to ADDRESS one, either by the domain's ARN or by the endpoint its
+//!   cluster is communicated with, so a configuration carrying neither names no domain any
+//!   document could ever be indexed into;
 //! * "The CloudWatch group name for logging. This value is required if CloudWatch logging is
 //!   enabled" (`CloudWatchLoggingOptions$LogGroupName`), and the same sentence for
 //!   `LogStreamName` — a destination that reports into CloudWatch Logs has to say WHERE, so
@@ -41,7 +49,40 @@ use crate::state::DestinationConfigKind;
 /// block the destination ends up with.
 #[must_use]
 pub fn incomplete_destination(config: &DestinationConfigKind) -> Option<String> {
-    unnamed_logging_target(config).or_else(|| incomplete_format_conversion(config))
+    unaddressed_search_domain(config)
+        .or_else(|| unnamed_logging_target(config))
+        .or_else(|| incomplete_format_conversion(config))
+}
+
+/// The refusal for a destination that indexes into an Amazon OpenSearch Service domain while
+/// ADDRESSING none — it carries neither `DomainARN` nor `ClusterEndpoint`; `None` for one
+/// that names either, and for a destination of any other kind.
+///
+/// The two members are alternatives rather than optional extras: one names the domain by its
+/// ARN and the other the endpoint its cluster is reached on, and the configuration delivers
+/// to whichever it carries ([`super::delivery::search_targets`] reads the same pair), so one
+/// carrying neither describes no domain at all. The rule holds for BOTH kinds the model
+/// declares the pair on — the current Amazon OpenSearch Service destination and the same
+/// offering under its legacy Elasticsearch name — because each declares the pair with that
+/// same sentence.
+///
+/// The Serverless offering is not one of them: its documents go to a COLLECTION it addresses
+/// by the single `CollectionEndpoint`, with no second member to choose between, so there is
+/// no either-or for a configuration of that kind to break.
+fn unaddressed_search_domain(config: &DestinationConfigKind) -> Option<String> {
+    let (domain_arn, cluster_endpoint) = match config {
+        DestinationConfigKind::Elasticsearch(config) => (
+            config.domain_arn.as_deref(),
+            config.cluster_endpoint.as_deref(),
+        ),
+        DestinationConfigKind::AmazonOpenSearchService(config) => (
+            config.domain_arn.as_deref(),
+            config.cluster_endpoint.as_deref(),
+        ),
+        _ => return None,
+    };
+    (names_nothing(domain_arn) && names_nothing(cluster_endpoint))
+        .then(|| crate::service::SEARCH_DOMAIN_ADDRESS_REQUIRED_MESSAGE.to_string())
 }
 
 /// The refusal for the first CloudWatch logging block of `config` that is enabled while naming

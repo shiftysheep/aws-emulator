@@ -200,6 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DEFAULT_GP3_THROUGHPUT,
             DEFAULT_VOLUME_TYPE, GP3_THROUGHPUT_RANGE, MAX_CLIENT_TOKEN_CHARS,
             MAX_KMS_KEY_ID_CHARS, MAX_STORED_BYTES, MAX_STORED_VOLUMES, MAX_TAGS_PER_RESOURCE,
+            tag_limit_exceeded_message,
             PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPES, TRANSITION_DELAY,
             VOLUME_TAGGABLE_RESOURCE,
         };
@@ -428,10 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if tags.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "A volume carries at most {MAX_TAGS_PER_RESOURCE} tags, not {}",
-                tags.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
         if input
             .client_token

@@ -56,7 +56,7 @@ const EXACT_DECIMAL_ARGUMENTS: i32 = 3;
 /// maximum precision is 38" (Athena's data-type reference, whose SQL is Trino's). A
 /// declaration past it is no Athena decimal, so it is left to the engine, and a literal
 /// whose digits do not fit it is an approximate double rather than a decimal.
-const MAX_DECIMAL_PRECISION: i64 = 38;
+pub(super) const MAX_DECIMAL_PRECISION: i64 = 38;
 
 /// The SCALE a declaration that names a precision alone carries: none, which the standard
 /// and both Athena's and this engine's readings of such a declaration take as zero.
@@ -336,7 +336,7 @@ fn signed_number(expression: &Expr, depth: usize) -> Option<(bool, String)> {
 /// The PRECISION and SCALE `data_type` names where it is the exact-numeric type Athena
 /// carries, and `None` for every other type — including a declaration past the largest
 /// precision Athena's own decimal has, which is no type of its SQL.
-fn athena_decimal(data_type: &DataType) -> Option<(i64, i64)> {
+pub(super) fn athena_decimal(data_type: &DataType) -> Option<(i64, i64)> {
     let info = match data_type {
         DataType::Decimal(info) | DataType::Numeric(info) | DataType::Dec(info) => info,
         _ => return None,

@@ -1610,6 +1610,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
             &served.viewer_path,
             &served.query,
             &served.viewer_host,
+            &cf_id,
         ),
         None => (None, None),
     };

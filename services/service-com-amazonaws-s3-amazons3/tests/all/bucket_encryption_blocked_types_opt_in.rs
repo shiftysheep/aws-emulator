@@ -164,21 +164,20 @@ fn rows() -> Vec<Row> {
             key_seed: 37,
         },
         Row {
-            case: "a rule naming both published types",
+            case: "a rule naming the customer-key type with a KMS default beside it",
             bucket_name: "opt-in-blocking-both",
             puts: vec![vec![
-                Rule::by_default(SSE_KMS).blocking(&ENCRYPTION_TYPE_VALUES)
+                Rule::by_default(SSE_KMS).blocking(&[CUSTOMER_KEY_TYPE])
             ]],
             reset: false,
             key_seed: 41,
         },
         Row {
-            case: "two rules, only the second of which names a set",
+            case: "a rule naming a set beside a KMS key, so the set is the bucket's",
             bucket_name: "opt-in-two-rules",
-            puts: vec![vec![
-                Rule::by_default(SSE_KMS).with_key(KEY_ARN),
-                Rule::bucket_key_only(true).blocking(&[CUSTOMER_KEY_TYPE]),
-            ]],
+            puts: vec![vec![Rule::by_default(SSE_KMS)
+                .with_key(KEY_ARN)
+                .blocking(&[CUSTOMER_KEY_TYPE])]],
             reset: false,
             key_seed: 43,
         },

@@ -1,0 +1,821 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! End-to-end cover for CloudWatchOmni's experiment-RUN surface: `PutExperimentRunResults`,
+//! `CompleteExperimentRun`, `StopExperimentRun`, `GetExperimentRun` and
+//! `DeleteExperimentRun`.
+//!
+//! The rule under test: **a reported run is state this service HOLDS — the first
+//! `PutExperimentRunResults` for a `runId` creates it from the `run` block that call carries,
+//! every later call reports more cases into that same run, each case's status is derived from
+//! the scores the producer reported and the rule the run holds, and the run's counts, rates and
+//! evaluator metrics are read off those cases; completing the run ends it, computes its verdict
+//! and writes its record and one record per case into the log stream `{experimentId}/{runId}` of
+//! the experiment's results log group; and a run that has ended, or whose id was deleted, takes
+//! no more results.** Every assertion below is made against what the operations themselves
+//! answer and what CloudWatch Logs itself holds, never against a copy kept beside them.
+//!
+//! Two services have to agree for the completion row to hold: this service owns the experiment
+//! and its runs, and CloudWatch Logs holds the group, the stream and the events the run's
+//! records land in. Both are mounted on ONE engine here, in THIS crate's test target, the way
+//! `core/router/src/lib.rs` mounts them — CloudWatch Logs as a dev-dependency for this harness
+//! — so the suite drives both services without the one test binary that links every service
+//! crate of the workspace.
+//!
+//! The rows differ along what each rule generalises over: the execution outcome a case was
+//! reported with and the scores it carried (which is what decides its status), whether the run
+//! holds a rule to pass or fail a case against, how many calls the cases arrive in, and which
+//! end the run reaches (completed, stopped, deleted).
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::{
+    EmbeddedEmulator, MultiServiceRouter, Operation, OperationContext, OperationError, Service,
+};
+
+use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
+
+use omni::ops::complete_experiment_run::{CompleteExperimentRun, CompleteExperimentRunError};
+use omni::ops::create_experiment::CreateExperiment;
+use omni::ops::delete_experiment_run::{DeleteExperimentRun, DeleteExperimentRunError};
+use omni::ops::get_experiment_run::{GetExperimentRun, GetExperimentRunError};
+use omni::ops::put_experiment_run_results::{
+    PutExperimentRunResults, PutExperimentRunResultsError,
+};
+use omni::ops::stop_experiment_run::{StopExperimentRun, StopExperimentRunError};
+use omni::ops::types::{
+    CaseCriterion, CaseEvaluatorResult, CaseTurn, CompleteExperimentRunInput, CreateExperimentInput,
+    CustomTarget, DatasetExperimentConfig, DeleteExperimentRunInput, EvaluatorCriterion,
+    ExperimentCaseResult, ExperimentConfig, ExperimentEvaluator, ExperimentProducer,
+    ExperimentRunDataset, ExperimentRunDetails, ExperimentRule, ExperimentTarget,
+    GetExperimentRunInput, PutExperimentRunResultsInput, ReportedRunInfo, RuleThreshold,
+    StopExperimentRunInput, TargetConfig, TargetDefinition, TargetUnitValue,
+};
+
+/// The Region every request here is signed for.
+const REGION: &str = "us-west-2";
+
+/// The `X-Amz-Target` prefix the CloudWatch Logs model names an operation under.
+const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
+
+/// The evaluator every run below is scored with.
+const EVALUATOR: &str = "helpfulness";
+
+/// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
+/// `core/router/src/lib.rs` mounts them, plus the request metadata a handler reads.
+struct Omni {
+    engine: Arc<engine::InMemoryEngine>,
+    service: omni::EmulatedService<engine::InMemoryEngine>,
+    router: MultiServiceRouter,
+    parts: http::request::Parts,
+}
+
+impl Omni {
+    fn new() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(omni::EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
+        let (parts, ()) = http::Request::builder()
+            .method("POST")
+            .uri("/service/CloudWatchOmniFrontend/operation/Unused")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIDEMULATOR/20260101/{REGION}/cloudwatch/aws4_request, \
+                     SignedHeaders=host, Signature=emulator"
+                ),
+            )
+            .body(())
+            .expect("a well-formed request")
+            .into_parts();
+        Self {
+            service: omni::EmulatedService::new(Arc::clone(&engine)),
+            engine,
+            router,
+            parts,
+        }
+    }
+
+    fn ctx(&self) -> OperationContext<'_> {
+        OperationContext::new(
+            &self.parts,
+            self.service.definition().identity(),
+            EmbeddedEmulator::from_router(self.router.clone()),
+        )
+    }
+
+    /// Create an experiment writing its run results to `log_group`, and answer its id.
+    async fn experiment(&self, log_group: &str) -> String {
+        let created = CreateExperiment::new(Arc::clone(&self.engine))
+            .handle(
+                CreateExperimentInput {
+                    client_token: None,
+                    name: Some("answers".to_string()),
+                    description: None,
+                    target: ExperimentTarget {
+                        name: Some("Answer service".to_string()),
+                        service_name: "answer-service".to_string(),
+                        environment: "staging".to_string(),
+                        // A target the producer drives itself, which is the kind a reported
+                        // run tests: "Any other target, such as a prompt, a model, or a
+                        // script. Reported runs only" (`TargetDefinition$custom`).
+                        definition: TargetDefinition::Custom(TargetUnitValue {}),
+                    },
+                    experiment_type: "DATASET".to_string(),
+                    experiment_config: ExperimentConfig::Dataset(DatasetExperimentConfig {
+                        execution_role_arn: "arn:aws:iam::000000000000:role/OmniRunner".to_string(),
+                        results_log_group: log_group.to_string(),
+                        trace_log_groups: None,
+                        collect_trace_stats: None,
+                    }),
+                    tags: None,
+                },
+                &self.ctx(),
+            )
+            .await
+            .expect("the create is accepted");
+        created.experiment.experiment_id
+    }
+
+    async fn put(
+        &self,
+        input: &PutExperimentRunResultsInput,
+    ) -> Result<omni::ops::types::PutExperimentRunResultsOutput, PutExperimentRunResultsError> {
+        PutExperimentRunResults::new(Arc::clone(&self.engine))
+            .handle(input.clone(), &self.ctx())
+            .await
+    }
+
+    async fn complete(
+        &self,
+        experiment_id: &str,
+        run_id: &str,
+    ) -> Result<ExperimentRunDetails, CompleteExperimentRunError> {
+        CompleteExperimentRun::new(Arc::clone(&self.engine))
+            .handle(
+                CompleteExperimentRunInput {
+                    experiment_id: experiment_id.to_string(),
+                    run_id: run_id.to_string(),
+                },
+                &self.ctx(),
+            )
+            .await
+            .map(|output| output.run)
+    }
+
+    async fn stop(
+        &self,
+        experiment_id: &str,
+        run_id: &str,
+        detail: Option<&str>,
+    ) -> Result<ExperimentRunDetails, StopExperimentRunError> {
+        StopExperimentRun::new(Arc::clone(&self.engine))
+            .handle(
+                StopExperimentRunInput {
+                    experiment_id: experiment_id.to_string(),
+                    run_id: run_id.to_string(),
+                    detail: detail.map(str::to_string),
+                },
+                &self.ctx(),
+            )
+            .await
+            .map(|output| output.run)
+    }
+
+    async fn get(
+        &self,
+        experiment_id: &str,
+        run_id: &str,
+    ) -> Result<ExperimentRunDetails, GetExperimentRunError> {
+        GetExperimentRun::new(Arc::clone(&self.engine))
+            .handle(
+                GetExperimentRunInput {
+                    experiment_id: experiment_id.to_string(),
+                    run_id: run_id.to_string(),
+                },
+                &self.ctx(),
+            )
+            .await
+            .map(|output| output.run)
+    }
+
+    async fn delete(
+        &self,
+        experiment_id: &str,
+        run_id: &str,
+    ) -> Result<omni::ops::types::DeleteExperimentRunOutput, DeleteExperimentRunError> {
+        DeleteExperimentRun::new(Arc::clone(&self.engine))
+            .handle(
+                DeleteExperimentRunInput {
+                    experiment_id: experiment_id.to_string(),
+                    run_id: run_id.to_string(),
+                },
+                &self.ctx(),
+            )
+            .await
+    }
+
+    /// Call one CloudWatch Logs operation, answered with its status and parsed body.
+    async fn logs(&self, operation: &str, request: &Value) -> (u16, Value) {
+        let http_request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("logs.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("{LOGS_TARGET_PREFIX}.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIDEMULATOR/20260101/{REGION}/logs/aws4_request, \
+                     SignedHeaders=host, Signature=emulator"
+                ),
+            )
+            .body(Bytes::from(request.to_string()))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(http_request).await;
+        let status = response.status().as_u16();
+        let payload: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        (status, payload)
+    }
+
+    /// The records CloudWatch Logs holds in one stream of `log_group`, parsed.
+    async fn records(&self, log_group: &str, log_stream: &str) -> Vec<Value> {
+        let (status, payload) = self
+            .logs(
+                "GetLogEvents",
+                &json!({ "logGroupName": log_group, "logStreamName": log_stream }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "expected the run's log stream to be readable, got {status} with {payload}"
+        );
+        payload["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|event| {
+                serde_json::from_str(event["message"].as_str().unwrap_or("null"))
+                    .unwrap_or(Value::Null)
+            })
+            .collect()
+    }
+}
+
+/// Require a modelled failure with the status and error code the model declares for it, and
+/// answer its message.
+fn expect_modelled_error<O: std::fmt::Debug, E: OperationError + std::fmt::Debug>(
+    case: &str,
+    result: Result<O, E>,
+    expected_status: u16,
+    expected_code: &str,
+) -> E {
+    match result {
+        Ok(output) => panic!(
+            "case {case:?}: expected {expected_code} ({expected_status}), got Ok({output:?})"
+        ),
+        Err(error) => {
+            assert_eq!(
+                error.shape_name(),
+                expected_code,
+                "case {case:?}: expected error code {expected_code}, got {error:?}"
+            );
+            assert_eq!(
+                error.http_status(),
+                expected_status,
+                "case {case:?}: expected HTTP {expected_status} for {expected_code}, got {}",
+                error.http_status()
+            );
+            error
+        }
+    }
+}
+
+/// The log group this suite's experiments write their results to: inside the namespace this
+/// service writes and creates groups in.
+fn log_group(leaf: &str) -> String {
+    format!("{}{leaf}", omni::state::RESULTS_LOG_GROUP_PREFIX)
+}
+
+/// One case as a producer reports it: `score` and `label` are what the evaluator answered,
+/// `error` the code it failed with.
+fn case(
+    case_id: &str,
+    execution_status: &str,
+    score: Option<f64>,
+    error: Option<&str>,
+) -> ExperimentCaseResult {
+    let scored = score.is_some() || error.is_some();
+    ExperimentCaseResult {
+        case_id: case_id.to_string(),
+        session_id: Some(format!("session-{case_id}")),
+        execution_status: execution_status.to_string(),
+        status_reason: matches!(execution_status, "TARGET_ERROR" | "TIMED_OUT")
+            .then(|| "TARGET_INVOKE_ERROR".to_string()),
+        turns: (execution_status != "NOT_RUN").then(|| {
+            vec![CaseTurn {
+                trace_id: None,
+                input: Some(format!("ask {case_id}")),
+                output: Some(format!("answer {case_id}")),
+                truncated: None,
+            }]
+        }),
+        evaluators: scored.then(|| {
+            vec![CaseEvaluatorResult {
+                evaluator_id: EVALUATOR.to_string(),
+                score,
+                label: None,
+                explanation: None,
+                explanation_truncated: None,
+                error: error.map(|code| omni::ops::types::ScoringError {
+                    code: code.to_string(),
+                }),
+            }]
+        }),
+    }
+}
+
+/// The definition of a reported run testing `case_count` cases, with a rule requiring the
+/// evaluator to score at least 0.5 when `rule` is set.
+fn run_info(case_count: i32, rule: bool) -> ReportedRunInfo {
+    ReportedRunInfo {
+        producer: ExperimentProducer {
+            kind: "SDK".to_string(),
+            name: "omni-harness".to_string(),
+            version: Some("1.2.3".to_string()),
+            external_id: None,
+        },
+        rule: rule.then(|| ExperimentRule {
+            source: "INLINE".to_string(),
+            name: Some("answers must help".to_string()),
+            case_criteria: Some(vec![CaseCriterion::Evaluator(EvaluatorCriterion {
+                evaluator_id: EVALUATOR.to_string(),
+                threshold: RuleThreshold::minScore(0.5),
+            })]),
+            gates: Vec::new(),
+            content_hash: None,
+        }),
+        control: None,
+        evaluators: Some(vec![ExperimentEvaluator {
+            evaluator_id: EVALUATOR.to_string(),
+            rating_scale: Some("NUMERIC".to_string()),
+            score_direction: Some("HIGHER_IS_BETTER".to_string()),
+        }]),
+        target: Some(TargetConfig::Custom(CustomTarget {
+            version: Some("answers-v7".to_string()),
+            endpoint: None,
+        })),
+        dataset: ExperimentRunDataset {
+            source: "FILE".to_string(),
+            id: None,
+            name: Some("answer-cases".to_string()),
+            version: Some("3".to_string()),
+            case_count: Some(case_count),
+            content_hash: None,
+        },
+        metadata: None,
+        description: Some("the nightly answer check".to_string()),
+        started_at: None,
+    }
+}
+
+/// A report of `results` into `run_id`, carrying `run` when it is the call that creates it.
+fn put_input(
+    experiment_id: &str,
+    run_id: &str,
+    run: Option<ReportedRunInfo>,
+    results: Vec<ExperimentCaseResult>,
+) -> PutExperimentRunResultsInput {
+    PutExperimentRunResultsInput {
+        experiment_id: experiment_id.to_string(),
+        run_id: run_id.to_string(),
+        client_token: None,
+        run,
+        results,
+    }
+}
+
+/// A case's status is derived from HOW it ran and from what the run's rule asks of its scores,
+/// and the first call for a `runId` is the one that creates the run.
+///
+/// The rows span every `CaseExecutionStatus` the model declares, a score meeting the rule's
+/// criterion and one below it, a scorer that answered with an error, and — in the second run —
+/// the same scores on a run with no rule to pass or fail them against.
+#[tokio::test]
+async fn a_reported_cases_status_follows_from_its_scores_and_the_runs_rule() {
+    let omni = Omni::new();
+    let group = log_group("derivation");
+    let experiment_id = omni.experiment(&group).await;
+
+    let judged = [
+        ("a score meeting the rule's criterion", case("met", "COMPLETED", Some(0.9), None), "PASSED"),
+        ("a score below it", case("below", "COMPLETED", Some(0.1), None), "FAILED"),
+        (
+            "a scorer that answered with an error",
+            case("unscored", "COMPLETED", None, Some("SCORING_ERROR")),
+            "NOT_SCORED",
+        ),
+        (
+            "a case the target failed to answer",
+            case("errored", "TARGET_ERROR", None, None),
+            "TARGET_ERROR",
+        ),
+        (
+            "a case that ran out of time",
+            case("slow", "TIMED_OUT", None, None),
+            "TIMED_OUT",
+        ),
+        (
+            "a case that was never run",
+            case("skipped", "NOT_RUN", None, None),
+            "NOT_RUN",
+        ),
+    ];
+    let reported = omni
+        .put(&put_input(
+            &experiment_id,
+            "run-judged",
+            Some(run_info(6, true)),
+            judged.iter().map(|(_, result, _)| result.clone()).collect(),
+        ))
+        .await
+        .expect("a well-formed report is accepted");
+    assert!(
+        reported.run_created,
+        "the first call for a runId creates the run, got runCreated {}",
+        reported.run_created
+    );
+    assert_eq!(
+        reported.case_writes.len(),
+        judged.len(),
+        "expected one caseWrites entry per submitted result, got {:?}",
+        reported.case_writes
+    );
+    for ((label, result, expected), write) in judged.iter().zip(&reported.case_writes) {
+        assert_eq!(
+            (write.case_id.as_str(), write.status.as_str()),
+            (result.case_id.as_str(), *expected),
+            "case {label:?}: expected {expected:?} for {:?}, got {write:?}",
+            result.case_id
+        );
+    }
+
+    // The same scores on a run with NO rule: a case that ran and was scored is COMPLETED,
+    // because there is nothing to pass or fail it against.
+    let unjudged = omni
+        .put(&put_input(
+            &experiment_id,
+            "run-unjudged",
+            Some(run_info(2, false)),
+            vec![
+                case("met", "COMPLETED", Some(0.9), None),
+                case("below", "COMPLETED", Some(0.1), None),
+            ],
+        ))
+        .await
+        .expect("a well-formed report is accepted");
+    for write in &unjudged.case_writes {
+        assert_eq!(
+            write.status, "COMPLETED",
+            "case {:?}: a run with no rule reports a scored case as COMPLETED, got {write:?}",
+            write.case_id
+        );
+    }
+
+    // A later call reports MORE cases into the same run rather than creating a second one.
+    let more = omni
+        .put(&put_input(
+            &experiment_id,
+            "run-unjudged",
+            None,
+            vec![case("third", "COMPLETED", Some(0.4), None)],
+        ))
+        .await
+        .expect("a later report into an open run is accepted");
+    assert!(
+        !more.run_created,
+        "a later call reports into the run that already exists, got runCreated {}",
+        more.run_created
+    );
+    let run = omni
+        .get(&experiment_id, "run-unjudged")
+        .await
+        .expect("the run reads back");
+    let summary = run.summary.expect("a run reports its case summary");
+    assert_eq!(
+        (summary.cases_reported, summary.cases_total),
+        (Some(3), Some(3)),
+        "expected the cases of both calls to be held on one run, got {summary:?}"
+    );
+}
+
+/// Completing a run ends it, reads its verdict off the cases it holds, and writes its record
+/// and one record per case into the log stream of the experiment's results log group.
+#[tokio::test]
+async fn a_completed_run_writes_its_record_and_one_per_case_to_its_log_stream() {
+    let omni = Omni::new();
+    let group = log_group("completion");
+    // The results log group is the ACCOUNT's: CloudWatch Logs holds it because a client created
+    // it, and this service writes into it.
+    let (created, payload) = omni
+        .logs("CreateLogGroup", &json!({ "logGroupName": group }))
+        .await;
+    assert_eq!(
+        created, 200,
+        "expected the results log group to be created, got {created} with {payload}"
+    );
+    let experiment_id = omni.experiment(&group).await;
+    omni.put(&put_input(
+        &experiment_id,
+        "nightly-1",
+        Some(run_info(2, true)),
+        vec![
+            case("met", "COMPLETED", Some(0.9), None),
+            case("below", "COMPLETED", Some(0.1), None),
+        ],
+    ))
+    .await
+    .expect("a well-formed report is accepted");
+
+    let completed = omni
+        .complete(&experiment_id, "nightly-1")
+        .await
+        .expect("an open run is completed");
+    assert_eq!(
+        completed.status, "COMPLETED",
+        "a completed run reports the status it reached, got {completed:?}"
+    );
+    let summary = completed
+        .summary
+        .as_ref()
+        .expect("a completed run reports its case summary");
+    assert_eq!(
+        (summary.passed, summary.failed, summary.not_run, summary.pass_rate),
+        (Some(1), Some(1), Some(0), Some(0.5)),
+        "the counts and the pass rate are read off the run's cases, got {summary:?}"
+    );
+    let metrics = completed
+        .metrics
+        .as_ref()
+        .expect("a completed run reports its evaluator metrics");
+    assert_eq!(
+        metrics
+            .iter()
+            .map(|metric| (metric.evaluator_id.as_str(), metric.average, metric.scored_count))
+            .collect::<Vec<_>>(),
+        vec![(EVALUATOR, Some(0.5), Some(2))],
+        "the evaluator's statistics are read off the scores its cases carried, got {metrics:?}"
+    );
+
+    // The records are in CloudWatch Logs itself, in the stream named after the run.
+    let records = omni
+        .records(&group, &format!("{experiment_id}/nightly-1"))
+        .await;
+    let names: Vec<&str> = records
+        .iter()
+        .filter_map(|record| record["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["experiment.run", "experiment.case", "experiment.case"],
+        "expected the run's own record and one per case, got {records:?}"
+    );
+    let run_record = &records[0];
+    let attributes = &run_record["attributes"];
+    assert_eq!(
+        (
+            attributes["experiment.id"].as_str(),
+            attributes["run.id"].as_str(),
+            attributes["status"].as_str(),
+            attributes["summary.casesTotal"].as_i64(),
+            attributes["summary.notRun"].as_i64(),
+        ),
+        (
+            Some(experiment_id.as_str()),
+            Some("nightly-1"),
+            Some("COMPLETED"),
+            Some(2),
+            Some(0),
+        ),
+        "the run record reports the run it is the record of, got {run_record:?}"
+    );
+    assert_eq!(
+        run_record["resource"]["attributes"]["service.name"].as_str(),
+        Some("answer-service"),
+        "every record names the service under test, got {run_record:?}"
+    );
+    assert_eq!(
+        run_record["resource"]["attributes"]["deployment.environment.name"].as_str(),
+        Some("staging"),
+        "every record names the environment the target runs in, got {run_record:?}"
+    );
+    let case_ids: Vec<&str> = records[1..]
+        .iter()
+        .filter_map(|record| record["attributes"]["case.id"].as_str())
+        .collect();
+    assert_eq!(
+        case_ids,
+        vec!["met", "below"],
+        "expected one record per reported case, got {records:?}"
+    );
+    assert_eq!(
+        records[1]["attributes"]["status"].as_str(),
+        Some("PASSED"),
+        "a case's record carries the status the service derived for it, got {:?}",
+        records[1]
+    );
+
+    // "The number of case records written, across every attempt and revision."
+    assert_eq!(
+        completed.case_records_written,
+        Some(2),
+        "a completed run counts the case records it wrote, got {completed:?}"
+    );
+}
+
+/// A run that has ended takes no more results, a stop ends an open run as DID_NOT_FINISH with
+/// the detail it was given, and a deleted run's id resolves to nothing and cannot be reused.
+#[tokio::test]
+async fn an_ended_run_takes_no_more_results_and_a_deleted_run_id_is_not_reusable() {
+    let omni = Omni::new();
+    let group = log_group("endings");
+    let (created, _) = omni
+        .logs("CreateLogGroup", &json!({ "logGroupName": group }))
+        .await;
+    assert_eq!(created, 200, "expected the results log group to be created");
+    let experiment_id = omni.experiment(&group).await;
+
+    for (label, run_id, stop) in [
+        ("a completed run", "ended-complete", false),
+        ("a stopped run", "ended-stop", true),
+    ] {
+        omni.put(&put_input(
+            &experiment_id,
+            run_id,
+            Some(run_info(1, true)),
+            vec![case("met", "COMPLETED", Some(0.9), None)],
+        ))
+        .await
+        .unwrap_or_else(|error| panic!("case {label:?}: expected the report to be accepted, got {error:?}"));
+        let ended = if stop {
+            let stopped = omni
+                .stop(&experiment_id, run_id, Some("the release was pulled"))
+                .await
+                .unwrap_or_else(|error| panic!("case {label:?}: expected the stop to be accepted, got {error:?}"));
+            assert_eq!(
+                (stopped.status.as_str(), stopped.status_reason.as_deref(), stopped.status_detail.as_deref()),
+                ("DID_NOT_FINISH", Some("STOPPED"), Some("the release was pulled")),
+                "case {label:?}: a stopped run ends as DID_NOT_FINISH with the detail it was given, got {stopped:?}"
+            );
+            // "Stopping a run that is STOPPING or has ended returns its current state."
+            let again = omni
+                .stop(&experiment_id, run_id, Some("and again"))
+                .await
+                .unwrap_or_else(|error| panic!("case {label:?}: expected the second stop to be accepted, got {error:?}"));
+            assert_eq!(
+                again.status_detail.as_deref(),
+                Some("the release was pulled"),
+                "case {label:?}: a second stop reports what the first one left, got {again:?}"
+            );
+            stopped
+        } else {
+            omni.complete(&experiment_id, run_id)
+                .await
+                .unwrap_or_else(|error| panic!("case {label:?}: expected the completion to be accepted, got {error:?}"))
+        };
+        assert!(
+            ended.completed_at.is_some(),
+            "case {label:?}: a run that has ended reports when it did, got {ended:?}"
+        );
+
+        // A run that has ended "takes no more results".
+        let refused = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                None,
+                vec![case("late", "COMPLETED", Some(0.9), None)],
+            ))
+            .await;
+        let error = expect_modelled_error(label, refused, 409, "ConflictException");
+        assert!(
+            format!("{error:?}").contains("RUN_TERMINAL"),
+            "case {label:?}: expected the run-terminal refusal, got {error:?}"
+        );
+
+        // The run is released, and its id cannot be reused afterwards.
+        omni.delete(&experiment_id, run_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {label:?}: expected the delete to be accepted, got {error:?}"));
+        let missing = omni.get(&experiment_id, run_id).await;
+        let error = expect_modelled_error(label, missing, 404, "ResourceNotFoundException");
+        assert!(
+            format!("{error:?}").contains(&format!("Experiment run not found: {run_id}")),
+            "case {label:?}: expected the miss to name the run, got {error:?}"
+        );
+        // "Deleting a run that does not exist or was already deleted succeeds."
+        omni.delete(&experiment_id, run_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {label:?}: expected the second delete to succeed, got {error:?}"));
+        let reused = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                Some(run_info(1, true)),
+                vec![case("met", "COMPLETED", Some(0.9), None)],
+            ))
+            .await;
+        let error = expect_modelled_error(label, reused, 409, "ConflictException");
+        assert!(
+            format!("{error:?}").contains("RUN_ID_DELETED"),
+            "case {label:?}: expected the deleted-id refusal, got {error:?}"
+        );
+    }
+}
+
+/// A retry carrying the `clientToken` of a report that was already applied is ANSWERED rather
+/// than applied again, which is what `@idempotent` promises.
+#[tokio::test]
+async fn a_retried_report_is_answered_rather_than_applied_twice() {
+    let omni = Omni::new();
+    let group = log_group("idempotency");
+    let experiment_id = omni.experiment(&group).await;
+    let mut input = put_input(
+        &experiment_id,
+        "retried",
+        Some(run_info(2, true)),
+        vec![case("met", "COMPLETED", Some(0.9), None)],
+    );
+    input.client_token = Some("token-1".to_string());
+
+    let first = omni.put(&input).await.expect("the first call is accepted");
+    let retry = omni.put(&input).await.expect("the retry is answered");
+    assert_eq!(
+        (
+            retry.run_created,
+            retry
+                .case_writes
+                .iter()
+                .map(|write| write.case_id.clone())
+                .collect::<Vec<_>>()
+        ),
+        (
+            first.run_created,
+            first
+                .case_writes
+                .iter()
+                .map(|write| write.case_id.clone())
+                .collect::<Vec<_>>()
+        ),
+        "a retry answers what the call it repeats answered, got {retry:?}"
+    );
+    let run = omni
+        .get(&experiment_id, "retried")
+        .await
+        .expect("the run reads back");
+    let summary = run.summary.expect("a run reports its case summary");
+    assert_eq!(
+        summary.cases_reported,
+        Some(1),
+        "a retry reports no case twice, got {summary:?}"
+    );
+}
+
+/// A run whose results could not be written to the experiment's results log group did NOT
+/// finish: the run record IS the result of the run, so a completion that lands nowhere is
+/// reported as such instead of as a success.
+#[tokio::test]
+async fn a_completion_whose_records_land_nowhere_did_not_finish() {
+    let omni = Omni::new();
+    // No `CreateLogGroup` for this one: the account holds no such group, and a service that
+    // writes into a destination it was pointed at creates none.
+    let experiment_id = omni.experiment(&log_group("absent")).await;
+    omni.put(&put_input(
+        &experiment_id,
+        "orphan",
+        Some(run_info(1, true)),
+        vec![case("met", "COMPLETED", Some(0.9), None)],
+    ))
+    .await
+    .expect("a well-formed report is accepted");
+
+    let ended = omni
+        .complete(&experiment_id, "orphan")
+        .await
+        .expect("the completion is answered");
+    assert_eq!(
+        (ended.status.as_str(), ended.status_reason.as_deref()),
+        ("DID_NOT_FINISH", Some("RESULTS_WRITE_FAILED")),
+        "a run whose results could not be written did not finish, got {ended:?}"
+    );
+}

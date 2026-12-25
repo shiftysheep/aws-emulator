@@ -57,6 +57,10 @@
 //!   belongs to them and what each may do — is applied to the catalogue that
 //!   holds them ([`Translated::Principal`], [`super::database_principals`]),
 //!   which the engine has no grammar for at all;
+//! * a statement about the warehouse's DATASHARES — created, filled and granted
+//!   on the producer's database and nowhere else — is applied where those shares
+//!   live ([`Translated::DataShare`], [`super::data_shares`]), which the engine
+//!   has no grammar for either;
 //! * a TYPED DATE OR TIME LITERAL is the instant it denotes, and the `+` or `-`
 //!   of an instant and an `INTERVAL` is that instant shifted by the span, which
 //!   the engine has neither the types nor the arithmetic for
@@ -85,6 +89,7 @@ use sqlparser::dialect::RedshiftSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
+use super::data_shares::{self, DataShareStatement};
 use super::database_principals::{self, PrincipalStatement};
 use super::date_parts;
 use super::warehouse_statements::{self, WarehouseStatement};
@@ -177,6 +182,11 @@ pub enum Translated {
     /// it is applied to the catalogue that holds them (see
     /// [`super::database_principals`]).
     Principal(PrincipalStatement),
+    /// A statement about the warehouse's DATASHARES — the shares a producer's
+    /// database defines, fills and grants the usage of — which no SQL engine
+    /// runs either: it is applied where those shares live (see
+    /// [`super::data_shares`]), beside the warehouse's other records.
+    DataShare(DataShareStatement),
 }
 
 /// What a transaction-control statement does.
@@ -1289,8 +1299,13 @@ fn unparsed_statement(
         return clauses_only.then_some(Translated::Transaction(TransactionControl::Rollback));
     }
     // And the statements the parser models no more than it models `LOCK`: the
-    // data warehouse's own vocabulary, and the group statements of its
-    // authorization vocabulary.
+    // data warehouse's own vocabulary, the group statements of its
+    // authorization vocabulary, and the datasharing statements — which are read
+    // FIRST, because `GRANT USAGE ON DATASHARE` is spelled like the grants of
+    // that authorization vocabulary and acts on something else entirely.
+    if let Some(share) = data_shares::parse(tokens) {
+        return Some(Translated::DataShare(share));
+    }
     if let Some(principal) = database_principals::read_tokens(tokens) {
         return Some(Translated::Principal(principal));
     }

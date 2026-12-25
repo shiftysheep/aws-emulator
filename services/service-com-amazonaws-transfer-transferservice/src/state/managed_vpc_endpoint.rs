@@ -335,10 +335,25 @@ fn ec2_client(
         unasked("the request names no Region label, so Amazon EC2 cannot be asked");
         return None;
     };
+    Some(ec2_client_for(ctx.callback(), region))
+}
+
+/// An AWS SDK client for Amazon EC2 over the in-process callback into this same emulator,
+/// addressed at `region` — which the caller has already read as a Region LABEL, for the
+/// reason [`ec2_client`] states.
+///
+/// The ONE place this crate builds that client, so every path of this service that asks
+/// Amazon EC2 something asks it over the same transport and with the same settings — see
+/// [`super::vpc_lattice_egress`], which asks it over a callback it holds rather than a
+/// request context.
+pub(crate) fn ec2_client_for(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> ::aws_sdk_ec2::Client {
     let config = ::aws_sdk_ec2::Config::builder()
         .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_ec2::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://ec2.{region}.amazonaws.com"))
         .retry_config(::aws_sdk_ec2::config::retry::RetryConfig::disabled())
@@ -346,7 +361,7 @@ fn ec2_client(
         .identity_cache(::aws_sdk_ec2::config::IdentityCache::no_cache())
         .stalled_stream_protection(::aws_sdk_ec2::config::StalledStreamProtectionConfig::disabled())
         .build();
-    Some(::aws_sdk_ec2::Client::from_conf(config))
+    ::aws_sdk_ec2::Client::from_conf(config)
 }
 
 #[cfg(test)]

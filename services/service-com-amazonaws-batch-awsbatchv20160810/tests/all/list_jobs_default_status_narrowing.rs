@@ -3,24 +3,21 @@
 //! WHAT a `ListJobs` that names no `jobStatus` answers, for every selector it can name.
 //!
 //! The rule under test: a `ListJobs` with no `filters` narrows the jobs its selector chose by
-//! the `JobStatus` the request names; a request that names NONE is narrowed only where the
-//! selector is a QUEUE, which is the listing `ListJobsRequest$jobStatus` is written about —
-//! "the job status used to filter jobs in the specified queue … If you don't specify a status,
-//! only `RUNNING` jobs are returned", with a note about the array PARENTS such a listing holds
-//! ("Array job parents are updated to PENDING when any child job is updated to RUNNABLE and
-//! remain in PENDING status while child jobs are running. To view these jobs, filter by
-//! PENDING status until all child jobs reach a terminal state"). A listing selected by
-//! `arrayJobId` or `multiNodeJobId` is the job's OWN enumeration and each member says what it
-//! answers — "lists all child jobs from within the specified array", "lists all nodes that are
-//! associated with the specified job" — so one that names no status answers all of them,
-//! whatever status each is in. Sources:
+//! the `JobStatus` the request names, and a request that names NONE narrows them to `RUNNING`
+//! — "If you don't specify a status, only `RUNNING` jobs are returned" — whichever selector
+//! chose them. The three selectors say which jobs a listing is OVER ("lists all child jobs
+//! from within the specified array", "lists all nodes that are associated with the specified
+//! job", the jobs of the named queue) and none of them says which statuses it reports, and the
+//! status member's own note tells a caller of an array to name the status it wants ("Array job
+//! parents are updated to PENDING when any child job is updated to RUNNABLE and remain in
+//! PENDING status while child jobs are running. To view these jobs, filter by PENDING status
+//! until all child jobs reach a terminal state"). Sources:
 //! `smithy_query(query="doc", shape="ListJobsRequest", member="jobStatus")`,
 //! `member="arrayJobId"` and `member="multiNodeJobId"`.
 //!
-//! The queue default is a `RUNNING` FILTER and not an empty answer: the same unfiltered queue
-//! listing that hides a job in any other status reports one that IS `RUNNING`. Both halves are
-//! asserted, because an implementation that answered nothing at all for a queue listing would
-//! satisfy only one of them.
+//! The default is a `RUNNING` FILTER and not an empty answer: the same unfiltered listing that
+//! hides a job in any other status reports one that IS `RUNNING`. Both halves are asserted,
+//! because an implementation that answered nothing at all would satisfy only one of them.
 //!
 //! The rows differ along what the rule generalises over: which selector the listing names,
 //! whether it names a status, WHICH of the modelled statuses it names, which status each
@@ -149,8 +146,8 @@ async fn resting_array(batch: &Batch, label: &str, size: usize) -> (String, Stri
 }
 
 /// RULE: a listing with no `filters` answers the jobs its selector chose that are in the status
-/// the request names; a request naming none answers the `RUNNING` jobs of a QUEUE and every
-/// child of an array.
+/// the request names; a request naming none answers the `RUNNING` ones of whatever set its
+/// selector chose.
 #[tokio::test]
 async fn a_listing_narrows_to_one_status_whichever_selector_chose_the_jobs() {
     let batch = Batch::new();
@@ -187,16 +184,12 @@ async fn a_listing_narrows_to_one_status_whichever_selector_chose_the_jobs() {
     }
     let mut rows: Vec<Row> = Vec::new();
 
-    // The selector the issue's caller used, with no status at all: every child of the array,
-    // whatever status each is in ("lists all child jobs from within the specified array").
-    let mut every_child: Vec<String> = (0..JOB_STATUSES.len())
-        .map(|index| state::array_child_job_id(&parent_id, i32::try_from(index).unwrap_or(0)))
-        .collect();
-    every_child.sort_unstable();
+    // The array selector with no status at all: the array's children are the set, and the
+    // default narrows that set to the one child that is RUNNING.
     rows.push(Row {
         case: "by arrayJobId with no status".to_string(),
         request: json!({"arrayJobId": &parent_id}),
-        expected: every_child,
+        expected: vec![child_of(RUNNING)],
     });
     // ...and the same listing with each modelled status named: the one child in it.
     for status in JOB_STATUSES {
@@ -250,10 +243,10 @@ async fn a_listing_narrows_to_one_status_whichever_selector_chose_the_jobs() {
     }
 }
 
-/// RULE (the other half of the same default): the status a QUEUE listing that names none narrows
-/// to is `RUNNING`, so such a listing REPORTS the selected jobs that are running and stops
-/// reporting one as soon as it is not — while the ARRAY listing beside it keeps answering every
-/// child, because that is what naming an array job id lists.
+/// RULE (the other half of the same default): the status a listing that names none narrows to is
+/// `RUNNING`, so such a listing REPORTS the selected jobs that are running and stops reporting
+/// one as soon as it is not — under the array selector exactly as under the queue, while the
+/// status the job moved to still finds it.
 #[tokio::test]
 async fn an_unfiltered_listing_reports_the_selected_jobs_that_are_running() {
     let batch = Batch::new();
@@ -283,8 +276,8 @@ async fn an_unfiltered_listing_reports_the_selected_jobs_that_are_running() {
         );
     }
 
-    // One of them leaves RUNNING: it leaves the unfiltered QUEUE listing with it, stays in the
-    // array's own enumeration, and is found under the status it is now in.
+    // One of them leaves RUNNING: it leaves every unfiltered listing with it, under either
+    // selector, and is found under the status it is now in.
     let mut mixed = all_running.clone();
     let last = size - 1;
     mixed[last] = "FAILED";
@@ -307,8 +300,8 @@ async fn an_unfiltered_listing_reports_the_selected_jobs_that_are_running() {
         .await;
     assert_eq!(
         ids(&found),
-        every_child,
-        "case one child failed, by arrayJobId: expected every child of the array, got {found:?}"
+        still_running,
+        "case one child failed, by arrayJobId: expected only the running children, got {found:?}"
     );
     let found = listed(
         &batch,

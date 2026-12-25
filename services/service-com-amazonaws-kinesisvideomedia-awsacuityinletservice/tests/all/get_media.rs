@@ -354,6 +354,72 @@ pub(crate) fn split_payload(
     chunks
 }
 
+/// The tag the chunk framing hands the resumption credential out in
+/// (`GetMediaOutput$Payload`: "AWS_KINESISVIDEO_CONTINUATION_TOKEN (UTF-8 string) - In the
+/// event your `GetMedia` call terminates, you can use this continuation token in your next
+/// request to get the next chunk where the last request terminated").
+pub(crate) const CONTINUATION_TOKEN_TAG: &str = "AWS_KINESISVIDEO_CONTINUATION_TOKEN";
+
+/// Assert that two reads of one log delivered the SAME media: chunk for chunk, the same
+/// stored bytes and the same tags, and a resumption credential of each read's own.
+///
+/// What two such reads answer alike is everything but that credential: a continuation token is
+/// minted by the call that hands it out and states THAT call's instant, so the client holding
+/// it has the whole window to present it in
+/// (`crate::…state::MediaStream::cursor_at`). Two reads therefore hand back
+/// different tokens for one position — which is itself asserted here, chunk by chunk — and
+/// their payloads are never byte for byte the same.
+pub(crate) fn assert_same_media_apart_from_credentials(
+    case: &str,
+    first: &[u8],
+    second: &[u8],
+    expected_media: &[&[u8]],
+) {
+    let chunks = |which: &str, payload: &[u8]| -> Vec<EmittedChunk> {
+        split_payload(&format!("{case}, {which}"), payload, expected_media)
+    };
+    let other_tags = |chunk: &EmittedChunk| -> Vec<(String, String)> {
+        chunk
+            .tags
+            .iter()
+            .filter(|(tag, _)| tag != CONTINUATION_TOKEN_TAG)
+            .cloned()
+            .collect()
+    };
+    let before = chunks("the first read", first);
+    let after = chunks("the second read", second);
+    for (index, (one, two)) in before.iter().zip(&after).enumerate() {
+        assert_eq!(
+            one.media, two.media,
+            "case {case:?}: chunk {index} must carry the media the other read served, got {:?} \
+             and {:?}",
+            one.media, two.media
+        );
+        assert_eq!(
+            other_tags(one),
+            other_tags(two),
+            "case {case:?}: chunk {index} must carry the tags the other read served apart from \
+             its resumption credential, got {:?} and {:?}",
+            one.tags,
+            two.tags
+        );
+        let (held, fresh) = (
+            one.tag(CONTINUATION_TOKEN_TAG),
+            two.tag(CONTINUATION_TOKEN_TAG),
+        );
+        assert!(
+            !held.is_empty() && !fresh.is_empty(),
+            "case {case:?}: chunk {index} of each read must carry a resumption credential, got \
+             {held:?} and {fresh:?}"
+        );
+        assert_ne!(
+            held, fresh,
+            "case {case:?}: chunk {index} must carry a credential minted by its own read, got \
+             {held:?} from both"
+        );
+    }
+}
+
 /// The tags of the chunk at the start of `served`, which must be the stored document
 /// `stored` with one `Tags` element carried into its Segment, and how many bytes that
 /// chunk occupied.
@@ -1150,10 +1216,14 @@ async fn reading_a_stream_twice_answers_the_same_bytes() {
     let body = by_name("my-stream", serde_json::json!({"StartSelectorType": "EARLIEST"}));
     let first = get_media(&router, &body).await;
     let second = get_media(&router, &body).await;
-    assert_eq!(
+    // Chunk for chunk the same media and the same tags, each read's own resumption credential
+    // aside: a continuation token is minted by the call that hands it out
+    // ([`assert_same_media_apart_from_credentials`]).
+    assert_same_media_apart_from_credentials(
+        "repeated EARLIEST",
         first.body(),
         second.body(),
-        "case \"repeated EARLIEST\": a read must not move the stream's cursor"
+        CHUNKS,
     );
 
     let state = engine.state::<ComAmazonawsKinesisvideomediaAwsacuityinletserviceState>();

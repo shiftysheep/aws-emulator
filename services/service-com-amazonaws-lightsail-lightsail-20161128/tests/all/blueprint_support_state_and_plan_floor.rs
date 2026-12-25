@@ -67,9 +67,11 @@ const RUNS_ON_ALL_SIZES: i64 = 0;
 /// modelled `Blueprint$minPower` documentation's own example names.
 const WINDOWS_FLOOR: i64 = 500;
 
-/// The floor a Linux/Unix application stack publishes: the `small` (2 GB) plan's
-/// power, which a recorded `GetBlueprints` answer reports for an
-/// application-stack entry.
+/// The floor a Linux/Unix application stack the catalog publishes no floor of its
+/// own for publishes: the `small` (2 GB) plan's power, which a recorded
+/// `GetBlueprints` answer reports for an application-stack entry. A stack whose
+/// own entry publishes a floor carries that figure instead, which a recorded
+/// answer reports as `0` for the WordPress image.
 const APPLICATION_STACK_FLOOR: i64 = 1_000;
 
 /// The floor the Windows SQL Server application images publish: the 4 GB plan's
@@ -119,7 +121,9 @@ const FLOORS: &[Floor] = &[
         blueprint_id: "wordpress",
         blueprint_type: TYPE_APP,
         platform: LINUX_UNIX,
-        min_power: APPLICATION_STACK_FLOOR,
+        // An application stack whose own entry publishes the floor `0`: the plan
+        // floor is a fact published per image, not read off the `app` class.
+        min_power: RUNS_ON_ALL_SIZES,
     },
     Floor {
         blueprint_id: "nodejs",
@@ -198,10 +202,10 @@ async fn offered_images(emulator: &Emulator) -> Vec<String> {
 }
 
 /// RULE: `minPower` is the floor of THIS image — the floor its own entry
-/// publishes, else the floor of its platform and kind: an application stack does
-/// not run on the plans the bare operating system runs on, a Windows image does
-/// not run on the smallest plan, and a Linux/Unix operating-system image runs on
-/// all sizes.
+/// publishes, in either direction, else the floor of its platform and kind: an
+/// application stack the catalog publishes no floor for does not run on the plans
+/// the bare operating system runs on, a Windows image does not run on the
+/// smallest plan, and a Linux/Unix operating-system image runs on all sizes.
 #[tokio::test]
 async fn each_published_image_reports_the_plan_floor_of_its_platform_and_kind() {
     let emulator = Emulator::new();
@@ -230,10 +234,12 @@ async fn each_published_image_reports_the_plan_floor_of_its_platform_and_kind() 
     }
 
     // The same rule over whatever the catalog holds: every Linux/Unix
-    // application stack publishes a floor above the smallest plan (its own,
-    // where it publishes a higher one), and every Linux/Unix operating-system
-    // image runs on all sizes.
+    // application stack publishes the floor its OWN entry carries — the class
+    // floor where the catalog publishes none of its own, and the figure the
+    // catalog publishes for the image where it does, in either direction — and
+    // every Linux/Unix operating-system image runs on all sizes.
     let mut stacks = 0usize;
+    let mut stacks_on_all_sizes = 0usize;
     for image in &images {
         let case = text(image, "blueprintId");
         let (platform, kind, floor) = (
@@ -246,10 +252,16 @@ async fn each_published_image_reports_the_plan_floor_of_its_platform_and_kind() 
         }
         if kind == TYPE_APP {
             stacks += 1;
+            if floor == RUNS_ON_ALL_SIZES {
+                // A stack the catalog publishes the floor `0` for: the figure is
+                // published per image, so a stack is not held to the class floor.
+                stacks_on_all_sizes += 1;
+                continue;
+            }
             assert!(
                 floor >= APPLICATION_STACK_FLOOR,
-                "case {case}: an application stack does not run on the plans the bare operating \
-                 system runs on, so its floor is at least {APPLICATION_STACK_FLOOR}, got {floor}"
+                "case {case}: an application stack the catalog publishes no floor of its own for \
+                 carries at least {APPLICATION_STACK_FLOOR}, got {floor}"
             );
         } else {
             assert_eq!(
@@ -264,6 +276,11 @@ async fn each_published_image_reports_the_plan_floor_of_its_platform_and_kind() 
         "case the whole catalog: expected the published application stacks to be reported, got \
          {} images",
         images.len()
+    );
+    assert!(
+        stacks_on_all_sizes > 0,
+        "case the whole catalog: expected the stack the catalog publishes the floor 0 for to be \
+         reported with it, got {stacks} stacks none of which runs on all sizes"
     );
 }
 

@@ -7,8 +7,7 @@
 //! Each rule is asserted over a SET of inputs, the rows differing along what the rule
 //! generalises over (the identifier's alphabet and length, the version asked for, the
 //! execution the id belongs to, the token presented, the resource identity, the count of
-//! tags) — and over every operation the rule reaches, because each of these messages
-//! comes from ONE formatter and two operations may not disagree about it:
+//! tags) — and over every operation the rule reaches:
 //!
 //! * a pipeline-VERSION lookup that found no such version names the account, the
 //!   pipeline name and the version asked for;
@@ -18,8 +17,9 @@
 //! * an action name the declaration does not carry is stated pipeline-first, with the
 //!   stage it was looked for in last;
 //! * a stage lookup that found no such stage names the pipeline and the stage;
-//! * a refused `nextToken` quotes the rejected cursor back, identically from every
-//!   paginated listing;
+//! * a refused `nextToken` quotes the rejected cursor back where the operation that
+//!   refused it words it that way — this service words that one error class per
+//!   operation, so the three sentences it carries are pinned per listing;
 //! * a tag-limit refusal names the RESOURCE the limit was exceeded for and not the
 //!   count.
 //!
@@ -48,6 +48,36 @@ type StageRequest = fn(&str) -> Value;
 /// How a table row builds a listing request carrying a cursor (and, for the listing
 /// that addresses a resource, that resource's ARN).
 type ListingRequest = fn(&str, &str) -> Value;
+
+/// Which sentence an operation refuses a cursor it did not issue with.
+///
+/// The service words one error class per operation, so a row names the wording its
+/// listing carries. The sentences themselves are written out here rather than read from
+/// the crate, so the test compares the bytes a client reads against the bytes this suite
+/// states — not against the formatter under test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wording {
+    /// The execution-history listings: the cursor quoted back, plus the remediation.
+    History,
+    /// `ListPipelines` (and `ListWebhooks`): the cursor quoted back, nothing further.
+    Quoted,
+    /// The catalog and tag listings: one sentence interpolating nothing.
+    ValueFree,
+}
+
+impl Wording {
+    /// The message an operation of this wording refuses `token` with.
+    fn sentence(self, token: &str) -> String {
+        match self {
+            Self::History => format!(
+                "The nextToken value '{token}' is not valid. Specify a valid nextToken \
+                 value, and then try again."
+            ),
+            Self::Quoted => format!("The next token '{token}' is not valid."),
+            Self::ValueFree => "The provided next token is invalid.".to_string(),
+        }
+    }
+}
 
 /// The `(status, code, message)` of a refusal. The awsJson `__type` may be prefixed with
 /// the model's namespace, so only the shape name is compared.
@@ -503,14 +533,18 @@ async fn an_unknown_action_names_the_pipeline_the_action_and_the_stage() {
     );
 }
 
-/// RULE: a `nextToken` no listing issued is refused with text that QUOTES the rejected
-/// cursor back, and every paginated operation of this service words it identically.
+/// RULE: a `nextToken` no listing issued is refused HTTP 400 `InvalidNextTokenException`
+/// by every paginated operation of this service, worded the way THAT operation words it —
+/// the execution-history listings quote the cursor back and add the remediation sentence,
+/// `ListPipelines` quotes it back and says nothing further, and the catalog and tag
+/// listings carry one value-free sentence — so the sentence is a property of the operation
+/// and not of the service.
 ///
 /// The rows differ in the token (not base64 at all, base64 of text carrying no cursor
 /// kind, a cursor of another listing's kind, and the shortest and longest token
 /// `NextToken`'s length allows) and in the listing presented with it.
 #[tokio::test]
-async fn every_paginated_listing_words_an_invalid_next_token_the_same_way() {
+async fn each_paginated_listing_words_an_invalid_next_token_its_own_way() {
     let emulator = Emulator::new();
     emulator
         .ok("CreatePipeline", &json!({"pipeline": two_stage_declaration("paged")}))
@@ -531,31 +565,51 @@ async fn every_paginated_listing_words_an_invalid_next_token_the_same_way() {
         ),
     ];
 
-    // (the operation, the request carrying the token) — every paginated operation this
-    // service implements, each with whatever else its input requires. `ListWebhooks`
-    // names its member `NextToken`, the others `nextToken`
+    // (the operation, the request carrying the token, that operation's own wording) —
+    // every paginated operation this service implements, each with whatever else its
+    // input requires. `ListWebhooks` names its member `NextToken`, the others `nextToken`
     // (`smithy_query(query="operation", operation="ListWebhooks")`).
-    let listings: Vec<(&str, ListingRequest)> = vec![
-        ("ListPipelines", |token, _arn| json!({"nextToken": token})),
-        ("ListWebhooks", |token, _arn| json!({"NextToken": token})),
-        ("ListActionTypes", |token, _arn| json!({"nextToken": token})),
-        ("ListTagsForResource", |token, arn| {
-            json!({"resourceArn": arn, "nextToken": token})
-        }),
-        ("ListPipelineExecutions", |token, _arn| {
-            json!({"pipelineName": "paged", "nextToken": token})
-        }),
-        ("ListActionExecutions", |token, _arn| {
-            json!({"pipelineName": "paged", "nextToken": token})
-        }),
-        ("ListRuleExecutions", |token, _arn| {
-            json!({"pipelineName": "paged", "nextToken": token})
-        }),
+    let listings: Vec<(&str, ListingRequest, Wording)> = vec![
+        (
+            "ListPipelines",
+            |token, _arn| json!({"nextToken": token}),
+            Wording::Quoted,
+        ),
+        (
+            "ListWebhooks",
+            |token, _arn| json!({"NextToken": token}),
+            Wording::Quoted,
+        ),
+        (
+            "ListActionTypes",
+            |token, _arn| json!({"nextToken": token}),
+            Wording::ValueFree,
+        ),
+        (
+            "ListTagsForResource",
+            |token, arn| json!({"resourceArn": arn, "nextToken": token}),
+            Wording::ValueFree,
+        ),
+        (
+            "ListPipelineExecutions",
+            |token, _arn| json!({"pipelineName": "paged", "nextToken": token}),
+            Wording::History,
+        ),
+        (
+            "ListActionExecutions",
+            |token, _arn| json!({"pipelineName": "paged", "nextToken": token}),
+            Wording::History,
+        ),
+        (
+            "ListRuleExecutions",
+            |token, _arn| json!({"pipelineName": "paged", "nextToken": token}),
+            Wording::History,
+        ),
     ];
 
     for (token_case, token) in &tokens {
-        let expected = format!("The next token '{token}' is not valid.");
-        for (operation, build) in &listings {
+        for (operation, build, wording) in &listings {
+            let expected = wording.sentence(token);
             let (status, code, message) =
                 refusal(&emulator, operation, &build(token, &arn)).await;
             assert_eq!(
@@ -566,8 +620,8 @@ async fn every_paginated_listing_words_an_invalid_next_token_the_same_way() {
             );
             assert_eq!(
                 message, expected,
-                "case {token_case:?} via {operation}: every listing words the rule the same \
-                 way and quotes the rejected token, got {message:?}"
+                "case {token_case:?} via {operation}: the listing words the rule the way \
+                 this operation words it, got {message:?}"
             );
         }
     }

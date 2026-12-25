@@ -45,9 +45,10 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::python;
 use ::service_common::sql_wire_planes::sql_engine::{Cell, Column, ResultSet};
 
 use crate::ops::types::{
-    AnalysisSource, ProtectedJob, ProtectedJobError, ProtectedJobOutput,
-    ProtectedJobOutputConfigurationOutput, ProtectedJobResult, ProtectedJobS3Output,
-    ProtectedJobS3OutputConfigurationOutput, ProtectedJobSingleMemberOutput, RetryInfo,
+    AnalysisSource, IntermediateTableOutputConfiguration, ProtectedJob, ProtectedJobError,
+    ProtectedJobOutput, ProtectedJobOutputConfigurationOutput, ProtectedJobResult,
+    ProtectedJobS3Output, ProtectedJobS3OutputConfigurationOutput, ProtectedJobSingleMemberOutput,
+    RetryInfo,
 };
 
 use super::protected_query_run::{
@@ -795,17 +796,77 @@ fn write_results<Eng: Send + Sync + 'static>(
                 account_id: member.account_id.clone(),
             }])
         }
-        // An intermediate-table output writes the rows into a collaboration resource this slice
-        // holds no data plane for.
-        ProtectedJobOutputConfigurationOutput::intermediateTable(_) => {
-            return Err(protected_job_error(
-                PROTECTED_JOB_ERROR_CODE_INVALID_RESOURCE,
-                "The results of this protected job cannot be written to an intermediate table."
-                    .to_string(),
-            ))
+        // An intermediate-table output is the one a POPULATE triggered
+        // (`IntermediateTableOutputConfiguration` is "present when the protected query was
+        // triggered by a populate operation", and a PySpark population is the job variant of
+        // the same thing), so what the analysis returned goes into the version that populate
+        // recorded rather than to a location of the caller's — and the `ProtectedJobOutput`
+        // union names no intermediate table, so the job reports no result for it.
+        ProtectedJobOutputConfigurationOutput::intermediateTable(target) => {
+            return populate_intermediate_table(engine, job, results, target).map(|()| None)
         }
     };
     Ok(Some(ProtectedJobResult { output }))
+}
+
+/// Write what the analysis returned into the intermediate-table version this job is
+/// populating, through this service's own store.
+///
+/// A population is ONE table, so it is the FIRST dataset the analysis returned that populates
+/// it; an analysis that returned none populated nothing, which is reported as a failure rather
+/// than as a version holding no data.
+fn populate_intermediate_table<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    job: &ProtectedJob,
+    results: &[NamedResult],
+    target: &IntermediateTableOutputConfiguration,
+) -> Result<(), ProtectedJobError> {
+    let Some(populated) = results.first() else {
+        return Err(protected_job_error(
+            PROTECTED_JOB_ERROR_CODE_INVALID_RESOURCE,
+            format!(
+                "The analysis that populates the intermediate table {} returned no dataset to \
+                 populate it with.",
+                target.name
+            ),
+        ));
+    };
+    let Some(state) = super::service_state(engine) else {
+        return Err(protected_job_error(
+            PROTECTED_JOB_ERROR_CODE_INTERNAL_ERROR,
+            "The intermediate table this protected job populates could not be written."
+                .to_string(),
+        ));
+    };
+    let written = state.lock().apply_populated_version(
+        &job.id,
+        super::populated_columns(&populated.rows),
+        super::populated_rows(&populated.rows),
+    );
+    match written {
+        super::PopulatedVersionWrite::Written => Ok(()),
+        // A job whose output names an intermediate table nothing recorded a version for
+        // populated nothing, which is reported rather than answered as a success with no data
+        // behind it.
+        super::PopulatedVersionWrite::NoVersion => Err(protected_job_error(
+            PROTECTED_JOB_ERROR_CODE_RESOURCE_NOT_FOUND,
+            format!(
+                "The intermediate table {} that this protected job populates holds no version \
+                 for it.",
+                target.id
+            ),
+        )),
+        // The rows are more than there was room to hold, which is the compute the run went past.
+        super::PopulatedVersionWrite::PastTheRoomItHad => Err(protected_job_error(
+            PROTECTED_JOB_ERROR_CODE_INSUFFICIENT_COMPUTE,
+            format!(
+                "The rows this analysis returned are more than the {} bytes of populated data \
+                 this emulator holds for the intermediate table {}.",
+                super::MAX_POPULATED_BYTES,
+                target.id
+            ),
+        )),
+    }
 }
 
 /// Write each dataset the analysis returned as ONE object under `<keyPrefix>/<job id>/<result

@@ -441,36 +441,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
 
         // A `Range` header asks this copy for a BYTE RANGE, which a whole-object copy has no
         // form for: the only ranged copy S3 serves is a PART copy's
-        // `x-amz-copy-source-range`, so each of the two headers that states one is refused
-        // rather than dropped — the `Range` with the sentence that names the header
-        // ([`crate::state::RANGE_IN_COPY_MESSAGE`]) and the part copy's own header with the
-        // sentence S3 words for a copy header this operation does not take
-        // ([`crate::state::ILLEGAL_COPY_HEADER_MESSAGE`]).
-        // [`crate::service::wire::unbound_header`] reads each off the request against THIS
-        // operation's own members, so the two are refused exactly where the model binds no
-        // member for them. Refused BEFORE anything is read or written, so no destination
-        // object is created for a request S3 serves no copy for at all.
-        for (header, message) in [
-            (
+        // `x-amz-copy-source-range`, so the header is refused rather than dropped, with the
+        // sentence that names it ([`crate::state::RANGE_IN_COPY_MESSAGE`]).
+        // [`crate::service::wire::unbound_header`] reads it off the request against THIS
+        // operation's own members, so it is refused exactly where the model binds no member
+        // for it. Refused BEFORE anything is read or written, so no destination object is
+        // created for a request S3 serves no copy for at all.
+        if let Some(value) = crate::service::wire::unbound_header(
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+            crate::state::RANGE_ARGUMENT,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
                 crate::state::RANGE_ARGUMENT,
+                Some(&value),
                 crate::state::RANGE_IN_COPY_MESSAGE,
-            ),
-            (
-                crate::state::COPY_SOURCE_RANGE_ARGUMENT,
+            ));
+        }
+
+        // And every header that QUALIFIES the copy source has to be one this operation takes:
+        // a header in that namespace the model binds no member of this operation to asks the
+        // copy for something it has no form for — the part copy's own
+        // `x-amz-copy-source-range`, a source key spelled under a name no member carries — so
+        // it is refused with the sentence S3 words for a copy header the operation does not
+        // take ([`crate::state::ILLEGAL_COPY_HEADER_MESSAGE`]), naming the header and echoing
+        // the value as sent, rather than dropped by the codec and the copy performed
+        // unqualified ([`crate::service::wire::unbound_copy_source_header`] holds the reading
+        // for both operations that take a copy source).
+        //
+        // Refused BEFORE the source is resolved, which is the order S3 answers a copy carrying
+        // such a header against a source that is not there in (recorded response): the header
+        // is one no copy could be served under, whatever object the reference names, where a
+        // copy whose headers this operation DOES take is answered about the source it could
+        // not read.
+        if let Some((header, value)) = crate::service::wire::unbound_copy_source_header(
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                &header,
+                Some(&value),
                 crate::state::ILLEGAL_COPY_HEADER_MESSAGE,
-            ),
-        ] {
-            if let Some(value) = crate::service::wire::unbound_header(
-                ctx.parts(),
-                super::types::COPY_OBJECT_INPUT_SCHEMA,
-                header,
-            ) {
-                return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                    header,
-                    Some(&value),
-                    message,
-                ));
-            }
+            ));
         }
 
         // The CUSTOMER-PROVIDED key this copy presents for the SOURCE object, read off the
@@ -1277,6 +1289,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             ));
         }
 
+        // The guard is RELEASED here, the way the replication role above is resolved before the
+        // guard is taken at all: a request must never hold this service's state while it reaches
+        // another service's store through the shared engine, because two services locked in
+        // opposite orders would wedge both. Nothing from here to the write below borrows the
+        // store — the source object is a clone — so the guard is given up here and taken again
+        // for the write.
+        drop(store);
+
+        // The KEY the destination object's SSE-KMS encryption is performed under is resolved
+        // against KMS here, exactly as a `PutObject` of the same object resolves its own and
+        // through the same seam ([`crate::state::sse_kms::write_key`]): the copy writes a new
+        // object, so its data key is minted for whichever encryption it ends up stored under
+        // — the request's own, or the destination bucket's default configuration when the
+        // request names no encryption member (read above, while the guard was held). A
+        // reference KMS holds no key for, and a key whose state mints no data key, refuse the
+        // copy and nothing is written; a reference KMS does resolve settles the key ARN the
+        // destination object records. Asked HERE, with the guard given up, for the same reason
+        // the decisions below are: it reads another service's store through the shared engine.
+        //
+        // Asked BEFORE the preconditions this copy carries are evaluated, which is the order S3
+        // answers a conditional copy naming a key KMS holds none for in (recorded response): a
+        // key the write could not be encrypted under is a fault of the REQUEST, answered
+        // whatever state the objects it names are in, where a precondition states what the
+        // caller expected that state to be — so a client is told the key does not exist rather
+        // than invited to retry a condition whose repair would change nothing.
+        match crate::state::sse_kms::write_key(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &encryption,
+        ) {
+            crate::state::sse_kms::WriteKey::Refused(relay) => {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    relay.code,
+                    relay.status,
+                    relay.message,
+                ))
+            }
+            crate::state::sse_kms::WriteKey::Resolved(key_arn) => {
+                encryption.kms_key_id = Some(key_arn);
+            }
+            crate::state::sse_kms::WriteKey::Unasked => {}
+        }
+
         // The copy-source preconditions, judged against the version actually found, through
         // the one rule every copy in this service judges them by. The refusal carries the
         // code's own FIXED sentence and names the header that did not hold in its
@@ -1314,44 +1369,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // (`UploadPartCopy`'s own documentation of the same copy read). The decision is the
         // one every read of such an object's bytes is made with
         // ([`crate::state::sse_kms`]), about the SOURCE object, and a caller it refuses is
-        // answered S3's `AccessDenied` carrying KMS's sentence instead of the copy.
+        // answered S3's `AccessDenied` carrying KMS's sentence instead of the copy. Asked with
+        // the guard given up, for the reason the resolution of the destination's own key above
+        // is.
         //
-        // The guard is RELEASED for it, the way the replication role above is resolved before
-        // the guard is taken at all: a request must never hold this service's state while it
-        // reaches another service's store through the shared engine, because two services
-        // locked in opposite orders would wedge both. Nothing from here to the write below
-        // borrows the store — the source object is a clone — so the guard is given up here
-        // and taken again for the write.
-        drop(store);
-
-        // The KEY the destination object's SSE-KMS encryption is performed under is resolved
-        // against KMS here, exactly as a `PutObject` of the same object resolves its own and
-        // through the same seam ([`crate::state::sse_kms::write_key`]): the copy writes a new
-        // object, so its data key is minted for whichever encryption it ends up stored under
-        // — the request's own, or the destination bucket's default configuration when the
-        // request names no encryption member (read above, while the guard was held). A
-        // reference KMS holds no key for, and a key whose state mints no data key, refuse the
-        // copy and nothing is written; a reference KMS does resolve settles the key ARN the
-        // destination object records. Asked HERE, with the guard given up, for the same reason
-        // the decision below is: it reads another service's store through the shared engine.
-        match crate::state::sse_kms::write_key(
-            &*self.engine,
-            &crate::state::request_region(ctx.parts()),
-            &encryption,
-        ) {
-            crate::state::sse_kms::WriteKey::Refused(relay) => {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    relay.code,
-                    relay.status,
-                    relay.message,
-                ))
-            }
-            crate::state::sse_kms::WriteKey::Resolved(key_arn) => {
-                encryption.kms_key_id = Some(key_arn);
-            }
-            crate::state::sse_kms::WriteKey::Unasked => {}
-        }
-
         // Whether KMS runs that `kms:Decrypt` at all is the source key's own KEY STATE: while
         // the key is in a state that runs no cryptographic operation, the copy has no
         // plaintext to read and S3 relays KMS's own failure (HTTP 400 under the exception that

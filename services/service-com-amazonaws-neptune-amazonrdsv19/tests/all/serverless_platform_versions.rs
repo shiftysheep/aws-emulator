@@ -554,3 +554,242 @@ async fn a_serverless_cluster_runs_on_the_version_the_report_calls_the_default()
         );
     }
 }
+
+/// The capacity window each record of `reply` publishes, by version: the two
+/// `ServerlessV2FeaturesSupport` members as numbers, and `None` for a record that publishes
+/// no window at all.
+fn published_windows(reply: &Reply) -> Vec<(String, Option<(f64, f64)>)> {
+    let document =
+        roxmltree::Document::parse(&reply.body).expect("the service answers a well-formed body");
+    let Some(list) = document
+        .descendants()
+        .find(|node| node.has_tag_name("ServerlessV2PlatformVersions"))
+    else {
+        return Vec::new();
+    };
+    list.children()
+        .filter(|node| node.is_element())
+        .map(|info| {
+            let child = |parent: roxmltree::Node<'_, '_>, name: &str| {
+                parent
+                    .children()
+                    .find(|node| node.has_tag_name(name))
+                    .and_then(|node| node.text())
+                    .map(str::to_string)
+            };
+            let version = child(info, "ServerlessV2PlatformVersion").unwrap_or_default();
+            let window = info
+                .children()
+                .find(|node| node.has_tag_name("ServerlessV2FeaturesSupport"))
+                .and_then(|support| {
+                    let capacity = |name: &str| {
+                        child(support, name).and_then(|text| text.parse::<f64>().ok())
+                    };
+                    Some((capacity("MinCapacity")?, capacity("MaxCapacity")?))
+                });
+            (version, window)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_published_version_reports_the_capacity_window_its_clusters_scale_in() {
+    // `ServerlessV2FeaturesSupport` reports "any Neptune Serverless properties or limits that
+    // differ between serverless platform versions", and the limits are the capacity window a
+    // cluster on the version scales in — so every record publishes one, in this engine's own
+    // capacity units, with a floor above zero (a zero floor is how the member reports the
+    // automatic pause/resume feature, which this engine's clusters do not have). The ceiling
+    // it publishes is the ceiling a create of a cluster is held to, so the report and the gate
+    // cannot disagree about what a platform reaches.
+    let neptune = Neptune::new();
+    let listed = report(&neptune, "every published version", &[("IncludeAll", "true")]).await;
+    let windows = published_windows(&listed);
+    assert_eq!(
+        windows.len(),
+        every_version().len(),
+        "case \"every published version\": expected the whole catalogue, got {}",
+        listed.body
+    );
+
+    let (_, configured_ceiling) = state::serverless_v2_configured_capacity_range();
+    for (version, window) in windows {
+        let case = format!("platform version {version}");
+        let Some((floor, ceiling)) = window else {
+            panic!("case {case:?}: every record publishes its capacity window, got {}", listed.body)
+        };
+        assert!(
+            floor > 0.0 && floor < ceiling,
+            "case {case:?}: expected a window with a floor above zero, got {floor}..{ceiling}"
+        );
+        assert_eq!(
+            ceiling, configured_ceiling,
+            "case {case:?}: the published ceiling is the one a cluster create is held to, got \
+             {ceiling}"
+        );
+    }
+}
+
+/// One capacity as a request spells it and as a refusal names it: a double always carries a
+/// fractional part (`128.0`, never `128`).
+fn ncu(value: f64) -> String {
+    format!("{value:?}")
+}
+
+/// Which rule a refused scaling configuration broke, so each row states the sentence that
+/// rule is answered with rather than one recorded message.
+enum Refused {
+    /// A capacity outside the range a cluster is configured in, carrying that capacity.
+    OutsideTheRange(f64),
+    /// A capacity off the half-step grid, carrying that capacity.
+    OffTheGrid(f64),
+    /// A floor above the ceiling, which names no capacity at all.
+    FloorAboveCeiling,
+}
+
+/// The increment a capacity is specified in: "You can specify NCU values in half-step
+/// increments, such as 8, 8.5, 9, and so on"
+/// (`smithy_query(query="shape",shape="ServerlessV2ScalingConfiguration")`, member
+/// `MinCapacity`).
+const CAPACITY_STEP: f64 = 0.5;
+
+impl Refused {
+    /// The whole sentence this refusal is worded with, spelled out HERE rather than taken
+    /// from the code under test.
+    fn sentence(&self, floor: f64, ceiling: f64) -> String {
+        match self {
+            Self::OutsideTheRange(value) => format!(
+                "Serverless v2 capacity value {} is not valid. The valid scaling range for \
+                 this cluster is {} to {}. To change the cluster's scaling range, use the \
+                 ModifyDBCluster call.",
+                ncu(*value),
+                ncu(floor),
+                ncu(ceiling)
+            ),
+            Self::OffTheGrid(value) => format!(
+                "Serverless v2 capacity value {} is not valid. It must be a multiple of {}.",
+                ncu(*value),
+                ncu(CAPACITY_STEP)
+            ),
+            Self::FloorAboveCeiling => {
+                "Serverless v2 minimum capacity must be less than or equal to maximum capacity"
+                    .to_string()
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_capacity_the_published_window_does_not_reach_is_refused() {
+    // THE RULE: the capacity range a cluster is configured in is the published one, whose
+    // ceiling the platform-version report publishes — so a configuration inside it is served
+    // and one past it is refused, naming the value, the range and the call that changes it.
+    // The rows span what the rule generalises over: both bounds of the range, values inside
+    // it, the smallest excess the member admits and a far larger one, each capacity member,
+    // a value off the half-step grid, and a floor above the ceiling.
+    let neptune = Neptune::new();
+    let (floor, ceiling) = state::serverless_v2_configured_capacity_range();
+    let rows: Vec<(String, f64, f64, Option<Refused>)> = vec![
+        (
+            "both bounds of the configured range".to_string(),
+            floor,
+            ceiling,
+            None,
+        ),
+        ("half-steps inside the range".to_string(), 2.5, 40.5, None),
+        (
+            "a range that is a single value at the ceiling".to_string(),
+            ceiling,
+            ceiling,
+            None,
+        ),
+        (
+            "one half-step past the ceiling".to_string(),
+            floor,
+            ceiling + CAPACITY_STEP,
+            Some(Refused::OutsideTheRange(ceiling + CAPACITY_STEP)),
+        ),
+        (
+            "twice the ceiling".to_string(),
+            floor,
+            ceiling * 2.0,
+            Some(Refused::OutsideTheRange(ceiling * 2.0)),
+        ),
+        (
+            "a floor past the ceiling of the range".to_string(),
+            ceiling + CAPACITY_STEP,
+            ceiling + CAPACITY_STEP,
+            Some(Refused::OutsideTheRange(ceiling + CAPACITY_STEP)),
+        ),
+        (
+            "a capacity off the half-step grid".to_string(),
+            1.2,
+            8.0,
+            Some(Refused::OffTheGrid(1.2)),
+        ),
+        (
+            "a floor above the ceiling".to_string(),
+            8.0,
+            4.0,
+            Some(Refused::FloorAboveCeiling),
+        ),
+    ];
+
+    let reported_default = report(&neptune, "the default row", &[("DefaultOnly", "true")]).await;
+    let reported_default = optional_text(&reported_default, "ServerlessV2PlatformVersion")
+        .expect("the report publishes a default platform version");
+
+    for (index, (case, min, max, refused)) in rows.into_iter().enumerate() {
+        let identifier = format!("emu-platform-capacity-{index}");
+        let answered = neptune
+            .call(
+                "CreateDBCluster",
+                &[
+                    ("DBClusterIdentifier", identifier.as_str()),
+                    ("Engine", ENGINE),
+                    ("ServerlessV2ScalingConfiguration.MinCapacity", &ncu(min)),
+                    ("ServerlessV2ScalingConfiguration.MaxCapacity", &ncu(max)),
+                ],
+            )
+            .await;
+        let Some(refused) = refused else {
+            assert_eq!(
+                answered.status, 200,
+                "case {case:?}: a configuration inside the published range is served, got {} \
+                 with {}",
+                answered.status, answered.body
+            );
+            assert_eq!(
+                optional_text(&answered, "ServerlessV2PlatformVersion").as_deref(),
+                Some(reported_default.as_str()),
+                "case {case:?}: the cluster runs on the default platform version, got {}",
+                answered.body
+            );
+            continue;
+        };
+        assert_eq!(
+            (answered.status, answered.error_code().as_str()),
+            (400, "InvalidParameterValue"),
+            "case {case:?}: a capacity the published window does not reach is refused, got {} \
+             with {}",
+            answered.status,
+            answered.body
+        );
+        let expected = refused.sentence(floor, ceiling);
+        assert_eq!(
+            answered.error_message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {}",
+            answered.body
+        );
+        // A refused create provisioned nothing under the identifier it named.
+        let described = neptune
+            .call("DescribeDBClusters", &[("DBClusterIdentifier", &identifier)])
+            .await;
+        assert_eq!(
+            (described.status, described.error_code().as_str()),
+            (404, "DBClusterNotFoundFault"),
+            "case {case:?}: the refused create left nothing behind, got {}",
+            described.body
+        );
+    }
+}

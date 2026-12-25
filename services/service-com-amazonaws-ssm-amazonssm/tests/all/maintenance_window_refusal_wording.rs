@@ -16,8 +16,9 @@
 //!    the EXPRESSION clause first** and the length bound it broke second.
 //! 3. **No clause of these operations quotes the value the caller sent**, whatever
 //!    constraint class it broke — an expression, a length bound, a numeric floor, an absent
-//!    required member, or a constraint a collection's elements broke — while a sibling
-//!    operation outside that set quotes it, so the decision belongs to the operation and the
+//!    required member, or a constraint a collection's elements broke — while an operation of
+//!    another plane quotes it (`all/refused_value_and_published_expression.rs` holds that
+//!    contrast), so the decision belongs to the operation and the
 //!    published expression and clause order belong to the shape.
 //! 4. **A constraint broken by the ELEMENTS of a maintenance-window filter's values is ONE
 //!    validation error, stated at the values member** with the element shape's whole band
@@ -94,12 +95,6 @@ fn filter_value_band() -> String {
 /// One clause about `path` with no value at all, which every refusal of this plane states.
 fn valueless(path: &str, requirement: &str) -> String {
     format!("Value at '{path}' failed to satisfy constraint: {requirement}")
-}
-
-/// One clause about `path` quoting the value the request carried, which the operations
-/// outside that set state.
-fn quoting(value: &str, path: &str, requirement: &str) -> String {
-    format!("Value '{value}' at '{path}' failed to satisfy constraint: {requirement}")
 }
 
 /// The requirement clause for a value shorter than its member's floor.
@@ -287,8 +282,9 @@ async fn an_identifier_of_this_plane_states_the_published_expression_first() {
 }
 
 /// RULE 3: no clause of these operations states the value the caller sent, whatever
-/// constraint class the request broke — and the sibling operations outside that set quote it,
-/// over the SAME shapes and the same published expressions.
+/// constraint class the request broke — over every member and class of the plane, the
+/// contrast with an operation that quotes being
+/// `all/refused_value_and_published_expression.rs`'s.
 #[tokio::test]
 async fn the_refusals_of_this_plane_state_no_value() {
     let long_schedule = "x".repeat(257);
@@ -372,11 +368,11 @@ async fn the_refusals_of_this_plane_state_no_value() {
             ],
         ),
         (
-            // The REGISTER of a window's target is outside that set and quotes the value it
-            // refused, over the window id shape every row above is about: the published
-            // expression and the clause order belong to the shape, and the value half to the
-            // operation.
-            "the same window id shape on an operation that quotes its values",
+            // The REGISTER of a window's target, the write the recordings cover beside the
+            // edit above: the window id shape every row above is about, stated with neither
+            // clause quoting the value — so the whole window plane, its reads and its writes,
+            // withholds it.
+            "an expression and a floor, on the register of a window's target",
             "RegisterTargetWithMaintenanceWindow",
             json!({
                 "WindowId": "mw-abc",
@@ -384,8 +380,8 @@ async fn the_refusals_of_this_plane_state_no_value() {
                 "Targets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
             }),
             vec![
-                quoting("mw-abc", "windowId", &pattern(WINDOW_ID_EXPRESSION)),
-                quoting("mw-abc", "windowId", &at_least(20)),
+                valueless("windowId", &pattern(WINDOW_ID_EXPRESSION)),
+                valueless("windowId", &at_least(20)),
             ],
         ),
     ];

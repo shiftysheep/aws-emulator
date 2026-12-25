@@ -13,14 +13,14 @@
 //!
 //! * the value satisfies `APIKey`'s own modelled form (`length 1..2048`,
 //!   `pattern \S`) and the form this service mints a key in;
-//! * it is rendered over the standard base64 alphabet (`A-Za-z0-9+/`) with no padding,
-//!   and carries no character outside it — the encoding WAF publishes a
-//!   generated, encrypted key in, which is what "you can copy this for use in your
-//!   JavaScript CAPTCHA integration" hands a client;
-//! * its WIDTH follows the definition it encodes: one byte of key per byte of token
-//!   domain, and a wider key for every further domain — so a key minted over one short
-//!   domain is narrower than one minted over the documented maximum of five long ones,
-//!   and nothing is padded out to a width of the service's own choosing;
+//! * it is rendered over the standard base64 alphabet (`A-Za-z0-9+/`), padded out to
+//!   whole four-character groups, and carries no character outside it — the encoding WAF
+//!   publishes a generated, encrypted key in, which is what "you can copy this for use in
+//!   your JavaScript CAPTCHA integration" hands a client;
+//! * its WIDTH is the one every key is published at, whatever definition it encodes — the
+//!   sealing's own parts over the whole data budget one key has — so the value discloses
+//!   nothing about the definition sealed inside it (`crate::api_key_envelope_width`
+//!   asserts that width);
 //! * the value itself decrypts back to the definition — the scope, the domains and the
 //!   creation instant — rather than to a bookkeeping record beside it;
 //! * it reads back to exactly that definition over the wire too, through
@@ -53,11 +53,11 @@ const MAX_API_KEY_LENGTH: usize = 2048;
 const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
 
 /// The two code points the standard base64 alphabet carries that the URL-safe one
-/// substitutes `-` and `_` for, and the character a padded rendering would complete its
-/// last group with — which an unpadded one never writes (RFC 4648 section 4).
+/// substitutes `-` and `_` for (RFC 4648 section 4).
 const STANDARD_ONLY_CHARACTERS: [char; 2] = ['+', '/'];
 
-/// See [`STANDARD_ONLY_CHARACTERS`].
+/// The character a padded rendering completes its last group with; see
+/// [`STANDARD_ONLY_CHARACTERS`].
 const BASE64_PAD: char = '=';
 
 /// The `ErrorReason` WAF carries for a parameter whose text is not in the form that
@@ -249,18 +249,18 @@ async fn decrypted_domains(waf: &Waf, scope: &str, api_key: &str) -> Vec<String>
         .collect()
 }
 
-/// How many bytes a key's value carries, decoded by the unpadded standard coder a key is
+/// How many bytes a key's value carries, decoded by the padded standard coder a key is
 /// rendered with: the size of the token itself rather than of its rendering. That coder
-/// rejects the URL-safe alphabet's own `-` and `_` and rejects padding, so a value it
-/// decodes at all is an unpadded standard rendering.
+/// rejects the URL-safe alphabet's own `-` and `_` and requires the padding, so a value it
+/// decodes at all is a padded standard rendering.
 fn carried_bytes(api_key: &str, case: &str) -> usize {
     use base64::Engine as _;
 
-    base64::engine::general_purpose::STANDARD_NO_PAD
+    base64::engine::general_purpose::STANDARD
         .decode(api_key)
         .unwrap_or_else(|error| {
             panic!(
-                "case {case:?}: a key must be an unpadded standard base64 token, got \
+                "case {case:?}: a key must be a padded standard base64 token, got \
                  {api_key:?} ({error})"
             )
         })
@@ -268,8 +268,8 @@ fn carried_bytes(api_key: &str, case: &str) -> usize {
 }
 
 /// Every minted key satisfies `APIKey`'s modelled form, is rendered over the standard
-/// base64 alphabet with no padding, and carries the form this service mints a key in —
-/// whatever definition it was minted over.
+/// base64 alphabet padded out to whole groups, and carries the form this service mints a
+/// key in — whatever definition it was minted over.
 #[tokio::test]
 async fn a_minted_key_has_the_modelled_form() {
     let waf = Waf::new();
@@ -293,33 +293,40 @@ async fn a_minted_key_has_the_modelled_form() {
         );
 
         // The standard alphabet, and nothing outside it: the encoding WAF publishes a key
-        // in, so no `-`, no `_` and no `=` anywhere in the value.
+        // in, so no `-` and no `_` anywhere in the value, and the padding its last group
+        // needs and nowhere else.
         assert!(
             api_key.chars().all(|character| {
                 character.is_ascii_alphanumeric()
                     || STANDARD_ONLY_CHARACTERS.contains(&character)
+                    || character == BASE64_PAD
             }),
-            "case {case:?}: the key must be rendered over A-Za-z0-9{}{}, got {api_key:?}",
+            "case {case:?}: the key must be rendered over A-Za-z0-9{}{} with {BASE64_PAD:?} \
+             padding, got {api_key:?}",
             STANDARD_ONLY_CHARACTERS[0],
             STANDARD_ONLY_CHARACTERS[1]
         );
-        for outside in ['-', '_', BASE64_PAD] {
+        for outside in ['-', '_'] {
             assert!(
                 !api_key.contains(outside),
-                "case {case:?}: a key is published over the standard alphabet with no \
-                 padding, so it must carry no {outside:?}, got {api_key:?}"
+                "case {case:?}: a key is published over the standard alphabet, so it must \
+                 carry no {outside:?}, got {api_key:?}"
             );
         }
+        assert!(
+            !api_key.trim_end_matches(BASE64_PAD).contains(BASE64_PAD),
+            "case {case:?}: only a key's last group carries padding, got {api_key:?}"
+        );
 
         // The published rendering is the one a reader of a key decodes: the value decodes
         // back to the bytes it renders, and re-rendering those bytes is the value again.
         let carried = carried_bytes(&api_key, &case);
         let rerendered = {
             use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+            let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&api_key)
                 .expect("a key the standard coder reads");
-            base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes)
+            base64::engine::general_purpose::STANDARD.encode(bytes)
         };
         assert_eq!(
             rerendered, api_key,
@@ -327,10 +334,9 @@ async fn a_minted_key_has_the_modelled_form() {
              {rerendered:?} from {api_key:?}"
         );
 
-        // The width an UNPADDED rendering of this many bytes takes: four characters per
-        // whole group of three bytes, and only the characters a trailing partial group
-        // needs — two for one byte over, three for two.
-        let expected_width = carried / 3 * 4 + [0, 2, 3][carried % 3];
+        // The width a PADDED rendering of this many bytes takes: four characters per group
+        // of three bytes, the last group completed with padding.
+        let expected_width = carried.div_ceil(3) * 4;
         assert_eq!(
             api_key.len(),
             expected_width,
@@ -341,81 +347,50 @@ async fn a_minted_key_has_the_modelled_form() {
     }
 }
 
-/// A key's WIDTH follows the definition it encodes, one byte of key per byte of token
-/// domain: two keys whose definitions differ only in how long their single domain is
-/// differ in width by exactly that difference, so the value is an encoding over the
-/// definition rather than a record of a width the service picked.
+/// A key's width is the published one however much its definition defines, and the value
+/// still reads back to that definition: two tables — one spanning how LONG a single token
+/// domain is, one spanning HOW MANY domains a definition names — mint keys of one width
+/// each of which decrypts to its own domains, so the sealed region carries the definition
+/// while the published value says nothing about it.
 #[tokio::test]
-async fn a_minted_keys_width_grows_with_the_length_of_its_definition() {
-    let waf = Waf::new();
-    // `(case, the characters of token domain the definition names, the bytes the key
-    // carries)`, one row per width in the table.
-    let mut measured: Vec<(String, usize, usize)> = Vec::new();
-    for definition in length_cases() {
-        let case = definition.case.clone();
-        let defined: usize = definition.domains.iter().map(String::len).sum();
-        let api_key = mint(&waf, &definition).await;
-        measured.push((case.clone(), defined, carried_bytes(&api_key, &case)));
-    }
-    assert_eq!(
-        measured.len(),
-        single_domain_widths().len(),
-        "the table must mint one key per width, got {measured:?}"
-    );
-    for pair in measured.windows(2) {
-        let [(narrower_case, narrower_defined, narrower_carried), (case, defined, carried)] = pair
-        else {
-            continue;
-        };
-        // Signed, so a key that came back NARROWER than the one before it reports what
-        // diverged rather than overflowing the subtraction.
-        let widened = width_delta(*carried, *narrower_carried);
-        let defined_wider = width_delta(*defined, *narrower_defined);
-        assert_eq!(
-            widened, defined_wider,
-            "case {case:?}: a definition {defined_wider} characters wider than case \
-             {narrower_case:?}'s ({narrower_carried} bytes) must mint a key that many \
-             bytes wider, got {carried} bytes, {widened} more"
+async fn a_minted_keys_width_is_the_published_one_whatever_its_definition_defines() {
+    for table in [length_cases(), count_cases()] {
+        let waf = Waf::new();
+        // `(case, the characters of token domain the definition names, the bytes the key
+        // carries)`, one row per definition in the table.
+        let mut measured: Vec<(String, usize, usize)> = Vec::new();
+        for definition in table {
+            let case = definition.case.clone();
+            let defined: usize = definition.domains.iter().map(String::len).sum();
+            let mut expected = definition.domains.clone();
+            expected.sort();
+            expected.dedup();
+            let api_key = mint(&waf, &definition).await;
+            let reported = decrypted_domains(&waf, definition.scope, &api_key).await;
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: a key must read back to the domains it was defined over, \
+                 got {reported:?}"
+            );
+            measured.push((case.clone(), defined, carried_bytes(&api_key, &case)));
+        }
+        let spanned: std::collections::BTreeSet<usize> =
+            measured.iter().map(|(_, defined, _)| *defined).collect();
+        assert!(
+            spanned.len() > 1,
+            "the table must span definitions of different widths, got {spanned:?}"
         );
-    }
-}
-
-/// How much wider `wider` is than `narrower`, as a signed difference: a value that is
-/// not wider reports a negative difference instead of wrapping.
-fn width_delta(wider: usize, narrower: usize) -> i64 {
-    i64::try_from(wider).unwrap_or(i64::MAX) - i64::try_from(narrower).unwrap_or(i64::MAX)
-}
-
-/// A key's width also grows with HOW MANY domains its definition names: every further
-/// token domain the key "contains" widens the value by at least that domain's own
-/// characters, up to the documented maximum of five domains.
-#[tokio::test]
-async fn a_minted_keys_width_grows_with_how_many_domains_its_definition_names() {
-    let waf = Waf::new();
-    let mut previous: Option<(String, usize)> = None;
-    for definition in count_cases() {
-        let case = definition.case.clone();
-        let added: usize = definition
-            .domains
-            .last()
-            .map(String::len)
-            .unwrap_or_default();
-        let api_key = mint(&waf, &definition).await;
-        let carried = carried_bytes(&api_key, &case);
-        if let Some((fewer_case, fewer_carried)) = &previous {
-            assert!(
-                carried >= fewer_carried + added,
-                "case {case:?}: one domain more than case {fewer_case:?} \
-                 ({fewer_carried} bytes) must widen the key by at least that domain's \
-                 {added} characters, got {carried} bytes"
+        let [(first_case, _, first_carried), rest @ ..] = measured.as_slice() else {
+            panic!("the table must mint at least one key, got none");
+        };
+        for (case, defined, carried) in rest {
+            assert_eq!(
+                carried, first_carried,
+                "case {case:?}: a definition of {defined} characters must mint a key of the \
+                 same {first_carried} bytes as case {first_case:?}, got {carried}"
             );
         }
-        previous = Some((case, carried));
     }
-    assert!(
-        previous.is_some(),
-        "the table must mint at least one key, got none"
-    );
 }
 
 /// The VALUE carries the definition: a minted key decrypts, on its own, back to the

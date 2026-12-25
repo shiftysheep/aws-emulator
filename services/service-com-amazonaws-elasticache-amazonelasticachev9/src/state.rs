@@ -279,12 +279,17 @@ pub const DEFAULT_ENGINE: &str = "redis";
 /// catalogue, a replication group's at-rest encryption default).
 pub const ENGINE_VALKEY: &str = "valkey";
 
+/// The Memcached engine, named wherever behaviour differs by engine — the wire its clients
+/// speak ([`cache_data_plane::memcached_wire`]), the parameter family its clusters run under,
+/// and the features (snapshotting, replication) it does not have.
+pub const ENGINE_MEMCACHED: &str = "memcached";
+
 /// The cache engines a cluster may run.
 ///
 /// From the model's own `CreateCacheCluster` documentation: "All nodes in the
 /// cluster run the same protocol-compliant cache engine software, either
 /// Memcached, Valkey or Redis OSS."
-pub const ENGINES: [&str; 3] = ["memcached", DEFAULT_ENGINE, ENGINE_VALKEY];
+pub const ENGINES: [&str; 3] = [ENGINE_MEMCACHED, DEFAULT_ENGINE, ENGINE_VALKEY];
 
 /// The `MaxRecords` of every paginated describe in this service, as each of
 /// those members documents it: "Default: 100. Constraints: minimum 20; maximum
@@ -496,12 +501,21 @@ pub const SNAPSHOT_TRANSITION: Duration = CLUSTER_TRANSITION;
 /// member clusters it is made of stay readable in [`STATUS_DELETING`] before the clock owes
 /// their removal and the id stops resolving at all.
 ///
-/// The same span, for the same reason, as [`CLUSTER_TRANSITION`] — and the counterpart of
-/// [`SNAPSHOT_TRANSITION`] for the other resource a delete only BEGINS: a client that deletes
-/// a group and reads it straight back sees it going away, which is the status
-/// `ReplicationGroup$Status` documents for exactly that phase, and a client waiting the
+/// The counterpart of [`SNAPSHOT_TRANSITION`] for the other resource a delete only BEGINS: a
+/// client that deletes a group and reads it straight back sees it going away, which is the
+/// status `ReplicationGroup$Status` documents for exactly that phase, and a client waiting the
 /// teardown out converges in a poll or two.
-pub const REPLICATION_GROUP_TEARDOWN: Duration = CLUSTER_TRANSITION;
+///
+/// The SHORTEST span this emulator gives a transient phase, where [`CLUSTER_TRANSITION`] takes
+/// the middle of that range, because of what a client does with this one: a teardown is the
+/// span every delete-then-recreate workflow waits out, and it is waited out with a BOUNDED
+/// wait — an SDK waiter, a cleanup loop, a fixture that asserts the resource is gone — so the
+/// span has to leave such a client at least one look inside the window it gives the delete, or
+/// `deleting` is what it reads until it gives up and the removal is never observed at all. It
+/// still out-lasts a request round trip by orders of magnitude, which is what keeps the
+/// `deleting` phase, and the state gates it carries, reachable for a caller that acts straight
+/// after the delete.
+pub const REPLICATION_GROUP_TEARDOWN: Duration = Duration::from_secs(2);
 
 /// How many clusters, and how many subnet groups, the store holds before a
 /// create is refused with the modelled quota fault.

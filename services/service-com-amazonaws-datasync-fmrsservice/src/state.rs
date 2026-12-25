@@ -26,6 +26,12 @@
 //! * whether the Amazon EFS file system a location names is one that service HOLDS
 //!   ([`efs_file_system`]), resolved before an Amazon EFS location is stored, so a
 //!   location is never minted on a reference no transfer could reach.
+//! * the same question about an Amazon FSx file system ([`fsx_file_system`]), which every
+//!   `CreateLocationFsx*` operation taking an `FsxFilesystemArn` resolves before it stores
+//!   a location.
+//! * the network interfaces DataSync creates in the account's own network for a task whose
+//!   locations it reaches through that network ([`network_interfaces`]), which are resources
+//!   of Amazon EC2 and are what `DescribeTask` reports for each side.
 //! * the modelled defaults ([`default_options`]) and the per-execution overlay
 //!   ([`overlay_options`]) that `CreateTask`, `StartTaskExecution` and the two
 //!   `Describe*` operations must agree on.
@@ -46,7 +52,9 @@
 pub mod agents;
 pub mod bucket_access_role;
 pub mod efs_file_system;
+pub mod fsx_file_system;
 pub mod listing;
+pub mod network_interfaces;
 pub mod pagination_token;
 pub mod tagging;
 pub mod task_report;
@@ -742,6 +750,12 @@ pub struct Task {
     pub tags: Vec<TagListEntry>,
     pub creation_time: SystemTime,
     pub current_task_execution_arn: Option<String>,
+    /// The network interfaces DataSync created in the account's own network for this task's
+    /// source and destination locations, by their ARNs — what `DescribeTask` reports and what
+    /// a delete of the task takes away again (see [`network_interfaces`]). Empty for a side
+    /// DataSync reaches over the Amazon Web Services network, which needs no interface.
+    pub source_network_interface_arns: Vec<String>,
+    pub destination_network_interface_arns: Vec<String>,
     /// Execution ARNs in creation order, for `ListTaskExecutions` later.
     pub execution_arns: Vec<String>,
 }

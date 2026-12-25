@@ -2,10 +2,10 @@
 
 //! @op GetPlanExecution
 //!
-//! Reports the persisted execution: the mode, action, Region, timestamps, step states and
-//! plan version `StartPlanExecution` recorded, with the plan itself read back from the
-//! store. `stepStates` pages on `maxResults`/`nextToken`, as the operation's
-//! `@paginated` trait declares.
+//! Reports the persisted execution: the mode, action, Region, timestamps, step states, plan
+//! version and the plan AS THE EXECUTION PINNED IT when it started, so `version`, `plan` and
+//! `stepStates` all describe the one plan version the run used. `stepStates` pages on
+//! `maxResults`/`nextToken`, as the operation's `@paginated` trait declares.
 //!
 //! The only writes this reporting operation makes are to materialise what the execution was
 //! already owed: the step progression the clock had reached (see
@@ -247,10 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             execution_region: execution.execution_region.clone(),
             recovery_execution_id: execution.recovery_execution_id.clone(),
             step_states: Some(step_states),
-            plan: store
-                .plans
-                .get(&input.plan_arn)
-                .map(crate::state::StoredPlan::as_plan),
+            // The plan the execution PINNED when it started, not the plan record as it now
+            // stands: `version` above is that same pinned version and `stepStates` were
+            // built from this configuration, so one response describes one plan version.
+            plan: Some(execution.plan.clone()),
             // Both are read off the execution record: the recovery time it MEASURED (the
             // span from its start to its end, which an execution still running has not
             // measured yet), and the report its plan's `reportConfiguration` had generated

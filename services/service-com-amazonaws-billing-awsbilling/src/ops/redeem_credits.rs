@@ -14,6 +14,13 @@
 //! module — so the applications are read back through `GetCreditAllocationHistory`
 //! and the balance they consumed through `GetCredits`.
 //!
+//! Neither store is locked while the other is held: the ledger is asked for room and
+//! released, the code is then spent under the registry's own guard, and the ledger is
+//! taken again to mint the credit — the lock discipline every cross-store path of this
+//! crate follows, so serving one request never holds two services' stores at once. A
+//! redemption the ledger has no room for by then hands the code back, so one that minted
+//! nothing has spent nothing either.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -163,23 +170,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| unavailable_store("the billing credit store is unavailable"))?;
-        // LOCK ORDER, where this handler is the only holder of both: the billing ledger
-        // FIRST, then the credit-code registry below. Taking them in that order is what
-        // makes the redemption atomic — the capacity guard that follows cannot be
-        // overtaken between the check and the insert — and a future reader of billing
-        // state from the other service must take them in the same order.
-        let mut store = state.lock();
 
         // Asked BEFORE the code is redeemed: a code is spent by the redemption that
         // takes it, so a redemption whose credit the ledger has no room for must take
-        // nothing at all.
-        if !store.has_room_for_a_credit() {
+        // nothing at all. Read under a guard this takes and RELEASES again — the
+        // registry below is another service's store, and reaching one of those while
+        // this service's guard is held must never happen, so serving this redemption
+        // holds one store at a time and never two.
+        if !state.lock().has_room_for_a_credit() {
             return Err(ledger_full());
         }
 
         // The promotion's terms come from the issued code, in the store of the service
         // that issued it: "the amount, validity period, and applicable products defined
-        // by the promotion" are the promotion's, never this request's.
+        // by the promotion" are the promotion's, never this request's. Its guard too is
+        // a temporary, released at the end of the statement, so the ledger is locked
+        // below with nothing of the registry held.
         let codes = partner_state::service_state(&*self.engine)
             .ok_or_else(|| unavailable_store("the promotional credit code registry is unavailable"))?;
         let redeemed = codes
@@ -204,6 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             currency_code: redeemed.value.currency_code.clone(),
             currency_amount: redeemed.value.amount_text(),
         };
+        // The ledger, locked for the first time in this call now that the registry's
+        // guard is gone: the mint, the insert and the application pass below are one
+        // critical section of THIS service's store and of no other.
+        let mut store = state.lock();
         let credit_id = store.mint_credit_id();
         let stored = store.insert_credit(crate::state::Credit {
             credit_id: credit_id.clone(),
@@ -240,14 +250,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             credit_status: Some(CREDIT_STATUS_ENABLED.to_string()),
             purchase_type_applications: Vec::new(),
         });
-        // The insert cannot report `false` here: it decides the same predicate the
-        // capacity guard above decided, under the same lock, so nothing can have filled
-        // the ledger in between. The invariant is asserted in a debug build, where a test
-        // sees it break; a release build answers the request rather than panicking on it.
-        debug_assert!(
-            stored,
-            "a ledger with room for a credit must store the one this redemption minted"
-        );
+        // The ledger had room for this credit when the redemption was admitted, and
+        // the two stores are no longer held at once, so another writer can have taken
+        // the last place in between. A redemption that mints nothing must take nothing
+        // either: the ledger guard goes first, and the code is then handed back under
+        // the registry's own guard, redeemable again for whoever holds it.
+        if !stored {
+            drop(store);
+            // Whether the code was still there to take back is part of the record: this
+            // handler is the only holder of either guard at a time, so a code it cannot
+            // find is one the service that ISSUED it has since withdrawn.
+            let returned = codes
+                .lock()
+                .restore_redeemed_credit_code(&input.promo_code, account_id);
+            tracing::info!(
+                operation = "RedeemCredits",
+                account_id = %account_id,
+                outcome = "refused",
+                reason = "ledger-full",
+                returned,
+                "refused a redemption the credit ledger had no room for and handed the code back"
+            );
+            return Err(ledger_full());
+        }
 
         // The record of a state-changing call: which credit was minted, for which
         // account, by redeeming a promotional code. The CODE is never recorded — anybody

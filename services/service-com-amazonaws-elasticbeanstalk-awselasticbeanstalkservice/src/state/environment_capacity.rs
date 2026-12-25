@@ -646,6 +646,59 @@ fn ec2_tags(tags: &[(String, String)]) -> Vec<Ec2Tag> {
         .collect()
 }
 
+/// What a termination has to RELEASE in the services that own those resources,
+/// read off the environment's inventory while this service's store is held.
+///
+/// The read and the release are separate on purpose: the inventory is this
+/// service's record, so it is taken under the handler's own guard, while the
+/// release reaches Auto Scaling and Amazon EC2 and therefore happens with that
+/// guard given back ([`release_environment_capacity`]). Every call that
+/// terminates an environment — `TerminateEnvironment`, and the forced
+/// `DeleteApplication` that "will terminate running environments before deleting
+/// the application" — releases through this one record, so no path can take an
+/// environment down in this service and leave its group and instances running in
+/// theirs.
+#[derive(Debug, Clone)]
+pub struct ReleasedCapacity {
+    /// The Region the environment's resources live in.
+    pub region: String,
+    /// The Auto Scaling group that launches its instances.
+    pub group_name: String,
+    /// The Amazon EC2 launch template that group launches them from.
+    pub launch_template_id: String,
+}
+
+impl ReleasedCapacity {
+    /// What terminating `environment` releases, or `None` for an environment
+    /// with no inventory at all — one whose launch provisioned none, and one the
+    /// clock has already terminated — which has no capacity to release.
+    #[must_use]
+    pub fn of(environment: &Environment) -> Option<Self> {
+        environment.resources.as_ref().map(|resources| Self {
+            region: environment.region.clone(),
+            group_name: resources.auto_scaling_group.clone(),
+            launch_template_id: resources.launch_template_id.clone(),
+        })
+    }
+
+    /// Release it in the services that own those resources. Called with NO lock
+    /// on this service's store held, as the provisioning is.
+    pub async fn release<Eng: Send + Sync + 'static>(
+        &self,
+        engine: &Eng,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) {
+        release_environment_capacity(
+            engine,
+            ctx,
+            &self.region,
+            &self.group_name,
+            &self.launch_template_id,
+        )
+        .await;
+    }
+}
+
 /// RELEASE the capacity of an environment that is being terminated: the group
 /// goes, which terminates the instances it holds, and the launch template goes
 /// with it.

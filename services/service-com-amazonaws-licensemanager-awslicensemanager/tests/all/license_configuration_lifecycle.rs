@@ -2411,9 +2411,10 @@ async fn an_unresolvable_arn_is_refused_in_the_sentence_its_operation_states() {
 
     for arn in &arns {
         // Each operation states the sentence AWS words for ITS surface: the
-        // configuration readers name the ARN, the tagging surface names a generic
-        // resource, and the update path states ownership and status without naming
-        // anything.
+        // configuration readers name the configuration, the tagging surface names a
+        // generic resource, and the update path states ownership and status without
+        // naming anything. Every ARN-naming sentence is the one single-clause form:
+        // `Invalid <resource> ARN <arn>.`
         let rows: Vec<(&str, Value, String)> = vec![
             (
                 "GetLicenseConfiguration",
@@ -2428,17 +2429,17 @@ async fn an_unresolvable_arn_is_refused_in_the_sentence_its_operation_states() {
             (
                 "ListTagsForResource",
                 json!({"ResourceArn": arn}),
-                format!("Invalid resource ARN. Resource does not exist. ARN: {arn}"),
+                format!("Invalid resource ARN {arn}."),
             ),
             (
                 "TagResource",
                 json!({"ResourceArn": arn, "Tags": tag_list(&[("k", "v")])}),
-                format!("Invalid resource ARN. Resource does not exist. ARN: {arn}"),
+                format!("Invalid resource ARN {arn}."),
             ),
             (
                 "UntagResource",
                 json!({"ResourceArn": arn, "TagKeys": ["k"]}),
-                format!("Invalid resource ARN. Resource does not exist. ARN: {arn}"),
+                format!("Invalid resource ARN {arn}."),
             ),
         ];
         for (operation, body, expected) in rows {

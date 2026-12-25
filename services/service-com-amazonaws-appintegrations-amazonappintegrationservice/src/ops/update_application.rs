@@ -222,17 +222,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An application's identity is its (`Namespace`, `Name`) pair — the invariant
-        // `CreateApplication` keeps with its `DuplicateResourceException` — and this
-        // operation cannot move an application to another namespace (the model binds no
-        // `Namespace` member here), so a rename onto a name another application in the
-        // same namespace already holds is refused rather than breaking that pair through
-        // the back door. The error is the one the MODEL puts on this operation for a
-        // clash: `smithy_query(query="operation", operation="UpdateApplication")` declares
-        // `ConflictException` (HTTP 409) — "The request conflicts with the current state
-        // of the resource" — where the create declares `DuplicateResourceException` for
-        // the same collision, and the wording is the create's, with both values read from
-        // the request and the stored record. `UpdateDataIntegration` keeps its own name
-        // invariant the same way.
+        // `CreateApplication` keeps when it refuses a second application under a pair one
+        // already holds — and this operation cannot move an application to another
+        // namespace (the model binds no `Namespace` member here), so a rename onto a name
+        // another application in the same namespace already holds is refused rather than
+        // breaking that pair through the back door. One breach of that one invariant has
+        // ONE answer: this refusal is byte for byte the create's — the same status, the
+        // same modelled error and the same fixed sentence
+        // ([`crate::state::APPLICATION_NAME_ALREADY_IN_USE`], which carries nothing from
+        // the request) — so a client cannot tell the two refusals apart by anything but
+        // the call it made. The model declares `ConflictException` (HTTP 409) here too,
+        // but that one reports a conflict with "the current state of the resource" a
+        // caller should "verify ... and retry", which a name already in use is not.
+        // `UpdateDataIntegration` keeps its own name invariant the same way.
         if let Some(name) = input.name.as_deref() {
             let namespace = state
                 .applications
@@ -242,11 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if state.applications.values().any(|record| {
                 record.id != id && record.namespace == namespace && record.name == name
             }) {
-                return Err(UpdateApplicationErrorModeled::ConflictException(
-                    ConflictException {
-                        message: Some(format!(
-                            "An application named {name} already exists in namespace {namespace}."
-                        )),
+                return Err(UpdateApplicationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::APPLICATION_NAME_ALREADY_IN_USE.to_string()),
                     },
                 )
                 .into());

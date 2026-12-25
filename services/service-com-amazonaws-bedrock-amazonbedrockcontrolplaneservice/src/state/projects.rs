@@ -73,7 +73,7 @@ pub fn project_not_found_message() -> String {
 ///
 /// Stated once here because several operations document that the default project cannot be
 /// named at all (`ListTrustedAccessPrograms`, `GetTrustedAccessProgram`, the project-scoped
-/// retention storage operations), and because [`Self::project_scope_exists`] reads the same
+/// retention storage operations), and because [`Self::project_scope_refusal`] reads the same
 /// predicate from the other side — a scope the default project satisfies.
 #[must_use]
 pub fn names_the_default_project(identifier: &str, region: &str) -> bool {
@@ -256,16 +256,31 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         self.projects.get_mut(&arn)
     }
 
-    /// Whether `identifier` names a project of this account in `region` — the SCOPE a
-    /// project-scoped call is taken under.
+    /// Which refusal an operation SCOPED to the project `identifier` names owes the caller, or
+    /// `None` when that scope resolves to a project the call may be taken under.
     ///
     /// An operation that carries an OPTIONAL `projectIdentifier` beside what it reads is
-    /// scoped to that project, so the scope has to resolve before the call is served: the
-    /// account's own projects ([`Self::project`]) and the default project every account holds
-    /// ([`DEFAULT_PROJECT_ID`]), in either spelling the identifier admits — the bare id, and
-    /// the `project/<id>` ARN, which names the project of the region it carries.
+    /// scoped to that project, and "a project that doesn't exist or is archived causes a
+    /// `ValidationException`"
+    /// (`smithy_query(query="doc",shape="GetFoundationModelRequest",member="projectIdentifier")`,
+    /// the same sentence on every member of this kind) — so the scope has to resolve AND be
+    /// [`PROJECT_STATUS_ACTIVE`] before the call is served, and which of the two it failed is
+    /// what the sentence reports ([`PROJECT_NOT_FOUND`], [`PROJECT_NOT_ACTIVE`]).
+    ///
+    /// The scope is satisfied by the account's own projects ([`Self::project`]) and by the
+    /// default project every account holds ([`DEFAULT_PROJECT_ID`]) — which no call archives
+    /// ([`DEFAULT_PROJECT_NOT_ARCHIVABLE`]), so it is always a scope a call may be taken under
+    /// — in either spelling the identifier admits: the bare id, and the `project/<id>` ARN,
+    /// which names the project of the region it carries.
     #[must_use]
-    pub fn project_scope_exists(&self, identifier: &str, region: &str) -> bool {
-        names_the_default_project(identifier, region) || self.project(identifier, region).is_some()
+    pub fn project_scope_refusal(&self, identifier: &str, region: &str) -> Option<&'static str> {
+        if names_the_default_project(identifier, region) {
+            return None;
+        }
+        match self.project(identifier, region) {
+            None => Some(PROJECT_NOT_FOUND),
+            Some(project) if project.status != PROJECT_STATUS_ACTIVE => Some(PROJECT_NOT_ACTIVE),
+            Some(_) => None,
+        }
     }
 }

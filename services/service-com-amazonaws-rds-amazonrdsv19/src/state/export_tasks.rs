@@ -184,6 +184,30 @@ pub fn export_task_quota_message(region: &str) -> String {
     )
 }
 
+/// How large the `ExportOnly` list one `StartExportTask` request carries may be, in bytes:
+/// Amazon RDS bounds the list by its total SIZE rather than by its entry count, at 200 KB
+/// (Amazon Aurora User Guide, "Exporting DB cluster snapshot data to Amazon S3",
+/// Considerations), so a list of many short selectors is served and one of few very long ones
+/// is not.
+pub const MAX_EXPORT_ONLY_BYTES: usize = 200 * 1024;
+
+/// What a request whose `ExportOnly` list is larger than [`MAX_EXPORT_ONLY_BYTES`] is refused
+/// with: the fixed sentence Amazon RDS answers, which states the published cap and carries no
+/// variable part — neither the size the request sent nor the entries it named.
+pub const EXPORT_ONLY_TOO_LARGE_MESSAGE: &str =
+    "The ExportOnly list exceeds the maximum allowed size of 200 KB.";
+
+/// Hold an `ExportOnly` list to the size Amazon RDS publishes for it
+/// ([`MAX_EXPORT_ONLY_BYTES`]): the list's size is the bytes its entries carry together, so
+/// the cap is on what the member holds rather than on how many entries it was split into.
+pub fn check_export_only_size(entries: &[String]) -> Result<(), String> {
+    let size: usize = entries.iter().map(|entry| entry.len()).sum();
+    if size > MAX_EXPORT_ONLY_BYTES {
+        return Err(EXPORT_ONLY_TOO_LARGE_MESSAGE.to_string());
+    }
+    Ok(())
+}
+
 /// What an `InvalidExportOnlyFault` carries for an `ExportOnly` entry outside the forms the
 /// member publishes: it names the entry that cannot be read and the forms one may take.
 pub fn invalid_export_only_message(entry: &str) -> String {

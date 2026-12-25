@@ -109,6 +109,7 @@ mod declared_patterns;
 mod enforced_expressions;
 mod enum_value_sets;
 mod inventory_refusals;
+mod invalid_members;
 mod stated_refusals;
 
 use service_common::audited_operation::AuditedDefinition;
@@ -152,6 +153,11 @@ const SUBJECT: &str = "Value of the input at";
 /// `Value null at '<path>' …`"): there is no submitted value to withhold, and the
 /// `null` is a fact of the request's SHAPE rather than a rendering of anything the
 /// caller sent.
+///
+/// The layer serving the Certificate INVENTORY operations states no value token at all,
+/// absent member or not ([`INVENTORY_SUBJECT`], [`StatedBy::absent_subject`]): a clause of
+/// that surface is the position and the requirement, so there is no place in it for a
+/// rendering of a value the request never carried.
 const ABSENT_SUBJECT: &str = "Value null at";
 
 /// How the subject reads when the request DID carry a value at the position and there is
@@ -228,13 +234,31 @@ impl StatedBy {
         }
     }
 
-    /// The subject of a clause of this layer about a COLLECTION the request carried values
-    /// at: the position alone under every layer, there being no one submitted text of the
-    /// collection's own to quote — stated in each layer's own phrase for a position.
+    /// The subject of a clause of this layer about an ELEMENT of a collection, which is
+    /// reported against the collection member: the position alone under every layer, the
+    /// violation being about one of the values the request carried there rather than about
+    /// the collection — stated in each layer's own phrase for a position. A clause about the
+    /// collection member's OWN bound is a different clause, and the quoting layer states the
+    /// collection in it ([`constraint_clause`]).
     fn collection_subject(self, path: &str) -> String {
         match self {
             Self::Inventory => inventory_subject(path),
             Self::Certificates | Self::Acme => withheld_subject(path),
+        }
+    }
+
+    /// The subject of a clause of this layer about a member the request NEVER SENT.
+    ///
+    /// The two layers that state a value read it as the absence it is, with the `null` the
+    /// request's shape carries at that position ([`ABSENT_SUBJECT`]). The layer that states
+    /// the position alone has nowhere to put such a token: every clause of that surface
+    /// opens with the position and nothing else ([`INVENTORY_SUBJECT`]), so an absent member
+    /// reads exactly as a position whose value it does not state — which is what makes the
+    /// value half of its clauses absent as a RULE rather than per member.
+    fn absent_subject(self, path: &str) -> String {
+        match self {
+            Self::Inventory => inventory_subject(path),
+            Self::Certificates | Self::Acme => absent_subject(path),
         }
     }
 }
@@ -291,12 +315,14 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 /// The requirement an enum violation states: WHICH values the model allows, listed in
 /// the order ACM states that enum's set in.
 ///
-/// That order is a property of the SERVICE and not of the model — it is neither the
-/// model's declaration order nor a sort of the values — so an enum this service
-/// publishes an order for ([`enum_value_sets::published_order`]) is stated in it,
-/// whichever member carried the value and whichever seam built the clause. A set no
-/// order is published for is stated as it was presented, which is the only order the
-/// emulator has a source for.
+/// That order is neither the model's declaration order nor a sort of the values: the front
+/// door in front of this service holds an enum's admissible values in a HASH TABLE keyed on
+/// each value's own text and enumerates the table rather than the type's declaration, so the
+/// set is stated in ascending bucket, a bucket holding two values reading the later-declared
+/// one first. That listing is carried per enum in [`enum_value_sets`], over the fleet's own
+/// derivation of it, so an enum this service publishes an order for is stated in it whichever
+/// member carried the value and whichever seam built the clause. A set no order is published
+/// for is stated as it was presented, which is the only order the emulator has a source for.
 fn enum_value_set<S: AsRef<str>>(allowed: &[S]) -> String {
     let presented: Vec<&str> = allowed.iter().map(AsRef::as_ref).collect();
     let values: &[&str] = match enum_value_sets::published_order(&presented) {
@@ -437,7 +463,7 @@ fn clause_subject(path: &str, violation: &Violation, stated_by: StatedBy) -> Str
         return valueless_subject(path);
     }
     let Some(stored) = violation.value.as_deref() else {
-        return absent_subject(path);
+        return stated_by.absent_subject(path);
     };
     match clause_values::stated_value(path, stored) {
         clause_values::StatedValue::Valueless => valueless_subject(path),
@@ -482,7 +508,31 @@ fn quoted_subject(path: &str, value: &str) -> String {
 
 /// Render one constraint violation the way the layer `stated_by` names states it: the input
 /// position that failed and the requirement it failed ([`clause_subject`]).
-fn constraint_clause(violation: &Violation, stated_by: StatedBy) -> Option<String> {
+fn constraint_clause(
+    violation: &Violation,
+    stated_by: StatedBy,
+    collections: &HashMap<String, String>,
+) -> Option<String> {
+    // A clause about a COLLECTION the request carried states the collection itself where it
+    // states a value at all: the validating walk has only its own count summary of one
+    // (`<n> items`, `<n> entries`), which is no rendering any caller sent. `collections`
+    // holds what the collecting walk composed for the request's own collections, keyed by the
+    // member path a clause about each is stated at; where it holds none — the seam that has
+    // the violations but not the request, or a collection past the bounds that walk states —
+    // an EMPTY collection is still determined completely by the summary (the bracketed or
+    // braced empty literal), so it is stated without reading the request back. Both
+    // restorings are the tree's shared ones, called rather than restated, so a collection
+    // this service quotes cannot drift from another service's.
+    let restored = match collections.get(&violation.path) {
+        Some(rendered) => ::service_common::validation_message::quoting_the_submitted_collection(
+            violation.clone(),
+            ::service_common::validation::SubmittedEcho::Rendered(rendered.clone()),
+        ),
+        None => ::service_common::validation_message::quoting_an_empty_submitted_collection(
+            violation.clone(),
+        ),
+    };
+    let violation = &restored;
     let requirement = requirement(&violation.kind)?;
     // A failure of the collection's own ELEMENT is reported against the
     // collection member, with the element's constraint SET nested — the position a
@@ -494,9 +544,9 @@ fn constraint_clause(violation: &Violation, stated_by: StatedBy) -> Option<Strin
     // keeps the single violated requirement, which is never wrong.
     //
     // Such a clause states the position alone, under EVERY layer: the position it names is
-    // the COLLECTION, which the request carried many values at rather than the one this
-    // violation was recorded for, so there is no submitted text of that position's own to
-    // quote.
+    // the COLLECTION, while the violation is about one of the values the request carried
+    // there, so there is no one submitted text for the clause to state. (The clause about
+    // the collection member's own bound is the one restored above.)
     let (subject, requirement) = match collection_element(&violation.path) {
         Some(collection) => (
             match (violation.sensitive, &violation.value) {
@@ -504,7 +554,7 @@ fn constraint_clause(violation: &Violation, stated_by: StatedBy) -> Option<Strin
                 // carried one, so the clause states the position with no token for it.
                 (true, _) => valueless_subject(collection),
                 (false, Some(_)) => stated_by.collection_subject(collection),
-                (false, None) => absent_subject(collection),
+                (false, None) => stated_by.absent_subject(collection),
             },
             format!(
                 "Member must satisfy constraint: [{}]",
@@ -797,11 +847,15 @@ fn ordered_violations(violations: &[Violation], stated_by: StatedBy) -> Vec<&Vio
 /// the elements tripped over.
 ///
 /// `None` declines the whole refusal — see [`requirement`].
-fn constraint_envelope(violations: &[Violation], stated_by: StatedBy) -> Option<String> {
+fn constraint_envelope(
+    violations: &[Violation],
+    stated_by: StatedBy,
+    collections: &HashMap<String, String>,
+) -> Option<String> {
     let mut clauses: Vec<String> = Vec::new();
     let mut stated: HashSet<String> = HashSet::new();
     for violation in ordered_violations(violations, stated_by) {
-        let clause = constraint_clause(violation, stated_by)?;
+        let clause = constraint_clause(violation, stated_by, collections)?;
         if stated.insert(clause.clone()) {
             clauses.push(clause);
         }
@@ -872,11 +926,20 @@ fn unissuable_root_hierarchy(violations: &[Violation]) -> (Option<String>, Vec<V
 /// broke ([`stated_refusals`]) — the two serve different operations of the same surface.
 ///
 /// `None` declines the refusal, keeping the framework's own wording — see [`requirement`].
-pub(crate) fn refusal_message(violations: &[Violation], stated_by: StatedBy) -> Option<String> {
+///
+/// `collections` is every collection the REQUEST carried, rendered and keyed by the member
+/// path a clause about each is stated at — the value a clause stated AT a collection member
+/// needs and no violation carries ([`constraint_clause`]). The seam that holds no request
+/// passes none, which leaves such a clause with the one collection a summary alone determines.
+pub(crate) fn refusal_message(
+    violations: &[Violation],
+    stated_by: StatedBy,
+    collections: &HashMap<String, String>,
+) -> Option<String> {
     let (unissuable, rest) = unissuable_root_hierarchy(violations);
     match unissuable {
         Some(message) => Some(message),
-        None => constraint_envelope(&rest, stated_by),
+        None => constraint_envelope(&rest, stated_by, collections),
     }
 }
 
@@ -1004,7 +1067,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: refusal_message(violations, inventory_refusals::serving_layer())?,
+                message: refusal_message(
+                    violations,
+                    inventory_refusals::serving_layer(),
+                    &HashMap::new(),
+                )?,
             }),
             _ => None,
         }

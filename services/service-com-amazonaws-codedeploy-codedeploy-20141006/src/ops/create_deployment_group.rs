@@ -640,6 +640,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
+            // And what becomes of the ORIGINAL environment the group's blue/green
+            // deployment would replace: a group running that deployment states the
+            // behaviour its end acts on, so a configuration that states none is
+            // refused ([`crate::state::blue_green_configuration_gate`]). Judged on
+            // the style the group would HAVE, and ordered — with the rest of the
+            // configuration's own preconditions — AHEAD of the load balancer gate
+            // below, so a configuration that is incomplete is refused for itself
+            // rather than for the load balancer the group's style requires.
+            if let Some(message) =
+                crate::state::blue_green_configuration_gate::blue_green_termination_refusal(
+                    deployment_style.as_ref(),
+                    input.blue_green_deployment_configuration.as_ref(),
+                )
+            {
+                return Err(
+                    CreateDeploymentGroupErrorModeled::InvalidBlueGreenDeploymentConfigurationException(
+                        InvalidBlueGreenDeploymentConfigurationException {
+                            message: Some(message.to_string()),
+                        },
+                    ),
+                );
+            }
             // The load balancer the group would route its traffic through, now
             // that the application whose compute platform decides whether it needs
             // one has been resolved. Ordered AHEAD of the `ecsServices` verdict

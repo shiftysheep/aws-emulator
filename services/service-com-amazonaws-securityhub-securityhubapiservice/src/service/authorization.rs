@@ -29,10 +29,25 @@
 //!   [`crate::state::hub_v2_not_enabled_message`] ([`Precondition::Conflict`]) — or, where its
 //!   model declares no conflict shape, not reported at all: the operation itself answers.
 //!
-//! A V2 operation whose model declares a NOT-FOUND shape states the absent subscription as
-//! that instead, which this service already words for the resource
-//! ([`crate::state::HUB_V2_NOT_FOUND_MESSAGE`], which `DescribeSecurityHubV2` and the feature
-//! opt-ins answer with), so none of those stands behind this decision.
+//! Which refusal an admitted operation answers follows from WHAT IT ADDRESSES, not from
+//! which shapes its model happens to declare. An operation whose own resource IS the
+//! subscription — the `/hubv2` family: `DescribeSecurityHubV2`, `UpdateSecurityHubV2` and the
+//! feature opt-ins — states its absence as the NOT-FOUND those operations declare, which this
+//! service words for that resource ([`crate::state::HUB_V2_NOT_FOUND_MESSAGE`]). Every other
+//! admitted operation addresses a resource that lives INSIDE the subscription (a V2 automation
+//! rule, an aggregator), which the request did not ask about, so an account that enabled
+//! nothing for it to live in reads the CONFLICT where the operation's model declares one — a
+//! not-found of theirs is reserved for a handle naming no such resource of a subscription that
+//! does exist.
+//!
+//! An operation of that second group whose model ALSO declares the not-found takes the
+//! decision in its own handler rather than at this gate: its handle is a `@httpLabel` whose
+//! FORM the model does not state, so the check that refuses a malformed one — which precedes
+//! every question about this service's state, as a caller-input defect does — is the
+//! operation's own, and the two refusals have to be ordered together
+//! (`crate::ops::get_automation_rule_v2`). [`REPORTED_AS_A_CONFLICT`] is therefore the
+//! operations that answer it HERE: those of the second group whose model declares no not-found
+//! at all, so nothing of theirs has to be ordered in front of it.
 //!
 //! The sentence an unauthorized call reads is the one IAM states for a call the caller may not
 //! perform: `User: ` the principal, ` is not authorized to perform: ` the action

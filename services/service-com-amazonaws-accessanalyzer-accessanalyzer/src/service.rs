@@ -46,11 +46,9 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use service_common::error_type_locator::{QualifiedErrorTypeDefinition, QualifiedErrorTypeLayer};
 use service_common::front_door::FrontDoorTable;
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, OperationRoutingTable, Refusal, Refused,
-    Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -59,15 +57,15 @@ use std::sync::Arc;
 /// framework writes for a value bound to the request URI.
 mod schema_findings;
 
-/// Serve one `crate::ops::<module>::<Operation>` per line behind this service's front door,
-/// each wrapped so that every failure it answers names its error shape in the qualified form
-/// this service's wire names one in ([`crate::state::error_type_locator`]).
+/// Serve one `crate::ops::<module>::<Operation>` per line behind this service's front door.
+///
+/// Nothing wraps the error shape each of them names: under this service's protocol the
+/// `x-amzn-errortype` header carries the error shape's own name and nothing else, which is
+/// what every renderer in the stack already writes.
 macro_rules! serve_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
-            $table.serve(QualifiedErrorTypeLayer::new(
-                crate::ops::$module::$operation::new(Arc::clone(&$engine)),
-            ));
+            $table.serve(crate::ops::$module::$operation::new(Arc::clone(&$engine)));
         )+
     };
 }
@@ -78,10 +76,10 @@ macro_rules! serve_operations {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    /// The generated definition, wrapped so that a response NO operation produced — a
-    /// pre-dispatch refusal, a routing failure, a transport failure detected up front — names
-    /// its error shape in the same qualified form as the ones the operations answer.
-    entry: QualifiedErrorTypeDefinition<crate::ServiceDefinition<Eng>>,
+    /// The generated definition, which renders a response NO operation produced — a
+    /// pre-dispatch refusal, a routing failure, a transport failure detected up front — and
+    /// names its error shape exactly as the operations' own answers do.
+    entry: crate::ServiceDefinition<Eng>,
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
@@ -149,7 +147,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             validate_policy::ValidatePolicy,
         );
         Self {
-            entry: QualifiedErrorTypeDefinition::new(crate::ServiceDefinition::new(engine)),
+            entry: crate::ServiceDefinition::new(engine),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
             front_door: front_door.finish(),
         }

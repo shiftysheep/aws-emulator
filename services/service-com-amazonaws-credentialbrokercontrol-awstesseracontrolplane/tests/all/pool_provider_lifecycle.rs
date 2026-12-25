@@ -663,10 +663,16 @@ async fn an_identifier_naming_no_pool_is_not_found() {
             "case {case:?}: must be a ResourceNotFoundException, got {answered:?}"
         );
         assert_eq!(
-            &answered.text("resourceId"),
-            identifier,
-            "case {case:?}: the refusal must echo the identifier from the request, got \
-             {answered:?}"
+            answered.at("resourceId"),
+            None,
+            "case {case:?}: the refusal must attribute the failure to no resource \
+             descriptor, got {answered:?}"
+        );
+        assert_eq!(
+            answered.at("resourceType"),
+            None,
+            "case {case:?}: the refusal must attribute the failure to no resource \
+             descriptor, got {answered:?}"
         );
     }
 }

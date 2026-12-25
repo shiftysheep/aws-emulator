@@ -24,13 +24,11 @@
 //!    is — so the transient and the refusals the model states over it are values the operations
 //!    report rather than ones nothing can observe.
 //! 2. The change still falls due, at an instant no further ahead than [`CLOSES_WITHIN`], so the
-//!    documented loop converges well inside the budget a client gives it instead of expiring
-//!    against a transient. For every outcome a client is told to POLL for, that instant is the
-//!    starting call's own ([`Owes::FromTheCall`]): the loop converges on the first probe the
-//!    client's budget pays for, whatever interval it probes at. The one exception is the window
-//!    the model states a behaviour OVER rather than only an outcome for — a deletion in flight,
-//!    whose repeat delete "succeeds without error" only while the record is still there — which
-//!    stays open across the requests a client sends next ([`STAYS_OPEN_FOR`]).
+//!    documented loop converges instead of expiring against a transient — and no sooner than
+//!    [`STAYS_OPEN_FOR`], so every one of those windows is one the requests a client sends next
+//!    arrive inside. A window of no length at all leaves the transient, the refusals the model
+//!    states over it, and the repeat delete that "succeeds without error" while the record is
+//!    still there, all unreachable.
 //!
 //! A deletion a CALLER scheduled is a different thing and is not a row here: the runtime
 //! family's `Delete…` executes after the `RecoveryWindowInDays` the request named, a duration
@@ -68,50 +66,27 @@ use crate::network_connector_lifecycle::{
 /// How far past the call that arms it the outcome of work that call STARTED may fall due.
 ///
 /// The emulator's own window has no documented length — no document states how long AWS takes
-/// to provision ENIs in a VPC — so what the rule fixes are its two ends. The CEILING is the loop
-/// the documentation prescribes: a client told to "poll the connector state until it reaches
-/// `ACTIVE`" has to see that loop converge, so the window may not outlast the budget a client
-/// gives it — and that budget is the CLIENT'S, which a workflow that polls a connector before
-/// using it may set as low as a second. A second is therefore the ceiling: anything wider is a
-/// window such a client's poll outlasts, leaving it with no terminal state at all.
-const CLOSES_WITHIN: Duration = Duration::from_secs(1);
+/// to provision ENIs in a VPC, and the only figure the create's own documentation offers is a
+/// typical ("provisioning typically takes up to 10 minutes") rather than a rule — so what this
+/// suite fixes are its two ends. The CEILING is the loop the documentation prescribes: a client
+/// told to "poll the connector state until it reaches `ACTIVE`" has to see that loop converge, so
+/// the window may not outlast a loop a client runs. Half a minute is generous room above every
+/// span this service arms and still far inside such a loop.
+const CLOSES_WITHIN: Duration = Duration::from_secs(30);
 
-/// How far past the call that arms it a window the MODEL states a behaviour over has to still
-/// be open.
+/// How far past the call that arms it a window has to still be open.
 ///
-/// One transition this control plane arms is owed over a span of the wall clock rather than from
-/// the call that armed it: a deletion in flight. `DeleteNetworkConnector` is `idempotent: true`
-/// and documented "calling delete on a connector that is already deleting or has been deleted
-/// succeeds without error", a repeat that arrives while the record is still there, and the read
-/// that finds the connector `DELETING` is another such request — each of which costs a client a
-/// network round trip and which a workflow follows with several more. A window narrower than that
-/// sequence is one no request can arrive inside, so the floor is a client exchange rather than a
-/// single hop: a tenth of a second past the call that armed the removal, which is many round
-/// trips of the calls a client sends next, with the service's own span leaving generous room
-/// above it and the ceiling above ([`CLOSES_WITHIN`]) fixing the other end.
+/// A window of no length at all is one no request can arrive inside, which leaves everything the
+/// model states over the transient unreachable: the reads that report it, the two refusals stated
+/// over a connector that is not `ACTIVE`, and — for a deletion in flight — the repeat delete
+/// `DeleteNetworkConnector` is documented for (`idempotent: true`, "calling delete on a connector
+/// that is already deleting or has been deleted succeeds without error"), which is a repeat that
+/// arrives while the record is still there. Each of those costs a client a network round trip and
+/// a workflow follows it with several more, so the floor is a client exchange rather than a single
+/// hop: a tenth of a second past the call that armed the work, which is many round trips of the
+/// calls a client sends next, with the service's own spans leaving generous room above it and the
+/// ceiling above ([`CLOSES_WITHIN`]) fixing the other end.
 const STAYS_OPEN_FOR: Duration = Duration::from_millis(100);
-
-/// Where the instant a row's starting call arms has to lie, relative to that call.
-#[derive(Clone, Copy, Debug)]
-enum Owes {
-    /// Owed FROM THE STARTING CALL: the transient is that call's own answer, and the first
-    /// report taken afterwards carries what the work reached, so the loop the documentation
-    /// prescribes converges on the first probe a client's budget pays for — whatever interval
-    /// that client probes at and however little budget it has left.
-    FromTheCall,
-    /// Owed over a window of the wall clock ([`STAYS_OPEN_FOR`]), because the model states a
-    /// behaviour over the window itself and not only over its outcome.
-    OverAWindow,
-}
-
-/// Which of the two every transition this control plane arms is.
-fn owes(owed: Owed) -> Owes {
-    match owed {
-        // The repeat delete that "succeeds without error" is stated over the window itself.
-        Owed::ConnectorDeletion => Owes::OverAWindow,
-        _ => Owes::FromTheCall,
-    }
-}
 
 /// The connector a connector row works on.
 const CONNECTOR: &str = "owed-transitions";
@@ -460,11 +435,10 @@ fn expected(owed: Owed) -> (&'static str, &'static str, &'static str) {
 }
 
 /// RULE: every transition a call of this control plane arms falls due no earlier than that call
-/// and inside the budget the documented poll gives it ([`CLOSES_WITHIN`]) — from the call itself
-/// for every outcome a client polls for, and no sooner than the requests a client sends next
-/// ([`STAYS_OPEN_FOR`]) for the one window the model states a behaviour over — so the work is in
-/// flight to whatever reaches the record while it is still owed and the documented poll still
-/// converges on the value it reaches.
+/// and inside the budget the documented poll gives it ([`CLOSES_WITHIN`]), and no sooner than the
+/// requests a client sends next ([`STAYS_OPEN_FOR`]) — so the work is in flight to whatever
+/// reaches the record while it is still owed and the documented poll still converges on the value
+/// it reaches.
 ///
 /// The window a row asserts is read off the record ([`owed_due_instants`]) and the look that has
 /// to find the work still in flight is taken with that instant held open
@@ -486,9 +460,6 @@ async fn every_transition_a_call_arms_falls_due_inside_a_client_poll_window() {
 
         let started = SystemTime::now();
         start(&router, owed, &case).await;
-        // The instant the starting call had answered by: what it armed is owed from that call
-        // onwards, so the instant it armed lies between the two.
-        let answered = SystemTime::now();
 
         // What the call armed, read off the record: the arithmetic the service did, not a span
         // anything measured.
@@ -514,26 +485,15 @@ async fn every_transition_a_call_arms_falls_due_inside_a_client_poll_window() {
                  documented poll cannot outlast (at most {CLOSES_WITHIN:?} past the call that \
                  armed it), but it is owed {ahead:?} after it"
             );
-            match owes(owed) {
-                // Rule 2 off the record, for the outcome a client polls for: it is owed from the
-                // starting call itself — no later than the instant that call answered — so the
-                // FIRST report a client takes afterwards carries it and the documented loop
-                // converges however few probes the client's budget pays for.
-                Owes::FromTheCall => assert!(
-                    *due <= answered,
-                    "case {case:?}: the transition of {what} must be owed from the call that \
-                     armed it, which had answered by {answered:?}, but it is owed at {due:?}"
-                ),
-                // Rule 2 off the record, for the one window the model states a behaviour over:
-                // it is still open to the requests the client sends after the one that armed the
-                // work, which is what makes that behaviour observable at all.
-                Owes::OverAWindow => assert!(
-                    ahead >= STAYS_OPEN_FOR,
-                    "case {case:?}: the transition of {what} must leave the window open across \
-                     the requests a client sends next (at least {STAYS_OPEN_FOR:?} past the call \
-                     that armed it), but it is owed {ahead:?} after it"
-                ),
-            }
+            // Rule 2 off the record: the window has a LENGTH, so it is still open to the
+            // requests the client sends after the one that armed the work — which is what makes
+            // the transient, and everything the model states over it, observable at all.
+            assert!(
+                ahead >= STAYS_OPEN_FOR,
+                "case {case:?}: the transition of {what} must leave the window open across \
+                 the requests a client sends next (at least {STAYS_OPEN_FOR:?} past the call \
+                 that armed it), but it is owed {ahead:?} after it"
+            );
         }
 
         // Half one: the window is open to whatever reaches the record inside it, so the

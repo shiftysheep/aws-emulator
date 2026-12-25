@@ -79,6 +79,14 @@
 //! bodies: they supply no member, which for an update is a request that sets
 //! nothing, not one the service cannot read.
 //!
+//! Every reading of the body — the wrapper's own and the codec's — is made of the
+//! document the body CARRIES rather than of the bytes as they arrived: the wrapper
+//! restates the request over the body with the content codings it travelled under
+//! undone ([`transport_decoded`]) before anything reads it. `content-encoding`
+//! states how a body travelled and not what it says, so it may not decide what the
+//! service does with the request: without that reading, the compressed octets of a
+//! request this service serves uncompressed are a body it cannot read at all.
+//!
 //! The same wrapper is why a URI-bound violation is answered with the MODELLED
 //! `ValidationException` value rather than through the refusal channel: that
 //! channel carries a code and a message only ([`Refused`]), while the modelled
@@ -112,10 +120,16 @@ use service_common::front_door::{binds_to_body, BAD_REQUEST_EXCEPTION, INVALID_R
 // The one rendering of a `@pattern` as the expression a service advertises: the model's
 // whole-value anchor pair dropped positionally, an escaped `$` left alone.
 use service_common::validation::unanchored;
+// The one reading of a request's body for a layer that reads it outside the protocol's
+// own reader: the bytes with the content codings the body TRAVELLED under undone.
+// `content-encoding` says how a body travelled rather than what it says, so the front
+// door below serves every request from that reading.
+use service_common::transport_decoded_body::decoded;
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
     OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation,
 };
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Whether IAM lets a request perform the action it asks for — the decision every
@@ -237,6 +251,16 @@ where
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // The one reading of this request's body, made before anything is said
+            // about it: the bytes with the content codings they TRAVELLED under
+            // undone. `content-encoding` states how a body travelled and not what
+            // it says, so every reading below — the refusal reading, the reading
+            // of which members the request stated as `null`, and the codec read
+            // the generated operation makes — is served the one document the
+            // request states, and the same request is answered the same whichever
+            // coding carried its body ([`transport_decoded`]).
+            let restated = transport_decoded(req);
+            let req = restated.as_ref().unwrap_or(req);
             // The protocol is read, used and dropped inside this one statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across
             // the await below would make this future non-`Send`.
@@ -332,11 +356,16 @@ pub fn sent_as_null(ctx: &OperationContext<'_>, member: &str) -> bool {
 /// codec cannot read and one that is well-formed JSON but not an object, both of
 /// which are refused before this is reached ([`read_request`]) for every operation
 /// that carries a member in the body, rather than re-judged here.
+///
+/// The document is read through the shared reading of a body with the content
+/// codings it TRAVELLED under undone ([`decoded`]), the reading every layer of this
+/// tree that reads a body outside the protocol's reader shares: what a request
+/// states about its members may not follow from how its body travelled.
 fn members_sent_as_null<O: Operation>(req: &RtRequest) -> Vec<String> {
-    let Some(bytes) = req.body().bytes() else {
+    let Some(bytes) = decoded(req) else {
         return Vec::new();
     };
-    let Ok(serde_json::Value::Object(body)) = serde_json::from_slice::<serde_json::Value>(bytes)
+    let Ok(serde_json::Value::Object(body)) = serde_json::from_slice::<serde_json::Value>(&bytes)
     else {
         return Vec::new();
     };
@@ -468,12 +497,17 @@ fn read_request<O: Operation>(
 /// The reading holds while the body IS the input structure, which is every
 /// operation of this model: no member of it binds `@httpPayload`, which would make
 /// the body one member's own value and a bare JSON scalar a legal document for it.
+///
+/// Asked of the document the body carries, through the same shared reading its
+/// neighbour asks ([`decoded`], [`members_sent_as_null`]): compressed octets are no
+/// JSON document at all, so a reading of the arrived bytes would let the one
+/// document this refusal exists for through whenever it travelled under a coding.
 fn non_object_document(input_schema: &Schema, req: &RtRequest) -> Option<ProtocolError> {
     if !reads_a_body(input_schema) {
         return None;
     }
-    let bytes = req.body().bytes()?;
-    match serde_json::from_slice::<serde_json::Value>(bytes) {
+    let bytes = decoded(req)?;
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
         Ok(serde_json::Value::Object(_)) | Err(_) => None,
         Ok(document) => Some(ProtocolError::Malformed(format!(
             "the request body is a JSON {}, and a request body is read from an object",
@@ -503,14 +537,58 @@ fn reads_a_body(input_schema: &Schema) -> bool {
         .any(|member| carried_in_the_body(input_schema, member))
 }
 
+/// The header a client states the content codings its body travelled under in.
+const CONTENT_ENCODING_HEADER: &str = "content-encoding";
+
+/// The header stating how many bytes of the body travelled. It and the coding both
+/// describe the body as it ARRIVED, so neither carries over as it was onto a request
+/// restated from the document that body carries ([`transport_decoded`]).
+const CONTENT_LENGTH_HEADER: &str = "content-length";
+
+/// `req` restated over the DOCUMENT its body carries — the bytes with the content
+/// codings they travelled under undone ([`decoded`]) — or `None` when there is
+/// nothing to restate, which is every request whose body already IS the document it
+/// states.
+///
+/// A content coding says how a body travelled rather than what it says, so it may
+/// not change what the service does with the request: a reader handed the arrived
+/// bytes reads a compressed body as if the compressed octets were the document and
+/// answers whatever reading THOSE yield — for this service, a body it cannot read at
+/// all, so a request the same client sends uncompressed and gets served would be
+/// refused for having travelled compressed. Restating it once here is what keeps
+/// every reading that follows — the front door's own and the codec's — reading the
+/// same document.
+///
+/// Everything but the body is carried over ([`without_body`]), less the two headers
+/// that describe the body as it arrived: the coding, which has been undone, and the
+/// length, which is now the document's. How far a body is read is the shared
+/// reading's own bound, so a small body naming a very large one is left as it
+/// arrived rather than expanded into memory here.
+fn transport_decoded(req: &RtRequest) -> Option<RtRequest> {
+    // An OWNED reading is exactly a body a coding was undone for: the shared reading
+    // borrows the bytes as they arrived for every other body, the ones stating no
+    // coding and the ones stating a coding they do not travel under.
+    let Cow::Owned(document) = decoded(req)? else {
+        return None;
+    };
+    let mut restated = without_body(req)?;
+    restated.headers_mut().remove(CONTENT_ENCODING_HEADER);
+    restated
+        .headers_mut()
+        .insert(CONTENT_LENGTH_HEADER, document.len().to_string());
+    *restated.body_mut() = aws_smithy_types::body::SdkBody::from(document);
+    Some(restated)
+}
+
 /// `req` with its BODY taken away: the same method, the same request target and
 /// the same headers, carrying no body bytes.
 ///
 /// What is left is the half of the request that does NOT travel in the body, so
 /// reading it is how the front door tells a body the codec could not read from a
-/// URI-bound value it could not read. `None` when the request cannot be restated
-/// — its target or method does not parse — which is reported as a failure the
-/// body was not shown to own.
+/// URI-bound value it could not read, and it is also the half every request this
+/// front door restates keeps ([`transport_decoded`]). `None` when the request
+/// cannot be restated — its target or method does not parse — which is reported as
+/// a failure the body was not shown to own.
 fn without_body(req: &RtRequest) -> Option<RtRequest> {
     let mut stripped = RtRequest::new(aws_smithy_types::body::SdkBody::empty());
     stripped.set_method(req.method()).ok()?;

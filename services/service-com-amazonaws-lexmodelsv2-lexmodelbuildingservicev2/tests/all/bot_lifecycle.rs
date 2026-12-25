@@ -876,7 +876,8 @@ async fn a_bot_name_stays_unique_in_the_account() {
     let first = create_bot(&router, &create_body("TakenName", 300, json!({}))).await;
     let second = create_bot(&router, &create_body("OtherName", 300, json!({}))).await;
 
-    // Creating a second bot with a name already in use is refused.
+    // Creating a second bot with a name already in use is refused as a failed
+    // precondition: the create models both errors and answers this one for a taken name.
     let (status, response) = call(
         &router,
         "PUT",
@@ -885,13 +886,13 @@ async fn a_bot_name_stays_unique_in_the_account() {
     )
     .await;
     assert_eq!(
-        status, 409,
+        status, 412,
         "a duplicate botName must be refused, got {status} {response:?}"
     );
     assert_eq!(
         error_code(&response),
-        "ConflictException",
-        "expected ConflictException for a duplicate botName, got {response:?}"
+        "PreconditionFailedException",
+        "expected PreconditionFailedException for a duplicate botName, got {response:?}"
     );
 
     // Renaming a bot onto a name already in use is refused the same way.

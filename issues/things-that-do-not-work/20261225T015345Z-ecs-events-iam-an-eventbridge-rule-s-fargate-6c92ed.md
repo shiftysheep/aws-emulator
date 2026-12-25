@@ -1,0 +1,45 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: ecs__events__iam.ecs-target-assign-public-ip-governs-the-eventbridge-launched-tasks-real-public-ip
+Issue-Finder-Service: com.amazonaws.eventbridge#AWSEvents
+Issue-Trace-Services: com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113 com.amazonaws.eventbridge#AWSEvents com.amazonaws.iam#AWSIdentityManagementV20100508
+Issue-Commit: 0c44c725fdc019652c0ef0c7a72e219ec1f29b83
+
+# ecs__events__iam: an EventBridge rule's Fargate ECS targets produce no launched task, ENI or AssignPublicIp outcome — the AssignPublicIp differential reaches no verdict
+
+> _Note: this issue was identified against the code base at commit `0c44c725fdc019652c0ef0c7a72e219ec1f29b83`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+PutTargets
+
+## Description
+1 net-new root cause, grounded in the single failing check under the `ecs__events__iam` heading of this replay, which the report marks neither ALREADY FILED nor OWNED (no open issue carries its current replay key).
+
+Related but NOT covering (named so a fixer sees this seam's history; none of them owns this check's replay key, and a similar open issue does not cover a live failure): 20261224T235946Z-ecs-events-iam-the-eventbridge-ecs-target-assignpublicip.md, 20261224T223746Z-ecs-events-iam-the-eni-attachment-of-an.md, 20261224T204232Z-ecs-events-iam-an-eventbridge-rule-s-fargate-faf349.md, 20261224T165702Z-ecs-events-iam-an-eventbridge-ecs-target-s--r2.md, 20261224T160323Z-ecs-events-iam-an-eventbridge-rule-s-fargate-0c8824.md, 20261223T165457Z-ecs-events-iam-an-eventbridge-rule-s-fargate-fe3776.md, 20261223T035447Z-ecs-events-iam-events-ecs-an-eventbridge-rule-s-ecs-fargate.md.
+
+Cause 1 of 1: an EventBridge rule carrying two otherwise identical Fargate ECS targets that differ only in EcsParameters.NetworkConfiguration.awsvpcConfiguration.AssignPublicIp (ENABLED vs DISABLED) produces no observable outcome at all — no task per target, no terminal ENI attachment, and therefore no public-IP differential.
+  AWS: Smithy (com.amazonaws.eventbridge#AwsVpcConfiguration.AssignPublicIp: "Specifies whether the task's elastic network interface receives a public IP address. You can specify ENABLED only when LaunchType in EcsParameters is set to FARGATE"; com.amazonaws.eventbridge#EcsParameters.TaskDefinitionArn required, NetworkConfiguration "required if LaunchType is FARGATE") binds the flag to the ENI of the task EventBridge actually launches. PutTargets on such targets answers 200 with FailedEntryCount 0, PutEvents of a matching event answers 200 with FailedEntryCount 0, and each matching event makes EventBridge call ecs:RunTask once per target, so ListTasks (desiredStatus RUNNING and STOPPED) + DescribeTasks show one task per target carrying that target's Input containerOverrides environment marker. The awsvpc task then has an attachment of type ElasticNetworkInterface whose status settles at ATTACHED with a networkInterfaceId detail of form eni-<id> (ECS Attachment.status valid values include ATTACHING/ATTACHED/DETACHED/DELETED/FAILED), and ec2:DescribeNetworkInterfaces reports Association.PublicIp set to a globally routable address for the ENABLED target's ENI and no Association.PublicIp for the DISABLED twin. The delivery timing itself is recorded behavior only: each of those API calls answers in ordinary API time.
+  Emulator: nothing is answered for the launch leg. The replay records only `the check timed out: its process outlived its 60s budget and was killed` — no assertion in the check is reached, so there is no HTTP status, no error code and no message from any step, and the check's own diagnostics ("after N event(s) ... the targets launched [], expected one task per target" / "ENI attachment for task ... ended ... instead of ATTACHED") never appear. Hypothesis (the report carries no emulator response, so neither the model nor the recording states this): the run blocks in its launch poll because PutRule/PutTargets/PutEvents all return success but the rule's ECS targets never make a task visible to ListTasks/DescribeTasks, so the loop republishes and re-polls until it is killed; a prior filing against this same check observed a DISABLED task's ENI attachment resting at DELETED, so the awsvpc attachment state machine is the other candidate.
+  Why: a client wiring EventBridge to ECS gets neither a launch nor a refusal. PutTargets reports FailedEntryCount 0 and PutEvents reports FailedEntryCount 0, yet no task, no ENI and no error ever appears, so a scheduled-task architecture is indistinguishable from a broken one. Because no outcome is produced, the single behavior AssignPublicIp exists for — a real public address on the ENABLED task's ENI and none on the DISABLED one — can never be verified, so a workload deployed with the wrong value ships undetected.
+  Fix: the EventBridge rule-delivery component for ECS targets (the path that calls RunTask with the target's RoleArn, EcsParameters.TaskDefinitionArn, LaunchType and NetworkConfiguration and makes the resulting task visible to ListTasks/DescribeTasks), plus the ECS awsvpc attachment state machine that must drive the ElasticNetworkInterface attachment to ATTACHED and publish its networkInterfaceId, plus the EC2 network-interface state that must carry Association.PublicIp exactly when assignPublicIp is ENABLED. No step of that path may leave the caller with neither a result nor an error.
+  Traces: ecs__events__iam.ecs-target-assign-public-ip-governs-the-eventbridge-launched-tasks-real-public-ip.
+
+## Evidence
+Replay of simparity-behavioral-aws-v1 against this checkout. Per-service pass rate: ecs__events__iam 9/10 (90%), 1 failed — the check below, the only failure under that heading, marked neither ALREADY FILED nor OWNED.
+
+[mismatch] ecs__events__iam.ecs-target-assign-public-ip-governs-the-eventbridge-launched-tasks-real-public-ip
+  Error: the check timed out: its process outlived its 60s budget and was killed
+
+Expected (AWS), in order: PutTargets with the two ECS targets answers FailedEntryCount 0; PutEvents of a matching event answers FailedEntryCount 0; a cluster poll (ListTasks RUNNING + STOPPED, then DescribeTasks) shows one task per target, resolved by the SIM2REAL_TARGET container-override environment marker; each task reports an attachment of type 'ElasticNetworkInterface' with status 'ATTACHED' and a details entry networkInterfaceId of form eni-<id>; DescribeNetworkInterfaces reports Association.PublicIp set to a globally routable address for the AssignPublicIp=ENABLED task's ENI and no Association.PublicIp for the DISABLED twin's.
+
+Actual (emulator): no response for any of those observables is recorded; the process is killed at the harness budget with no assertion reached — no status, no error code, no message.
+
+The 60 s figure is the harness's own cap, and cluster/role/family names, task ARNs, ENI ids, MAC addresses and IP addresses are per-run values, not requirements. The requirement is that every event matching the rule launches one task per ECS target, that each awsvpc task's ENI attachment reaches ATTACHED with a networkInterfaceId, and that Association.PublicIp is present exactly for the ENABLED target.
+
+## Steps to Reproduce
+1. Build and boot the emulator from this checkout and replay simparity-behavioral-aws-v1; re-run ecs__events__iam.ecs-target-assign-public-ip-governs-the-eventbridge-launched-tasks-real-public-ip (report heading `ecs__events__iam`).
+2. Isolate the launch leg by hand: ecs.CreateCluster; iam.CreateRole for a task role trusting ecs-tasks.amazonaws.com and an EventBridge role trusting events.amazonaws.com with an inline policy allowing ecs:RunTask on * and iam:PassRole on the task role; ecs.RegisterTaskDefinition(family=<f>, cpu='256', memory='512', networkMode='awsvpc', requiresCompatibilities=['FARGATE'], taskRoleArn/executionRoleArn=<task role>).
+3. events.PutRule(Name=<r>, EventPattern={"source":["<token>"]}); events.PutTargets(Rule=<r>, Targets=[two ECS targets identical except EcsParameters.NetworkConfiguration.awsvpcConfiguration.AssignPublicIp='ENABLED' vs 'DISABLED', each with Input={"containerOverrides":[{"name":"CodeTestContainer","environment":[{"name":"SIM2REAL_TARGET","value":"public"|"private"}]}]}]). Confirm FailedEntryCount is 0.
+4. events.PutEvents(Entries=[{Source:'<token>', DetailType:'deploy', Detail:'{}'}]), then poll ecs.ListTasks(cluster=<c>, desiredStatus='RUNNING') and 'STOPPED' plus ecs.DescribeTasks. Expected: one task per marker within seconds. Record whether any task ever appears — that pins the blocked leg to delivery/RunTask.
+5. If tasks do appear, poll ecs.DescribeTasks for each task's ElasticNetworkInterface attachment until terminal: expected 'ATTACHED' with networkInterfaceId. Then ec2.DescribeNetworkInterfaces(NetworkInterfaceIds=[<eni>]): expected Association.PublicIp set (globally routable) for the ENABLED task and absent for the DISABLED one.

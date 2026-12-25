@@ -255,6 +255,44 @@ impl SerializableStruct for TaggingRefusal {
     }
 }
 
+/// Whether `message` is one of the documents [`validation_report_document`] renders: the
+/// layer's own one-member document, with the report inside it.
+///
+/// Read as a CONSUMER reads one — the apostrophe quoting undone, the document parsed, and its
+/// one `message` member found — rather than by its opening characters, so a sentence that
+/// merely begins and ends like a document is not mistaken for one. That quoting is what tells
+/// the layer's framing apart from a plain JSON encoding, so a document is recognised only where
+/// undoing it leaves exactly one member and nothing else.
+#[must_use]
+pub fn frames_a_validation_report(message: &str) -> bool {
+    let Ok(document) = serde_json::from_str::<serde_json::Value>(&message.replace("\\'", "'"))
+    else {
+        return false;
+    };
+    document
+        .as_object()
+        .is_some_and(|members| members.len() == 1 && members.get("message").is_some_and(serde_json::Value::is_string))
+}
+
+/// `body` as the layer HANDS a request-validation report on: the document it rendered,
+/// unnested — or `None` when the body carries no such document.
+///
+/// The layer does not wrap the document in an envelope of its own: it passes the document on,
+/// so the payload a client reads IS that document, apostrophe quoting and all. A body is one
+/// of these when it carries exactly one `message` member whose value is such a document
+/// ([`frames_a_validation_report`]); every other failure body \u2014 the layer's own fixed
+/// sentences among them \u2014 reads as `None` here and is answered exactly as it was rendered.
+#[must_use]
+pub fn handed_on_validation_report(body: &[u8]) -> Option<Vec<u8>> {
+    let document: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let members = document.as_object()?;
+    if members.len() != 1 {
+        return None;
+    }
+    let report = members.get("message")?.as_str()?;
+    frames_a_validation_report(report).then(|| report.as_bytes().to_vec())
+}
+
 /// A request-validation report as the resource-tagging layer PASSES IT ON: the report as the
 /// one `message` member of the layer's own document, which is what becomes the value of the
 /// refusal's `message` member — the layer hands on the document it rendered, not the report
@@ -270,7 +308,10 @@ impl SerializableStruct for TaggingRefusal {
 /// It lives here for the reason the rest of this module does: this is one layer's rendering,
 /// in front of every service it fronts, so two of those services must not word it
 /// differently. Each service still builds its own report — the member that layer names its
-/// tags at and the clause the broken rule earns are the service's to state.
+/// tags at and the clause the broken rule earns are the service's to state — and WHERE the
+/// document travels is the front door's: a family whose front door hands it on as the whole
+/// payload answers [`handed_on_validation_report`] with it, while one that nests it answers
+/// the document as its refusal's `message`.
 #[must_use]
 pub fn validation_report_document(report: &str) -> String {
     // `Value`'s rendering of a string is infallible, which a `to_string` of the `&str`
@@ -281,7 +322,7 @@ pub fn validation_report_document(report: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::validation_report_document;
+    use super::{handed_on_validation_report, validation_report_document, TAG_NOT_FOUND_MESSAGE};
     use serde_json::Value;
 
     /// What a client does with one of these documents: undo the apostrophe quoting the layer
@@ -416,5 +457,89 @@ mod tests {
              \\'removedTagKeys\\' failed\"}",
             "the document's bytes must be the layer's framing of the report, got {document:?}"
         );
+    }
+
+    /// RULE: a refusal body that CARRIES one of these documents as its one `message` member is
+    /// the layer handing that document on, so the document itself is what goes out; a body that
+    /// carries anything else is not, and is answered exactly as it was rendered.
+    ///
+    /// The rows span what the rule generalises over: whose report it is (a map a call merges, a
+    /// list of keys it removes), the sentences the layer and the serving service word of their
+    /// own — which are no documents — a body that carries the document BESIDE another member,
+    /// one that carries no `message` at all, an empty body, a body that is no JSON object (a
+    /// bare string, a list), and a body that is not JSON at all.
+    #[test]
+    fn a_body_carrying_the_layers_document_hands_that_document_on() {
+        let merged = validation_report_document(
+            "1 validation error detected: Value '{env=prod}' at 'addedTags' failed",
+        );
+        let removed = validation_report_document(
+            "1 validation error detected: Value '[env]' at 'removedTagKeys' failed",
+        );
+        // (case, the rendered body, the document it hands on)
+        let rows: Vec<(&str, String, Option<String>)> = vec![
+            (
+                "a report of a map a call merges",
+                serde_json::json!({ "message": merged.clone() }).to_string(),
+                Some(merged.clone()),
+            ),
+            (
+                "a report of a list of keys a call removes",
+                serde_json::json!({ "message": removed.clone() }).to_string(),
+                Some(removed),
+            ),
+            (
+                "the layer's own fixed sentence",
+                serde_json::json!({ "message": TAG_NOT_FOUND_MESSAGE }).to_string(),
+                None,
+            ),
+            (
+                "a sentence the serving service words itself",
+                serde_json::json!({ "message": "Invalid ARN specified in the request" })
+                    .to_string(),
+                None,
+            ),
+            (
+                "the document beside another member",
+                serde_json::json!({ "message": merged.clone(), "__type": "BadRequestException" })
+                    .to_string(),
+                None,
+            ),
+            (
+                "a body carrying no message at all",
+                serde_json::json!({ "reason": merged.clone() }).to_string(),
+                None,
+            ),
+            (
+                "a message that opens and closes like a document but carries two members",
+                serde_json::json!({
+                    "message": "{\"message\": \"one\", \"other\": \"two\"}"
+                })
+                .to_string(),
+                None,
+            ),
+            (
+                "a message that opens and closes like a document and parses as nothing",
+                serde_json::json!({ "message": "{\"message\": unquoted}" }).to_string(),
+                None,
+            ),
+            ("an empty body", String::new(), None),
+            (
+                "a body that is a bare JSON string",
+                serde_json::Value::from(merged.as_str()).to_string(),
+                None,
+            ),
+            ("a body that is a JSON list", "[]".to_string(), None),
+            ("a body that is not JSON at all", "not json".to_string(), None),
+        ];
+
+        for (case, body, handed_on) in rows {
+            let got = handed_on_validation_report(body.as_bytes())
+                .map(|bytes| String::from_utf8(bytes).expect("the document is text"));
+            assert_eq!(
+                got, handed_on,
+                "case {case:?}: expected {handed_on:?} handed on out of {body:?}, got {got:?}"
+            );
+        }
     }
 }

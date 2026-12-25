@@ -1764,8 +1764,8 @@ impl ChannelRecord {
             .and_then(|membership| membership.sub_channel_id.as_deref())
     }
 
-    /// The SUB-CHANNEL a MESSAGE operation by `caller` that names `sub_channel_id` addresses
-    /// on this channel, and why it addresses none when it addresses none.
+    /// The SUB-CHANNEL a MESSAGE operation that names `sub_channel_id` addresses on this
+    /// channel, and why it addresses none when it addresses none.
     ///
     /// A channel created with an `ElasticChannelConfiguration` keeps its messages in its
     /// SUB-CHANNELS rather than on the channel itself — the same fact that leaves such a
@@ -1777,20 +1777,26 @@ impl ChannelRecord {
     /// ([`Self::member_sub_channel`]). A channel with no such configuration has no
     /// sub-channels, so its messages belong to the channel itself and the scope is `None`.
     ///
+    /// `caller` is the identity whose own membership supplies that fallback, and `None` for
+    /// an operation that is made by no member of the channel — a channel flow processor's
+    /// callback, which carries no `x-amz-chime-bearer` and so has no placement of its own to
+    /// fall back on — which therefore addresses only the sub-channel it NAMES.
+    ///
     /// One function, so every operation over a channel's messages — the send that appends
-    /// one, the readers that report them and the writes that edit, redact or delete one —
-    /// decides from the same place which messages its request is about.
+    /// one, the readers that report them and the writes that edit, redact, delete or settle
+    /// one — decides from the same place which messages its request is about.
     pub fn message_sub_channel(
         &self,
         sub_channel_id: Option<&str>,
-        caller: &str,
+        caller: Option<&str>,
     ) -> Result<Option<String>, MessageScopeRefusal> {
         self.sub_channel_admission(sub_channel_id)
             .map_err(MessageScopeRefusal::from)?;
         if !self.is_elastic() {
             return Ok(None);
         }
-        self.member_sub_channel(caller)
+        caller
+            .and_then(|caller| self.member_sub_channel(caller))
             .map(|placed_in| Some(placed_in.to_string()))
             .ok_or(MessageScopeRefusal::SubChannelRequired)
     }
@@ -2332,27 +2338,47 @@ impl ChannelRecord {
         self.message_idempotency.insert(
             client_request_token,
             RememberedRequest {
-                result: message_id,
+                result: message_id.clone(),
                 fingerprint: request_fingerprint,
             },
         );
-        self.enforce_message_retention_bounds();
+        self.enforce_message_retention_bounds(&message_id);
     }
 
-    /// Drop the OLDEST messages until this channel is inside both
-    /// [`MAX_MESSAGES_PER_CHANNEL`] and [`MAX_MESSAGE_BYTES_PER_CHANNEL`], each eviction
-    /// taking the `message_idempotency` record that named the evicted message with it.
+    /// Drop the OLDEST messages OTHER than the one `just_written` names until this channel is
+    /// inside both [`MAX_MESSAGES_PER_CHANNEL`] and [`MAX_MESSAGE_BYTES_PER_CHANNEL`], each
+    /// eviction taking the `message_idempotency` record that named the evicted message with
+    /// it.
     ///
     /// One function for the budget, called by every path that GROWS what a channel retains —
     /// the send that appends a message, the edit that replaces one's content and the
     /// channel-flow callback that rewrites one — so both bounds really do apply
     /// unconditionally and no retention path escapes them.
-    pub fn enforce_message_retention_bounds(&mut self) {
-        while !self.messages.is_empty()
-            && (self.messages.len() > MAX_MESSAGES_PER_CHANNEL
-                || self.stored_bytes() > MAX_MESSAGE_BYTES_PER_CHANNEL)
+    ///
+    /// Every such path reports the message it just committed back to its caller, so that
+    /// record is not the eviction's to take: making room for a write by deleting the very
+    /// record the write committed would report a success for a message no later reader can
+    /// find. The record a request just wrote is therefore passed in and skipped, and the
+    /// oldest OTHER message is evicted in its place — which costs the budget nothing, because
+    /// a single record can never be larger than [`MAX_MESSAGE_BYTES`] while the channel's
+    /// budget is a whole multiple of it. It matters only where that record is the channel's
+    /// oldest: on the append path the record is pushed at the END, so it is never the first
+    /// candidate anyway.
+    pub fn enforce_message_retention_bounds(&mut self, just_written: &str) {
+        while self.messages.len() > MAX_MESSAGES_PER_CHANNEL
+            || self.stored_bytes() > MAX_MESSAGE_BYTES_PER_CHANNEL
         {
-            let evicted = self.messages.remove(0);
+            // The oldest message the eviction may take, and `None` when the only message
+            // left is the one this request just wrote — which ends the loop rather than
+            // deleting it.
+            let Some(oldest) = self
+                .messages
+                .iter()
+                .position(|message| message.message_id != just_written)
+            else {
+                break;
+            };
+            let evicted = self.messages.remove(oldest);
             self.message_idempotency
                 .retain(|_, remembered| remembered.result != evicted.message_id);
         }
@@ -2953,10 +2979,12 @@ pub use paged_views::{
 
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
 /// holds — served to this service's own callers and PUBLISHED by its deletes for the siblings
-/// that serve the same routes. See [`tagging_refusal`].
+/// that serve the same routes — and the ONE decision the three tagging routes judge a
+/// `ResourceARN` by. See [`tagging_refusal`].
 mod tagging_refusal;
 pub use tagging_refusal::{
-    absent_tagged_resource_message, withdrawal_for, ABSENT_TAGGED_RESOURCE_CODE,
+    absent_tagged_resource_message, tagging_refusal, withdrawal_for, TaggingAddressRefusal,
+    ABSENT_TAGGED_RESOURCE_CODE,
 };
 
 /// The automatic DELETION a channel's `ExpirationSettings` owe, and the sweep that
@@ -2999,9 +3027,10 @@ pub enum MessageScopeRefusal {
     /// The request named a `SubChannelId` of an elastic channel, which nothing here serves —
     /// [`SubChannelRefusal::SubChannelsUnserved`].
     SubChannelsUnserved,
-    /// The channel IS elastic and the request names no `SubChannelId`, while the caller's own
-    /// membership was placed in no sub-channel: the modelled `BadRequestException` with
-    /// [`ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE`].
+    /// The channel IS elastic and the request names no `SubChannelId`, while it has no
+    /// placement of its own to fall back on — a caller whose membership the channel placed in
+    /// no sub-channel, or an operation made by no member of the channel at all: the modelled
+    /// `BadRequestException` with [`ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE`].
     SubChannelRequired,
 }
 

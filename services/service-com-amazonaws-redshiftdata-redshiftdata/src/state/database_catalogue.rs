@@ -264,6 +264,13 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
                 }
                 Ok(())
             }
+            // And the datashares the warehouse holds, changed where they live
+            // for the same reason: a datashare is named by the producer
+            // NAMESPACE, so it belongs to the warehouse and not to the one
+            // database the statement ran on ([`super::data_shares`]).
+            CatalogueEffect::DataShare(statement) => {
+                self.apply_data_share(target, connected, statement)
+            }
         }
     }
 }

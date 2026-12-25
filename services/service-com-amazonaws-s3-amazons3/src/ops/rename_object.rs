@@ -227,15 +227,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The SOURCE this rename names, read off `x-amz-rename-source`: "you can use
         // RenameObject by specifying an existing object's name as the source" (this
-        // operation's own documentation), optionally with the bucket in front of it, and
-        // "within the same directory bucket" — so what the value names is a key of the
-        // bucket this request addressed ([`source_key`]). A value naming no key at all names
-        // no source object, which is a parameter that is not valid for this request.
-        let Some(source_key) = source_key(&input.rename_source, &input.bucket) else {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
-                crate::state::INVALID_REQUEST_MESSAGE,
+        // operation's own documentation), "within the same directory bucket" — so what the
+        // value names is the KEY of an object of the bucket this request addressed
+        // ([`source_key`]). A value naming no key at all — one that is empty, or that is
+        // nothing but the leading slash the member's pattern admits — names no source object,
+        // which S3 answers by naming the member it rejected and the value it carried
+        // ([`INVALID_RENAME_SOURCE_KEY_MESSAGE`], recorded behaviour).
+        let Some(source_key) = source_key(&input.rename_source) else {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::service::object_write::RENAME_SOURCE_HEADER,
+                Some(&input.rename_source),
+                INVALID_RENAME_SOURCE_KEY_MESSAGE,
             ));
         };
         let asked = crate::state::CompletedRename {
@@ -244,18 +246,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             source_key: source_key.clone(),
         };
 
-        // The DESTINATION's `If-None-Match` "expects the `*` character (asterisk)"
-        // (`RenameObjectRequest$DestinationIfNoneMatch`), so a specific entity tag in it asks
-        // for a rename conditioned on WHICH representation the destination holds —
-        // functionality the header implies and the operation does not implement, refused
-        // through the one rule every write carrying that member is judged by
-        // ([`crate::state::if_none_match_is_unsupported`]) and before anything is moved.
-        if crate::state::if_none_match_is_unsupported(input.destination_if_none_match.as_deref()) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented_header_value(
-                crate::state::IF_NONE_MATCH_CONDITION,
-                crate::state::IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE,
-            ));
-        }
+        // The DESTINATION's `If-None-Match` is HONOURED whatever entity tag it names, rather
+        // than refused for its value: the member "expects the `*` character (asterisk)"
+        // (`RenameObjectRequest$DestinationIfNoneMatch`), and what the condition asks either way
+        // is that the destination hold nothing — "renames the object only if the destination
+        // does not already exist in the specified directory bucket. If the object does exist
+        // when you send a request with `If-None-Match:*`, the S3 API will return a 412
+        // Precondition Failed error" — so a rename naming a specific tag is served exactly as
+        // one naming the wildcard is (recorded behaviour), through the one rule every
+        // conditional write of this service is judged by
+        // ([`crate::state::unmet_write_precondition`], below). This operation therefore does
+        // NOT take the unsupported-value refusal the one-shot object write answers such a value
+        // with (`crate::state::if_none_match_is_unsupported`): that refusal is about
+        // functionality a WRITE's own member implies, and a rename implements the condition.
 
         // Everything this rename decides is decided under ONE guard, so no reader can see
         // the destination written while the source is still there, and two concurrent
@@ -341,12 +344,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both are read before anything is written, so every precondition below is judged
         // against the state this rename starts from.
         let Some(source) = bucket.object(&source_key).cloned() else {
-            // About the SOURCE key, which is not the one the request addressed — the
-            // addressed key is the destination — so the refusal names it itself.
+            // About the SOURCE, which is not what the request addressed — the addressed key is
+            // the destination — so the refusal names it itself, as the request STATED it: the
+            // `<Key>` of this envelope carries the `x-amz-rename-source` value exactly as it
+            // arrived (recorded behaviour), which is the only form that says which object was
+            // looked for however the client wrote it — bucket-qualified or not, with or
+            // without the leading slash the member's own pattern admits
+            // (`RenameSource: {pattern: "^\\/?.+\\/.+$"}`).
             return Err(crate::scaffolded::Scaffolded::Modeled(
                 RenameObjectErrorModeled::NoSuchKey(NoSuchKey {}),
             )
-            .naming_object(&source_key, None));
+            .naming_object(&input.rename_source, None));
         };
         let destination = bucket.object(&input.key).cloned();
 
@@ -436,24 +444,23 @@ fn client_token(input: &RenameObjectInput) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
-/// The KEY the rename source `source` names in the bucket named `bucket`, or `None` for a
-/// value that names no key at all.
+/// The KEY the rename source `source` names, or `None` for a value that names no key at all.
 ///
-/// "You can use RenameObject by specifying an existing object's name as the source and the
-/// new name of the object as the destination WITHIN THE SAME directory bucket" (this
-/// operation's own documentation): the source is an object of the bucket the request
-/// addressed, so what the value names is a key of that bucket — written either as the key
-/// alone or with the bucket in front of it, and with the one leading slash the member's own
-/// pattern admits (`^\/?.+\/.+$`). Only the addressed bucket's own name is read as such a
-/// qualifier, because a key may itself contain slashes and nothing else in the value can tell
-/// a bucket from the first segment of a key.
-fn source_key(source: &str, bucket: &str) -> Option<String> {
-    let value = source.strip_prefix('/').unwrap_or(source);
-    let key = value
-        .strip_prefix(&format!("{bucket}/"))
-        .unwrap_or(value)
-        .to_string();
-    (!key.is_empty()).then_some(key)
+/// "You can use RenameObject by specifying an existing object's NAME as the source and the new
+/// name of the object as the destination WITHIN THE SAME directory bucket" (this operation's
+/// own documentation): the source is an object of the bucket the request addressed — a rename
+/// moves an object inside one bucket, and nothing in the request says another — so what the
+/// value states is that object's NAME, exactly as it states it.
+///
+/// Nothing is taken off the value and no segment of it is read as a BUCKET: recorded behaviour
+/// resolves it against the key it spells in full, so a source stating the bucket in front of the
+/// name names the key `<bucket>/<name>` and a source stating a leading slash names the key that
+/// begins with one — each resolving against the object of THAT name, and refused as a source
+/// that is not there where the bucket holds none. A key may carry slashes and a leading slash of
+/// its own, and nothing in the value can tell one from a qualifier, which is why no reading here
+/// tries to.
+fn source_key(source: &str) -> Option<String> {
+    (!source.is_empty()).then(|| source.to_string())
 }
 
 /// The SOURCE precondition this request carries that does NOT hold against `source`, named
@@ -546,13 +553,12 @@ fn unmet_destination_condition(
     Some(renamed_condition(unmet, DESTINATION_CONDITION_HEADERS))
 }
 
-/// The header THIS operation binds the condition the shared rule named (`unmet`) from.
+/// The CONDITION the refusal names for the one the shared rule reported (`unmet`).
 ///
-/// The shared rule names the member by the COPY source's header, because that is the request
-/// it was written for; `headers` is the pair list that maps each of them to the header the
-/// same condition arrives on here, so one rule can judge both operations' conditions and each
-/// refusal still names the header the client wrote. A condition with no row keeps the name
-/// the rule gave it.
+/// The shared rule names the member by the COPY source's header, because that is the request it
+/// was written for; `headers` is the pair list that maps each of them to what a refusal of THIS
+/// operation names it, so one rule can judge both operations' conditions. A condition with no
+/// row keeps the name the rule gave it.
 fn renamed_condition(unmet: &'static str, headers: ConditionHeaders) -> &'static str {
     headers
         .iter()
@@ -561,33 +567,43 @@ fn renamed_condition(unmet: &'static str, headers: ConditionHeaders) -> &'static
         .unwrap_or(unmet)
 }
 
-/// The rows [`renamed_condition`] reads: `(the shared rule's name, this operation's header)`.
+/// The rows [`renamed_condition`] reads: `(the shared rule's name, what this operation names)`.
 type ConditionHeaders = &'static [(&'static str, &'static str)];
 
-/// The four headers this operation binds its SOURCE conditions from
-/// (`smithy_query(query="operation",operation="RenameObject")`).
+/// What a refusal of this operation names each of the four conditions a request carries about
+/// its SOURCE: the GENERIC condition the header states rather than the header itself.
+///
+/// Recorded behaviour: a rename refused for a source condition carries `If-Match` in its
+/// `<Condition>` where the request stated the condition in `x-amz-rename-source-if-match`
+/// (`smithy_query(query="operation",operation="RenameObject")` reports the four
+/// `x-amz-rename-source-if-*` bindings). The member states WHICH CONDITION did not hold, and the
+/// condition a rename states about its source is the same `If-Match`, `If-None-Match`,
+/// `If-Modified-Since` or `If-Unmodified-Since` a request states about any representation — the
+/// prefixed headers are how a rename says it means the SOURCE, which is not part of the
+/// condition's own name.
 const SOURCE_CONDITION_HEADERS: ConditionHeaders = &[
     (
         crate::state::COPY_SOURCE_IF_MATCH_CONDITION,
-        crate::state::RENAME_SOURCE_IF_MATCH_CONDITION,
+        crate::state::IF_MATCH_CONDITION,
     ),
     (
         crate::state::COPY_SOURCE_IF_NONE_MATCH_CONDITION,
-        crate::state::RENAME_SOURCE_IF_NONE_MATCH_CONDITION,
+        crate::state::IF_NONE_MATCH_CONDITION,
     ),
     (
         crate::state::COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION,
-        crate::state::RENAME_SOURCE_IF_MODIFIED_SINCE_CONDITION,
+        crate::state::IF_MODIFIED_SINCE_CONDITION,
     ),
     (
         crate::state::COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION,
-        crate::state::RENAME_SOURCE_IF_UNMODIFIED_SINCE_CONDITION,
+        crate::state::IF_UNMODIFIED_SINCE_CONDITION,
     ),
 ];
 
-/// The two DATE headers this operation binds its DESTINATION conditions from (the same
-/// operation reader): the standard HTTP condition headers, which is how S3's document words
-/// them.
+/// And what it names the two DATE conditions a request carries about its DESTINATION: the same
+/// generic conditions, which the destination states in the standard headers themselves (the same
+/// operation reader). The destination's two ENTITY-TAG conditions are judged by the conditional
+/// write's own rule, which already names them that way.
 const DESTINATION_CONDITION_HEADERS: ConditionHeaders = &[
     (
         crate::state::COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION,
@@ -628,6 +644,16 @@ const DIRECTORY_DELIMITER: char = '/';
 /// member name.
 const DELIMITER_TERMINATED_KEY_MESSAGE: &str =
     "Both Key and SourceKey must not end in the delimiter";
+
+/// The sentence S3 refuses a rename whose `x-amz-rename-source` names no object key with —
+/// fixed text naming what the value failed to be, with the header and the value as sent carried
+/// beside it in the `<ArgumentName>` / `<ArgumentValue>` pair every refused argument of this
+/// service names its subject by.
+///
+/// Recorded behaviour, and the counterpart of the sentence a COPY source that names a bucket and
+/// no key is refused with (`crate::state::INVALID_COPY_SOURCE_KEY_MESSAGE`, "Invalid copy source
+/// object key"): each names the member's own kind of source.
+const INVALID_RENAME_SOURCE_KEY_MESSAGE: &str = "Invalid rename source object key";
 
 /// The wire error code a retry under a client token with other parameters earns: "the retry
 /// fails and an `IdempotentParameterMismatch` error is returned"

@@ -160,6 +160,12 @@ pub const APIS: &[Api] = &[
     // to and the facts the pattern's catalogue reads, because the same service is reached
     // through the AWS SDK family as well — one statement, whichever family names it.
     batch::BATCH_API,
+    // AWS CodeBuild, whose optimized integration starts a build, starts a batch build,
+    // deletes builds and stops one ([`codebuild`]). Its wire facts are stated in a file of
+    // that service's own, beside the members those calls name their project by, because the
+    // same service is reached through the AWS SDK family as well — one statement, whichever
+    // family names it.
+    codebuild::CODEBUILD_API,
     // `services/service-com-amazonaws-dynamodb-dynamodb-20120810/smithy-model/
     // com-amazonaws-dynamodb-dynamodb-20120810.json`: awsJson1_0, sigv4Name
     // `dynamodb`, endpointPrefix `dynamodb`, sdkId `DynamoDB`, service shape
@@ -526,8 +532,10 @@ pub const APIS: &[Api] = &[
 /// ONE service words its own way ([`Api::access_denied_code`]) is stated here, per service,
 /// from that service's own model.
 ///
-/// Each entry below is the code that service's authorization layer answers an unauthorized
-/// call with, checked against that service's model for an error shape of the same name:
+/// Each entry below is a code that service's front door answers — its authorization layer's
+/// for an unauthorized call, and its request framework's for a parameter outside the
+/// constraints its member declares — checked against that service's model for an error shape
+/// of the same name:
 /// `smithy_query(query="shape",shape="AccessDenied")` finds none in
 /// `services/service-com-amazonaws-iam-awsidentitymanagementv20100508/smithy-model/
 /// com-amazonaws-iam-awsidentitymanagementv20100508.json`,
@@ -547,7 +555,20 @@ pub(super) const UNMODELED_CODES: &[(&str, &[&str])] = &[
     (rds::RDS_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
     (SQS_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
     (cloudwatch::MONITORING_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
+    // The code AWS Lambda's request framework answers a parameter that breaks its member's
+    // own constraints with — a `FunctionName` outside the pattern that member declares, for
+    // one. Its model declares NO shape of that name
+    // (`smithy_query(query="shape",shape="ValidationException",model_path="services/
+    // service-com-amazonaws-lambda-awsgirapiservice/smithy-model/
+    // com-amazonaws-lambda-awsgirapiservice.json")` finds none), so that service's client
+    // resolves such an answer to its base exception.
+    (LAMBDA_NAMESPACE, &[FRAMEWORK_VALIDATION_CODE]),
 ];
+
+/// The code a service's request framework answers a parameter that breaks the constraints
+/// its own member declares with, for the services whose model declares no shape of that
+/// name ([`UNMODELED_CODES`]).
+pub(super) const FRAMEWORK_VALIDATION_CODE: &str = "ValidationException";
 
 /// The Query code AWS's authorization layer answers an unauthorized call of a service whose
 /// protocol is `awsQuery` with, which is the code such an answer names the class by — the
@@ -570,14 +591,11 @@ pub(super) fn names_no_error_shape(namespace: &str, code: &str) -> bool {
 /// service it publishes none for is named by the family's own token and by nothing else:
 /// `arn:aws:states:::<its namespace>:<action>` names no `Task` state's work, so its entry
 /// is kept out of [`APIS`] — the table the optimized family is looked up in — and carried
-/// here. A service whose optimized integration AWS publishes but this emulator makes no call
-/// for is in the same position and is carried here too ([`codebuild`]), since a `Resource`
-/// naming that integration is work nothing was run for either way. Each entry's wire facts
+/// here. Each entry's wire facts
 /// are stated beside the operations it is called for, in a file of that service's own, for
 /// the reason [`APIS`] is one list: those facts are the invoked model's, which this crate
 /// cannot read.
 pub(super) static AWS_SDK_APIS: &[&Api] = &[
-    &codebuild::CODEBUILD_API,
     &cloudfront::CLOUDFRONT_API,
     &cloudwatch::CLOUDWATCH_API,
     &account::ACCOUNT_API,

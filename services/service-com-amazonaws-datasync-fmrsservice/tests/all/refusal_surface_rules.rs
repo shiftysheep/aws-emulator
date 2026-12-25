@@ -765,9 +765,8 @@ struct TwoRequirements {
     /// How a clause about this member opens — `Value` alone for a member whose value is
     /// not quoted, and the quoted value otherwise. The framework's half of the sentence.
     subject: &'static str,
-    /// The expression the value had to match, as the SERVICE advertises it: the model
-    /// declares it wrapped in the `^`/`$` pair that demands a whole-value match, and a
-    /// clause quotes what that pair encloses.
+    /// The expression the value had to match, as the MODEL declares it: the `^`/`$` pair
+    /// that demands a whole-value match included, which is how a clause quotes one.
     pattern: &'static str,
     /// The member's minimum length, as the model declares it.
     min_length: u32,
@@ -783,8 +782,8 @@ struct TwoRequirements {
 /// level of a request and nested inside a configuration structure, with a `@sensitive`
 /// value and with values that are quoted. The member paths, the expressions and the
 /// minimum are the model's (`AzureBlobSasConfiguration$Token`, `KmsKeyProviderUri`,
-/// `HdfsUser` and `KerberosPrincipal`), with each expression quoted as the service
-/// advertises it — without the whole-value anchors the model writes around it.
+/// `HdfsUser` and `KerberosPrincipal`), with each expression quoted as the model declares
+/// it — the whole-value anchors included.
 #[tokio::test]
 async fn one_members_requirements_are_stated_pattern_before_length() {
     let router = service();
@@ -803,7 +802,7 @@ async fn one_members_requirements_are_stated_pattern_before_length() {
             }),
             member_path: "sasConfiguration.token",
             subject: "Value",
-            pattern: ".+",
+            pattern: "^.+$",
             min_length: 1,
         },
         TwoRequirements {
@@ -816,7 +815,7 @@ async fn one_members_requirements_are_stated_pattern_before_length() {
             }),
             member_path: "sasConfiguration.token",
             subject: "Value",
-            pattern: ".+",
+            pattern: "^.+$",
             min_length: 1,
         },
         TwoRequirements {
@@ -825,7 +824,7 @@ async fn one_members_requirements_are_stated_pattern_before_length() {
             body: json!({ "LocationArn": &location_arn, "KmsKeyProviderUri": "" }),
             member_path: "kmsKeyProviderUri",
             subject: "Value ''",
-            pattern: "kms:\\/\\/http[s]?@(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9])(;(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9]))*:[0-9]{1,5}\\/kms",
+            pattern: "^kms:\\/\\/http[s]?@(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9])(;(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9]))*:[0-9]{1,5}\\/kms$",
             min_length: 1,
         },
         TwoRequirements {
@@ -834,7 +833,7 @@ async fn one_members_requirements_are_stated_pattern_before_length() {
             body: json!({ "LocationArn": &location_arn, "SimpleUser": "" }),
             member_path: "simpleUser",
             subject: "Value ''",
-            pattern: "[_.A-Za-z0-9][-_.A-Za-z0-9]*",
+            pattern: "^[_.A-Za-z0-9][-_.A-Za-z0-9]*$",
             min_length: 1,
         },
         TwoRequirements {
@@ -843,7 +842,7 @@ async fn one_members_requirements_are_stated_pattern_before_length() {
             body: json!({ "LocationArn": &location_arn, "KerberosPrincipal": "" }),
             member_path: "kerberosPrincipal",
             subject: "Value ''",
-            pattern: ".+",
+            pattern: "^.+$",
             min_length: 1,
         },
     ];

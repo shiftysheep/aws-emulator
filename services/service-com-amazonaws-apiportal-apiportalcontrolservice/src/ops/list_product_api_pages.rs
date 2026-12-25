@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProductApiPages
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProductApiPages`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports a `ProductApiPageSummaryNoBody` for every API page the product
+//! the path names holds, one bounded page of results at a time. `@readonly`: it writes
+//! nothing at all.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProductApiPages::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The store keys a product's API pages by `productApiPageId`, so one deterministic
+//! order serves every caller and a `nextToken` naming the page a result page stopped on
+//! resumes at exactly the next one. The `productId` is a path label, so it is resolved
+//! FIRST: a listing under a product this store holds no record of, including one of
+//! another account (of which this emulator holds none), is the modelled 404 naming the
+//! product, while a product that holds no API page yet lists nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -94,13 +95,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `ListProductApiPagesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#ListProductApiPages")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#ListProductApiPages",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListProductApiPagesErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -154,18 +164,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProductApiPages` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProductApiPagesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProductApiPages"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListProductApiPagesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        // The resource this path names is the PRODUCT, so a listing that cannot resolve
+        // it names the product rather than the pages listed under it.
+        let product_not_found = || {
+            ListProductApiPagesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::PRODUCT_NOT_FOUND_MESSAGE.to_string(),
+            })
+        };
+
+        // "Supply it to read a product shared with you by another account." This emulator
+        // presents exactly one account and holds only that account's products, so a
+        // request naming any other account names a product it holds no record of.
+        if input
+            .resource_owner_account_id
+            .as_deref()
+            .is_some_and(|account_id| !crate::state::is_emulator_account(account_id))
+        {
+            return Err(product_not_found().into());
+        }
+
+        // A listing is always bounded: the model bounds `maxResults` to 1..100, so the
+        // boundary validator has already refused a value outside it; an absent one pages
+        // at the service's own default rather than collecting every page into one answer.
+        let page_size = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map_or(crate::state::DEFAULT_MAX_RESULTS, |max_results| {
+                max_results.clamp(1, crate::state::DEFAULT_MAX_RESULTS)
+            });
+
+        let store = state.lock();
+        let Some(product) = store.products.get(&input.product_id) else {
+            return Err(product_not_found().into());
+        };
+
+        // The token names the API page the previous page of results stopped on, so a
+        // resumed listing continues strictly after it, and keeps working when that page
+        // has since been deleted.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(page_id) => Some(page_id),
+                None => {
+                    return Err(ListProductApiPagesErrorModeled::BadRequestException(
+                        BadRequestException {
+                            message: crate::state::NEXT_TOKEN_NOT_ISSUED_MESSAGE.to_string(),
+                        },
+                    )
+                    .into())
+                }
+            },
+        };
+
+        let matching: Vec<&crate::state::ProductApiPage> = product
+            .api_pages
+            .values()
+            .filter(|page| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| page.product_api_page_id.as_str() > after)
+            })
+            .collect();
+
+        let truncated = matching.len() > page_size;
+        // `take` rather than a slice index: the page is bounded by construction, so no
+        // caller-supplied page size can reach an out-of-range index.
+        let page: Vec<&crate::state::ProductApiPage> =
+            matching.into_iter().take(page_size).collect();
+
+        Ok(ListProductApiPagesOutput {
+            items: page.iter().map(|page| page.summary()).collect(),
+            // A token only when API pages remain after this page of results.
+            next_token: if truncated {
+                page.last()
+                    .map(|page| crate::state::encode_page_token(&page.product_api_page_id))
+            } else {
+                None
+            },
+        })
     }
 }

@@ -25,7 +25,9 @@
 //! > The refusal is a JSON body naming the call it refused — `message`, the `connectionId` of
 //! > the connection the handshake would have opened, and the `requestId` of the request — and
 //! > nothing else. The status and the `message` are the requirement of the class refused; the
-//! > two ids are per-request values, fresh for every handshake.
+//! > two ids are per-request values, fresh for every handshake. A handshake whose address
+//! > resolved NO SERVED STAGE opened no connection request at all — there was no stage to place
+//! > one against — so its envelope carries the member and names nothing in it.
 //!
 //! The rows span what the rules generalise over: the api's `ProtocolType`, how the stage was
 //! released (pinned by its own `CreateDeployment`, and `AutoDeploy`), the stage name, which
@@ -409,6 +411,11 @@ fn assert_upgraded(case: &str, answered: &Answered) {
 
 /// Assert the WEBSOCKET stage REFUSED the handshake with `status` and `message`, in the
 /// envelope that names the call: the three members [`REFUSAL_MEMBERS`] and nothing else.
+///
+/// WHETHER that envelope names a CONNECTION is the refused class's own
+/// ([`Refused::names_a_connection`], asserted by [`assert_connection_named`]): a class refused
+/// past the stage names the connection the handshake's request opened, and one refused because
+/// the address resolved no served stage names none.
 fn assert_refused(case: &str, answered: &Answered, status: u16, message: &str) {
     assert_eq!(
         answered.status, status,
@@ -450,14 +457,26 @@ fn assert_refused(case: &str, answered: &Answered, status: u16, message: &str) {
         "case {case:?}: expected the refusal worded {message:?}, got {:?}",
         answered.body
     );
-    for named in ["connectionId", "requestId"] {
-        let value = object.get(named).and_then(Value::as_str).unwrap_or_default();
-        assert!(
-            !value.trim().is_empty(),
-            "case {case:?}: the refusal must name the call's {named}, got {:?}",
-            answered.body
-        );
-    }
+    assert!(
+        object
+            .get("requestId")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty()),
+        "case {case:?}: the refusal must name the call's requestId, got {:?}",
+        answered.body
+    );
+}
+
+/// Assert WHETHER the refusal's envelope names a connection, which is the refused class's own
+/// ([`Refused::names_a_connection`]).
+fn assert_connection_named(case: &str, answered: &Answered, named: bool) {
+    let connection = named_member(answered, "connectionId");
+    assert_eq!(
+        !connection.trim().is_empty(),
+        named,
+        "case {case:?}: expected the refusal to name a connection: {named}, got {:?}",
+        answered.body
+    );
 }
 
 /// One row of the pinned-stage table: the stage, the value the api was CREATED with, and how
@@ -680,6 +699,15 @@ enum Refused {
     MockConnect,
 }
 
+impl Refused {
+    /// Whether a handshake of this class placed a CONNECTION REQUEST, and so has a connection
+    /// for its refusal to name: a class refused PAST the stage did, and one refused because the
+    /// address resolved no served stage did not — there was no stage to place one against.
+    fn names_a_connection(self) -> bool {
+        !matches!(self, Self::Undeployed | Self::UnknownStage)
+    }
+}
+
 #[tokio::test]
 async fn a_refused_handshake_names_the_connection_and_the_request_it_refused() {
     let rows: &[(&str, Refused, u16, &str)] = &[
@@ -748,9 +776,18 @@ async fn a_refused_handshake_names_the_connection_and_the_request_it_refused() {
         // OWN call — the two ids are per-request values, so no refusal repeats another's.
         let first = handshake(case, &served, &path).await;
         assert_refused(case, &first, *status, message);
+        assert_connection_named(case, &first, shape.names_a_connection());
         let second = handshake(case, &served, &path).await;
         assert_refused(case, &second, *status, message);
-        for named in ["connectionId", "requestId"] {
+        assert_connection_named(case, &second, shape.names_a_connection());
+        let named: &[&str] = if shape.names_a_connection() {
+            &["connectionId", "requestId"]
+        } else {
+            // The connection member names nothing for such a class, so there is no per-request
+            // value of it to differ; the request the refusal answered is still its own.
+            &["requestId"]
+        };
+        for named in named {
             assert_ne!(
                 named_member(&first, named),
                 named_member(&second, named),

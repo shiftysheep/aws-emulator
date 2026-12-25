@@ -204,8 +204,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A deleted cluster is not one this operation may act in, and neither is a name that
+        // names no cluster: asked FIRST, under a guard of its own that is released again, so a
+        // call this operation cannot serve resolves no namespace and creates none — the write
+        // below is this call's own effect and belongs to a call that can act. The same question
+        // is asked again under the guard that writes, which is what decides the answer.
+        {
+            let mut guard = state.lock();
+            guard.advance_clock(::std::time::SystemTime::now());
+            if !guard.has_active_cluster(&region, &cluster_name) {
+                return Err(crate::refuse_cluster_scope!(
+                    UpdateClusterErrorModeled,
+                    guard.cluster(&region, &cluster_name)
+                )
+                .into());
+            }
+        }
+
+        // "Use this parameter to set a default Service Connect namespace": the namespace is
+        // CLOUD MAP's resource, so the reference is resolved — and a NAME nothing holds
+        // created — against that service's own store before ours is locked, exactly as
+        // `CreateCluster` resolves it ([`crate::state::service_connect_default_namespace`]).
+        let default_namespace = match crate::state::service_connect_default_namespace(
+            &*self.engine,
+            &region,
+            input
+                .service_connect_defaults
+                .as_ref()
+                .map(|defaults| defaults.namespace.as_str()),
+        ) {
+            Ok(resolved) => resolved,
+            Err(refusal) => {
+                return Err(
+                    crate::refuse_service_connect_default!(UpdateClusterErrorModeled, refusal)
+                        .into(),
+                )
+            }
+        };
+
         let mut guard = state.lock();
         guard.advance_clock(::std::time::SystemTime::now());
+        // The namespace this call resolved, remembered by id and name, so a service naming the
+        // same namespace by NAME and the ARN this cluster stores are read as one namespace
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_identity_key`]).
+        if let Some(namespace) = &default_namespace {
+            guard.remember_namespace_name(namespace.id.clone(), namespace.name.clone());
+        }
 
         // A deleted cluster is not one this operation may act in ("The cluster has been
         // deleted"), so a tombstone is refused as the client error that says the cluster is
@@ -238,9 +282,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(configuration) = &input.configuration {
             cluster.configuration = Some(configuration.clone());
         }
-        if let Some(defaults) = &input.service_connect_defaults {
-            cluster.service_connect_defaults =
-                crate::state::service_connect_defaults(&defaults.namespace);
+        // The cluster stores the namespace's ARN, whichever form the request named it in — and
+        // nothing at all for the request that clears the default with an empty namespace.
+        if input.service_connect_defaults.is_some() {
+            cluster.service_connect_defaults = default_namespace
+                .as_ref()
+                .and_then(|namespace| crate::state::service_connect_defaults(&namespace.arn));
         }
         let record = cluster.clone();
         // `UpdateCluster` takes neither `tags` nor an `include`, so the response reports
@@ -252,6 +299,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service's guard released, since the collection writes the other stores.
         drop(guard);
         crate::state::drive_container_insights_clock(ctx, &self.engine, &region);
+        // A write that changes the cluster's Service Connect DEFAULT changes the namespace of
+        // every service of it whose own configuration names none, so the Cloud Map services
+        // those services ask for follow this call
+        // ([`crate::state::settle_service_connect_resources`]).
+        crate::state::settle_service_connect_resources(&*self.engine);
 
         Ok(UpdateClusterOutput {
             cluster: Some(view),

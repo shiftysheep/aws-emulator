@@ -196,7 +196,7 @@ const SCOPED_ROWS: &[(&str, &str, &str)] = &[
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     (
         "sns",
-        "L-01EACE54",
+        "L-21C7FFA6",
         "GetDataProtectionPolicy Transactions per Second",
     ),
     ("sns", "L-CC5551AD", "Message Attributes per Message"),

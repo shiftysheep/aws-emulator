@@ -558,11 +558,18 @@ fn map_key_clause() -> Vec<String> {
     ]
 }
 
-/// What a clause about one of the map's VALUES states, at the key it was held under.
-fn map_value_clause(key: &str, limit: usize) -> Vec<String> {
+/// What a clause about one of the map's VALUES states: the value shape's whole declared set,
+/// stated at the MAP MEMBER — the same sentence whichever of its constraints a value broke,
+/// and whichever key that value was held under, so one offending map is one validation error.
+fn map_value_clause() -> Vec<String> {
     vec![
-        format!("metadataFilters.{key}"),
-        format!("Member must have length less than or equal to {limit}"),
+        "metadataFilters".to_string(),
+        format!(
+            "Map value must satisfy constraint: [Member must have length less than or equal \
+             to {MAX_FILTER_VALUE_LEN}, Member must have length greater than or equal to 0, \
+             Member must satisfy regular expression pattern: [a-zA-Z0-9\\s._:\\/=+@-]*, \
+             Member must not be null]"
+        ),
     ]
 }
 
@@ -684,17 +691,14 @@ async fn a_listings_metadata_filter_is_bounded_as_the_model_declares() {
             case: "a value one character past the longest a value admits",
             filters: filters_of(1, "phase", &"v".repeat(MAX_FILTER_VALUE_LEN + 1)),
             served: false,
-            stated: map_value_clause("phase", MAX_FILTER_VALUE_LEN),
+            stated: map_value_clause(),
             matches: false,
         },
         FilterRow {
             case: "a value outside the alphabet a value admits",
             filters: filters_of(1, "phase", "odd!"),
             served: false,
-            stated: vec![
-                "metadataFilters.phase".to_string(),
-                "Member must satisfy regular expression pattern".to_string(),
-            ],
+            stated: map_value_clause(),
             matches: false,
         },
     ];

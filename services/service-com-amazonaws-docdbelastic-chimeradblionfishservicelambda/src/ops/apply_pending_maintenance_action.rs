@@ -74,6 +74,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state;
+// The settling rule every call that reaches a record of this store shares.
+use crate::state::SettlingRecord;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the

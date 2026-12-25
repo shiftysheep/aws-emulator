@@ -3004,22 +3004,26 @@ fn diagnose_state<'a>(
     // The fields the language declares as ALTERNATIVES, of which a state may carry
     // one.
     diagnose_exclusive_fields(state, state_type, &here, into);
-    // A `Fail` state's `Error` and `Cause` are reported verbatim by
-    // `DescribeExecution`, through shapes with their own maxima, so a
-    // definition carrying a longer one could never be reported.
-    for (member, cap) in [("Error", MAX_ERROR_BYTES), ("Cause", MAX_CAUSE_BYTES)] {
-        if let Some(value) = state.get(member).and_then(Value::as_str) {
-            if value.len() > cap {
-                into.push(error(
-                    SCHEMA_VALIDATION_FAILED,
-                    at(&here, &format!("/{member}")),
-                    format!(
-                        "state '{name}' carries a '{member}' of {} bytes, more than the {cap} \
-                         this service reports",
-                        value.len()
-                    ),
-                ));
-            }
+    // A `Fail` state's `Error` is the error NAME a `Retry` and a `Catch` match on, which
+    // this service holds to the bytes the member that carries it takes.
+    //
+    // Its `Cause` is not held to any bound where it is WRITTEN: the language states none
+    // for the field, so what bounds it is the size of the definition itself, and a cause
+    // longer than the member that reports it is cut to that member where it is reported
+    // ([`super::clip_cause`]) rather than refused here — a definition whose cause runs past
+    // that member is created, and its executions report as much of the cause as the member
+    // carries.
+    if let Some(value) = state.get("Error").and_then(Value::as_str) {
+        if value.len() > MAX_ERROR_BYTES {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(&here, "/Error"),
+                format!(
+                    "state '{name}' carries a 'Error' of {} bytes, more than the \
+                     {MAX_ERROR_BYTES} this service reports",
+                    value.len()
+                ),
+            ));
         }
     }
     // Every member the state names a transition through — its own `Next`, the

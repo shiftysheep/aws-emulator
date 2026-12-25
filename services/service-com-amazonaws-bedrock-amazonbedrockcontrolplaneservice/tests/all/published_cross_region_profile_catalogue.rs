@@ -6,17 +6,20 @@
 //!
 //! # The rules under test
 //!
-//! 1. **The profile catalogue covers the model catalogue**: Amazon Bedrock publishes one
-//!    cross-region inference profile per model it offers that ANSWERS WITH A TURN OF TEXT —
-//!    `outputModalities` is `["TEXT"]`
-//!    (`smithy_query(query="shape",shape="FoundationModelSummary")`) — in each geography
-//!    that holds at least two of the regions that model is offered in, and publishes none
-//!    over a model that answers with an image, an embedding vector or a spoken turn, which
-//!    is invoked in a region that holds it. A profile OUTLIVES the offering of its model, so
-//!    the catalogue also carries one over each model this service offers no longer whose
-//!    profile AWS goes on publishing (`crate::state`'s `PAST_END_OF_LIFE_MODELS`), and a
-//!    `:`-qualified spelling of a model already published carries no second profile, because
-//!    it names that same model.
+//! 1. **The profile catalogue is the capability's published membership**: Amazon Bedrock
+//!    publishes one cross-region inference profile per model cross-region inference CARRIES
+//!    — a model that answers with a turn of TEXT (`outputModalities` is `["TEXT"]`,
+//!    `smithy_query(query="shape",shape="FoundationModelSummary")`) and that the
+//!    capability's own supported-models table lists — in each geography that holds at least
+//!    two of the regions that model is offered in. It publishes none over a model that
+//!    answers with an image, an embedding vector or a spoken turn, which is invoked in a
+//!    region that holds it, and none over a text model the table does not list
+//!    (`crate::state`'s `MODELS_CROSS_REGION_INFERENCE_DOES_NOT_CARRY`): answering with text
+//!    is what makes a model routable, not what turns the routing on for it. A profile
+//!    OUTLIVES the offering of its model, so the catalogue also carries one over each model
+//!    this service offers no longer whose profile AWS goes on publishing (`crate::state`'s
+//!    `PAST_END_OF_LIFE_MODELS`), and a `:`-qualified spelling of a model already published
+//!    carries no second profile, because it names that same model.
 //! 2. **A model offered through such a profile ALONE is therefore routable**: a catalogue
 //!    row whose `inferenceTypesSupported` is `["INFERENCE_PROFILE"]` is invoked by naming a
 //!    cross-region profile rather than the model, so the listing must carry that profile and
@@ -31,10 +34,11 @@
 //!
 //! The rows span the three geographies the catalogue publishes (of three different sizes)
 //! and a region belonging to none; models published by AWS itself and by eight third
-//! parties; models offered on demand, with reserved capacity and through a cross-region
-//! profile alone; models still offered and models offered no longer; and profiles published
-//! the day the capability began, with their own model and later than both. Every pinned row
-//! names a profile the issue did not cite.
+//! parties; models offered on demand and through a cross-region profile alone; models still
+//! offered and models offered no longer; profiles published the day the capability began,
+//! with their own model and later than both; and, among the models that carry NO profile, one
+//! of every reason the rule gives for that. Every pinned row names a profile the issue did
+//! not cite.
 
 use std::collections::BTreeSet;
 
@@ -122,9 +126,9 @@ const PINNED_PROFILES: &[PinnedProfile] = &[
         routed: 4,
     },
     PinnedProfile {
-        case: "a model offered with reserved capacity beside on demand",
+        case: "a text model the capability's table carries, offered on demand",
         region: REGION,
-        profile_id: "us.mistral.mistral-large-2407-v1:0",
+        profile_id: "us.qwen.qwen3-32b-v1:0",
         routed: 3,
     },
     PinnedProfile {
@@ -145,8 +149,10 @@ const PINNED_PROFILES: &[PinnedProfile] = &[
 /// `(case, modelId)`.
 ///
 /// The rows span every reason the rule gives: a model that answers with an image, one that
-/// answers with an embedding vector, one that answers a SPOKEN turn, and the `:`-qualified
-/// spelling of a model the catalogue already publishes a profile over.
+/// answers with an embedding vector, one that answers a SPOKEN turn, the `:`-qualified
+/// spelling of a model the catalogue already publishes a profile over, and two text models
+/// the capability's own supported-models table does not list — one published by a third party
+/// the issue cited and one by another.
 const UNROUTED_MODELS: &[(&str, &str)] = &[
     ("a model that answers with an image", "stability.sd3-5-large-v1:0"),
     (
@@ -157,6 +163,14 @@ const UNROUTED_MODELS: &[(&str, &str)] = &[
     (
         "the qualified spelling of a published model",
         "cohere.command-text-v14:7:4k",
+    ),
+    (
+        "a text model cross-region inference does not carry",
+        "mistral.mixtral-8x7b-instruct-v0:1",
+    ),
+    (
+        "another text model cross-region inference does not carry",
+        "cohere.command-text-v14",
     ),
 ];
 

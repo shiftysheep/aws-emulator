@@ -2418,6 +2418,46 @@ impl ComAmazonawsSecurityagentSecurityagentState {
         format!("{AGENT_SPACE_ID_PREFIX}{}", self.identifiers.next_uuid())
     }
 
+    /// Drop the agent space `agent_space_id` names, together with every record reachable
+    /// only THROUGH it, and answer the record that was removed — or `None` when the
+    /// account holds no agent space under that id.
+    ///
+    /// `DeleteAgentSpace` "Deletes an agent space and all of its associated resources,
+    /// including pentests, findings, and artifacts" (source: the operation's doc), and
+    /// "including" names examples rather than the whole set: the artifacts uploaded into a
+    /// space, the code reviews, the pentests and the threat models configured in it, the
+    /// jobs started from those and the threats those jobs raised are each addressed through
+    /// the space that holds them and through nothing else ([`Self::threat_model_in`] and
+    /// its counterparts resolve the PAIR), so none of them outlives it.
+    ///
+    /// Removing them HERE is what lets every later read of one of their ids answer from
+    /// live state: a batch read resolving an id whose agent space is gone finds no record
+    /// and reports that id as unresolved — exactly as it reports an id nothing created —
+    /// instead of serving a record the service no longer holds. The target domains the
+    /// space was associated with are registrations of their own, made independently of any
+    /// agent space, so they are not reachable only through it and stay.
+    pub fn remove_agent_space(&mut self, agent_space_id: &str) -> Option<AgentSpaceRecord> {
+        let removed = self.agent_spaces.remove(agent_space_id)?;
+        let held_by = removed.agent_space_id.as_str();
+        self.artifacts
+            .retain(|_, record| record.agent_space_id != held_by);
+        self.code_reviews
+            .retain(|_, record| record.agent_space_id != held_by);
+        self.code_review_jobs
+            .retain(|_, record| record.agent_space_id != held_by);
+        self.pentests
+            .retain(|_, record| record.agent_space_id != held_by);
+        self.pentest_jobs
+            .retain(|_, record| record.agent_space_id != held_by);
+        self.threat_models
+            .retain(|_, record| record.agent_space_id != held_by);
+        self.threat_model_jobs
+            .retain(|_, record| record.agent_space_id != held_by);
+        self.threats
+            .retain(|_, record| record.agent_space_id != held_by);
+        Some(removed)
+    }
+
     /// Mint the `packId` of a new security requirement pack.
     ///
     /// The pack class's own form for a pack this API creates

@@ -21,7 +21,9 @@ use super::harness::{
 };
 
 /// The fixed sentences this service states the classes below with.
-const NOT_A_REPLICA: &str = "The specified table is not a replica table.";
+const NOT_A_REPLICA: &str =
+    "The specified table is not a replica table, so it cannot be disassociated from \
+     replication.";
 const NO_TABLE: &str = "The specified table does not exist.";
 const REGION_MISMATCH: &str = "The provided Region does not match the Region of the resource.";
 const NAME_TAKEN: &str =
@@ -246,13 +248,18 @@ async fn disassociating_a_replica_makes_it_a_table_of_its_own() {
         }
 
         // "Disassociating a table from replication is permanent and can't be
-        // reversed": a second call on the same table is refused.
+        // reversed": a second call on the same table is refused, as the request
+        // naming a table that is no replica it is.
         let repeated = emulator
             .disassociate_table_replication(region, &replicas[0])
             .await;
         assert_eq!(
-            (repeated.status, repeated.message()),
-            (409, NOT_A_REPLICA.to_string()),
+            (
+                repeated.status,
+                repeated.error_code.as_deref(),
+                repeated.message()
+            ),
+            (400, Some("BadRequestException"), NOT_A_REPLICA.to_string()),
             "case {case:?}: a table already disassociated is no replica, got {status} {body}",
             status = repeated.status,
             body = repeated.body
@@ -270,17 +277,19 @@ async fn disassociating_a_table_that_is_not_a_replica_is_refused() {
     let (bucket_arn, table_arn) = create_source(&emulator, region, "disassociate-plain").await;
 
     // The rows differ along the kind of ARN the call addresses.
-    let cases: Vec<(&str, String, u16, String)> = vec![
+    let cases: Vec<(&str, String, u16, &str, String)> = vec![
         (
             "a table the caller created",
             table_arn.clone(),
-            409,
+            400,
+            "BadRequestException",
             NOT_A_REPLICA.to_string(),
         ),
         (
             "an ARN the store holds no table for",
             format!("{bucket_arn}/table/00000000-0000-4000-8000-000000000000"),
             404,
+            "NotFoundException",
             NO_TABLE.to_string(),
         ),
         (
@@ -289,14 +298,19 @@ async fn disassociating_a_table_that_is_not_a_replica_is_refused() {
              00000000-0000-4000-8000-000000000001"
                 .to_string(),
             400,
+            "BadRequestException",
             REGION_MISMATCH.to_string(),
         ),
     ];
-    for (row, arn, status, message) in cases {
+    for (row, arn, status, error_code, message) in cases {
         let refused = emulator.disassociate_table_replication(region, &arn).await;
         assert_eq!(
-            (refused.status, refused.message()),
-            (status, message),
+            (
+                refused.status,
+                refused.error_code.as_deref(),
+                refused.message()
+            ),
+            (status, Some(error_code), message),
             "case {case:?} ({row}): the call is refused, got {actual} {body}",
             actual = refused.status,
             body = refused.body

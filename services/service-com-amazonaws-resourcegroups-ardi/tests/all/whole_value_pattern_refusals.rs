@@ -21,7 +21,7 @@
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator, ACCOUNT};
 
 /// The modelled `GroupStringV2` expression as a clause about it quotes it: the model's own
 /// pattern with the whole-value anchors dropped, its top-level alternation left grouped, and
@@ -144,7 +144,7 @@ fn calls_addressing_a_group(identifier: &str) -> Vec<(&'static str, Value)> {
 #[tokio::test]
 async fn an_identifier_outside_its_expression_is_refused_before_any_lookup() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "present" })).await;
+    emulator.ok("/groups", &queried_group("present")).await;
     let expected = envelope(1, &[pattern_clause("group", GROUP_STRING_V2)]);
     for (label, identifier) in malformed_identifiers() {
         for (path, body) in calls_addressing_a_group(&identifier) {
@@ -184,7 +184,7 @@ async fn an_identifier_outside_its_expression_is_refused_before_any_lookup() {
 #[tokio::test]
 async fn the_deprecated_member_is_held_to_its_own_expression() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "present" })).await;
+    emulator.ok("/groups", &queried_group("present")).await;
     let expected = envelope(1, &[pattern_clause("groupName", GROUP_NAME)]);
     let refused = [
         (
@@ -274,7 +274,7 @@ async fn a_value_breaking_two_constraints_of_one_member_is_two_counted_clauses()
 async fn a_value_its_expression_accounts_for_is_served() {
     let emulator = Emulator::new();
     let created = emulator
-        .ok("/groups", &json!({ "Name": "present.name-1_0" }))
+        .ok("/groups", &queried_group("present.name-1_0"))
         .await;
     let arn = created["Group"]["GroupArn"]
         .as_str()

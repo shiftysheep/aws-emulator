@@ -63,7 +63,9 @@ pub const MIN_PERFORMANCE_MONITOR_TARGETS: usize = 1;
 
 /// The listing a `ListPerformanceMonitors` page token belongs to, so a token one
 /// listing of this service issued never resumes another's walk
-/// ([`MONITORS_PAGE_TAG`], [`SCOPES_PAGE_TAG`]).
+/// ([`MONITORS_PAGE_TAG`], [`SCOPES_PAGE_TAG`]). Which of this listing's filtered
+/// sequences a token was taken in is the rest of what it belongs to
+/// ([`page_scope`]).
 pub const PERFORMANCE_MONITORS_PAGE_TAG: &str = "performance-monitors/1:";
 
 /// A Network Flow Monitor performance monitor, as this emulator holds it.

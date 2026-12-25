@@ -552,7 +552,7 @@ async fn a_pull_counts_the_repository_and_records_the_pull_time() {
 /// A blob `GET` serves the registered bytes, byte for byte, whatever they are.
 ///
 /// The rows differ along what the rule generalises over: the size and content of the blob
-/// (one byte, short text, bytes that are not text at all, a larger blob), and the read
+/// (two bytes, short text, bytes that are not text at all, a larger blob), and the read
 /// method.
 #[tokio::test]
 async fn a_blob_is_served_byte_for_byte() {
@@ -569,7 +569,7 @@ async fn a_blob_is_served_byte_for_byte() {
 
     // (case, the bytes the layer carries)
     let rows: Vec<(&str, Vec<u8>)> = vec![
-        ("one byte", vec![0x7f]),
+        ("two bytes", vec![0x7f, 0x80]),
         ("short text", b"a layer of text".to_vec()),
         ("bytes that are not text", (0u8..=255).collect()),
         ("a larger blob", vec![0xa5; 64 * 1024]),

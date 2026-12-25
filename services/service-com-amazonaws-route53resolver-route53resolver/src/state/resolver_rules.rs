@@ -86,6 +86,80 @@ pub fn rule_content_digest(content: &RuleContent<'_>) -> String {
     hex::encode(&hasher.finalize()[..16])
 }
 
+/// The Route 53 Resolver service error code reported when an UPDATE asks to
+/// change a member of a rule of a type Resolver answers itself that the rule's
+/// type fixed when the rule was created.
+///
+/// It is NOT [`RSLVR_CODE_SYSTEM_RULE_FORWARDING_TARGET`], the create-time
+/// fault: that one says those members may not be named for such a rule at all,
+/// this one says the rule already has them and an update cannot change them, so
+/// the two faults have different remediations. Carried for the same reason as
+/// [`RSLVR_CODE_SYSTEM_RULE_FORWARDING_TARGET`]: every modelled error of these
+/// operations shares HTTP 400 and the model states no message text, so the
+/// bracketed code is the only discriminator inside the body.
+pub const RSLVR_CODE_SYSTEM_RULE_MEMBER_IMMUTABLE: &str = "RSLVR-00714";
+
+/// The `InvalidRequestException` an UPDATE answers when it asks to change a
+/// member of a rule of a type Resolver answers itself that the rule's type fixes
+/// at creation.
+///
+/// The sentence is ENTIRELY fixed text under the service error code for the
+/// fault: it names the members an update of such a rule may not change — the
+/// endpoint it would forward through, the addresses it would forward to and the
+/// nameserver name a delegation would point at — so nothing of the request is
+/// echoed, not even which of them the request actually named. Rendered here
+/// rather than through [`rslvr_message`] because that formatter terminates its
+/// sentence with a period and this body carries none, the same reason
+/// [`outpost_instance_type_required`] is written out.
+pub fn system_rule_member_immutable() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(format!(
+            "[{RSLVR_CODE_SYSTEM_RULE_MEMBER_IMMUTABLE}] Cannot update ResolverEndpointId, \
+             TargetIps, or NsName field of a {RULE_TYPE_SYSTEM} type Resolver Rule"
+        )),
+    }
+}
+
+/// The `InvalidRequestException` an UPDATE of a rule answers when the new
+/// settings name a member the rule's TYPE does not let an update change, or
+/// `None` when every member named may be written.
+///
+/// An update is held to the same question a create is — which members the rule's
+/// type admits ([`forwarding_target_forbidden`]) — but it is a DIFFERENT fault:
+/// the rule exists already, so the members its type fixes are immutable rather
+/// than merely unavailable, and a rule Resolver answers itself reports that
+/// immutability fault ([`system_rule_member_immutable`]).
+///
+/// For such a rule the fault is earned by the member that would give it a
+/// forwarding path — the Resolver endpoint its queries would leave through —
+/// because that is the member whose change the service refuses; the target
+/// addresses are a member such a rule does not hold at all
+/// ([`rule_type_holds_target_ips`]), so naming them asks for no change and is
+/// not refused. Only the members the request actually names are judged, so the
+/// member an update of such a rule MAY change — its `Name` — is not refused
+/// along with them.
+pub fn rule_update_member_forbidden(
+    rule_type: &str,
+    names_target_ips: bool,
+    names_resolver_endpoint: bool,
+) -> Option<InvalidRequestException> {
+    if rule_type == RULE_TYPE_SYSTEM {
+        return names_resolver_endpoint.then(system_rule_member_immutable);
+    }
+    forwarding_target_forbidden(rule_type, names_target_ips, names_resolver_endpoint)
+}
+
+/// Whether a rule of type `rule_type` holds target addresses at all.
+///
+/// `TargetIps` is "the IP addresses that you want to route outbound DNS queries
+/// to" and "is available only when the value of Rule type is FORWARD", so only a
+/// rule that forwards queries onward holds them: a rule of any other type has no
+/// such list, which is why a read reports none for it and an update of one
+/// writes none.
+pub fn rule_type_holds_target_ips(rule_type: &str) -> bool {
+    rule_type == RULE_TYPE_FORWARD
+}
+
 /// The sentences a Resolver rule's `StatusMessage` states for the lifecycle step
 /// a call left it in: the settled step a create reached, and the settled step an
 /// update left the rule's new settings in ([`RULE_STATUS_COMPLETE`] in both

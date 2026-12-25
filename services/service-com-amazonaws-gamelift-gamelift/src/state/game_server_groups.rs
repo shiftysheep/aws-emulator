@@ -30,7 +30,7 @@ use crate::ops::types::{
     GameServerGroup, GameServerGroupAutoScalingPolicy, InstanceDefinition,
     LaunchTemplateSpecification, Tag,
 };
-use crate::state::{gamelift_arn, to_date_time};
+use crate::state::{gamelift_arn, to_date_time, ComAmazonawsGameliftGameliftState};
 
 /// `GameServerGroupStatus` values this slice uses (`smithy_query
 /// shape=GameServerGroupStatus`), as `GameServerGroup$Status` documents them: "`NEW` --
@@ -223,6 +223,27 @@ pub fn settle_due_activations(
         // The status change is a change TO the group, and it came due at `due` rather than at
         // the instant a caller happened to look.
         group.last_updated_time = due;
+    }
+}
+
+impl ComAmazonawsGameliftGameliftState {
+    /// Every stored game server group, oldest first, so a paginated walk over them is stable
+    /// across calls.
+    ///
+    /// `ListGameServerGroups` documents no order for the groups it reports ("Lists game server
+    /// groups"), so any total order serves it; a stable one is what lets a `NextToken` resume
+    /// where the previous page ended instead of skipping or repeating a group. A group's name
+    /// is the key this store holds it under and so is unique, which breaks a tie between two
+    /// groups created at the same instant.
+    pub fn game_server_groups_in_order(&self) -> Vec<&GameServerGroupRecord> {
+        let mut groups: Vec<&GameServerGroupRecord> = self.game_server_groups.values().collect();
+        groups.sort_by(|left, right| {
+            left.creation_time.cmp(&right.creation_time).then_with(|| {
+                left.game_server_group_name
+                    .cmp(&right.game_server_group_name)
+            })
+        });
+        groups
     }
 }
 

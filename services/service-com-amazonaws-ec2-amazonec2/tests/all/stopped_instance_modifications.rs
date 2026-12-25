@@ -46,12 +46,6 @@ const BANDWIDTH_WEIGHTING_VPC: &str = "vpc-1";
 /// Reservation even if one is available" (`CapacityReservationPreference`).
 const CAPACITY_RESERVATION_PREFERENCE_NONE: &str = "none";
 
-/// The `CapacityReservationPreference` the one preference a target may accompany is spelled
-/// as: "you can only specify `CapacityReservationPreference` and
-/// `CapacityReservationTarget` if the `CapacityReservationPreference` is
-/// `capacity-reservations-only`" (`CapacityReservationSpecification`).
-const CAPACITY_RESERVATION_PREFERENCE_ONLY: &str = "capacity-reservations-only";
-
 /// The all-zero `cr-` id: a value shaped like a Capacity Reservation id that EC2 can never
 /// have issued one under, which is the id a client reaches for to name a reservation that
 /// does not exist.
@@ -911,6 +905,29 @@ async fn targeting_a_capacity_reservation_moves_the_reserved_capacity() {
         Some(reservation_id.as_str()),
         "case {case:?}: the instance must report the reservation it runs in, got {reported:?}"
     );
+    // "The action returns the `capacityReservationPreference` response element if the instance is
+    // configured to run in On-Demand capacity, or if it is configured in run in any `open`
+    // Capacity Reservation …. The action returns the `capacityReservationTarget` response element
+    // if the instance explicily targets a specific Capacity Reservation or Capacity Reservation
+    // group" (`CapacityReservationSpecificationResponse`): the two are the two halves of one fact,
+    // so an instance pointed AT a reservation reports that target and no preference at all.
+    let target = reported_member(
+        case,
+        &router,
+        &instance_id,
+        &[
+            "capacityReservationSpecification",
+            "capacityReservationTarget",
+            "capacityReservationId",
+        ],
+    )
+    .await;
+    assert_eq!(
+        target.as_deref(),
+        Some(reservation_id.as_str()),
+        "case {case:?}: an instance that targets one reservation must report that target, \
+         got {target:?}"
+    );
     let preference = reported_member(
         case,
         &router,
@@ -922,9 +939,8 @@ async fn targeting_a_capacity_reservation_moves_the_reserved_capacity() {
     )
     .await;
     assert_eq!(
-        preference.as_deref(),
-        Some(CAPACITY_RESERVATION_PREFERENCE_ONLY),
-        "case {case:?}: an instance that targets one reservation runs only in a reservation, \
+        preference, None,
+        "case {case:?}: an instance that targets one reservation must report no preference, \
          got {preference:?}"
     );
 

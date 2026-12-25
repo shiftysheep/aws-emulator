@@ -309,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // What this service itself holds for the account, COPIED OUT of its store under its
-        // own lock: the enrollment gate below, the look-back period in force and the refresh
+        // own lock: the enrollment gate below, the preferences in force and the refresh
         // every reader reports. The lock is released at the end of this statement, before the
         // analysis locks the Amazon EC2 inventory and the application registry, so no two
         // stores are ever held at once — the lock order this crate states for every read that
@@ -326,13 +326,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // The look-back period in force for this account's licenses decides how long a
-        // period each recommendation reports as analysed, resolved once per request through
-        // this service's ONE resolution, so a reader and
-        // `GetEffectiveRecommendationPreferences` cannot disagree about it.
-        let look_back_period = analysis_inputs
-            .effective_look_back_period(crate::state::SOURCE_TYPE_LICENSE, &account_id);
 
         // When these recommendations were last generated: the analysis the account's
         // enrollment started, which came due one analysis span after the enrollment record
@@ -379,6 +372,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|selected| selected.contains(resource_arn))
             })
             .map(|(license, resource_arn)| {
+                // How long a period the recommendation reports as analysed: the look-back
+                // period in force for THIS license, read off this service's ONE resolution,
+                // so a reader and `GetEffectiveRecommendationPreferences` cannot disagree
+                // about it.
+                let look_back_period = analysis_inputs.effective_look_back_period(
+                    resource_arn,
+                    crate::state::SOURCE_TYPE_LICENSE,
+                    &license.account_id,
+                );
                 (
                     resource_arn.clone(),
                     license.to_recommendation(&region, &look_back_period, last_refresh_timestamp),

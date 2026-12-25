@@ -6,8 +6,8 @@
 //!
 //! * **a patch is applied to the model the resource type's READ handler REPORTS — the
 //!   properties the resource carries, nothing materialised beside them — so an operation
-//!   whose pointer that model does not carry resolves to nothing, whichever operation READS
-//!   that pointer**, while
+//!   whose pointer that model does not carry resolves to nothing, whichever operation WRITES
+//!   through that pointer**, while
 //! * **`add` is the operation that puts a property there: it creates the member the model
 //!   reported nothing at, and every operation naming it then resolves**, and
 //! * **the model the patch leaves behind carries the properties that HAVE a value and no
@@ -18,9 +18,10 @@
 //! The rows differ along the patch operation, the property named, and the resource type that
 //! declares it — two types, because which properties a read reports is each type's own.
 //!
-//! A `move` is not one of the operations the first rule bears on: it REMOVES the value at its
-//! source and writes it at its target, so a source the model does not carry leaves the target
-//! without a value instead of refusing the document — `patch_absent_source_move` holds that
+//! The two operations that READ a value to write elsewhere — `move` and `copy` — are not ones
+//! the first rule bears on: a `from` the model does not carry resolves to NO VALUE, so the
+//! operation writes a null at its target instead of refusing the document, and the resource's
+//! own validation is what judges the model that leaves — `patch_absent_source_move` holds that
 //! rule.
 
 use serde_json::{json, Value};
@@ -61,8 +62,8 @@ fn submitted_model(event: &Value) -> Value {
 async fn an_operation_naming_a_property_the_model_does_not_report_resolves_to_nothing() {
     let emulator = Emulator::with_cloudwatch_logs();
 
-    // One row per operation that READS the pointer it names: the pointer is resolved against
-    // the model the read reports, and that model carries no retention for a group under
+    // One row per operation that WRITES through the pointer it names: the pointer is resolved
+    // against the model the read reports, and that model carries no retention for a group under
     // none — so each row is refused in the reader's own terms, naming its own operation and
     // the path the request provided.
     let rows: Vec<(&str, Value, &str, &str)> = vec![
@@ -73,21 +74,15 @@ async fn an_operation_naming_a_property_the_model_does_not_report_resolves_to_no
             "/RetentionInDays",
         ),
         (
-            "removing it",
-            json!([{ "op": "remove", "path": "/RetentionInDays" }]),
+            "removing a member of the property no read reports",
+            json!([{ "op": "remove", "path": "/RetentionInDays/Days" }]),
             "REMOVE",
-            "/RetentionInDays",
+            "/RetentionInDays/Days",
         ),
         (
             "asserting a value for it",
             json!([{ "op": "test", "path": "/RetentionInDays", "value": null }]),
             "TEST",
-            "/RetentionInDays",
-        ),
-        (
-            "copying its value into another property",
-            json!([{ "op": "copy", "from": "/RetentionInDays", "path": "/KmsKeyId" }]),
-            "COPY",
             "/RetentionInDays",
         ),
         (
@@ -145,6 +140,61 @@ async fn an_operation_naming_a_property_the_model_does_not_report_resolves_to_no
              {after:?}"
         );
     }
+
+    // The other side of the same rule: an operation that READS a value to write elsewhere
+    // resolves a pointer the model reports nothing at to NO VALUE rather than to a refusal, so
+    // the document applies and what it leaves at its target is judged by the type's schema —
+    // which types that property as a string.
+    let identifier = emulator
+        .provision(GROUP, &json!({ "LogGroupName": "unreported-property-read" }))
+        .await;
+    let (status, body) = emulator
+        .update(
+            GROUP,
+            &identifier,
+            &json!([{ "op": "copy", "from": "/RetentionInDays", "path": "/KmsKeyId" }]),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "copying a property no read reports: expected HTTP 400, got {status} with body {body:?}"
+    );
+    assert_eq!(
+        message(&body),
+        "Model validation failed (#/KmsKeyId: expected type: String, found: Null)",
+        "copying a property no read reports: expected the type's own model validation, got {:?}",
+        message(&body)
+    );
+
+    // ...and a REMOVAL of such a property is not about the pointer resolving at all: the model
+    // reports nothing there, which is the state the operation asks for, so the document applies
+    // and the model is left as it was.
+    let before = emulator.properties(GROUP, &identifier).await;
+    let (status, body) = emulator
+        .update(
+            GROUP,
+            &identifier,
+            &json!([{ "op": "remove", "path": "/RetentionInDays" }]),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "removing a property no read reports: expected the document to be accepted, got {status} \
+         with body {body:?}"
+    );
+    assert_eq!(
+        text(&emulator.terminal(&text(&progress(&body), "RequestToken")).await, "OperationStatus"),
+        STATUS_SUCCESS,
+        "removing a property no read reports: expected the document to apply"
+    );
+    let after = emulator.properties(GROUP, &identifier).await;
+    assert_eq!(
+        after, before,
+        "removing a property no read reports: expected the model to be left as it was, got \
+         {after:?}"
+    );
 }
 
 #[tokio::test]
@@ -294,10 +344,10 @@ async fn a_pointer_the_schema_declares_nothing_at_still_resolves_to_nothing() {
             "/NoSuchProperty",
         ),
         (
-            "removing one",
-            json!([{ "op": "remove", "path": "/NoSuchProperty" }]),
+            "removing a member inside one, whose containing object the model does not carry",
+            json!([{ "op": "remove", "path": "/NoSuchProperty/Deeper" }]),
             "REMOVE",
-            "/NoSuchProperty",
+            "/NoSuchProperty/Deeper",
         ),
         (
             "naming a member INSIDE a declared property that holds no value",

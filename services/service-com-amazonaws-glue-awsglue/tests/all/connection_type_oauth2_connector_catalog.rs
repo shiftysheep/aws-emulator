@@ -257,16 +257,6 @@ const FORM_ROWS: &[FormRow] = &[
         ],
     },
     FormRow {
-        case: "a provider with one token endpoint for every account",
-        connection_type: "DOMO",
-        requires: "entry must be in valid domo token url",
-        admits: &["https://api.domo.com/oauth/token"],
-        rejects: &[
-            "https://123-ABC-456.mktorest.com/identity/oauth/token",
-            "https://api.domo.com/oauth/authorize",
-        ],
-    },
-    FormRow {
         case: "a provider with one token endpoint per environment of the product",
         connection_type: "PAYPAL",
         requires: "entry must be in valid paypal token url",

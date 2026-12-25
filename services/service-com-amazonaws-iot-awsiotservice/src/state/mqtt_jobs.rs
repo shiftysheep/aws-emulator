@@ -544,6 +544,10 @@ fn served(
                 record.start(now);
                 record.last_updated_at = now;
                 record.version_number += 1;
+                // The device took the work up, so the job's own counters account for the
+                // status from this instant rather than after a fan-out
+                // (`JobExecutionRecord::progress_counted_at`).
+                record.count_progress_at(now);
                 body.insert(
                     "execution".to_string(),
                     execution_body(record, request.wants_job_document(), now),
@@ -596,6 +600,10 @@ fn served(
             // "Job execution versions are incremented each time they are updated by a device"
             // (`JobExecution$versionNumber`).
             record.version_number += 1;
+            // The device reported it, so the job's own counters account for the status
+            // from this instant rather than after a fan-out
+            // (`JobExecutionRecord::progress_counted_at`).
+            record.count_progress_at(now);
             let mut body = Map::new();
             // Both members are OPT-IN, as they are on the HTTP update: a device that asked for
             // neither is answered that its report was taken and nothing more.

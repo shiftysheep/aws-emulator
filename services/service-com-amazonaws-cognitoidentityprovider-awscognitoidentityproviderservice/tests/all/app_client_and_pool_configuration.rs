@@ -800,7 +800,7 @@ const GATED_POOL_MEMBERS: [GatedPoolMember; 3] = [
         without_a_plan: "ESSENTIALS",
         feature: "Choice Based Authentication",
         members: || {
-            json!({ "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["WEB_AUTHN"] } } })
+            json!({ "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "WEB_AUTHN"] } } })
         },
     },
     GatedPoolMember {

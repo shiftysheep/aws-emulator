@@ -206,14 +206,11 @@ const fn row(
     }
 }
 
-/// Every feature a row can publish, in the order a summary reports them. Batch inference
-/// publishes one supported-models table per REGION SCOPE, so each scope is a feature value
-/// of its own. Prompt optimization is NOT among them: like a token count and the
-/// batch-inference scopes, it is published in the feature's own supported-models table rather
-/// than carried on a row.
+/// Every feature a row can publish, in the order a summary reports them. Prompt optimization
+/// is NOT among them, and neither are the batch-inference scopes: like a token count, each is
+/// published in the feature's own supported-models list, keyed by `modelId`, rather than
+/// carried on a row.
 const ALL_FEATURES: &[&str] = &[
-    "BATCH_INFERENCE",
-    "CROSS_REGION_BATCH_INFERENCE",
     "INTELLIGENT_PROMPT_ROUTING",
     "LATENCY_OPTIMIZATION",
     "PROMPT_CACHING",
@@ -250,10 +247,10 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             latency: true,
             // Prompt optimization is read off the feature's own table, and this id is in no
             // row of it, so a row that publishes every feature a row can carry still answers
-            // no for it.
+            // no for it — and so are the two batch scopes, each read off its own list.
             optimization: false,
-            batch: true,
-            cross_region_batch: true,
+            batch: false,
+            cross_region_batch: false,
             converse: true,
             converse_streaming: true,
         },
@@ -277,8 +274,10 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             routing: false,
             latency: false,
             optimization: true,
-            batch: false,
-            cross_region_batch: false,
+            // Both batch scopes publish this id in their own lists, so a job accepts it in
+            // either whatever the row beside it carries.
+            batch: true,
+            cross_region_batch: true,
             converse: true,
             converse_streaming: true,
         },
@@ -307,7 +306,7 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             converse_streaming: true,
         },
         Case {
-            name: "a text model only batch inference lists, in the region it is offered in",
+            name: "a text model in no batch scope's published list",
             model: row(
                 "table.text-batch",
                 "Table AI",
@@ -315,7 +314,7 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
                 &["TEXT"],
                 true,
                 &["ON_DEMAND", "PROVISIONED"],
-                &["BATCH_INFERENCE"],
+                &[],
             ),
             inference_apis: CONVERSE_AND_INVOKE,
             guardrails: true,
@@ -323,9 +322,9 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             routing: false,
             latency: false,
             optimization: false,
-            batch: true,
-            // The cross-region scope has its own table, and this row is in neither it nor
-            // any other feature's.
+            // Each scope has its own published list, and this id is in neither it nor any
+            // other feature's.
+            batch: false,
             cross_region_batch: false,
             converse: true,
             converse_streaming: true,
@@ -362,7 +361,7 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
                 &["TEXT"],
                 true,
                 &["PROVISIONED"],
-                &["BATCH_INFERENCE", "CROSS_REGION_BATCH_INFERENCE"],
+                &[],
             ),
             inference_apis: CONVERSE_AND_INVOKE,
             guardrails: true,
@@ -370,13 +369,13 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             routing: false,
             latency: false,
             optimization: false,
-            batch: true,
-            cross_region_batch: true,
+            batch: false,
+            cross_region_batch: false,
             converse: true,
             converse_streaming: true,
         },
         Case {
-            name: "an embedding model batch inference lists",
+            name: "an embedding model in no batch scope's published list",
             model: row(
                 "table.embedding",
                 "Table AI",
@@ -384,7 +383,7 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
                 &["EMBEDDING"],
                 false,
                 &["ON_DEMAND", "PROVISIONED"],
-                &["BATCH_INFERENCE"],
+                &[],
             ),
             // A vector is no turn of a conversation, so Converse does not reach it.
             inference_apis: &["invokeModel"],
@@ -393,7 +392,7 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             routing: false,
             latency: false,
             optimization: false,
-            batch: true,
+            batch: false,
             cross_region_batch: false,
             converse: false,
             converse_streaming: false,
@@ -430,7 +429,7 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
                 &["TEXT"],
                 true,
                 &["ON_DEMAND"],
-                &["BATCH_INFERENCE"],
+                &[],
             ),
             // Who publishes a model decides nothing about which endpoints serve it: the two
             // OpenAI-compatible endpoints are Amazon Bedrock surfaces, published model by
@@ -441,7 +440,7 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             routing: false,
             latency: false,
             optimization: false,
-            batch: true,
+            batch: false,
             cross_region_batch: false,
             converse: true,
             converse_streaming: true,
@@ -470,7 +469,9 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             routing: false,
             latency: false,
             optimization: false,
-            batch: false,
+            // The in-region scope's published list carries this id, and the cross-region
+            // scope's does not.
+            batch: true,
             cross_region_batch: false,
             converse: true,
             converse_streaming: true,
@@ -494,7 +495,8 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             routing: false,
             latency: false,
             optimization: false,
-            batch: false,
+            // The in-region scope's published list carries this id too.
+            batch: true,
             cross_region_batch: false,
             converse: true,
             converse_streaming: true,
@@ -568,10 +570,9 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
         // below report one feature at a time, so the record and those members agree.
         let features = bedrock::state::model_features_supported(model);
         // What a model-invocation job accepts answers per region scope, so it is a record and
-        // never one bit, and each scope answers in its own right. The batch-inference
-        // FEATURE's own per-scope tables are keyed by `modelId`, so the suites that own that
-        // rule assert them over the published catalogue rather than over the rows here,
-        // which are this suite's own.
+        // never one bit, and each scope answers in its own right out of that scope's own
+        // published list, keyed by `modelId` — so a row of this table answers for the id it
+        // carries and not for the features beside it.
         let batch = bedrock::state::model_batch_support(model);
         assert_eq!(
             (batch.base_model_supported, batch.cross_region_supported),

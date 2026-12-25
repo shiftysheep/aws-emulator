@@ -693,6 +693,10 @@ fn record(id: &str, framework: &str, delivery_option_id: &str) -> AssessmentReco
         framework_id: format!("{framework}@1"),
         framework: framework.to_string(),
         delivery_option_id: Some(delivery_option_id.to_string()),
+        // The frameworks whose summary reports a delivery option report no
+        // listing tier.
+        tier: None,
+        entity_revision: None,
         entity_id: Some("ent-1".to_string()),
         change_set_id: None,
         result: "PASS".to_string(),

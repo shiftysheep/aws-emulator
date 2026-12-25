@@ -17,13 +17,15 @@
 //! ARN this endpoint's region holds no cluster for is `NotFoundException`, and a
 //! cluster whose client authentication does not turn SASL/SCRAM on has nothing
 //! to authenticate with those secrets ([`crate::state::SASL_SCRAM_NOT_ENABLED_MESSAGE`]).
-//! The ORDER between them follows what each decision has to READ. The addressed
-//! `ClusterArn`'s own shape is a function of the request alone, so it is decided
-//! first: a value that is no cluster ARN addresses nothing to resolve. The
-//! cluster is resolved next, so a readable request against a cluster this
-//! endpoint holds no record of is answered about that cluster — ahead of every
-//! member the BODY carries, `SecretArnList` among them, whether its entries
-//! reference a resource or are no ARN at all.
+//! The ORDER between them follows what each decision has to READ. Whether the
+//! service can READ the request is a function of the request ALONE, so both
+//! shape tests come first — the addressed `ClusterArn`'s own form, then every
+//! `SecretArnList` entry's — and a request carrying a reference this call cannot
+//! read as the kind of ARN its member requires is refused on that reference
+//! ahead of resolving anything, since such a value addresses no resource to
+//! resolve. Only a readable request reaches the registry: the cluster is looked
+//! up next, so a readable batch against a cluster this endpoint holds no record
+//! of is answered as that absence.
 //! Before the client-authentication test, the cluster's STATE is what decides
 //! whether its secret set can be acted on at all: a cluster outside
 //! [`crate::state::CLUSTER_STATES_SCRAM_SECRETS_ARE_SERVED_FROM`] is refused on
@@ -226,11 +228,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The CLUSTER the call is ADDRESSED to is resolved next: the batch names
-        // secrets of one cluster, so a request whose cluster this endpoint holds
-        // none of acts on nothing, and the caller is told about the cluster rather
-        // than sent to correct an entry of the BODY on a call that could not have
-        // been served anyway. Resolved through
+        // And every entry of the BODY, for the same reason and from the same
+        // reading: whether this call can READ what it was handed is a function of
+        // the request alone, so an entry that is no ARN at all, an ARN of another
+        // service, or one of Secrets Manager naming no secret is refused here —
+        // BEFORE any resource the request names is resolved. A reference the
+        // service cannot read addresses nothing to look up, so the caller is told
+        // what is wrong with its own argument rather than told about a resource
+        // the call could not have acted on either way.
+        if input
+            .secret_arn_list
+            .iter()
+            .any(|arn| !crate::state::is_secrets_manager_secret_arn(arn))
+        {
+            return Err(secret_arn_invalid());
+        }
+
+        // Only once the request is READABLE end to end is the CLUSTER it is
+        // addressed to resolved: the batch names secrets of one cluster, so a
+        // request whose cluster this endpoint holds none of acts on nothing and is
+        // answered as that absence. Resolved through
         // the settling lookup, as every operation that reaches a cluster does,
         // so this writer and the readers agree about which clusters this
         // endpoint holds and about what the clock already owed them; the lock is
@@ -246,21 +263,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
             )
             .into());
-        }
-
-        // And an entry of the BODY this cluster's secret set cannot hold — one that
-        // is no ARN at all, an ARN of another service, or one of Secrets Manager
-        // naming no secret — is refused here, AFTER the addressed cluster: the
-        // `ClusterArn` the request ADDRESSES is resolved before anything the body
-        // carries is judged, so a batch against a cluster this endpoint holds no
-        // record of is answered about that cluster whatever its `SecretArnList`
-        // spells.
-        if input
-            .secret_arn_list
-            .iter()
-            .any(|arn| !crate::state::is_secrets_manager_secret_arn(arn))
-        {
-            return Err(secret_arn_invalid());
         }
 
         // WHICH secrets of the batch can serve as this cluster's SASL/SCRAM

@@ -51,6 +51,11 @@ const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/BackupExternalRole";
 /// makes an address this emulator reports a presigned one.
 const PRESIGNED_SIGNATURE: &str = "X-Amz-Signature=";
 
+/// The sentence an appliance that serves no agent build is refused with, as recorded: fixed
+/// text throughout, interpolating neither the appliance nor the platform, with no trailing
+/// period.
+const NO_COMPATIBLE_AGENT: &str = "No compatible agent found for the specified appliance";
+
 /// A backup-external emulator and the one wire path into it.
 struct Emulator {
     router: MultiServiceRouter,
@@ -308,10 +313,9 @@ async fn an_appliance_no_node_has_come_up_on_serves_no_agent_for_any_platform() 
                 answer.document
             );
             let message = answer.message();
-            assert!(
-                !message.is_empty(),
-                "case {case:?}: the refusal must carry a message, got {}",
-                answer.document
+            assert_eq!(
+                message, NO_COMPATIBLE_AGENT,
+                "case {case:?}: expected {NO_COMPATIBLE_AGENT:?}, got {message:?}"
             );
             // The appliance the request names is the appliance the caller meant, and every
             // platform is refused the same way, so the refusal interpolates nothing of the
@@ -326,6 +330,67 @@ async fn an_appliance_no_node_has_come_up_on_serves_no_agent_for_any_platform() 
                 answer.document["AgentDownloadUrl"].is_null(),
                 "case {case:?}: a refused call must report no address, got {}",
                 answer.document
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_no_agent_refusal_is_one_fixed_sentence_whatever_the_appliance() {
+    let emulator = Emulator::new();
+    // Appliances differing along the one thing a create lets a caller choose that a refusal
+    // could leak — the name's length and alphabet — none of which reaches an answer that
+    // reports a missing agent build.
+    let appliances = [
+        ("a short name", "nodeless"),
+        ("a hyphenated name", "appliance-without-any-node-at-all"),
+        ("a name of digits", "0123456789"),
+    ];
+    let unknown = unminted_arn();
+    // How the SAME status answers an appliance this emulator holds nothing for: that sentence
+    // names the appliance, which is what tells the two 404s apart.
+    let unknown_message = emulator
+        .agent_download(&unknown, AGENT_PLATFORM_VALUES[0])
+        .await
+        .message();
+
+    for (case, name) in appliances {
+        let arn = emulator.create_appliance(name).await;
+        for platform in AGENT_PLATFORM_VALUES {
+            let case = format!("{case} asked for {platform}");
+            let answer = emulator.agent_download(&arn, platform).await;
+            answer.expect_status(&case, 404);
+            assert_eq!(
+                answer.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?}: got {}",
+                answer.document
+            );
+            let message = answer.message();
+            assert_eq!(
+                message, NO_COMPATIBLE_AGENT,
+                "case {case:?}: expected {NO_COMPATIBLE_AGENT:?}, got {message:?}"
+            );
+            assert!(
+                !message.ends_with('.'),
+                "case {case:?}: the recorded sentence carries no trailing period, got \
+                 {message:?}"
+            );
+            // Nothing of the appliance or of the request is spliced in, so the sentence a
+            // client matches on is the same one every time.
+            for echoed in [arn.as_str(), appliance_id(&arn).as_str(), name, platform] {
+                assert!(
+                    !message.contains(echoed),
+                    "case {case:?}: the refusal must not echo {echoed:?}, got {message:?}"
+                );
+            }
+            // And it is NOT the sentence an appliance this emulator does not hold is refused
+            // with: a client telling "finish activating this appliance" from "no such
+            // appliance" by the text has two different sentences to match.
+            assert_ne!(
+                message, unknown_message,
+                "case {case:?}: a nodeless appliance and an unknown one must be refused with \
+                 different text, got {message:?} for both"
             );
         }
     }

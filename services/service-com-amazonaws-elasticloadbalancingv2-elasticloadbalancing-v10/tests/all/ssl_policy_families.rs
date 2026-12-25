@@ -9,7 +9,8 @@
 //! 2021-06 generation with none, the 2023-04 generation offering only what a
 //! FIPS-validated module provides, the 2023-07 generation narrowed to the RFC 9151
 //! profile's suites, the 2025-09 generation negotiating a post-quantum hybrid key
-//! agreement.
+//! agreement, the 2026-07 generation narrowed to the CNSA 2.0 suite's AES-256-GCM ciphers
+//! under that hybrid key agreement.
 //!
 //! The rule under test is how a family's entry relates to the shape it mirrors:
 //!
@@ -38,6 +39,7 @@
 
 use crate::catalog_reads::{describe, reported_policies, reported_policy_names};
 use crate::provisioning_loop::{emulator, first_text, members, p};
+use crate::ssl_policy_load_balancer_types::published_for;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The TLS 1.3 suite whose primitives a FIPS-validated module does not provide, so no
@@ -99,6 +101,9 @@ const CATALOGUE: &[&str] = &[
     "ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09",
     "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09",
     "ELBSecurityPolicy-TLS13-1-3-FIPS-PQ-2025-09",
+    // The CNSA 2.0 generation.
+    "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
+    "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
 ];
 
 /// One policy as this operation reports it.
@@ -226,12 +231,15 @@ async fn every_family_of_the_catalogue_is_published_with_its_shapes_protocols() 
             reported.cipher_names()
         );
 
-        // Every predefined policy can be set on an HTTPS listener of an Application Load
-        // Balancer and on a TLS listener of a Network Load Balancer.
+        // The listener types a policy may be set on are the entry's own: a Gateway Load
+        // Balancer has no TLS listener to set one on at all, and the newest generation is
+        // published for an Application Load Balancer's HTTPS listener only
+        // (`all/ssl_policy_load_balancer_types.rs`).
         assert_eq!(
             reported.load_balancer_types,
-            vec!["application".to_string(), "network".to_string()],
-            "case {name:?}: expected both TLS listener types, got {:?}",
+            published_for(name),
+            "case {name:?}: expected {:?}, got {:?}",
+            published_for(name),
             reported.load_balancer_types
         );
 

@@ -848,7 +848,7 @@ impl Interpreter<'_> {
             self.state_machine_arn(),
         );
         let called = attributed.as_ref().unwrap_or(request);
-        let Some((answered, _began)) =
+        let Some(((answered, _answered_text), _began)) =
             self.perform_call(&call, called, self.call_within(within), None)
         else {
             // Unreachable: only a turn that has SAMPLED nothing and may be walked again

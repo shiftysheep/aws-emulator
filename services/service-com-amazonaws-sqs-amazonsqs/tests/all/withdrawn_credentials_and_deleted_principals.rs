@@ -152,7 +152,11 @@ async fn credential(emulator: &Emulator, row: &CredentialRow) -> String {
 
 /// Delete the role `role_name`, with the inline policy it carries when `inline` says it has
 /// one: the two calls a client has to make, in the order `DeleteRole` requires ("you must
-/// delete the items attached to the role manually, or the deletion fails").
+/// delete the items attached to the role manually, or the deletion fails") — and then the
+/// propagation of that going to the services that resolve a credential, which the account owes
+/// a span for and this suite crosses on the emulator's own clock
+/// (`Emulator::past_the_withdrawal_propagation`): the credentials the role had issued keep
+/// resolving until it is up, and what every case here reads is the far side of it.
 async fn withdraw_role(emulator: &Emulator, case: &str, role_name: &str, inline: bool) {
     if inline {
         emulator
@@ -169,6 +173,7 @@ async fn withdraw_role(emulator: &Emulator, case: &str, role_name: &str, inline:
     emulator
         .iam(case, "DeleteRole", &[("RoleName", role_name.to_string())])
         .await;
+    emulator.past_the_withdrawal_propagation();
 }
 
 /// Bring the IAM user `row.name` to the row's standing: its key deactivated, or the user (and
@@ -217,6 +222,9 @@ async fn withdraw_user(emulator: &Emulator, row: &CredentialRow, access_key_id: 
                     &[("UserName", row.name.to_string())],
                 )
                 .await;
+            // The going of the user reaches a credential it had issued one propagation span
+            // later, crossed here on the emulator's own clock (see [`withdraw_role`]).
+            emulator.past_the_withdrawal_propagation();
         }
     }
 }

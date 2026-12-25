@@ -310,17 +310,21 @@ async fn the_envelope_of_a_legacy_condition_clause_follows_the_operation() {
 }
 
 #[tokio::test]
-async fn the_combining_member_states_the_requirement_alone_outside_the_single_item_delete() {
+async fn the_combining_member_states_the_requirement_alone_outside_the_single_item_writes() {
     let router = seeded().await;
 
     // Each row: the case, the operation, a request whose `ConditionalOperator` is outside the
     // published set, and the WHOLE message it earns. The combining member is read by the
-    // service's own check, which states the requirement alone — counted in the envelope by
-    // the writes other than the single-item delete, whose clause names the member and the
-    // value it refused.
+    // service's own check, which states the requirement alone on the table WALK, while the
+    // single-item PUT and DELETE name the member and the value it refused inside the envelope
+    // they count such a clause in.
     let requirement = format!(
         "Failed to satisfy constraint: Member must satisfy enum value set: \
          {CONDITIONAL_OPERATOR_REQUIREMENT_SET}"
+    );
+    let named = format!(
+        "{ENVELOPE}Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: \
+         Member must satisfy enum value set: {CONDITIONAL_OPERATOR_SET}"
     );
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
@@ -330,7 +334,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
                 "a": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "x"}]},
                 "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
             }}),
-            requirement.clone(),
+            requirement,
         ),
         (
             "a single-item put",
@@ -338,7 +342,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
             json!({"TableName": TABLE, "Item": {"pk": {"S": "k3"}},
                    "ConditionalOperator": "XOR",
                    "Expected": {"a": {"Exists": false}, "b": {"Exists": false}}}),
-            format!("{ENVELOPE}{requirement}"),
+            named.clone(),
         ),
         (
             "a single-item delete",
@@ -346,10 +350,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
             json!({"TableName": TABLE, "Key": key(),
                    "ConditionalOperator": "XOR",
                    "Expected": {"a": {"Exists": false}, "b": {"Exists": false}}}),
-            format!(
-                "{ENVELOPE}Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: \
-                 Member must satisfy enum value set: {CONDITIONAL_OPERATOR_SET}"
-            ),
+            named,
         ),
     ];
 

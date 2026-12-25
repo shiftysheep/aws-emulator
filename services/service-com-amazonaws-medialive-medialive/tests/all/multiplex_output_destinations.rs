@@ -21,15 +21,15 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::multiplex_deletion::delete_multiplex;
 use crate::multiplex_lifecycle::{
-    assert_no_output_destinations, create_body, created, multiplex_once_in,
-    settings, MULTIPLEXES,
+    assert_no_output_destinations, assert_output_destinations, assert_output_destinations_in,
+    create_body, created, multiplex_once_in, settings, MULTIPLEXES,
 };
 use crate::multiplex_program_deletion::{delete_program, DELETE_ACCEPTED};
 use crate::multiplex_program_update::update_program;
 use crate::multiplex_programs::{create_program, describe_program, multiplex, program_settings};
 use crate::multiplex_start::{start_multiplex, ZONES};
 use crate::multiplex_stop::stop_multiplex;
-use crate::wire::{call, error_code, medialive};
+use crate::wire::{call, call_in_region, medialive, DEFAULT_REGION};
 
 /// The two availability zones every multiplex here is created in — which is how
 /// many PIPELINES it runs, one per zone, and so how many per-pipeline details a
@@ -65,12 +65,15 @@ fn assert_no_passthrough_interfaces(case: &str, multiplex: &Value) {
     );
 }
 
-/// RULE: every response that answers a MULTIPLEX reports that multiplex's output
-/// destinations and its passthrough interfaces as LISTS a client reads rather
-/// than as missing keys — and both hold nothing, for every multiplex and in every
-/// state: a destination entry is a MediaConnect entitlement, which is a resource
-/// of the MediaConnect service and which nothing here grants, and no multiplex of
-/// this emulator passes an interface through.
+/// RULE: every READ of a MULTIPLEX reports one output destination per PIPELINE
+/// that multiplex runs — one per availability zone it was created in, each
+/// carrying the MediaConnect entitlement ARN a flow subscribes to that pipeline
+/// through, granted when the multiplex was created and the same on every later
+/// read — while the body answering the CREATE reports the multiplex as it was
+/// just created, publishing none of them yet. Every one of those bodies reports
+/// its passthrough interfaces as a LIST a client reads rather than a missing
+/// key, holding nothing: no multiplex of this emulator passes an interface
+/// through.
 ///
 /// The rows are EVERY operation of this service that answers a multiplex body,
 /// each exercised in a state that operation accepts, and a multiplex with and
@@ -117,7 +120,7 @@ async fn every_multiplex_response_reports_its_destinations_and_passthrough_inter
             );
         }
         let described = multiplex_once_in(&router, case, &describe_id, "IDLE").await;
-        assert_no_output_destinations(case, &described);
+        assert_output_destinations(case, &described);
         assert_no_passthrough_interfaces(case, &described);
 
         // The update answers that same multiplex object under its `multiplex`
@@ -134,8 +137,13 @@ async fn every_multiplex_response_reports_its_destinations_and_passthrough_inter
             "case {case:?}: UpdateMultiplex: expected 200, got {status}: {updated}"
         );
         let updated = updated["multiplex"].clone();
-        assert_no_output_destinations(case, &updated);
+        assert_output_destinations(case, &updated);
         assert_no_passthrough_interfaces(case, &updated);
+        assert_eq!(
+            updated["destinations"], described["destinations"],
+            "case {case:?}: expected the update to answer the destinations the describe \
+             reported, got {updated}"
+        );
 
         // The three lifecycle answers: the start accepts an IDLE multiplex, the
         // stop one that is RUNNING, and the delete one that has stopped again.
@@ -144,7 +152,7 @@ async fn every_multiplex_response_reports_its_destinations_and_passthrough_inter
             status, 202,
             "case {case:?}: StartMultiplex: expected 202, got {status}: {started}"
         );
-        assert_no_output_destinations(case, &started);
+        assert_output_destinations(case, &started);
         assert_no_passthrough_interfaces(case, &started);
 
         multiplex_once_in(&router, case, &describe_id, "RUNNING").await;
@@ -153,7 +161,7 @@ async fn every_multiplex_response_reports_its_destinations_and_passthrough_inter
             status, 202,
             "case {case:?}: StopMultiplex: expected 202, got {status}: {stopped}"
         );
-        assert_no_output_destinations(case, &stopped);
+        assert_output_destinations(case, &stopped);
         assert_no_passthrough_interfaces(case, &stopped);
 
         multiplex_once_in(&router, case, &describe_id, "IDLE").await;
@@ -162,8 +170,15 @@ async fn every_multiplex_response_reports_its_destinations_and_passthrough_inter
             status, 202,
             "case {case:?}: DeleteMultiplex: expected 202, got {status}: {deleted}"
         );
-        assert_no_output_destinations(case, &deleted);
+        assert_output_destinations(case, &deleted);
         assert_no_passthrough_interfaces(case, &deleted);
+        for (answered, body) in [("StartMultiplex", &started), ("StopMultiplex", &stopped), ("DeleteMultiplex", &deleted)] {
+            assert_eq!(
+                body["destinations"], described["destinations"],
+                "case {case:?}: expected {answered} to answer the same entitlements the \
+                 describe reported, got {body}"
+            );
+        }
     }
 
     // The LISTING is the one reader that answers neither: its entries are the
@@ -433,16 +448,18 @@ async fn every_program_response_reports_its_channel_and_its_pipeline_details() {
     }
 }
 
-/// RULE: a multiplex's alert listing answers 200 with an EMPTY list for a
-/// multiplex the account holds that has raised no alert — whatever lifecycle
-/// state that multiplex is in, including after a delete has been accepted for it,
-/// since its record stays readable — and the modelled 404 `NotFoundException`
-/// only for a `MultiplexId` the account holds no multiplex for. A 404 means "no
-/// such multiplex", never "no alerts".
+/// RULE: a multiplex's alert listing answers 200 with an EMPTY list whenever the
+/// `MultiplexId` it names has no alert to report — a multiplex the account holds
+/// that has raised none, whatever lifecycle state it is in and including after a
+/// delete has been accepted for it, and an id the account holds no multiplex for
+/// at all: an alert is a condition the service OBSERVED on a multiplex, so an id
+/// nothing was observed on holds none, which is an empty page and never a
+/// refusal. The emptiness of an alert log does not decide the status, exactly as
+/// it does not for the channel alert listing of this service.
 ///
 /// The rows are the lifecycle states a multiplex with no program — which is a
-/// multiplex nothing can be wrong about — can be read in, which is what the rule
-/// generalises over.
+/// multiplex nothing can be wrong about — can be read in, plus the ids that name
+/// no multiplex at all, which is what the rule generalises over.
 #[tokio::test]
 async fn a_multiplex_with_no_alert_answers_an_empty_list_in_every_state() {
     let router = medialive();
@@ -499,24 +516,15 @@ async fn a_multiplex_with_no_alert_answers_an_empty_list_in_every_state() {
         "every state a multiplex with no program can be read in is a row: {states:?}"
     );
 
-    // The ONE thing a 404 means here: an id the account holds no multiplex for.
+    // And an id the account holds no multiplex for: nothing was ever observed on
+    // it, so it holds no alert — the same empty page, never a refusal.
     for unknown in ["9999999", "0", "not-an-id"] {
         let (status, body) = list_alerts(&router, &multiplex_id).await;
         assert_eq!(
             status, 200,
             "case {unknown:?}: the multiplex that exists must still answer, got {status}: {body}"
         );
-        let (status, body) = list_alerts(&router, unknown).await;
-        assert_eq!(
-            status, 404,
-            "case {unknown:?}: expected an unknown multiplex id to be refused 404, got \
-             {status}: {body}"
-        );
-        assert_eq!(
-            error_code(status, &body),
-            "NotFoundException",
-            "case {unknown:?}: expected NotFoundException, got {body}"
-        );
+        assert_empty_alerts(&router, unknown, unknown).await;
     }
 }
 
@@ -551,13 +559,17 @@ async fn assert_empty_alerts(router: &MultiServiceRouter, case: &str, multiplex_
 /// reported before — the record stays readable — so a describe of it answers the
 /// same projection the delete answered, in the `DELETING` state the delete
 /// reports and in the terminal `DELETED` one the clock owes it, which is what a
-/// client polling the teardown reads.
+/// client polling the teardown reads. Its output destinations are the one member
+/// the teardown takes away: the MediaConnect entitlements were granted for this
+/// multiplex, so the instant the teardown finishes they are revoked with it and
+/// the multiplex publishes none.
 #[tokio::test]
 async fn a_deleted_multiplex_goes_on_reporting_the_members_it_reported() {
     let router = medialive();
     let case = "a multiplex whose delete has been accepted";
     let multiplex_id = a_multiplex(&router, case, "torn-down").await;
-    multiplex_once_in(&router, case, &multiplex_id, "IDLE").await;
+    let live = multiplex_once_in(&router, case, &multiplex_id, "IDLE").await;
+    assert_output_destinations("IDLE", &live);
 
     let (status, deleted) = delete_multiplex(&router, &multiplex_id).await;
     assert_eq!(
@@ -565,20 +577,140 @@ async fn a_deleted_multiplex_goes_on_reporting_the_members_it_reported() {
         "case {case:?}: DeleteMultiplex: expected 202, got {status}: {deleted}"
     );
 
-    // The delete's own answer reports the multiplex `DELETING`, and the record
-    // stays readable through the terminal state the clock owes it.
+    // The delete's own answer reports the multiplex `DELETING`, still holding
+    // the entitlements it held while it comes down, and the record stays
+    // readable through the terminal state the clock owes it.
     assert_eq!(
         deleted["state"],
         json!("DELETING"),
         "case {case:?}: expected the delete to answer the multiplex DELETING, got {deleted}"
     );
-    assert_no_output_destinations("DELETING", &deleted);
+    assert_output_destinations("DELETING", &deleted);
+    assert_eq!(
+        deleted["destinations"], live["destinations"],
+        "case \"DELETING\": expected the entitlements the multiplex held, got {deleted}"
+    );
     assert_no_passthrough_interfaces("DELETING", &deleted);
     let described = multiplex_once_in(&router, "DELETED", &multiplex_id, "DELETED").await;
     assert_no_output_destinations("DELETED", &described);
     assert_no_passthrough_interfaces("DELETED", &described);
+
+    // Everything else the delete answered is reported unchanged beside it.
+    let mut expected = deleted.clone();
+    expected["state"] = json!("DELETED");
+    expected["destinations"] = json!([]);
     assert_eq!(
-        described["destinations"], deleted["destinations"],
-        "case \"DELETED\": expected the destinations the delete answered, got {described}"
+        described, expected,
+        "case \"DELETED\": expected the teardown to take only the entitlements away, got \
+         {described}"
+    );
+}
+
+/// RULE: the service grants a multiplex ONE MediaConnect entitlement per pipeline
+/// when the multiplex is created — the entitlement ARN naming the MediaConnect
+/// service in the region the multiplex was created against, the account that
+/// holds it, the `entitlement` resource type, the entitlement's own
+/// service-generated identity and, last, the multiplex and the 0-based index of
+/// the pipeline it publishes — and no two pipelines, of one multiplex or of two,
+/// are published through the same entitlement. The body answering the create
+/// publishes none of them: they are what a READ of the multiplex reports.
+///
+/// The rows differ along the REGION the multiplex is created against, which is
+/// the part of the ARN the request determines, and each row creates more than one
+/// multiplex, so what the rule generalises over — the multiplex the name carries
+/// and the identity each entitlement gets — varies within it too.
+#[tokio::test]
+async fn each_pipeline_of_a_multiplex_publishes_an_entitlement_of_its_own() {
+    let router = medialive();
+    // Every entitlement ARN seen so far, so no two pipelines anywhere in the
+    // account can be published through one entitlement.
+    let mut granted: Vec<String> = Vec::new();
+
+    for (case, region) in [
+        ("the suites' own region", DEFAULT_REGION),
+        ("another region", "eu-west-1"),
+        ("a region in another partition's geography", "ap-southeast-2"),
+    ] {
+        for index in 0..2 {
+            let name = format!("fanned-{region}-{index}");
+            let (status, response) = call_in_region(
+                &router,
+                region,
+                "POST",
+                MULTIPLEXES,
+                Some(create_body(&name, &format!("token-{name}"), multiplex_settings())),
+            )
+            .await;
+            assert_eq!(
+                status, 201,
+                "case {case:?}/{index}: CreateMultiplex: expected 201, got {status}: {response}"
+            );
+            let created = response["multiplex"].clone();
+            assert_no_output_destinations(case, &created);
+
+            // The entitlements a READ of that multiplex reports, which is where
+            // a client fanning it out to MediaConnect finds them.
+            let id = created["id"].as_str().unwrap_or_default().to_string();
+            let (status, described) = call_in_region(
+                &router,
+                region,
+                "GET",
+                &format!("{MULTIPLEXES}/{id}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}/{index}: DescribeMultiplex: expected 200, got {status}: {described}"
+            );
+            assert_output_destinations_in(case, region, &described);
+
+            let destinations = described["destinations"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(
+                destinations.len(),
+                PIPELINES,
+                "case {case:?}/{index}: expected one entitlement per pipeline, got {described}"
+            );
+            for destination in &destinations {
+                let arn = destination["mediaConnectSettings"]["entitlementArn"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(
+                    !granted.contains(&arn),
+                    "case {case:?}/{index}: expected an entitlement of its own, got {arn:?} again"
+                );
+                granted.push(arn);
+            }
+
+            // The entitlements are STORED, not composed per call: a second read
+            // reports the same ones.
+            let (status, again) = call_in_region(
+                &router,
+                region,
+                "GET",
+                &format!("{MULTIPLEXES}/{id}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}/{index}: DescribeMultiplex: expected 200, got {status}: {again}"
+            );
+            assert_eq!(
+                again["destinations"], described["destinations"],
+                "case {case:?}/{index}: expected the read to report the granted entitlements, \
+                 got {again}"
+            );
+        }
+    }
+
+    assert_eq!(
+        granted.len(),
+        3 * 2 * PIPELINES,
+        "every pipeline of every multiplex created here is a case: {granted:?}"
     );
 }

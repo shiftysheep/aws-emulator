@@ -7,7 +7,9 @@
 //! and filtered by the `StateFilter` the request carried. The alerts themselves
 //! are raised and cleared by the service as it observes its own state, in the
 //! `settle` every operation runs first, so this listing reports them and never
-//! raises one of its own.
+//! raises one of its own. An id no alert was ever observed on holds none, which
+//! is an empty page rather than a refusal — the same reading `ListAlerts`
+//! reports a channel's alert log through.
 //!
 //! ## Shape of an operation
 //!
@@ -207,24 +209,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anybody listed.
         state.settle(::std::time::SystemTime::now());
 
-        // No such multiplex is the 404 this operation models; a multiplex that
-        // exists and has raised no alert is an EMPTY page, not a refusal. A
-        // deleted multiplex keeps its record, so it goes on reporting the alerts
-        // it raised while it ran, exactly as `DescribeMultiplex` goes on
-        // reporting the multiplex itself.
-        let Some((alerts, next_token)) =
-            state.multiplex_alert_page(&input.multiplex_id, state_filter, first, page_size)
-        else {
-            return Err(ListMultiplexAlertsErrorModeled::NotFoundException(
-                NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "Multiplex",
-                        &input.multiplex_id,
-                    )),
-                },
-            )
-            .into());
-        };
+        // The alerts this id's log holds, narrowed by the request's
+        // `StateFilter`. The log is read BY ID and the multiplex is NOT resolved
+        // first: an alert is a condition the service observed on a multiplex, so
+        // an id nothing was ever observed on holds no alert, which is an EMPTY
+        // PAGE and not a missing resource — the emptiness of the log never
+        // decides the status, which is the reading `ListAlerts` reports a
+        // channel's alert log through. A deleted multiplex keeps its record, so
+        // it goes on reporting the alerts it raised while it ran, exactly as
+        // `DescribeMultiplex` goes on reporting the multiplex itself.
+        let (alerts, next_token) =
+            state.multiplex_alert_page(&input.multiplex_id, state_filter, first, page_size);
 
         Ok(ListMultiplexAlertsOutput {
             alerts: Some(alerts),

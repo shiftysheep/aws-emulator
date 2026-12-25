@@ -182,7 +182,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports as an empty scope. Deleting a scope that is already absent is
         // the same answer — the access point ends up in the state the caller
         // asked for either way.
-        record.scope = None;
+        let cleared = record.scope.take();
+        let arn = record.arn.clone();
+        // And the access point's DATA PATH stops being confined at the same moment: the store
+        // that serves Amazon S3's object operations judges a request addressed to the access
+        // point by the scope published onto its path, so clearing the resource's scope clears
+        // that one ([`crate::state::access_point_routes`]). Published with this service's own
+        // guard released, which is the lock order that module states — and a clear that could
+        // not be published is not reported as done either: the record keeps the scope it
+        // carried, so the caller's next read finds the access point exactly as it was.
+        drop(store);
+        if !crate::state::access_point_routes::publish_scope(&*self.engine, &arn, None) {
+            if let Some(state) = crate::state::service_state(&*self.engine) {
+                if let Some(record) = state.lock().access_points.get_mut(&key) {
+                    record.scope = cleared;
+                }
+            }
+            return Err(crate::state::state_unavailable());
+        }
         Ok(DeleteAccessPointScopeOutput)
     }
 }

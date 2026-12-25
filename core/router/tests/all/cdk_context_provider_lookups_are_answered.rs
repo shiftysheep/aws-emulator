@@ -420,7 +420,9 @@ enum Expect {
     ExplicitDeny,
 }
 
-/// The refusal Amazon EC2 words for `principal` asking for `action` under an explicit deny.
+/// The SENTENCE Amazon EC2's refusal of `principal` asking for `action` states under an
+/// explicit deny — what the refusal reads up to the pointer at the record of that decision,
+/// which names an authorization id minted per refused request.
 fn ec2_refusal(principal: &str, action: &str) -> String {
     format!(
         "You are not authorized to perform this operation. User: {principal} is not \
@@ -1065,14 +1067,20 @@ async fn assert_ec2_read(
             let action = format!("ec2:{read}");
             let (code, message) = query_error(&body);
             assert_eq!(
-                (status, code.as_str(), message.as_str()),
-                (
-                    403,
-                    UNAUTHORIZED_OPERATION,
-                    ec2_refusal(principal, &action).as_str()
-                ),
+                (status, code.as_str()),
+                (403, UNAUTHORIZED_OPERATION),
                 "case {case:?} / {read}: expected Amazon EC2's own refusal of the denied \
                  action, got {status} {body}"
+            );
+            // Amazon EC2 is REGIONAL, so the pointer at the record of the decision it took
+            // names the console of the Region this endpoint answered the call in. The id it
+            // hands out is minted per refused request, so the shared reader takes it out of
+            // the message and asserts every other character of it.
+            super::iam_authorization_details_pointer::assert_detail_pointer(
+                &format!("{case} / {read}"),
+                &message,
+                &ec2_refusal(principal, &action),
+                REGION,
             );
         }
     }

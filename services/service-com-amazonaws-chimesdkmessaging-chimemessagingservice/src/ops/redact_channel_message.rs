@@ -219,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sub-channel the channel cannot take is malformed for this channel whoever sent it,
         // so that verdict is reached before the caller's role on the message is weighed.
         let sub_channel_id = channel
-            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .message_sub_channel(input.sub_channel_id.as_deref(), Some(&input.chime_bearer))
             .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
         let channel_arn = channel.arn.clone();
         let administers = admin_directory

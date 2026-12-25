@@ -198,6 +198,56 @@ struct PollSession {
     gathering: BTreeMap<String, Gathering>,
 }
 
+/// Bring the mappings `reported` names up to the reading their poller ALREADY OWED at `now`:
+/// one whose Amazon MQ source cannot be consumed at this instant reports that it could not
+/// reach it ([`LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED`]).
+///
+/// Called by the operations that REPORT a mapping, before they read the record they answer
+/// with, because the reading of a pass is owed by the SOURCE as it stands and not by the pass
+/// that happens to come next: a client that removes the queue from the broker and reads the
+/// mapping straight afterwards is answered the pass that was already due rather than the one
+/// before it ([`BROKER_POLL_INTERVAL`] is how long a poller otherwise leaves between two of
+/// them). Nothing here depends on who called: the reading is a function of the broker's own
+/// state at this instant, so a caller that makes this call and one that waits for the poller's
+/// next pass are answered the same thing.
+///
+/// Only the reading of an UNREACHABLE source is materialised, because that is the whole of what
+/// such a pass does: a pass over a queue the broker DOES hold takes messages out of it and
+/// hands them to the function, which is work no read may do, so it stays the poller's alone —
+/// and so does the reading that pass comes to. A mapping on a broker of another engine is left
+/// untouched for the same reason the poller leaves it ([`serves_another_engine`]).
+///
+/// Call it after [`ComAmazonawsLambdaAwsgirapiserviceState::materialize_all`], as the poller's
+/// own pass does: a mapping the clock has only just moved into `Enabled` is one of this
+/// store's polling mappings, and one it has removed is none of them.
+pub fn materialise_unreachable_sources<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    reported: &[String],
+    now: SystemTime,
+) {
+    let Some(state) = service_state(engine) else {
+        return;
+    };
+    for uuid in reported {
+        let Some(target) = ({
+            let store = state.lock();
+            polling_target(&store, uuid)
+        }) else {
+            continue;
+        };
+        if serves_another_engine(engine, &target.broker_name) {
+            continue;
+        }
+        let reachable = match broker_queues(engine, &target, now) {
+            None => false,
+            Some(queues) => queues.lock().has_queue(&target.queue),
+        };
+        if !reachable {
+            record_attempt(&state, &target, LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED);
+        }
+    }
+}
+
 /// Start the in-process poller of every Amazon MQ mapping of this engine's store that wants
 /// one, for the mappings that have none running yet.
 ///
@@ -570,7 +620,7 @@ fn record_attempt(
     {
         return;
     }
-    mapping.last_processing_result = Some(result.to_string());
+    mapping.record_processing_pass(result);
 }
 
 /// Hand one batch to the function, synchronously, as an Amazon MQ event source's invocation

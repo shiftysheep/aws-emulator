@@ -820,8 +820,11 @@ async fn a_fleet_reports_the_spot_resize_timeout_it_runs_under() {
 }
 
 /// THE RULE for placement groups: a described cluster reports the placement groups it
-/// HAS — an entry asking for the `NONE` strategy creates none, so it is not reported,
-/// while every entry that does ask for a group is.
+/// HAS, each under the strategy its role is really placed by — an entry asking for the
+/// `NONE` strategy creates none, so it is not reported, while every entry that does ask for
+/// a group is, with the strategy Amazon EMR applies to that role where the entry named none
+/// ("the only supported placement strategy is `SPREAD` for the `MASTER` instance role",
+/// `PlacementGroupConfig$PlacementStrategy` doc).
 #[tokio::test]
 async fn a_placement_group_the_launch_does_not_create_is_not_reported() {
     struct Case {
@@ -851,7 +854,7 @@ async fn a_placement_group_the_launch_does_not_create_is_not_reported() {
         Case {
             label: "no strategy named",
             requested: json!([{ "InstanceRole": "MASTER" }]),
-            expected: vec![("MASTER", None)],
+            expected: vec![("MASTER", Some("SPREAD"))],
         },
         Case {
             label: "no placement group configs at all",

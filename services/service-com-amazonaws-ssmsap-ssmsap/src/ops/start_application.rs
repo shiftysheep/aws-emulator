@@ -204,25 +204,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to: this call carries no switch to leave it down, and an application cannot run
         // without its databases.
         application.dbms.start(now);
-        application.status = crate::state::APPLICATION_STATUS_STARTING.to_string();
-        application.file_pending(
+        // `STARTING` now and `ACTIVATED` one span later, with the discovery result the
+        // application is going to report and the sentence explaining it carried forward:
+        // a start re-runs no discovery, so this is the one place every call that moves an
+        // application's own `Status` without re-discovering it files that move.
+        application.transition(
             now,
-            crate::state::PendingChange::Status {
-                status: crate::state::APPLICATION_STATUS_ACTIVATED.to_string(),
-                // Starting an application does not re-run discovery, so the discovery
-                // result it is going to report is the one it keeps — carried forward with
-                // the same helper every other call that moves this application's own
-                // `Status` without re-discovering it carries it forward with.
-                discovery_status: application.owed_discovery_status().to_string(),
-                // `StatusMessage` explains the application's LATEST DISCOVERY RESULT, and
-                // this start neither produces a new one nor clears the old one: the
-                // sentence goes forward with the discovery result it explains, so a start
-                // made after a re-discovery that could not be carried out leaves that
-                // refusal readable beside the failed result it explains. A discovery
-                // result that explains itself carries nothing, which is what leaves the
-                // application explaining nothing here.
-                status_message: application.owed_status_message(),
-            },
+            crate::state::APPLICATION_STATUS_STARTING,
+            crate::state::APPLICATION_STATUS_ACTIVATED,
         );
 
         // The application was just found in this Region, so reaching for the partition

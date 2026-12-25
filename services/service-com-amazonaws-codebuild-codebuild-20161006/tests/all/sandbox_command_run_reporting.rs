@@ -358,12 +358,18 @@ async fn a_run_reaches_no_host_program_and_leaves_no_host_file() {
     let router = emulator_on(Arc::clone(&engine));
     let sandbox_id = start_sandbox(&router, "sandbox-run-contained").await;
 
-    // (case, the command) — each names something only the HOST could provide: a program by
-    // absolute path, a program of a host `PATH`, and a transfer program.
+    // (case, the command) — each names something only the HOST could provide: a program under
+    // a directory of the host's own, a program of a host `PATH`, and a transfer program named
+    // both ways. A path under one of the directories a POSIX environment installs its own
+    // utilities in is no different where this session provides no program of that name.
     for (case, command) in [
-        ("a program named by absolute path", "/bin/sh -c 'echo escaped'"),
+        ("a program under a host directory", "/opt/host-tools/report --all"),
         ("a program of the host's PATH", "uname -a"),
         ("a transfer program", "curl https://example.invalid/"),
+        (
+            "a transfer program named by absolute path",
+            "/usr/bin/curl https://example.invalid/",
+        ),
     ] {
         let (_, record) = run_command(&router, &sandbox_id, command).await;
         assert_eq!(
@@ -383,6 +389,28 @@ async fn a_run_reaches_no_host_program_and_leaves_no_host_file() {
             "case {case:?}: nothing ran, so nothing was written, got {record}"
         );
     }
+
+    // The one program such a path DOES name is the shell this session is: a command naming it
+    // by the path such a utility is installed at runs IN THIS PROCESS, under the same session,
+    // so what it writes is the session's own output and no host program was reached for it.
+    let (_, in_process) = run_command(
+        &router,
+        &sandbox_id,
+        "/bin/sh -c 'echo from-the-session'",
+    )
+    .await;
+    assert_eq!(
+        (
+            &in_process["status"],
+            &in_process["standardOutputContent"]
+        ),
+        (
+            &json!(state::COMMAND_EXECUTION_STATUS_SUCCEEDED),
+            &json!("from-the-session\n")
+        ),
+        "case \"the shell this session provides\": the session performs the program itself, got \
+         {in_process}"
+    );
 
     // A path only the host could hold, named so that nothing but this test run could have
     // left a file there: the write goes into the session's own tree, so the session reads it

@@ -40,6 +40,86 @@
     "com.amazonaws.eks#DescribeAddonVersionsRequestMaxResults": {
       "type": "integer"
     },
+    "com.amazonaws.eks#DescribeClusterVersionsRequest": {
+      "type": "structure",
+      "members": {
+        "clusterType": {
+          "target": "com.amazonaws.eks#String",
+          "traits": { "smithy.api#httpQuery": "clusterType" }
+        },
+        "maxResults": {
+          "target": "com.amazonaws.eks#DescribeClusterVersionMaxResults",
+          "traits": { "smithy.api#httpQuery": "maxResults" }
+        },
+        "nextToken": {
+          "target": "com.amazonaws.eks#String",
+          "traits": { "smithy.api#httpQuery": "nextToken" }
+        },
+        "defaultOnly": {
+          "target": "com.amazonaws.eks#BoxedBoolean",
+          "traits": { "smithy.api#httpQuery": "defaultOnly" }
+        },
+        "includeAll": {
+          "target": "com.amazonaws.eks#BoxedBoolean",
+          "traits": { "smithy.api#httpQuery": "includeAll" }
+        },
+        "clusterVersions": {
+          "target": "com.amazonaws.eks#StringList",
+          "traits": { "smithy.api#httpQuery": "clusterVersions" }
+        },
+        "status": {
+          "target": "com.amazonaws.eks#ClusterVersionStatus",
+          "traits": { "smithy.api#httpQuery": "status" }
+        },
+        "versionStatus": {
+          "target": "com.amazonaws.eks#VersionStatus",
+          "traits": { "smithy.api#httpQuery": "versionStatus" }
+        }
+      },
+      "traits": {
+        "smithy.api#input": {}
+      }
+    },
+    "com.amazonaws.eks#DescribeClusterVersionMaxResults": {
+      "type": "integer"
+    },
+    "com.amazonaws.eks#BoxedBoolean": {
+      "type": "boolean"
+    },
+    "com.amazonaws.eks#ClusterVersionStatus": {
+      "type": "enum",
+      "members": {
+        "unsupported": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "unsupported" }
+        },
+        "standard_support": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "standard-support" }
+        },
+        "extended_support": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "extended-support" }
+        }
+      }
+    },
+    "com.amazonaws.eks#VersionStatus": {
+      "type": "enum",
+      "members": {
+        "UNSUPPORTED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UNSUPPORTED" }
+        },
+        "STANDARD_SUPPORT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STANDARD_SUPPORT" }
+        },
+        "EXTENDED_SUPPORT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "EXTENDED_SUPPORT" }
+        }
+      }
+    },
     "com.amazonaws.eks#PodIdentityAssociationSummary": {
       "type": "structure",
       "members": {

@@ -40,6 +40,9 @@ mod developer_tools;
 /// The rows of the configurations the PRIVATE Amazon ECR registry itself holds, carried in a file
 /// of their own for the same reason.
 mod ecr_registry;
+/// The `AWS::Lambda::Function` row, carried in a file of its own for the same reason: that type
+/// publishes a COMPOSITE return value, whose members the row computes beside the function's ARN.
+mod lambda_function;
 
 // The four Clean Rooms COLLABORATION-CONTENT type names, under a short alias: the rows they
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
@@ -1008,13 +1011,10 @@ pub(crate) fn return_values(
             attributes.insert("TableId".to_string(), generated_uuid(resource_type, name));
             (name.to_string(), attributes)
         }
-        // "Ref returns the function name"; Fn::GetAtt: Arn.
+        // "Ref returns the function name"; Fn::GetAtt: Arn and the two members of the composite
+        // `SnapStartResponse`, carried beside the rest of that row ([`lambda_function`]).
         "AWS::Lambda::Function" => {
-            attributes.insert(
-                "Arn".to_string(),
-                ::emulator_server::emulator_arn("lambda", region, &format!("function:{name}")),
-            );
-            (name.to_string(), attributes)
+            lambda_function::function_return_values(region, name, properties, attributes)
         }
         // "Ref returns the ARN of the function version"; Fn::GetAtt: FunctionArn, Version.
         // Both carry the version NUMBER, which is AWS Lambda's to allocate — "each time you

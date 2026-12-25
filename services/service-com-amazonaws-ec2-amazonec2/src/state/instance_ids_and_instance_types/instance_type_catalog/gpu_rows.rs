@@ -967,6 +967,10 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // configured with are the ones that processor publishes at that width.
     PublishedInstanceTypeFacts::of("p5.4xlarge")
         .memory_gib(256)
+        // Its guest is handed a SHARE of the card's queues rather than the whole adapter's:
+        // the published count for this size is half the count an interface of the size that
+        // holds every card is given.
+        .ena_queues(ACCELERATED_HALF_CARD_ENA_QUEUES_PER_INTERFACE)
         // An eighth of the whole host's EBS hardware, the share the ONE accelerator this size
         // holds carries: an eighth of its bandwidth and an eighth of its I/O operations.
         .ebs(10_000, 32_500, 10_000, 32_500)
@@ -990,9 +994,10 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("p5.48xlarge")
         .memory_gib(2_048)
-        // Every core of both of the host's processors, which publish the counts a size of that
-        // width can be configured with.
-        .valid_cores(MILAN_96_CORE_VALID_CORES)
+        // Every core of both of the host's processors, which this family publishes its own
+        // column of ([`P5_WHOLE_HOST_VALID_CORES`]) rather than the one the general purpose
+        // families on the same processor carry.
+        .valid_cores(P5_WHOLE_HOST_VALID_CORES)
         .ebs(80_000, 260_000, 80_000, 260_000)
         .dedicated_ebs_attachments(64)
         .instance_store(8, H100_LOCAL_DEVICE_GB)
@@ -1151,10 +1156,27 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // it, nor the local PTP hardware clock of a later generation. The family's own size is offered
     // on a Dedicated Host and its `e` variant is not, the published list of the types a host is
     // offered for naming the one and not the other.
+    //
+    // Its network is the host's own: the instance's column names the
+    // [`A100_NETWORK_PERFORMANCE`] its four cards are given together, while ONE of those cards
+    // publishes the [`A100_CARD_PERFORMANCE`] it carries itself, and the interfaces the instance
+    // can attach ([`A100_MAXIMUM_NETWORK_INTERFACES`]) are spread over the four. Its processor is
+    // the 2nd generation Intel Xeon Platinum of its specification page, whose cores both sizes
+    // publish the column of that width.
     PublishedInstanceTypeFacts::of("p4d.24xlarge")
+        // Its cores are published the way the host's width publishes them: two at a time, from
+        // the quarter of its own cores that is the smallest configuration the hardware is
+        // offered with — the column every 48-core size of this generation carries.
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .dedicated_ebs_attachments(28)
         .instance_store(8, A100_LOCAL_DEVICE_GB)
+        .network(A100_NETWORK_PERFORMANCE)
+        .network_bandwidth(A100_CARD_GBPS, A100_CARD_GBPS)
+        .network_card(A100_CARD_PERFORMANCE)
+        .ena_queues(ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE)
+        .interfaces(A100_MAXIMUM_NETWORK_INTERFACES)
         .efa(4)
         .gpus(
             8,
@@ -1163,14 +1185,22 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
             A100_ACCELERATOR.1,
             ML_AI_WORKLOAD,
         )
+        .processor("Intel", A100_SUSTAINED_GHZ)
         .encryption_in_transit(true)
         .nitro_tpm(false)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("p4de.24xlarge")
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .dedicated_ebs_attachments(28)
         .instance_store(8, A100_LOCAL_DEVICE_GB)
+        .network(A100_NETWORK_PERFORMANCE)
+        .network_bandwidth(A100_CARD_GBPS, A100_CARD_GBPS)
+        .network_card(A100_CARD_PERFORMANCE)
+        .ena_queues(ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE)
+        .interfaces(A100_MAXIMUM_NETWORK_INTERFACES)
         .efa(4)
         // The same eight accelerators with twice the memory apiece, which is what its `e` names.
         .gpus(
@@ -1180,6 +1210,7 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
             A100_EXTENDED_MEMORY_MIB,
             ML_AI_WORKLOAD,
         )
+        .processor("Intel", A100_SUSTAINED_GHZ)
         .dedicated_hosts(false)
         .encryption_in_transit(true)
         .nitro_tpm(false)
@@ -1212,6 +1243,13 @@ const H100_LOCAL_DEVICE_GB: i64 = 3_800;
 /// card of that host: the 100 Gigabit the card itself carries, which is the figure its own column
 /// names rather than the instance-wide total its 32 cards reach together.
 const P5_CARD_PERFORMANCE: &str = "100 Gigabit";
+
+/// The core counts the Hopper family's whole-host size publishes (`VCpuInfo$ValidCores`): the
+/// cores of that size are offered a twelfth of its host at a time, so the counts it publishes are
+/// the multiples of that twelfth up to all 96 of them — the family's own column, which is not the
+/// one the general purpose families on the same processor publish
+/// ([`MILAN_96_CORE_VALID_CORES`]).
+const P5_WHOLE_HOST_VALID_CORES: &[i32] = &[12, 24, 36, 48, 60, 72, 84, 96];
 
 /// The accelerator the Hopper generation's `e` family carries, and its published memory in MiB:
 /// a 141 GiB device.
@@ -1253,3 +1291,25 @@ const A100_EXTENDED_MEMORY_MIB: i32 = 81_920;
 
 /// The size, in GB, of ONE of that family's local NVMe devices: the host carries eight of them.
 const A100_LOCAL_DEVICE_GB: i64 = 1_000;
+
+/// "The network performance" the Ampere accelerated family publishes for its one size: the
+/// figure its FOUR network cards are given together.
+const A100_NETWORK_PERFORMANCE: &str = "400 Gigabit";
+
+/// The bandwidth, in Gbps, ONE of those cards carries, which is the figure that card reports
+/// both as what it sustains and as what it reaches: its share of the host is dedicated.
+const A100_CARD_GBPS: f64 = 100.0;
+
+/// And the column ONE of those cards publishes for itself, which names what that card carries
+/// rather than restating the instance's.
+const A100_CARD_PERFORMANCE: &str = "100 Gigabit";
+
+/// The most network interfaces the family's size can have attached: the fifteen of its published
+/// row of the "IP addresses per network interface per instance type" table on each of its four
+/// cards, which is the figure the instance publishes and the cards spread between them.
+const A100_MAXIMUM_NETWORK_INTERFACES: i32 = 60;
+
+/// The sustained all-core frequency, in GHz, of the 2nd generation Intel Xeon Platinum (8275CL)
+/// the family is built on, as its specification page publishes it — above the figure the same
+/// generation's graphics part sustains, the part being the family's own.
+const A100_SUSTAINED_GHZ: f64 = 3.0;

@@ -14,7 +14,7 @@
 //! own endpoints in — the
 //! registry host AWS serves (`<registryId>.dkr.ecr.<region>.amazonaws.com`) resolves at the
 //! real Amazon ECR, nowhere near this process — and never any other name a client would have to
-//! resolve, which is why the registry's own labels travel in the PATH. The
+//! resolve. The
 //! registry HOLDING the repository is reported BESIDE the value, by `registryId` and
 //! `repositoryArn`, off the stored record.
 //!

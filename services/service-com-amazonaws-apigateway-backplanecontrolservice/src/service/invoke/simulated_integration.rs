@@ -206,6 +206,9 @@ pub(crate) async fn performed<Eng: Send + Sync + 'static>(
     Ok(Performed {
         answer,
         configuration_error: None,
+        // The ENDPOINT the integration's uri names answered this simulated call, so the answer
+        // is the backend's and no gateway response of the api authored it.
+        authored_through: None,
         // What the simulation EXCHANGED with that endpoint, which the execution log reports
         // the SIZE of — the integration request as it was carried and the answer as it
         // arrived. The request's headers are the CALLER's, passed through to the endpoint

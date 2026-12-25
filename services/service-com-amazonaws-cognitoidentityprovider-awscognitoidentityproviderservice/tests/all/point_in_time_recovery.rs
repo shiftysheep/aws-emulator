@@ -35,12 +35,27 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state;
 
-/// A request's SigV4 credential scope is what routes it to this service, and its
-/// Region is the one a created pool is primary in. The signature is never
-/// checked here: the suite turns request authentication off.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
-     Credential=AKIDEXAMPLE/20260101/us-east-1/cognito-idp/aws4_request, \
-     SignedHeaders=host;x-amz-date, Signature=0000";
+/// A request's SigV4 credential scope is what routes it to this service, and the
+/// Region it names is the Region the request was addressed to. The signature is
+/// never checked here: the suite turns request authentication off.
+fn authorization(region: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/cognito-idp/aws4_request, \
+         SignedHeaders=host;x-amz-date, Signature=0000"
+    )
+}
+
+/// The Region every pool of this suite is created in, which therefore holds its
+/// PRIMARY replica.
+const POOL_REGION: &str = "us-east-1";
+
+/// A Region a pool is replicated to, which therefore holds a SECONDARY replica
+/// of it. Replication needs "a customer-managed key", which
+/// [`replicated_pool`] names without creating one.
+const REPLICA_REGION: &str = "eu-west-1";
+
+/// The key such a pool names, exactly as the sibling suites of this crate do.
+const MULTI_REGION_KEY_ARN: &str = "arn:aws:kms:us-east-1:123456789012:key/multi-region-example";
 
 /// One hour, the unit the ages below are stated in.
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -71,18 +86,31 @@ fn router_and_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// Call `operation` with `body` and return its status and JSON response body.
+/// Call `operation` with `body` in the Region this suite's pools live in, and
+/// return its status and JSON response body.
 async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+    call_in(router, POOL_REGION, operation, body).await
+}
+
+/// Call `operation` with `body` in `region` — the Region the request is
+/// addressed to, which is what decides whether the Region it reached serves a
+/// write of the pool's own data — and return its status and JSON response body.
+async fn call_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
-        .header("host", "cognito-idp.us-east-1.amazonaws.com")
+        .header("host", format!("cognito-idp.{region}.amazonaws.com"))
         .header("content-type", "application/x-amz-json-1.1")
         .header(
             "x-amz-target",
             format!("AWSCognitoIdentityProviderService.{operation}"),
         )
-        .header("authorization", AUTHORIZATION)
+        .header("authorization", authorization(region))
         .body(Bytes::from(body.to_string()))
         .expect("the request is well formed");
     let response = router.dispatch(request).await;
@@ -152,13 +180,17 @@ async fn aged_pool(
         .as_str()
         .unwrap_or_else(|| panic!("a created pool carries its id: {created}"))
         .to_string();
-    {
-        let store = state::service_state(&**engine).expect("this service's state");
-        let mut guard = store.lock();
-        let pool = guard.pool_mut(&user_pool_id).expect("the stored pool");
-        pool.creation_date = SystemTime::now() - age;
-    }
+    age_pool(engine, &user_pool_id, age);
     user_pool_id
+}
+
+/// Rewind the stored creation instant of `user_pool_id` by `age`, for the reason
+/// [`aged_pool`] states.
+fn age_pool(engine: &Arc<engine::InMemoryEngine>, user_pool_id: &str, age: Duration) {
+    let store = state::service_state(&**engine).expect("this service's state");
+    let mut guard = store.lock();
+    let pool = guard.pool_mut(user_pool_id).expect("the stored pool");
+    pool.creation_date = SystemTime::now() - age;
 }
 
 /// Rewind the stored instants of `username` in `user_pool_id` by `age`, so the
@@ -836,4 +868,549 @@ async fn a_pool_with_no_recovery_lists_an_empty_collection() {
         listed["NextToken"].is_null(),
         "case {case:?}: a single page resumes nothing, got {listed}"
     );
+}
+
+/// What the addressed pool's stored state holds when a row initiates its
+/// recovery — the cause the request runs into, reached through STATE rather than
+/// through the shape of the request.
+#[derive(Debug, Clone, Copy)]
+enum Standing {
+    /// Nothing stands in the way, so the recovery is minted.
+    Nothing,
+    /// The request reached a Region holding a secondary replica of the pool.
+    SecondaryReplicaRegion,
+    /// A user import job of the pool is running.
+    RunningImportJob,
+    /// The pool has already had the recovery previews its 24-hour quota allows.
+    DayOfPreviewsSpent,
+    /// The account holds no pool of the id the request names.
+    AbsentPool,
+}
+
+/// The one answer a row's state earns — stated as a choice, so no row can name
+/// an error class without the sentence it carries.
+#[derive(Debug)]
+enum Answer {
+    /// The recovery is minted, and the response carries the stored record.
+    Served,
+    /// The request is refused with this modelled error class, carrying this
+    /// whole sentence.
+    Refused {
+        code: &'static str,
+        message: String,
+    },
+}
+
+/// One row of the answered-outcome table: the state the pool is in, and the one
+/// answer that state earns.
+#[derive(Debug)]
+struct AnswerCase {
+    /// What this row asserts.
+    case: &'static str,
+    /// The state the pool is put in before the recovery is initiated.
+    standing: Standing,
+    /// The HTTP status the request earns.
+    status: u16,
+    /// The outcome the request earns.
+    answer: Answer,
+    /// How many recoveries the pool holds afterwards, or `None` where there is
+    /// no pool to ask.
+    stored_after: Option<usize>,
+}
+
+/// The id of a pool nothing created, in the form `UserPoolIdType` fixes
+/// (`^[\w-]+_[0-9a-zA-Z]+$`).
+const ABSENT_POOL: &str = "us-east-1_aaaaaaaaa";
+
+/// How many recovery previews of one pool a 24-hour period admits: "You can
+/// create up to three recovery previews of a user pool ... in a 24-hour period"
+/// (`InitiatePointInTimeRecovery` in this service's model).
+const PREVIEWS_PER_DAY: usize = 3;
+
+/// A pool on the Plus plan whose stored creation instant is `age` in the past
+/// and which holds a SECONDARY replica in [`REPLICA_REGION`], and its minted id.
+///
+/// "A user pool with multi-Region replication requires a customer-managed key",
+/// which this names without creating one, exactly as the sibling suites of this
+/// crate do.
+async fn replicated_pool(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    age: Duration,
+) -> String {
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": name,
+            "UserPoolTier": "PLUS",
+            "KeyConfiguration": {
+                "KeyType": "CUSTOMER_MANAGED_KEY",
+                "KmsKeyArn": MULTI_REGION_KEY_ARN,
+            },
+        }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a created pool carries its id: {created}"))
+        .to_string();
+    age_pool(engine, &user_pool_id, age);
+    ok(
+        router,
+        "CreateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": REPLICA_REGION }),
+    )
+    .await;
+    user_pool_id
+}
+
+/// Store a user import job of `user_pool_id` that is RUNNING as of now.
+///
+/// A job's `InProgress` move and its completion are both spans the clock owes,
+/// so the instants the status is computed from are written here rather than
+/// waited for: no row of the table reads a status off how fast the host ran, and
+/// the job stays running for the whole test.
+fn running_import_job(engine: &Arc<engine::InMemoryEngine>, user_pool_id: &str) {
+    let now = SystemTime::now();
+    let store = state::service_state(&**engine).expect("this service's state");
+    let mut guard = store.lock();
+    let pool = guard.pool_mut(user_pool_id).expect("the stored pool");
+    let mut job = state::UserImportJob::new(
+        "import-under-way".to_string(),
+        "an import that is under way".to_string(),
+        user_pool_id.to_string(),
+        "arn:aws:iam::000000000000:role/cognito-import".to_string(),
+        None,
+        None,
+        now,
+    );
+    job.start_date = Some(now);
+    job.in_progress_at = Some(now);
+    job.completed_at = Some(now + DAY);
+    pool.user_import_jobs.insert(job.job_id.clone(), job);
+}
+
+/// RULE: `InitiatePointInTimeRecovery` is a synchronous call, so every request
+/// it is handed is ANSWERED — exactly once, within the request itself, with an
+/// outcome computed from the addressed pool's stored state: HTTP 200 carrying
+/// the `Restoration` the call stored, or the modelled error for the cause the
+/// request ran into. No request is left without a response, and a refused one
+/// stores no recovery.
+///
+/// The rows differ along the cause: nothing in the way, the Region the request
+/// reached, a write of the pool's users already under way, the pool's spent
+/// quota of previews, and a pool the account does not hold. Each asserts the
+/// status, the error class and the whole sentence, and what the pool holds
+/// afterwards.
+#[tokio::test]
+async fn every_initiation_is_answered_with_one_modelled_outcome() {
+    let rows = [
+        AnswerCase {
+            case: "a pool on a plan that includes the feature, with nothing in the way",
+            standing: Standing::Nothing,
+            status: 200,
+            answer: Answer::Served,
+            stored_after: Some(1),
+        },
+        AnswerCase {
+            case: "a request that reached a Region holding a secondary replica of the pool",
+            standing: Standing::SecondaryReplicaRegion,
+            // The model gives this class 400; this `awsJson1_1` endpoint carries
+            // every modelled client refusal as a 400 whose `__type` names the
+            // class, which is what the sibling suites of this crate assert too.
+            status: 400,
+            answer: Answer::Refused {
+                code: "OperationNotEnabledException",
+                message: "This operation is not enabled in this region for this User Pool"
+                    .to_string(),
+            },
+            stored_after: Some(0),
+        },
+        AnswerCase {
+            case: "a pool whose users a user import job is placing right now",
+            standing: Standing::RunningImportJob,
+            status: 400,
+            answer: Answer::Refused {
+                code: "ConcurrentModificationException",
+                message: "You can't initiate a recovery while a user import job is in progress in \
+                          your user pool."
+                    .to_string(),
+            },
+            stored_after: Some(0),
+        },
+        AnswerCase {
+            case: "a pool that has already had its day's recovery previews",
+            standing: Standing::DayOfPreviewsSpent,
+            status: 400,
+            answer: Answer::Refused {
+                code: "LimitExceededException",
+                message: "You can create up to three recovery previews of a user pool in a \
+                          24-hour period."
+                    .to_string(),
+            },
+            stored_after: Some(PREVIEWS_PER_DAY),
+        },
+        AnswerCase {
+            case: "a pool the account does not hold",
+            standing: Standing::AbsentPool,
+            status: 400,
+            answer: Answer::Refused {
+                code: "ResourceNotFoundException",
+                message: format!("User pool {ABSENT_POOL} does not exist."),
+            },
+            stored_after: None,
+        },
+    ];
+
+    let (router, engine) = router_and_engine();
+    for (index, row) in rows.iter().enumerate() {
+        let AnswerCase {
+            case,
+            standing,
+            status: expected_status,
+            answer,
+            stored_after,
+        } = row;
+        let name = format!("pitr-answered-{index}");
+        // Every pool is well past the recovery point the row names, so the point
+        // itself is admissible and the row asserts the cause it set up.
+        let (user_pool_id, region) = match standing {
+            Standing::SecondaryReplicaRegion => (
+                replicated_pool(&router, &engine, &name, 10 * DAY).await,
+                REPLICA_REGION,
+            ),
+            Standing::AbsentPool => (ABSENT_POOL.to_string(), POOL_REGION),
+            _ => (
+                aged_pool(&router, &engine, &name, "PLUS", 10 * DAY).await,
+                POOL_REGION,
+            ),
+        };
+        let initiation = json!({
+            "UserPoolId": user_pool_id,
+            "RestoreTimestamp": unix_seconds(SystemTime::now() - HOUR),
+        });
+        match standing {
+            Standing::RunningImportJob => running_import_job(&engine, &user_pool_id),
+            Standing::DayOfPreviewsSpent => {
+                // The day's previews are spent by initiating and DISCARDING that
+                // many: a discarded recovery holds the pool no longer, so the
+                // request under test is the one past the quota rather than one
+                // the pool's active recovery holds up.
+                for spent in 0..PREVIEWS_PER_DAY {
+                    let initiated = ok(&router, "InitiatePointInTimeRecovery", &initiation).await;
+                    let spent_id = initiated["Restoration"]["RestoreId"]
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: preview {spent} carries an id: {initiated}")
+                        })
+                        .to_string();
+                    ok(
+                        &router,
+                        "CancelPointInTimeRecovery",
+                        &json!({ "UserPoolId": user_pool_id, "RestoreId": spent_id }),
+                    )
+                    .await;
+                }
+            }
+            _ => {}
+        }
+
+        let (status, payload) =
+            call_in(&router, region, "InitiatePointInTimeRecovery", &initiation).await;
+        assert_eq!(
+            status, *expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {payload}"
+        );
+        match answer {
+            Answer::Refused {
+                code: expected_code,
+                message: expected_message,
+            } => {
+                assert_eq!(
+                    error_code(&payload),
+                    *expected_code,
+                    "case {case:?}: expected {expected_code}, got {payload}"
+                );
+                assert_eq!(
+                    error_message(&payload),
+                    expected_message.as_str(),
+                    "case {case:?}: expected the message {expected_message:?}, got {payload}"
+                );
+                assert!(
+                    payload.get("Restoration").is_none(),
+                    "case {case:?}: a refusal answers no recovery at all, got {payload}"
+                );
+            }
+            Answer::Served => {
+                let restoration = &payload["Restoration"];
+                let restore_id = restoration["RestoreId"].as_str().unwrap_or_else(|| {
+                    panic!("case {case:?}: a served initiation answers a recovery id: {payload}")
+                });
+                assert!(
+                    is_restore_id_shaped(restore_id),
+                    "case {case:?}: expected a UUID-shaped RestoreId, got {restore_id:?}"
+                );
+                let reported = restoration["RestoreStatus"].as_str().unwrap_or("<none>");
+                assert!(
+                    PREVIEW_STATUSES.contains(&reported),
+                    "case {case:?}: expected one of {PREVIEW_STATUSES:?}, got {payload}"
+                );
+                // The answer is the STORED record: the describe of that id reads
+                // back the recovery this call minted.
+                let read = describe(&router, &user_pool_id, restore_id).await;
+                assert_eq!(
+                    read["RestoreTimestamp"],
+                    restoration["RestoreTimestamp"],
+                    "case {case:?}: the stored recovery is the one the call answered, got {read}"
+                );
+                assert_eq!(
+                    read["TriggerTimestamp"],
+                    restoration["TriggerTimestamp"],
+                    "case {case:?}: the stored recovery is the one the call answered, got {read}"
+                );
+            }
+        }
+
+        if let Some(expected_held) = stored_after {
+            let listed = ok(
+                &router,
+                "ListPointInTimeRecoveries",
+                &json!({ "UserPoolId": user_pool_id }),
+            )
+            .await;
+            assert_eq!(
+                listed["Restorations"].as_array().map(Vec::len),
+                Some(*expected_held),
+                "case {case:?}: expected the pool to hold {expected_held} recoveries, got {listed}"
+            );
+        }
+    }
+}
+
+/// How many initiations overlap in one row of the race below: a lone caller, a
+/// pair, and more callers than a pool's day of previews admits.
+const OVERLAPPING_INITIATIONS: [usize; 3] = [1, 2, 5];
+
+/// The sentence a `LimitExceededException` carries for the pool's standing
+/// recovery: "A user pool can have only one active recovery at a time"
+/// (`InitiatePointInTimeRecovery` in this service's model).
+const ONE_ACTIVE_RECOVERY: &str = "A user pool can have only one active recovery at a time.";
+
+/// One emulator shared by every racer, so the overlapping calls reach one store.
+fn shared_router() -> (Arc<MultiServiceRouter>, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = router_and_engine();
+    (Arc::new(router), engine)
+}
+
+/// RULE: `InitiatePointInTimeRecovery` completes INSIDE the request that
+/// carries it, so every request is answered exactly once however many arrive at
+/// the same time: overlapping initiations of ONE pool are serialized — one is
+/// served the recovery it minted and each of the others is refused with the
+/// modelled error for the recovery the pool holds — and the pool afterwards
+/// holds exactly the one recovery that was served.
+///
+/// The rows differ along how many callers overlap. Nothing here waits for a
+/// span: every racer's answer is awaited, and what is asserted is which answers
+/// came back, never how long they took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_initiations_of_one_pool_are_each_answered_and_mint_one_recovery() {
+    for racers in OVERLAPPING_INITIATIONS {
+        let case = format!("{racers} initiations of one pool arriving at once");
+        let (router, engine) = shared_router();
+        let user_pool_id = aged_pool(&router, &engine, "pitr-overlapping", "PLUS", 10 * DAY).await;
+        let point = json!(unix_seconds(SystemTime::now() - HOUR));
+
+        let mut tasks = Vec::new();
+        for racer in 0..racers {
+            let router = Arc::clone(&router);
+            let body = json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": point });
+            tasks.push(tokio::spawn(async move {
+                (
+                    racer,
+                    call(&router, "InitiatePointInTimeRecovery", &body).await,
+                )
+            }));
+        }
+
+        let mut minted: Vec<String> = Vec::new();
+        for task in tasks {
+            let (racer, (status, payload)) =
+                task.await.expect("a racing initiation must not panic");
+            match status {
+                200 => {
+                    let restore_id = payload["Restoration"]["RestoreId"]
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "case {case}: racer {racer} was served without a recovery id, \
+                                 got {payload}"
+                            )
+                        });
+                    assert!(
+                        is_restore_id_shaped(restore_id),
+                        "case {case}: racer {racer} expected a UUID-shaped RestoreId, \
+                         got {restore_id:?}"
+                    );
+                    minted.push(restore_id.to_string());
+                }
+                400 => {
+                    assert_eq!(
+                        error_code(&payload),
+                        "LimitExceededException",
+                        "case {case}: racer {racer} expected LimitExceededException for the \
+                         recovery the pool already holds, got {payload}"
+                    );
+                    assert_eq!(
+                        error_message(&payload),
+                        ONE_ACTIVE_RECOVERY,
+                        "case {case}: racer {racer} expected the message \
+                         {ONE_ACTIVE_RECOVERY:?}, got {payload}"
+                    );
+                }
+                other => panic!(
+                    "case {case}: racer {racer} expected either the recovery it minted or a \
+                     modelled refusal, got {other} with {payload}"
+                ),
+            }
+        }
+
+        assert_eq!(
+            minted.len(),
+            1,
+            "case {case}: expected exactly one of the overlapping initiations to be served, \
+             got the ids {minted:?}"
+        );
+        let listed = ok(
+            &router,
+            "ListPointInTimeRecoveries",
+            &json!({ "UserPoolId": user_pool_id }),
+        )
+        .await;
+        assert_eq!(
+            listed_ids(&listed),
+            vec![minted[0].clone()],
+            "case {case}: expected the pool to hold exactly the recovery the served initiation \
+             minted ({minted:?}), got {listed}"
+        );
+
+        // The served answer is the STORED record: the describe of that id reads
+        // the recovery this race minted back.
+        let read = describe(&router, &user_pool_id, &minted[0]).await;
+        assert_eq!(
+            read["RestoreId"],
+            json!(minted[0]),
+            "case {case}: expected the describe of {:?} to read that recovery back, got {read}",
+            minted[0]
+        );
+        let reported = read["RestoreStatus"].as_str().unwrap_or("<none>");
+        assert!(
+            PREVIEW_STATUSES.contains(&reported),
+            "case {case}: expected one of {PREVIEW_STATUSES:?}, got {read}"
+        );
+    }
+}
+
+/// How many pools are initiated at once in the race below.
+const OVERLAPPING_POOLS: usize = 4;
+
+/// RULE: a recovery holds the pool it recovers and no other, so initiations of
+/// DIFFERENT pools that arrive at the same time are ALL served, each with a
+/// recovery of its own, and each pool afterwards holds exactly that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_initiations_of_different_pools_are_all_served() {
+    let case = format!("{OVERLAPPING_POOLS} pools initiated at once");
+    let (router, engine) = shared_router();
+    let mut pools = Vec::new();
+    for index in 0..OVERLAPPING_POOLS {
+        pools.push(
+            aged_pool(
+                &router,
+                &engine,
+                &format!("pitr-parallel-{index}"),
+                "PLUS",
+                10 * DAY,
+            )
+            .await,
+        );
+    }
+    let point = json!(unix_seconds(SystemTime::now() - HOUR));
+
+    let mut tasks = Vec::new();
+    for user_pool_id in pools {
+        let router = Arc::clone(&router);
+        let body = json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": point });
+        tasks.push(tokio::spawn(async move {
+            (
+                user_pool_id,
+                call(&router, "InitiatePointInTimeRecovery", &body).await,
+            )
+        }));
+    }
+
+    let mut minted: Vec<(String, String)> = Vec::new();
+    for task in tasks {
+        let (user_pool_id, (status, payload)) =
+            task.await.expect("a racing initiation must not panic");
+        assert_eq!(
+            status, 200,
+            "case {case}: nothing holds {user_pool_id}, so its initiation must be served, \
+             got {status} with {payload}"
+        );
+        let restore_id = payload["Restoration"]["RestoreId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case}: {user_pool_id} was served without a recovery id, got {payload}")
+            })
+            .to_string();
+        assert!(
+            is_restore_id_shaped(&restore_id),
+            "case {case}: {user_pool_id} expected a UUID-shaped RestoreId, got {restore_id:?}"
+        );
+        minted.push((user_pool_id, restore_id));
+    }
+
+    for (user_pool_id, restore_id) in &minted {
+        let listed = ok(
+            &router,
+            "ListPointInTimeRecoveries",
+            &json!({ "UserPoolId": user_pool_id }),
+        )
+        .await;
+        assert_eq!(
+            listed_ids(&listed),
+            vec![restore_id.clone()],
+            "case {case}: expected {user_pool_id} to hold exactly the recovery its own \
+             initiation minted ({restore_id:?}), got {listed}"
+        );
+    }
+
+    let mut ids: Vec<&str> = minted.iter().map(|(_, id)| id.as_str()).collect();
+    ids.sort_unstable();
+    let served = ids.len();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        served,
+        "case {case}: expected every pool's recovery to carry an id of its own, got {ids:?}"
+    );
+}
+
+/// The `RestoreId` of every recovery a listing reports, in the order the
+/// listing reports them.
+fn listed_ids(listed: &Value) -> Vec<String> {
+    listed["Restorations"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    row["RestoreId"]
+                        .as_str()
+                        .unwrap_or("<no RestoreId>")
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

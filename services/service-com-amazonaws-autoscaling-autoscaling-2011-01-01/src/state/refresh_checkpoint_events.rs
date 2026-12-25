@@ -29,12 +29,19 @@
 //! group's instance lifecycle events ([`super::lifecycle_events`]), for the same reason: a
 //! client that waits for a checkpoint makes no further Auto Scaling call, so an event
 //! published only by the next reader would never be published at all. The queue is bounded
-//! ([`MAX_PENDING_REFRESH_CHECKPOINT_EVENTS`], oldest dropped first).
+//! ([`MAX_PENDING_REFRESH_CHECKPOINT_EVENTS`], oldest dropped first), and a publication that
+//! could NOT be made is still owed: the announcement goes back on the queue for a later
+//! attempt ([`AutoScalingState::requeue_unpublished_refresh_checkpoint_event`]), exactly as
+//! the instance steps beside it do, because this envelope is the only announcement the
+//! checkpoint ever gets — the refresh then holds for its delay whatever the bus answered, and
+//! no later call of this service reports the threshold it reached.
 
 use std::collections::VecDeque;
 use std::time::SystemTime;
 
-use super::lifecycle_events::{publish_events, OutboundEvent};
+use super::lifecycle_events::{
+    publish_events, OutboundEvent, MAX_PUBLISH_ATTEMPTS, PUBLICATION_RETRY,
+};
 use super::sns_notifications::insert_text;
 use super::AutoScalingState;
 
@@ -72,6 +79,22 @@ pub struct PendingRefreshCheckpointEvent {
     pub checkpoint_delay_seconds: i64,
     /// When the checkpoint was reached, which is the event's own `time`.
     pub due: SystemTime,
+    /// When the NEXT attempt at publishing it is owed, for an announcement whose publication
+    /// could not be made ([`AutoScalingState::requeue_unpublished_refresh_checkpoint_event`]);
+    /// `None` for one nothing has tried to publish yet.
+    pub retry_at: Option<SystemTime>,
+    /// How many attempts at publishing it have already failed, so an announcement nothing can
+    /// ever publish is not owed for ever.
+    pub attempts: u8,
+}
+
+/// The instant a queued checkpoint announcement's publication is owed at: when the checkpoint
+/// was reached, or — once an attempt at it has failed — when the next attempt is owed.
+fn publication_owed_at_instant(event: &PendingRefreshCheckpointEvent) -> SystemTime {
+    match event.retry_at {
+        Some(retry_at) => retry_at.max(event.due),
+        None => event.due,
+    }
 }
 
 impl AutoScalingState {
@@ -126,7 +149,41 @@ impl AutoScalingState {
             checkpoint_percentage: percentage,
             checkpoint_delay_seconds: delay,
             due: at,
+            retry_at: None,
+            attempts: 0,
         };
+        self.queue_refresh_checkpoint_event(event);
+    }
+
+    /// Queue the announcement `event` AGAIN because the publication of it could not be made,
+    /// owed at the next attempt's instant — or give up on it, with a log, once its attempts
+    /// have run out.
+    ///
+    /// A publication this emulator could not make is still OWED, for the reason the instance
+    /// steps beside it are re-queued ([`AutoScalingState::requeue_unpublished_event`]) and one
+    /// of this announcement's own: it is the ONLY report that the refresh reached a threshold
+    /// and which threshold it was, so an announcement dropped where its request failed is one
+    /// no later read of this service can recover — the refresh carries on through its delay
+    /// either way, and an automation waiting on the envelope waits for ever. The attempts are
+    /// bounded ([`MAX_PUBLISH_ATTEMPTS`]) so an announcement nothing can ever publish is not
+    /// owed for ever, and it is the NEXT DRAIN that makes the attempt.
+    pub(crate) fn requeue_unpublished_refresh_checkpoint_event(
+        &mut self,
+        mut event: PendingRefreshCheckpointEvent,
+        retry_at: SystemTime,
+    ) {
+        event.attempts = event.attempts.saturating_add(1);
+        if event.attempts >= MAX_PUBLISH_ATTEMPTS {
+            ::tracing::warn!(
+                instance_refresh_id = %event.instance_refresh_id,
+                checkpoint_percentage = event.checkpoint_percentage,
+                attempts = event.attempts,
+                "an Auto Scaling instance-refresh checkpoint event could not be published to \
+                 EventBridge after every attempt, and is given up on"
+            );
+            return;
+        }
+        event.retry_at = Some(retry_at);
         self.queue_refresh_checkpoint_event(event);
     }
 
@@ -134,7 +191,9 @@ impl AutoScalingState {
     /// oldest first.
     ///
     /// Taking them out under the lock is what stops two concurrent drains from publishing one
-    /// event twice, exactly as the events beside them are taken.
+    /// event twice, exactly as the events beside them are taken. An announcement whose next
+    /// publication attempt is not owed yet stays queued
+    /// ([`Self::requeue_unpublished_refresh_checkpoint_event`]).
     pub(crate) fn take_due_refresh_checkpoint_events(
         &mut self,
         now: SystemTime,
@@ -143,7 +202,7 @@ impl AutoScalingState {
         let mut taken = Vec::new();
         let mut kept = VecDeque::with_capacity(self.pending_refresh_checkpoint_events.len());
         while let Some(event) = self.pending_refresh_checkpoint_events.pop_front() {
-            if taken.len() < limit && event.due <= now {
+            if taken.len() < limit && publication_owed_at_instant(&event) <= now {
                 taken.push(event);
             } else {
                 kept.push_back(event);
@@ -157,7 +216,26 @@ impl AutoScalingState {
     pub(crate) fn owes_refresh_checkpoint_event(&self, now: SystemTime) -> bool {
         self.pending_refresh_checkpoint_events
             .iter()
-            .any(|event| event.due <= now)
+            .any(|event| publication_owed_at_instant(event) <= now)
+    }
+
+    /// How many queued checkpoint announcements are waiting to be published — reporting only,
+    /// for a reader that has to tell "nothing reached a threshold" from "nothing was
+    /// published".
+    #[must_use]
+    pub fn pending_refresh_checkpoint_event_count(&self) -> usize {
+        self.pending_refresh_checkpoint_events.len()
+    }
+
+    /// How many publication ATTEMPTS the queued checkpoint announcements have already cost —
+    /// reporting only, for a reader that has to tell an announcement nothing has tried to
+    /// publish yet from one whose publication could not be made.
+    #[must_use]
+    pub fn pending_refresh_checkpoint_publication_attempts(&self) -> u32 {
+        self.pending_refresh_checkpoint_events
+            .iter()
+            .map(|event| u32::from(event.attempts))
+            .sum()
     }
 
     /// Every instant a queued checkpoint event is owed at, for the pump that waits on the
@@ -194,15 +272,18 @@ fn checkpoint_detail(event: &PendingRefreshCheckpointEvent) -> ::serde_json::Val
 }
 
 /// Publish `events` onto the account's default event bus, through the one request loop every
-/// event of this service goes out by ([`publish_events`]).
+/// event of this service goes out by ([`publish_events`]), and queue every announcement the
+/// publication could not be made for AGAIN.
 ///
 /// Called with NO store lock held, by the same drain that publishes the group's instance
-/// lifecycle events and over the same in-process callback. A publication that could not be
-/// made is not re-queued here: the refresh carries on through its own delay either way, and
-/// the progress a reader sees comes from `DescribeInstanceRefreshes` rather than from the
-/// bus.
-pub(crate) async fn publish(
+/// lifecycle events and over the same in-process callback; the store is taken here only for
+/// the announcements that are still owed, and only after the requests are over. This envelope
+/// is the one announcement of the threshold a refresh reached, so a request that failed is an
+/// attempt rather than the end of it
+/// ([`AutoScalingState::requeue_unpublished_refresh_checkpoint_event`]).
+pub(crate) async fn publish<Eng: Send + Sync + 'static>(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
+    engine: &Eng,
     events: &[PendingRefreshCheckpointEvent],
 ) {
     let outbound: Vec<OutboundEvent> = events
@@ -221,5 +302,156 @@ pub(crate) async fn publish(
             subject: event.instance_refresh_id.clone(),
         })
         .collect();
-    let _unpublished = publish_events(callback, &outbound).await;
+    let unpublished = publish_events(callback, &outbound).await;
+    if unpublished.is_empty() {
+        return;
+    }
+    let Some(state) = super::service_state(engine) else {
+        return;
+    };
+    let retry_at = SystemTime::now() + PUBLICATION_RETRY;
+    let mut guard = state.lock();
+    for (_, event) in events
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| unpublished.contains(index))
+    {
+        guard.requeue_unpublished_refresh_checkpoint_event(event.clone(), retry_at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{
+        AutoScalingState, PendingRefreshCheckpointEvent, MAX_PENDING_REFRESH_CHECKPOINT_EVENTS,
+    };
+    use std::time::SystemTime;
+
+    /// The instant every case below reads the clock at, so no case depends on the host's own.
+    fn an_instant() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+    }
+
+    /// One announcement of `percentage`, reached at `due`.
+    fn announcement(percentage: i32, due: SystemTime) -> PendingRefreshCheckpointEvent {
+        PendingRefreshCheckpointEvent {
+            region: "us-west-2".to_string(),
+            group_arn: "arn:aws:autoscaling:us-west-2:000000000000:autoScalingGroup:1\
+                        :autoScalingGroupName/asg-checkpoints"
+                .to_string(),
+            group_name: "asg-checkpoints".to_string(),
+            instance_refresh_id: "11111111-0000-4000-8000-000000000001".to_string(),
+            checkpoint_percentage: percentage,
+            checkpoint_delay_seconds: 3_600,
+            due,
+            retry_at: None,
+            attempts: 0,
+        }
+    }
+
+    /// RULE: an announcement whose publication could not be made is still OWED — it goes back
+    /// on the queue, is not handed to a drain before its next attempt is owed, and is given up
+    /// on only once its attempts have run out.
+    ///
+    /// The rows walk the attempts a retried announcement is given, so the case that matters at
+    /// each end is covered: the first failure (still owed), every attempt in between, and the
+    /// one past the last (given up on, so it is owed no longer).
+    #[test]
+    fn an_announcement_the_bus_did_not_take_is_owed_until_its_attempts_run_out() {
+        let now = an_instant();
+        let retry_at = now + Duration::from_millis(250);
+        let mut state = AutoScalingState::default();
+        state.queue_refresh_checkpoint_event(announcement(40, now));
+
+        // The drain takes it, its publication fails, and it is owed again — at the retry
+        // instant, so the SAME drain does not take it a second time.
+        let taken = state.take_due_refresh_checkpoint_events(now, 10);
+        assert_eq!(
+            taken.len(),
+            1,
+            "case the first drain: expected one announcement, got {taken:?}"
+        );
+        state.requeue_unpublished_refresh_checkpoint_event(taken[0].clone(), retry_at);
+        assert_eq!(
+            state.pending_refresh_checkpoint_event_count(),
+            1,
+            "case re-queued: the announcement is still owed, got {} queued",
+            state.pending_refresh_checkpoint_event_count()
+        );
+        assert!(
+            !state.owes_refresh_checkpoint_event(now),
+            "case before the retry instant: nothing is owed yet at {now:?}"
+        );
+        let early = state.take_due_refresh_checkpoint_events(now, 10);
+        assert!(
+            early.is_empty(),
+            "case before the retry instant: no announcement may be taken, got {early:?}"
+        );
+        assert!(
+            state.owes_refresh_checkpoint_event(retry_at),
+            "case at the retry instant: the announcement is owed again"
+        );
+
+        // Every further attempt is owed again, until the attempts run out and it is dropped
+        // with nothing left owed.
+        let mut at = retry_at;
+        let mut attempts = 1;
+        loop {
+            let taken = state.take_due_refresh_checkpoint_events(at, 10);
+            if taken.is_empty() {
+                break;
+            }
+            attempts += 1;
+            at += Duration::from_millis(250);
+            state.requeue_unpublished_refresh_checkpoint_event(taken[0].clone(), at);
+            assert!(
+                attempts <= super::MAX_PUBLISH_ATTEMPTS,
+                "case attempt {attempts}: the attempts must be bounded"
+            );
+        }
+        assert_eq!(
+            attempts,
+            super::MAX_PUBLISH_ATTEMPTS,
+            "case the last attempt: expected {} attempts, got {attempts}",
+            super::MAX_PUBLISH_ATTEMPTS
+        );
+        assert_eq!(
+            state.pending_refresh_checkpoint_event_count(),
+            0,
+            "case given up on: nothing is owed any more, got {} queued",
+            state.pending_refresh_checkpoint_event_count()
+        );
+        assert_eq!(
+            state.pending_refresh_checkpoint_publication_attempts(),
+            0,
+            "case given up on: no attempt is held either"
+        );
+    }
+
+    /// RULE: the queue of announcements is bounded, oldest dropped first — a refresh that
+    /// reaches thresholds without end cannot grow it without end.
+    #[test]
+    fn the_queue_of_announcements_is_bounded() {
+        let now = an_instant();
+        let mut state = AutoScalingState::default();
+        for index in 0..MAX_PENDING_REFRESH_CHECKPOINT_EVENTS + 8 {
+            let percentage = i32::try_from(index % 100).unwrap_or(0);
+            state.queue_refresh_checkpoint_event(announcement(percentage, now));
+            assert!(
+                state.pending_refresh_checkpoint_event_count()
+                    <= MAX_PENDING_REFRESH_CHECKPOINT_EVENTS,
+                "case announcement {index}: expected at most \
+                 {MAX_PENDING_REFRESH_CHECKPOINT_EVENTS} queued, got {}",
+                state.pending_refresh_checkpoint_event_count()
+            );
+        }
+        assert_eq!(
+            state.pending_refresh_checkpoint_event_count(),
+            MAX_PENDING_REFRESH_CHECKPOINT_EVENTS,
+            "case the full queue: expected it held at its bound, got {}",
+            state.pending_refresh_checkpoint_event_count()
+        );
+    }
 }

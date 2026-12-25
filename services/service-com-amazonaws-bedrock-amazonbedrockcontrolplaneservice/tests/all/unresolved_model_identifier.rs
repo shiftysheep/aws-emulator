@@ -18,11 +18,15 @@
 //! * every other spelling — a bare model id, a bare model name, an ARN of a resource type
 //!   that operation does not resolve the member against — is a value this service cannot
 //!   read as the model the operation addresses, which is an INPUT fault: 400
-//!   `ValidationException` carrying the one FIXED sentence Amazon Bedrock states for that
-//!   class ([`INVALID_MODEL_IDENTIFIER`]).
+//!   `ValidationException` carrying the sentence Amazon Bedrock states for that class on the
+//!   API that read the member — the FIXED [`INVALID_MODEL_IDENTIFIER`] on most of them, and
+//!   the same sentence NAMING the identifier on the surfaces recorded naming it, the
+//!   evaluation job's create among them
+//!   (`crate::state::invalid_model_identifier_message`).
 //!
 //! Neither sentence quotes the caller's value except where the resource it reports absent
-//! IS that ARN, and none of them is emulator prose about the account or the region.
+//! IS that ARN or the API that read it is recorded naming the identifier, and none of them
+//! is emulator prose about the account or the region.
 //!
 //! `CreateModelCustomizationJob` adds one reading in front of its own resolution: a
 //! customization runs on a TRAINING VARIANT of a published model, which Amazon Bedrock
@@ -352,7 +356,7 @@ fn cases() -> Vec<Case> {
             identifier: "acme.not-a-model-v1".to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_MODEL_IDENTIFIER.to_string(),
+            message: bedrock::state::named_invalid_model_identifier_message("acme.not-a-model-v1"),
         },
         Case {
             case: "CreateEvaluationJob by a foundation-model ARN no row carries",
@@ -377,7 +381,7 @@ fn cases() -> Vec<Case> {
             identifier: retired.to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_MODEL_IDENTIFIER.to_string(),
+            message: bedrock::state::named_invalid_model_identifier_message(retired),
         },
         Case {
             case: "CreateModelInvocationJob by a base model offered no longer",

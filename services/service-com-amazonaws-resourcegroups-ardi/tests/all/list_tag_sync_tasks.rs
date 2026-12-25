@@ -21,7 +21,7 @@
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, is_modelled_token, Emulator};
+use super::resource_group_lifecycle::{error_code, is_modelled_token, queried_group, Emulator};
 use super::tag_sync_tasks::{application_segment, group_arn, role_arn};
 
 /// One tag-sync task the fixtures start. The rows differ in the region their group
@@ -121,7 +121,7 @@ async fn populated() -> (Emulator, Vec<Started>) {
     for region in ["us-east-1", "eu-west-1"] {
         for group in ["app-one", "app.two_2", GROUP_WITHOUT_TASKS] {
             emulator
-                .ok_in(region, "/groups", &json!({ "Name": group }))
+                .ok_in(region, "/groups", &queried_group(group))
                 .await;
         }
     }

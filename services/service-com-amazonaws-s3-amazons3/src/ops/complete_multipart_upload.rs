@@ -633,24 +633,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // ([`crate::state::customer_key_use_refusal`]). Judged before anything is stored,
         // so a completion under the wrong key assembles no object and takes no upload away.
         //
-        // WHETHER this completion needs the SSE-C parameters at all, which is what decides what
-        // the caller is told when they are not the upload's own: "this parameter is required
+        // WHETHER this completion needs the SSE-C parameters at all: "this parameter is required
         // only when the object was created using a checksum algorithm or if your bucket policy
         // requires the use of SSE-C" (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`) —
-        // so an upload INITIATED under a checksum algorithm, and a list that states a part's
-        // own checksum, each make the parameters part of what this call needs: the checksums
-        // are of the parts' bytes, which are sealed under that key. Such a request is then
-        // refused as one S3 cannot carry out, with the sentence that states that reason
-        // (`crate::state::KeyUse::CompletionWithPartChecksums`), rather than reporting the key
-        // as a caller that may not read the object — which is what a completion that needs no
-        // checksum of any part is told.
-        let checksums_require_the_key = upload.checksum_algorithm.is_some()
+        // so an upload INITIATED under a checksum algorithm, and a list that states a part's own
+        // checksum, each make the parameters part of what this call needs, the checksums being
+        // of the parts' bytes, which are sealed under that key. A completion that needs no
+        // checksum of any part needs nothing of the caller's key: the parts it assembles are
+        // already stored, so one presenting NO parameters is carried out, and only the
+        // parameters a request DOES present are judged against the upload's own.
+        //
+        // Either way, parameters that are not the upload's own are a request S3 cannot carry out
+        // (`crate::state::KeyUse` carries the sentence each refusal states).
+        let key_use = match upload.checksum_algorithm.is_some()
             || named_parts
                 .iter()
-                .any(|part| part_checksums(part).named_algorithm().is_some());
-        let key_use = match checksums_require_the_key {
+                .any(|part| part_checksums(part).named_algorithm().is_some())
+        {
             true => crate::state::KeyUse::CompletionWithPartChecksums,
-            false => crate::state::KeyUse::Read,
+            false => crate::state::KeyUse::Completion,
         };
         if let Some(refusal) = crate::state::customer_key_use_refusal(
             &upload.encryption,

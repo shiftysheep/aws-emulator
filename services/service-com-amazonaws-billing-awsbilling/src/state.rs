@@ -250,6 +250,12 @@ mod benefit_sharing;
 
 pub use benefit_sharing::*;
 
+/// The one group key an account-group sharing feature is configured by: which
+/// features have one, and which keys the model enumerates as theirs.
+mod group_sharing;
+
+pub use group_sharing::*;
+
 /// What one `CreateBillingView` call was asked for, remembered under the
 /// `clientToken` that asked — what a replay of that token is answered from.
 mod view_creations;
@@ -495,8 +501,8 @@ pub const ORGANIZATION_SCOPED_FEATURES: &[&str] =
 /// ([`CREDIT_PREFERENCE_OPTIONS_FEATURE`], which [`is_sharing_key`] decides per
 /// key).
 pub const SHARING_FEATURES: &[&str] = &[
-    "RI_SHARING",
-    "CREDIT_SHARING",
+    RI_SHARING_FEATURE,
+    CREDIT_SHARING_FEATURE,
     "CREDIT_LEVEL_SHARING",
     BENEFIT_LEVEL_SHARING_FEATURE,
 ];
@@ -1682,7 +1688,9 @@ impl ComAmazonawsBillingAwsbillingState {
     /// however the request spelled that resource's id. A key that names an
     /// attribute the model records ON that resource sets the attribute too
     /// ([`Self::apply_preference_to_named_resource`]), so the preference is not
-    /// just remembered: it takes effect.
+    /// just remembered: it takes effect. A key that is one of a feature's
+    /// mutually exclusive group keys takes the others out of effect
+    /// ([`Self::leave_one_group_key_in_effect`]), for the same reason.
     pub fn set_preference(&mut self, feature: &str, key: &str, value: &str, at: SystemTime) {
         let key = preference_slot_key(key);
         let key = key.as_ref();
@@ -1690,9 +1698,15 @@ impl ComAmazonawsBillingAwsbillingState {
         let changed = self.billing_preferences.get(&slot).map(String::as_str) != Some(value);
         self.billing_preferences.insert(slot, value.to_string());
         self.apply_preference_to_named_resource(feature, key, value);
-        if !changed || history_feature_for(feature).is_none() {
-            return;
+        if changed && history_feature_for(feature).is_some() {
+            self.record_preference_change(feature, key, value, at);
         }
+        self.leave_one_group_key_in_effect(feature, key, value, at);
+    }
+
+    /// Append one changed preference to the record the history features report,
+    /// dropping the oldest once the record is at [`MAX_PREFERENCE_HISTORY`].
+    fn record_preference_change(&mut self, feature: &str, key: &str, value: &str, at: SystemTime) {
         let seq = self.next_preference_change_seq;
         self.next_preference_change_seq += 1;
         self.preference_history.push_back(PreferenceChange {
@@ -1704,6 +1718,46 @@ impl ComAmazonawsBillingAwsbillingState {
         });
         while self.preference_history.len() > MAX_PREFERENCE_HISTORY {
             self.preference_history.pop_front();
+        }
+    }
+
+    /// Leave exactly ONE group key of `feature` in effect, after `key` was set
+    /// to `value`.
+    ///
+    /// A feature's group keys are mutually exclusive modes of one setting (the
+    /// `group_sharing` module), so putting one in effect takes every other one
+    /// of them out of effect — which is what lets a read report THE group key
+    /// that is in effect instead of several contradictory ones. The supersession
+    /// is a change to those keys like any other, so it goes through
+    /// [`Self::set_preference`] and the history feature behind the feature
+    /// reports it.
+    ///
+    /// Nothing happens for a key that is no group key of the feature, or for a
+    /// group key set to [`PREFERENCE_DISABLED`]: taking one mode out of effect
+    /// says nothing about the others.
+    fn leave_one_group_key_in_effect(
+        &mut self,
+        feature: &str,
+        key: &str,
+        value: &str,
+        at: SystemTime,
+    ) {
+        if value != PREFERENCE_ENABLED || group_key_form(feature, key).is_none() {
+            return;
+        }
+        let superseded: Vec<String> = self
+            .billing_preferences
+            .iter()
+            .filter(|((stored_feature, stored_key), stored_value)| {
+                stored_feature == feature
+                    && stored_key != key
+                    && stored_value.as_str() == PREFERENCE_ENABLED
+                    && group_key_form(feature, stored_key).is_some()
+            })
+            .map(|((_, stored_key), _)| stored_key.clone())
+            .collect();
+        for stored_key in superseded {
+            self.set_preference(feature, &stored_key, PREFERENCE_DISABLED, at);
         }
     }
 

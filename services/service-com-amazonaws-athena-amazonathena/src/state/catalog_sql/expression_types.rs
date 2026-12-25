@@ -25,16 +25,31 @@ use ::std::ops::ControlFlow;
 
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 use ::sqlparser::ast::{
-    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Statement as SqlStatement,
-    Value as SqlValue,
+    Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, SelectItem, SetExpr,
+    Statement as SqlStatement, TableFactor, Value as SqlValue,
 };
 
 use super::hive_types;
 use super::statement::{DeclaredColumn, Position};
-use crate::state::sql_walk::{walk, Expressions};
+use crate::state::sql_walk::{walk, Expressions, SqlReader};
 
 /// The function whose answer is the TYPE of its one argument, as Athena's SQL names it.
 const TYPE_OF: &str = "typeof";
+
+/// The readings whose answer is an ARRAY BUILT out of the values they are given, so the
+/// elements of that array are of their argument's own type.
+///
+/// Source: Trino's aggregate-functions chapter, `array_agg(x) → array(T)` — "an array created
+/// from the input x elements".
+const ARRAY_BUILDING_READINGS: &[&str] = &["array_agg"];
+
+/// The readings whose answer is an array of the ELEMENTS of the array they are given, so its
+/// type is that argument's own type.
+///
+/// Source: Trino's array-functions chapter — `array_sort(x) → array(T)`,
+/// `array_distinct(x) → array(T)` and `slice(x, start, length) → array(T)` each answer an array
+/// of the elements x holds.
+const ARRAY_PRESERVING_READINGS: &[&str] = &["array_sort", "array_distinct", "slice"];
 
 /// What type each column the statement can read is declared as.
 ///
@@ -43,7 +58,7 @@ const TYPE_OF: &str = "typeof";
 /// reports for that column, and `None` where no single name is reported for it — which is
 /// also what a name two relations of the statement declare DIFFERENTLY resolves to, since
 /// such a reference is not one column's.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ColumnTypes {
     /// Folded column name -> the reported type name, where exactly one is known.
     held: HashMap<String, Option<String>>,
@@ -94,6 +109,109 @@ impl ColumnTypes {
     fn reported(&self, name: &str) -> Option<&str> {
         self.held.get(&glue_state::fold_name(name))?.as_deref()
     }
+
+    /// These types, together with the ones the statement's OWN TEXT fixes for the columns of a
+    /// relation it WRITES OUT: an inline table whose rows the statement writes
+    /// (`FROM (VALUES …) AS t(x)`) and a derived query whose projection names one column each.
+    ///
+    /// No catalog entry declares such a column — the relation is the statement's own — so what
+    /// types it is the expressions standing in it, read exactly as the type of any other
+    /// expression is ([`type_of`]). A name the catalog declares AND such a relation carries
+    /// under another type reports neither, as two catalog declarations of one name do
+    /// ([`Self::declare`]).
+    ///
+    /// The same relations are read for the type a RESULT COLUMN reports
+    /// (`super::super::query_engine::projection`), and the two readings answer in the two type
+    /// vocabularies those questions are asked in: a result column reports the Athena type name
+    /// and the precision and scale `ColumnInfo` carries, while what is wanted here is the full
+    /// type name Athena's SQL WRITES — a length, a precision and a collection's element types
+    /// included — which is what `typeof` answers with.
+    #[must_use]
+    fn with_written_relations(&self, statement: &SqlStatement) -> Self {
+        let mut held = self.clone();
+        let mut reading = WrittenRelations { into: &mut held };
+        walk(statement, &mut reading);
+        held
+    }
+}
+
+/// Records the columns of every relation a statement WRITES OUT, under the names its alias
+/// gives them ([`ColumnTypes::with_written_relations`]).
+struct WrittenRelations<'t> {
+    /// Where the columns are recorded.
+    into: &'t mut ColumnTypes,
+}
+
+impl SqlReader for WrittenRelations<'_> {
+    fn read_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+        let TableFactor::Derived {
+            subquery,
+            alias: Some(alias),
+            ..
+        } = factor
+        else {
+            return ControlFlow::Continue(());
+        };
+        // Only the columns the relation's own alias NAMES are recorded: they are the names the
+        // rest of the statement reads them under, and a relation that names none carries no
+        // name for a reference to resolve against.
+        let named = written_column_types(subquery);
+        if alias.columns.is_empty() || named.len() != alias.columns.len() {
+            return ControlFlow::Continue(());
+        }
+        for (column, reported) in alias.columns.iter().zip(named) {
+            if let Some(reported) = reported {
+                self.into.report(&column.name.value, &reported);
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// The type each column of a relation the statement writes out has, in column order — `None`
+/// for a column whose type its own text fixes none of, and an EMPTY list for a relation whose
+/// columns this reading does not name at all.
+fn written_column_types(query: &::sqlparser::ast::Query) -> Vec<Option<String>> {
+    let empty = ColumnTypes::default();
+    match query.body.as_ref() {
+        // A derived query's columns are the expressions it projects, each typed as it stands.
+        SetExpr::Select(select) => select
+            .projection
+            .iter()
+            .map(|item| match item {
+                SelectItem::UnnamedExpr(expression) => type_of(expression, &empty),
+                SelectItem::ExprWithAlias { expr, .. } => type_of(expr, &empty),
+                // A wildcard stands for as many columns as the relation it reads holds, so the
+                // columns cannot be matched up with the names the alias gives them.
+                SelectItem::Wildcard(..) | SelectItem::QualifiedWildcard(..) => None,
+            })
+            .collect(),
+        // An INLINE TABLE's columns are the values its rows hold, by position: a column every
+        // row types the same way has that type, and one two rows type DIFFERENTLY has none. A
+        // row whose expression fixes no type says nothing about the column — a value of a
+        // declared type and a computed one stand in the same column — so it is passed over.
+        SetExpr::Values(values) => {
+            let width = values.rows.iter().map(Vec::len).max().unwrap_or_default();
+            (0..width)
+                .map(|position| {
+                    let mut held: Option<String> = None;
+                    for row in &values.rows {
+                        let Some(found) =
+                            row.get(position).and_then(|value| type_of(value, &empty))
+                        else {
+                            continue;
+                        };
+                        if held.as_deref().is_some_and(|held| held != found) {
+                            return None;
+                        }
+                        held = Some(found);
+                    }
+                    held
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Resolve every `typeof(<expression>)` in `statement` whose answer the catalog fixes to the
@@ -109,9 +227,13 @@ pub fn resolve(statement: &mut SqlStatement, types: &ColumnTypes) {
 
 /// The same, answering whether anything was resolved at all.
 fn resolved_any(statement: &mut SqlStatement, types: &ColumnTypes) -> bool {
+    // Beside the columns the catalog declares, the ones the statement's OWN TEXT fixes: a
+    // relation the statement writes out carries columns no catalog entry declares, and a
+    // reference to one of them has the type that relation gives it.
+    let types = types.with_written_relations(statement);
     // Walked through the one walk over a statement's expressions in this crate.
     super::statement::replace_expressions(statement, &mut |expression| {
-        resolved_call(expression, types)
+        resolved_call(expression, &types)
             .map(|named| Expr::Value(SqlValue::SingleQuotedString(named).with_empty_span()))
     })
 }
@@ -139,16 +261,7 @@ fn resolved_call(expression: &Expr, types: &ColumnTypes) -> Option<String> {
     let Expr::Function(function) = expression else {
         return None;
     };
-    // The LAST part of the name names the function — a qualified name names the same one —
-    // read without its quoting and folded, because a function name is matched without
-    // regard to case.
-    let name = function
-        .name
-        .0
-        .last()?
-        .to_string()
-        .trim_matches('"')
-        .to_ascii_lowercase();
+    let name = folded_function_name(function)?;
     if name != TYPE_OF {
         return None;
     }
@@ -159,6 +272,21 @@ fn resolved_call(expression: &Expr, types: &ColumnTypes) -> Option<String> {
         return None;
     };
     type_of(argument, types)
+}
+
+/// The name of `function` as a call is matched by: the LAST part of its name — a qualified name
+/// names the same function — read without its quoting and folded, because a function name is
+/// matched without regard to case.
+fn folded_function_name(function: &Function) -> Option<String> {
+    Some(
+        function
+            .name
+            .0
+            .last()?
+            .to_string()
+            .trim_matches('"')
+            .to_ascii_lowercase(),
+    )
 }
 
 /// The type `expression` has by what the catalog declared or the statement wrote, or `None`
@@ -179,22 +307,79 @@ fn type_of(expression: &Expr, types: &ColumnTypes) -> Option<String> {
         // to: the one place that signature is written down is the projection's own reading of
         // it (`super::super::query_engine::signature_type_name`), so the type a column of such
         // a call reports and the type `typeof` answers for it are one answer.
-        Expr::Function(function) => {
-            let named = function
-                .name
-                .0
-                .last()?
-                .to_string()
-                .trim_matches('"')
-                .to_ascii_lowercase();
-            crate::state::query_engine::signature_type_name(&named).map(str::to_string)
-        }
+        Expr::Function(function) => call_type(function, types),
+        // An ARRAY the statement WRITES OUT is an array OF the type its elements have, every
+        // one of which has to be that one type for the collection to be named at all.
+        Expr::Array(array) => element_type(&array.elem, types).map(|element| array_of(&element)),
         // A LITERAL has the type its own text names: a character literal the character type
         // of its own length, and a number written without a point one of the whole-number
         // types by the width it needs.
         Expr::Value(value) => literal_type(&value.value),
         _ => None,
     }
+}
+
+/// The type the CALL `function` answers.
+///
+/// A call that answers a COLLECTION is named with its ELEMENT type too, which is how Athena's
+/// SQL names a collection type — `array(integer)` rather than the bare `array`, since what a
+/// collection IS is fixed by what it holds. The element type is the one the call's own argument
+/// has: the values a reading BUILDS an array out of, or the array whose elements a reading
+/// answers. A call whose element type nothing fixes is named by its own type name alone.
+fn call_type(function: &Function, types: &ColumnTypes) -> Option<String> {
+    let named = folded_function_name(function)?;
+    let signature = crate::state::query_engine::signature_type_name(&named);
+    if signature == Some(hive_types::ARRAY_TYPE) {
+        if let Some(parameterized) = array_type_of(&named, function, types) {
+            return Some(parameterized);
+        }
+    }
+    signature.map(str::to_string)
+}
+
+/// The PARAMETERIZED name of the array the reading `named` answers, where the statement fixes
+/// what its elements are — and `None` where it does not, which leaves the reading named by its
+/// collection type alone.
+fn array_type_of(named: &str, function: &Function, types: &ColumnTypes) -> Option<String> {
+    let FunctionArguments::List(arguments) = &function.args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)), ..] = arguments.args.as_slice()
+    else {
+        return None;
+    };
+    let argument = type_of(argument, types)?;
+    if ARRAY_BUILDING_READINGS.contains(&named) {
+        return Some(array_of(&argument));
+    }
+    // A reading that answers the elements of the array it is given answers an array of exactly
+    // those elements, so its type is the argument's own — where that argument IS an array.
+    if ARRAY_PRESERVING_READINGS.contains(&named) {
+        return argument
+            .starts_with(&format!("{}(", hive_types::ARRAY_TYPE))
+            .then_some(argument);
+    }
+    None
+}
+
+/// The ONE type every expression of `elements` has, and `None` where they do not all have one
+/// type the statement fixes.
+fn element_type(elements: &[Expr], types: &ColumnTypes) -> Option<String> {
+    let mut held: Option<String> = None;
+    for element in elements {
+        let found = type_of(element, types)?;
+        if held.as_deref().is_some_and(|held| held != found) {
+            return None;
+        }
+        held = Some(found);
+    }
+    held
+}
+
+/// The name of the collection type whose values are a list of `element`, as Athena's SQL writes
+/// it.
+fn array_of(element: &str) -> String {
+    format!("{}({element})", hive_types::ARRAY_TYPE)
 }
 
 /// The type a literal has, as Athena's own SQL types it, or `None` for a literal this reader
@@ -462,6 +647,123 @@ mod tests {
             .expect("the case parses as one statement");
         resolve(&mut statement, &types);
         statement.to_string()
+    }
+
+    /// The type name the FIRST projected expression of `sql` resolved to, and `None` where the
+    /// resolution could not answer it — in which case the call is still standing there.
+    fn answered(sql: &str) -> Option<String> {
+        let columns = declared();
+        let types = ColumnTypes::of(columns.iter());
+        let mut statement = parse_statements(sql)
+            .and_then(|mut statements| (statements.len() == 1).then(|| statements.remove(0)))
+            .expect("the case parses as one statement");
+        resolve(&mut statement, &types);
+        let SqlStatement::Query(query) = &statement else {
+            return None;
+        };
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return None;
+        };
+        let projected = match select.projection.first()? {
+            SelectItem::UnnamedExpr(expression) => expression,
+            SelectItem::ExprWithAlias { expr, .. } => expr,
+            _ => return None,
+        };
+        let Expr::Value(value) = projected else {
+            return None;
+        };
+        match &value.value {
+            SqlValue::SingleQuotedString(named) => Some(named.clone()),
+            _ => None,
+        }
+    }
+
+    /// RULE: `typeof` answers the expression's own type name, and the name of a CONTAINER type
+    /// carries the type of its elements — so an array of whole numbers is named `array(integer)`
+    /// and never the bare `array`.
+    ///
+    /// The rows span what the rule generalises over: the element type (both integer widths,
+    /// character data of a stated length), how the array comes about (a fold over a column of a
+    /// relation the statement writes out, an array written out, a reading over another array),
+    /// the relation the elements are read from, and the expressions that carry no element type
+    /// at all.
+    #[test]
+    fn a_typeof_over_a_container_names_the_type_of_its_elements() {
+        // (case, the statement, the type name its first projected call answers)
+        let cases: Vec<(&str, &str, Option<&str>)> = vec![
+            (
+                "an array a fold built out of an inline table's whole numbers",
+                "SELECT typeof(array_agg(x)) FROM (VALUES (1), (2)) AS t(x)",
+                Some("array(integer)"),
+            ),
+            (
+                "the same fold over the distinct values of that column",
+                "SELECT typeof(array_agg(DISTINCT x)) FROM (VALUES (1), (1), (2)) AS t(x)",
+                Some("array(integer)"),
+            ),
+            (
+                "the same fold over values no 32-bit integer holds",
+                "SELECT typeof(array_agg(x)) FROM (VALUES (4294967296)) AS t(x)",
+                Some("array(bigint)"),
+            ),
+            (
+                "the same fold over character values of one length",
+                "SELECT typeof(array_agg(x)) FROM (VALUES ('ab'), ('cd')) AS t(x)",
+                Some("array(varchar(2))"),
+            ),
+            (
+                "a fold over a catalog column of whole numbers",
+                "SELECT typeof(array_agg(sc_bytes)) FROM logs",
+                Some("array(bigint)"),
+            ),
+            (
+                "an array the statement writes out",
+                "SELECT typeof(ARRAY[3, 4])",
+                Some("array(integer)"),
+            ),
+            (
+                "a reading that answers the elements of another array",
+                "SELECT typeof(array_sort(array_agg(x))) FROM (VALUES (1)) AS t(x)",
+                Some("array(integer)"),
+            ),
+            (
+                "a column of a relation the statement writes out, named directly",
+                "SELECT typeof(x) FROM (VALUES (CAST(NULL AS date))) AS t(x)",
+                Some("date"),
+            ),
+            (
+                "an expression whose type carries no element at all",
+                "SELECT typeof(CAST(1 AS bigint))",
+                Some("bigint"),
+            ),
+            (
+                // A collection type's element types are written out of a declaration this
+                // resolution does not render, so the fold over one is named by its own
+                // collection type alone.
+                "a fold over a catalog column of a collection type",
+                "SELECT typeof(array_agg(tags)) FROM logs",
+                Some("array"),
+            ),
+            (
+                "a fold over a column no relation of the statement carries",
+                "SELECT typeof(array_agg(unknown_column)) FROM logs",
+                Some("array"),
+            ),
+            (
+                "a reading over an array whose own elements nothing names",
+                "SELECT typeof(array_sort(tags)) FROM logs",
+                Some("array"),
+            ),
+        ];
+
+        for (case, sql, expected) in &cases {
+            let actual = answered(sql);
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected the resolved type {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: the type of a reference to a catalog column is the type the catalog declares

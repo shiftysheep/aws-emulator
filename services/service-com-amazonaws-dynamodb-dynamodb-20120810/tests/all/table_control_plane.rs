@@ -404,10 +404,11 @@ async fn a_delete_is_accepted_once_and_the_table_then_disappears() {
             "case {case}: a second DeleteTable while DELETING conflicts, got {status} with {body}"
         );
 
-        // A reader can observe the completion: `DescribeTable` answers a teardown waiter's
-        // poll once the removal the clock owes has fallen due, so the table is GONE without
-        // this suite waiting out the span itself, and the delete is then refused as a
-        // not-found rather than as a conflict.
+        // A reader can observe the completion: a teardown waiter polls `DescribeTable`,
+        // which reports the table `DELETING` until the removal the clock owes has fallen
+        // due and the table is GONE — after which the delete is refused as a not-found
+        // rather than as a conflict.
+        crate::emulator::table_when_gone(&router, case, &name).await;
         for operation in ["DescribeTable", "DeleteTable"] {
             let (status, body) = call(&router, operation, json!({"TableName": name})).await;
             assert_eq!(

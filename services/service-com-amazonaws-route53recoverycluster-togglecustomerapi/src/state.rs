@@ -36,9 +36,13 @@
 //! sequence and differ only in how they resolve their input and which generated error enum
 //! they lift its refusal ([`RoutingControlUpdateRefusal`]) into.
 //!
-//! No pagination-token table lives here either: `ListRoutingControls` encodes its cursor
-//! (the filter it was issued for, plus the routing control the next page starts at) into
-//! the opaque `NextToken` itself, so issuing a page costs no state write.
+//! No pagination-token table lives here either: `ListRoutingControls` carries its cursor
+//! (the listing it was issued for, plus the routing control the next page starts at) inside
+//! the opaque `NextToken` itself, so issuing a page costs no state write. What this store
+//! does hold for that is the SECRET those tokens are authenticated under
+//! ([`ComAmazonawsRoute53recoveryclusterTogglecustomerapiState::page_token_key`]), so a
+//! position this service never offered is refused rather than seeked to
+//! ([`listing_page_token`], [`listing_resume_position`]).
 //!
 //! # Which resources are addressable
 //!
@@ -60,6 +64,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::MutexGuard;
+
+/// The workspace's one implementation of a continuation token: the opaque rendering of a
+/// cursor authenticated under the issuing store's key, its read-back, and the fixed-width
+/// stand-in for the sequence a cursor belongs to.
+use service_common::page_tokens::{page_cursor, page_token, scope_digest, PageTokenKey};
 
 /// The cluster whose endpoint a request reached this API at, which is what decides which of
 /// the registry's resources this endpoint serves.
@@ -169,6 +178,10 @@ pub struct ComAmazonawsRoute53recoveryclusterTogglecustomerapiState {
     /// ([`DataPlane::set_state`]), so the map is bounded by the registry and a deleted
     /// routing control leaves no state behind.
     pub routing_control_states: BTreeMap<String, RoutingControlState>,
+    /// The secret this store's `ListRoutingControls` page tokens are authenticated under,
+    /// so a position no page of this store offered — one a caller assembled, or one another
+    /// store minted — is refused rather than seeked to ([`listing_page_token`]).
+    pub page_token_key: PageTokenKey,
 }
 
 /// The two stores a handler of this service works over: the control plane's registry of
@@ -206,6 +219,14 @@ pub struct DataPlane<'a> {
 }
 
 impl DataPlane<'_> {
+    /// The secret this store's page tokens are authenticated under.
+    ///
+    /// `Copy`, so a read takes the key off the store and goes on to borrow the records it
+    /// is about to report in the same call.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.switches.page_token_key
+    }
+
     /// The routing control stored under `arn` that the cluster endpoint this request
     /// reached hosts, if the control plane holds one.
     ///
@@ -660,6 +681,79 @@ pub fn routing_control_not_found_message(routing_control_arn: &str) -> String {
 /// [`routing_control_not_found_message`].
 pub fn control_panel_not_found_message(control_panel_arn: &str) -> String {
     format!("Control panel not found: '{control_panel_arn}'")
+}
+
+/// The separator between the two parts of a `ListRoutingControls` cursor: the listing it
+/// was issued for, and the routing control the next page starts at.
+///
+/// A unit separator occurs in neither — the first part is hexadecimal and an `Arn` is
+/// `^[A-Za-z0-9:./_-]*$` — so the split is unambiguous.
+const CURSOR_SEPARATOR: char = '\u{1f}';
+
+/// The LISTING a cursor belongs to, written as the two things that decide which routing
+/// controls are reported at all: the cluster endpoint the call reached (the addressed
+/// cluster's own id, and the empty string for a call that named no cluster, which is
+/// answered the account's whole set) and the `ControlPanelArn` filter it carries.
+///
+/// A cluster id is a path segment of the published address and an `Arn` cannot contain the
+/// separator either, so the two fields never run together; and no cluster's id is empty, so
+/// a cluster endpoint and the account-wide one never write the same listing.
+fn listing_scope(
+    addressed: Option<AddressedCluster<'_>>,
+    control_panel_arn: Option<&str>,
+) -> String {
+    format!(
+        "{}{CURSOR_SEPARATOR}{}",
+        addressed.map_or("", AddressedCluster::id),
+        control_panel_arn.unwrap_or_default()
+    )
+}
+
+/// The `NextToken` a `ListRoutingControls` page of this listing hands back to resume at
+/// `resume_at`, the ARN of the routing control the next page starts at.
+///
+/// Opaque: the caller hands it back verbatim and reads no position out of it. It is
+/// authenticated under this store's key, so a value a caller assembled names no position at
+/// all ([`listing_resume_position`]), and it carries the listing it was issued for as a
+/// fixed-width digest, so the token's size is a property of this service rather than of the
+/// request that asked for it.
+///
+/// The cursor names the next ITEM rather than an offset, because the set it walks is the
+/// control plane's registry: a routing control created or deleted between two pages would
+/// shift every offset after it, but it cannot shift the ARN this page is to resume at.
+pub fn listing_page_token(
+    key: &PageTokenKey,
+    addressed: Option<AddressedCluster<'_>>,
+    control_panel_arn: Option<&str>,
+    resume_at: &str,
+) -> String {
+    page_token(
+        key,
+        &format!(
+            "{}{CURSOR_SEPARATOR}{resume_at}",
+            scope_digest(&listing_scope(addressed, control_panel_arn))
+        ),
+    )
+}
+
+/// The routing control ARN `token` resumes this listing at, or `None` for any value this
+/// read did not issue for it: one this store's key did not authenticate — a value a caller
+/// assembled, or one another store minted — and one issued for another listing, another
+/// cluster endpoint or another `ControlPanelArn`.
+///
+/// A position in one cluster's walk is not a position in another's, nor in the account's,
+/// so a cursor read back against a different set would omit every control of it sorting
+/// below that position; the caller refuses such a token instead.
+pub fn listing_resume_position(
+    key: &PageTokenKey,
+    addressed: Option<AddressedCluster<'_>>,
+    control_panel_arn: Option<&str>,
+    token: &str,
+) -> Option<String> {
+    let cursor = page_cursor(key, token)?;
+    let (issued_for, resume_at) = cursor.split_once(CURSOR_SEPARATOR)?;
+    (issued_for == scope_digest(&listing_scope(addressed, control_panel_arn)))
+        .then(|| resume_at.to_string())
 }
 
 /// This service's own store (the switches) in the shared engine: call it with a

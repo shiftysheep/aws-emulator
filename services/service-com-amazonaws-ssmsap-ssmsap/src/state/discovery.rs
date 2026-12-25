@@ -93,26 +93,26 @@ impl DocumentRun {
 ///
 /// [`DocumentRun::Ran`] is a discovery that can complete: every instance named is one the
 /// owner of instances answers for and reports ready to take a document. Where that owner
-/// answered otherwise about one of them the walk stops there with
-/// [`DocumentRun::NotRun`] — the registration converges to a failed discovery as a whole,
-/// so the run stops at the instance that could not take it — and where no service able to
-/// answer for an instance was reached at all, the walk ends
-/// [`DocumentRun::Unanswered`]: nothing was observed about that instance, so this hop
-/// judges the discovery neither way.
+/// answered otherwise about one of them the walk answers [`DocumentRun::NotRun`] with the
+/// refusal worded for the FIRST such instance — the registration converges to a failed
+/// discovery as a whole, so one instance that could not take the document fails the run —
+/// and where no service able to answer for an instance was reached at all, the walk answers
+/// [`DocumentRun::Unanswered`]: nothing was observed about that instance, so this hop judges
+/// the discovery neither way.
 ///
-/// Each instance is asked for ON ITS OWN, so the walk is as long as the list it is handed:
-/// the instances one registration named, which the model bounds at one
-/// (`InstanceList` is `@length(min: 1, max: 1)`).
+/// Each instance is asked about ON ITS OWN and EVERY instance named is asked about, so the
+/// walk is as long as the list it is handed: the instances one registration named, which
+/// the model bounds at one (`InstanceList` is `@length(min: 1, max: 1)`). Asking about all
+/// of them is what lets a walk nobody answered for one of its instances be told from a walk
+/// the owner refused ([`walk_verdict`]), and asking is a read of EC2's own record, so it
+/// changes nothing about an instance a later hop could not take the document to.
 pub async fn run_document(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     instance_ids: &[String],
 ) -> DocumentRun {
     let client = super::ec2::client(ctx, region);
-    // A hop nobody answered leaves the whole walk unanswered, however the instances asked
-    // about after it were answered for: a discovery is carried out on every instance the
-    // registration named or on none of them.
-    let mut unanswered = false;
+    let mut verdicts = Vec::with_capacity(instance_ids.len());
     for instance_id in instance_ids {
         let answer = client
             .describe_instances()
@@ -136,18 +136,45 @@ pub async fn run_document(
                 verdict
             }
         };
+        verdicts.push(verdict);
+    }
+    walk_verdict(verdicts)
+}
+
+/// What the WALK answers, from the verdict each instance of it reached.
+///
+/// A hop nobody answered leaves the WHOLE walk unanswered, however the other instances were
+/// answered for and wherever in the walk it stands: a discovery is carried out on every
+/// instance the registration named or on none of them, so a walk holding an instance this
+/// service observed nothing about has observed no outcome for the registration either — and
+/// reporting the refusal another instance earned would state, as the owner's answer about a
+/// discovery that never happened, something it never said
+/// ([`DocumentRun::refusal`]).
+///
+/// Otherwise the owner answered about every instance: the walk is refused where it answered
+/// that one of them could take no document, carrying the refusal worded for the FIRST such
+/// instance, and is a discovery that can be carried out where every instance was reported
+/// ready — as is the empty list the model does not admit (`InstanceList` is
+/// `@length(min: 1, max: 1)`), which names no instance no document could be run on.
+fn walk_verdict(verdicts: impl IntoIterator<Item = DocumentRun>) -> DocumentRun {
+    let mut unanswered = false;
+    let mut refusal: Option<String> = None;
+    for verdict in verdicts {
         match verdict {
-            DocumentRun::Ran => continue,
-            DocumentRun::NotRun(refusal) => return DocumentRun::NotRun(refusal),
+            DocumentRun::Ran => {}
+            DocumentRun::NotRun(worded) => {
+                if refusal.is_none() {
+                    refusal = Some(worded);
+                }
+            }
             DocumentRun::Unanswered => unanswered = true,
         }
     }
     if unanswered {
         DocumentRun::Unanswered
+    } else if let Some(refusal) = refusal {
+        DocumentRun::NotRun(refusal)
     } else {
-        // Every instance named was answered for and reported ready — as is the empty list
-        // the model does not admit (`InstanceList` is `@length(min: 1, max: 1)`), which
-        // names no instance no document could be run on.
         DocumentRun::Ran
     }
 }

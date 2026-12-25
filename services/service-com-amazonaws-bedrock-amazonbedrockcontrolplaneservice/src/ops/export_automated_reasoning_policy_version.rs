@@ -161,12 +161,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let store = state.lock();
 
-        // The ARN is READ before it is resolved: a `policyArn` naming a region other than the
-        // one this request addresses names no policy this endpoint can export, so it is
-        // refused as the ARN it is rather than taken to the store and reported missing — the
-        // sentence this service answers for an ARN it will not take
-        // ([`crate::state::ARN_INVALID_FOR_SERVICE_REGION`]), which is also what an ARN of a
-        // partition this endpoint does not serve draws one layer earlier (`crate::service`).
+        // The ARN is READ before it is resolved: a `policyArn` this service reads as naming a
+        // policy revision of a region other than the one this request addresses names no policy
+        // this endpoint can export, so it is refused as the ARN it is rather than taken to the
+        // store and reported missing — the sentence this service answers for an ARN it will not
+        // serve ([`crate::state::ARN_INVALID_FOR_SERVICE_REGION`]), which is also what an ARN of
+        // a partition this endpoint does not serve draws one layer earlier (`crate::service`).
+        // A value this service could NOT read as such an ARN is the other refusal, worded where
+        // the member's own form refuses it (`crate::service`'s refusal seam).
         if crate::state::policy_arn_names_another_region(&input.policy_arn, &region) {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::ARN_INVALID_FOR_SERVICE_REGION,

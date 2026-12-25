@@ -799,9 +799,16 @@ impl Sockets {
                 // endpoint itself. The connection is a pipe whose other end that module serves
                 // into this emulator's router, opened by the same register that opens one to
                 // any plane this emulator holds.
+                //
+                // A host whose OWNING service publishes nothing under it is not one of them:
+                // that service holds the authority for the name and states that it does not
+                // exist ([`super::guest_resolver::published_nowhere`], the same reading the
+                // resolver of this environment makes), so a client dialling it by name reaches
+                // no more than one that resolved it first.
                 None => match reach
                     .api
                     .filter(|_| super::guest_service_endpoint::addresses_the_api(&host, port))
+                    .filter(|_| !super::guest_resolver::published_nowhere(reach.served, &host))
                 {
                     Some(api) => {
                         let plane = api.as_plane();

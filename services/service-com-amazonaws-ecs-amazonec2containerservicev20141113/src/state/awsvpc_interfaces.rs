@@ -24,6 +24,16 @@
 //! store's, releases that, and then takes this one's again to record what Amazon VPC
 //! created — so no two store locks are ever held at once, the same contract
 //! [`evaluate_image_pulls`] has.
+//!
+//! That released lock is why the allocation is CLAIMED: an attachment is owed one interface,
+//! and two passes that both read it as unallocated would each create one in Amazon VPC while
+//! only the last of them is recorded — leaving that store holding an interface no task of the
+//! account names, with one of the subnet's addresses and the launch's security groups on it,
+//! which no stop would ever release. So one pass takes the attachment
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::interfaces_awaiting_allocation`]),
+//! and an interface that still arrives for an attachment already holding one is deleted rather
+//! than recorded over it
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::record_allocated_interface`]).
 
 use super::*;
 
@@ -102,7 +112,7 @@ pub fn settle_task_interfaces<Eng: Send + Sync + 'static>(engine: &Eng) {
         return;
     };
     let (pending, released) = {
-        let store = state.lock();
+        let mut store = state.lock();
         (
             store.interfaces_awaiting_allocation(),
             store.interfaces_awaiting_release(),
@@ -112,32 +122,63 @@ pub fn settle_task_interfaces<Eng: Send + Sync + 'static>(engine: &Eng) {
         return;
     }
     let Some(ec2_state) = ec2::service_state(engine) else {
+        // Nothing was created, so every claim this pass took is given back: the attachments
+        // are owed an interface still ([`interfaces_awaiting_allocation`]).
+        let mut store = state.lock();
+        for wanted in &pending {
+            store.give_back_interface_allocation(&wanted.task_arn, &wanted.attachment_id);
+        }
         return;
     };
-    let allocated: Vec<(PendingInterface, AllocatedInterface)> = {
+    let (allocated, unallocated): (Vec<_>, Vec<_>) = {
         let mut ec2_store = ec2_state.lock();
         // The interfaces of tasks that have stopped go first, so the addresses they held are
         // back in their subnets before this pass takes one for a task that is starting.
         for network_interface_id in &released {
             ec2_store.remove_network_interface(network_interface_id);
         }
-        pending
-            .into_iter()
-            .filter_map(|wanted| {
-                allocate_interface(&mut ec2_store, &wanted)
-                    .map(|allocated| (wanted, allocated))
-            })
-            .collect()
+        let mut allocated: Vec<(PendingInterface, AllocatedInterface)> = Vec::new();
+        let mut unallocated: Vec<PendingInterface> = Vec::new();
+        for wanted in pending {
+            match allocate_interface(&mut ec2_store, &wanted) {
+                Some(interface) => allocated.push((wanted, interface)),
+                None => unallocated.push(wanted),
+            }
+        }
+        (allocated, unallocated)
     };
-    if allocated.is_empty() && released.is_empty() {
+    if allocated.is_empty() && released.is_empty() && unallocated.is_empty() {
         return;
     }
-    let mut store = state.lock();
-    for (wanted, interface) in allocated {
-        store.record_allocated_interface(&wanted.task_arn, &wanted.attachment_id, interface);
+    // What the recording below could not put on an attachment: an interface created for an
+    // attachment that is gone, or that another pass has already given one. Such an interface
+    // belongs to nothing, so it is DELETED rather than left in Amazon VPC holding one of the
+    // subnet's addresses and the launch's security groups for good.
+    let mut orphaned: Vec<String> = Vec::new();
+    {
+        let mut store = state.lock();
+        for (wanted, interface) in allocated {
+            if let Some(orphan) =
+                store.record_allocated_interface(&wanted.task_arn, &wanted.attachment_id, interface)
+            {
+                orphaned.push(orphan);
+            }
+        }
+        for network_interface_id in &released {
+            store.record_released_interface(network_interface_id);
+        }
+        // An attachment Amazon VPC created nothing for is owed one still, so the claim this
+        // pass took on it is given back and a later pass asks again.
+        for wanted in &unallocated {
+            store.give_back_interface_allocation(&wanted.task_arn, &wanted.attachment_id);
+        }
     }
-    for network_interface_id in &released {
-        store.record_released_interface(network_interface_id);
+    if orphaned.is_empty() {
+        return;
+    }
+    let mut ec2_store = ec2_state.lock();
+    for network_interface_id in &orphaned {
+        ec2_store.remove_network_interface(network_interface_id);
     }
 }
 
@@ -267,12 +308,23 @@ fn allocate_interface(
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Every task attachment that is owed an interface in Amazon VPC: one whose task is
-    /// still wanted and which has none allocated yet.
+    /// still wanted, which has none allocated yet, and which no pass is already creating one
+    /// for.
+    ///
+    /// Each attachment answered is CLAIMED by this call, so one attachment is given ONE
+    /// interface however many passes run: the interface is created with this store's lock
+    /// released (the lock order this module's docs state), so two passes that both read the
+    /// attachment as unallocated would otherwise each create one in Amazon VPC and only the
+    /// last of them would be recorded — leaving that store holding an interface no attachment
+    /// names, with one of the subnet's addresses and the launch's security groups on it, which
+    /// nothing would ever delete. A claim is given back where the pass holding it created
+    /// nothing ([`Self::give_back_interface_allocation`]).
     ///
     /// A pass over the task map, which is bounded by [`MAX_TASKS`], so what one call costs
     /// follows what the store HOLDS rather than anything in a request.
-    pub fn interfaces_awaiting_allocation(&self) -> Vec<PendingInterface> {
-        self.tasks
+    pub fn interfaces_awaiting_allocation(&mut self) -> Vec<PendingInterface> {
+        let wanted: Vec<PendingInterface> = self
+            .tasks
             .values()
             .flat_map(|task| {
                 let configuration = task.awsvpc_configuration.as_ref();
@@ -283,6 +335,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .iter()
                     .filter(|attachment| attachment.is_elastic_network_interface())
                     .filter(|attachment| attachment.allocated.is_none())
+                    // One pass creates one interface for one attachment: an attachment
+                    // another pass is already creating one for is not owed a second.
+                    .filter(|attachment| !attachment.interface_allocation_taken)
                     // An attachment the clock is RELEASING stands for an interface that is
                     // on its way out ([`INTERFACE_DETACH_LIFECYCLE`]), so nothing is owed
                     // one for it.
@@ -306,7 +361,32 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     })
                     .collect::<Vec<PendingInterface>>()
             })
-            .collect()
+            .collect();
+        for pending in &wanted {
+            self.claim_interface_allocation(&pending.task_arn, &pending.attachment_id, true);
+        }
+        wanted
+    }
+
+    /// Give back the claim [`Self::interfaces_awaiting_allocation`] took on one attachment,
+    /// for a pass that created nothing for it: the attachment is owed an interface still, so
+    /// the next pass asks for it again.
+    pub fn give_back_interface_allocation(&mut self, task_arn: &str, attachment_id: &str) {
+        self.claim_interface_allocation(task_arn, attachment_id, false);
+    }
+
+    /// Record whether a pass is creating this attachment's interface.
+    fn claim_interface_allocation(&mut self, task_arn: &str, attachment_id: &str, taken: bool) {
+        let Some(task) = self.tasks.get_mut(task_arn) else {
+            return;
+        };
+        if let Some(attachment) = task
+            .attachments
+            .iter_mut()
+            .find(|attachment| attachment.id == attachment_id)
+        {
+            attachment.interface_allocation_taken = taken;
+        }
     }
 
     /// Every interface Amazon VPC still holds for an attachment whose task has STOPPED: the
@@ -374,26 +454,39 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// ([`AttachmentRecord::report_allocated_interface`]); an attachment the clock has
     /// already taken to [`ATTACHMENT_STATUS_ATTACHED`] reports it from here, so an
     /// attachment that is in place never reports a subnet without the interface in it.
+    ///
+    /// Answers the interface id when there is no attachment to record it on — the task or the
+    /// attachment is gone, or the attachment already holds one — because such an interface
+    /// stands for nothing: nothing of this account names it, so nothing would ever delete it,
+    /// and it would hold one of its subnet's addresses and the launch's security groups for as
+    /// long as the emulator runs. The caller deletes it in Amazon VPC
+    /// ([`settle_task_interfaces`]).
+    #[must_use]
     pub fn record_allocated_interface(
         &mut self,
         task_arn: &str,
         attachment_id: &str,
         interface: AllocatedInterface,
-    ) {
+    ) -> Option<String> {
         let Some(task) = self.tasks.get_mut(task_arn) else {
-            return;
+            return Some(interface.network_interface_id);
         };
         let Some(attachment) = task
             .attachments
             .iter_mut()
             .find(|attachment| attachment.id == attachment_id)
         else {
-            return;
+            return Some(interface.network_interface_id);
         };
+        attachment.interface_allocation_taken = false;
+        if attachment.allocated.is_some() {
+            return Some(interface.network_interface_id);
+        }
         attachment.allocated = Some(interface);
         if attachment.is_attached() {
             attachment.report_allocated_interface();
         }
+        None
     }
 
     /// Record that the interface `network_interface_id` has been deleted in Amazon VPC, so

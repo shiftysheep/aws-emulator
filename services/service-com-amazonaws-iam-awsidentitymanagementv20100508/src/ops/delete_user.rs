@@ -363,7 +363,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not hold, so what such a statement reads back as is the user's own unique id, until
         // an entity is created at that ARN again (`crate::state::record_deleted_entity`).
         if let Some((deleted_arn, deleted_user_id)) = deleted {
-            store.record_deleted_entity(&deleted_arn, &deleted_user_id);
+            store.record_deleted_entity(
+                &deleted_arn,
+                &deleted_user_id,
+                crate::state::clock_now(&*self.engine),
+            );
         }
         Ok(DeleteUserOutput)
     }

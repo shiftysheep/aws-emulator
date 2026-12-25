@@ -15,8 +15,10 @@
 //! A review already against the lens's latest version has nothing to move, so the upgrade
 //! writes nothing at all — no milestone, no re-pin — and still answers its empty success; a
 //! lens this emulator holds no content for has no version to move a review to. The
-//! `MilestoneName` such a request names is still metered against the workload's milestone
-//! names, which are unique within a workload however the upgrade turns out.
+//! `MilestoneName` such a request names is recorded under nothing, so it takes no name: the
+//! uniqueness milestone names carry within a workload is metered where a milestone is
+//! RECORDED, which is why an upgrade with nothing to move succeeds under a name the workload
+//! already holds a milestone under.
 //!
 //! A lens review exists exactly while the lens is associated with the workload, so a lens
 //! the workload does not review is a modelled 404 as much as a `WorkloadId` nothing is
@@ -297,20 +299,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds no published version for has none to move a review to.
         let upgrades_review = latest.is_some() && reported != latest;
 
-        // "Milestone names must be unique within a workload"
-        // (`smithy_query(query="shape", shape="MilestoneName")`): the name this request asks
-        // the review to be kept under is metered against the names that workload's
-        // milestones already hold when the request is SERVED — whichever version the review
-        // is at and whether or not this upgrade has a version to move — so a name already
-        // taken there is the modelled conflict rather than a silent success. Metered through
-        // the one place that comparison lives (`crate::state::milestone_name_available`),
-        // the same comparison `CreateMilestone` meters a name by, and decided before
-        // anything is written, so a refused request upgrades nothing.
-        if let Err(taken) = store.milestone_name_available(&input.workload_id, &input.milestone_name)
-        {
-            return Err(UpgradeLensReviewErrorModeled::ConflictException(taken).into());
-        }
-
         // Everything a successful upgrade writes is the MOVE and the record of the review as
         // it stood before it, so an upgrade that moves nothing writes nothing: the state the
         // request asks for already holds, so there is no earlier state to keep as a
@@ -318,6 +306,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still the empty success this operation models — the review IS against the lens's
         // latest version — so a client that upgrades twice is not refused the second time
         // for having nothing left to move.
+        //
+        // That is also why the `MilestoneName` such a request carries is not metered for
+        // uniqueness: "Milestone names must be unique within a workload"
+        // (`smithy_query(query="shape", shape="MilestoneName")`) is a property of the
+        // milestones a workload HOLDS, so a name is taken only by a milestone recorded under
+        // it, and a request that records none takes none. The uniqueness is therefore decided
+        // exactly where a milestone comes into existence (`crate::state::record_milestone`,
+        // which meters it through the one place that comparison lives,
+        // `crate::state::milestone_name_available`, the same comparison `CreateMilestone`
+        // meters a name by) and before anything is written, so a refused request upgrades
+        // nothing.
         if upgrades_review {
             // "The name of the milestone in a workload" is `@required` here, so an upgrade
             // that moves the review always keeps it as it stood: the milestone is recorded

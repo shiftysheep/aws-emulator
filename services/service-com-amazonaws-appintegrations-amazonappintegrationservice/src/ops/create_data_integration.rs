@@ -6,13 +6,15 @@
 //! resolves the required `KmsKey` against KMS, and stores everything the request
 //! carried so `GetDataIntegration` reports the identical values this call returned.
 //!
-//! The DATA SOURCE the request names is accepted before anything is written: a
-//! `SourceURI` under the Amazon S3 scheme names the BUCKET and nothing beneath it
-//! ([`crate::state::data_integration_source_problem`]), so a source this service declines
-//! leaves no integration behind. That rule judges the REQUEST, so it is applied before any
-//! refusal grounded in the state this request would collide with (the duplicate name, the
-//! stored-integration quota): a request that is invalid in itself is invalid whatever else
-//! is stored, so its refusal names what the caller has to fix.
+//! The two members of the request this service judges on their own are accepted before
+//! anything is written: the DATA SOURCE — a `SourceURI` under the Amazon S3 scheme names
+//! the BUCKET and nothing beneath it ([`crate::state::data_integration_source_problem`]) —
+//! and the `KmsKey`, which KMS has to resolve. A source or a key this service declines
+//! leaves no integration behind. Both rules judge the REQUEST, so BOTH are applied before
+//! any answer grounded in the state this request would collide with (the resource a
+//! replayed `ClientToken` minted, the duplicate name, the stored-integration quota): a
+//! request that is invalid in itself is invalid whatever else is stored, so its refusal
+//! names what the caller has to fix.
 //!
 //! It also persists the one value the SERVICE decides rather than the caller: the kind
 //! of integration this is ([`crate::state::INTEGRATION_TYPE_IMPORT`]), which the read
@@ -339,17 +341,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The checks that only read state run under the lock and then release it: the
-        // KMS lookup below is awaited, and a store guard is not held across an await.
-        // Every one is made again after it, under a second lock, because the store can
-        // have moved while this request was asking KMS about the key.
-        if let Some(answer) = {
-            let state = state.lock();
-            refusal_from_state(&state, &input)
-        } {
-            return answer;
-        }
-
+        // The KMS KEY this integration is to be encrypted with is the other member of the
+        // REQUEST this service judges on its own, so the SAME precedence applies to it: it
+        // is answered before every refusal and every answer grounded in the state this
+        // request would collide with. The lookup needs no store guard at all — it is
+        // awaited, and a guard is never held across an await — so it runs here, and the
+        // stored state gets its say afterwards under the one lock the write itself holds.
         let region = crate::state::request_region(ctx.parts());
         if let KeyLookup::Unresolvable(reason) =
             describe_kms_key(ctx, &region, &input.kms_key).await
@@ -436,8 +433,9 @@ fn created_response(record: &crate::state::DataIntegrationRecord) -> CreateDataI
 /// resource than this request addresses), the duplicate-name refusal, or the quota
 /// refusal for a store that is full. `None` when the create may proceed.
 ///
-/// One function so the check before the awaited KMS lookup and the check under the
-/// write lock cannot disagree.
+/// One function so the whole stored-state judgement of a create reads in one place; it
+/// is consulted under the single lock the write itself holds, after the request's own
+/// members have been judged, so nothing it reports can go stale before the insert.
 fn refusal_from_state(
     state: &crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState,
     input: &CreateDataIntegrationInput,
@@ -520,7 +518,7 @@ fn duplicate_name(
         .then(|| {
             CreateDataIntegrationErrorModeled::DuplicateResourceException(
                 DuplicateResourceException {
-                    message: Some(format!("A data integration named {name} already exists.")),
+                    message: Some(crate::state::data_integration_name_already_exists(name)),
                 },
             )
             .into()

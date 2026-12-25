@@ -18,11 +18,12 @@
 //! > port, reached by a client that resolves AWS's own hostnames — publishes the host its
 //! > model documents (`cognito-idp.<region>.amazonaws.com`). The hosted server's endpoints
 //! > are the PATHS under that authority AWS serves them at under the domain's own host, so no
-//! > path carries the domain name either. The pool's own token ISSUER is not such a locator:
-//! > it names the POOL (`https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>`, the pool's
-//! > provider name) rather than an address of this process, and the two well-known documents
-//! > a relying party dereferences are served under the published authority instead, with the
-//! > discovery document stating as its own `issuer` the base it was itself fetched under.
+//! > path carries the domain name either. The pool's own token ISSUER is the base those two
+//! > well-known documents are served under, which is the very authority above: a token's `iss`
+//! > is the URL its verifier dereferences, and the discovery document states as its own
+//! > `issuer` the base it was itself fetched under. The pool's documented PROVIDER NAME
+//! > (`https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>`) names the pool too, but it is
+//! > no locator: that host answers nowhere near this process.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -317,10 +318,20 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
         let router = router(row);
         let pool = signed_in(&router, row, index).await;
         let served_base = format!("https://{}/{}", row.expected_authority, pool.user_pool_id);
-        let issuer = documented_issuer(row.region, row.issuer_type, &pool.user_pool_id);
+        // The issuer every token of this pool names: the base those documents are served
+        // under, which is the URL a verifier dereferences after reading `iss`.
+        let issuer = served_base.clone();
+        // The pool's documented PROVIDER NAME names this pool as well, so a verifier
+        // configured from AWS's own documentation resolves it — it is simply no address this
+        // emulator answers on, which is why no locator published here carries it.
+        let provider_name = documented_issuer(row.region, row.issuer_type, &pool.user_pool_id);
+        assert!(
+            cognito_idp::state::is_pool_issuer(row.region, &pool.user_pool_id, &provider_name),
+            "case {case:?}: the provider name {provider_name:?} must name this pool"
+        );
 
-        // Both signed tokens of one sign-in name the pool's provider name as their issuer,
-        // while the documents under it are served on the published authority below.
+        // Both signed tokens of one sign-in name that issuer, and the documents under it are
+        // served on the published authority below.
         for token_member in TOKEN_MEMBERS {
             let token = pool.tokens[token_member]
                 .as_str()
@@ -445,11 +456,7 @@ async fn a_later_caller_elsewhere_does_not_move_the_authority_a_pool_published()
         "https://{}/{}",
         created_through.expected_authority, pool.user_pool_id
     );
-    let issuer = documented_issuer(
-        created_through.region,
-        created_through.issuer_type,
-        &pool.user_pool_id,
-    );
+    let issuer = served_base.clone();
 
     for elsewhere in ROWS.iter().skip(1) {
         let case = elsewhere.case;

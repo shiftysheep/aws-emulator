@@ -31,8 +31,10 @@ use super::*;
 /// the four members of the container, the two of `LocationInfo` (`Location`) and the two of
 /// `BucketInfo` (`Bucket`), the tag list's entries under its member's `xmlName` (`Tag`), and
 /// the two members of a tag. A member whose target is an enum or a plain string is a LEAF, so
-/// it declares no child element. The ORDER children arrive in is no part of this reading:
-/// recorded behaviour serves a create whose `Bucket` states its two members either way round.
+/// it declares no child element.
+///
+/// The ORDER children arrive in is no part of this reading: recorded behaviour serves a create
+/// whose `Location` states its two members either way round, and one whose `Bucket` does.
 pub const CREATE_BUCKET_DOCUMENT_SCHEMA: &[(&str, &[&str])] = &[
     (
         "CreateBucketConfiguration",
@@ -74,9 +76,10 @@ const CREATE_BUCKET_DOCUMENT: DocumentSchema = DocumentSchema {
 };
 
 /// Whether S3 would refuse the create's configuration `document` for its SHAPE: an element the
-/// published schema does not declare where it arrived — a root naming another container
-/// included — a single member named twice, a container naming none of a child it requires, or
-/// bytes no XML reader can walk at all.
+/// published schema does not declare where it arrived — a root naming another container of this
+/// API included — a single member named twice, a container naming none of a child it requires,
+/// a `LocationConstraint` stated beside the `Location` that places the bucket in a zone, or bytes
+/// no XML reader can walk at all.
 ///
 /// The refusal such a document earns is the one S3 answers every document that does not
 /// validate ([`MALFORMED_XML_CODE`] at [`MALFORMED_XML_STATUS`], under that code's own FIXED
@@ -85,4 +88,50 @@ const CREATE_BUCKET_DOCUMENT: DocumentSchema = DocumentSchema {
 #[must_use]
 pub fn create_bucket_document_is_malformed(document: &[u8]) -> bool {
     document_fault(&CREATE_BUCKET_DOCUMENT, document).is_some()
+        || create_bucket_configuration_states_two_locations(document)
+}
+
+/// Whether `document` states a `LocationConstraint` BESIDE a `Location`.
+///
+/// Both elements say WHERE the bucket is created, and they say it of different things: the
+/// constraint "specifies the Region where the bucket will be created", and "this functionality is
+/// not supported for directory buckets" (`CreateBucketConfiguration$LocationConstraint`), while
+/// the `Location` "specifies the location where the bucket will be created" as a ZONE and "is
+/// only supported by directory buckets" (`CreateBucketConfiguration$Location`). A document
+/// stating both states two placements for one bucket, each of a kind the other is not supported
+/// for, which is no configuration the published schema declares — and what S3 answers such a
+/// document is that it did not validate (recorded behaviour) rather than something about the
+/// placement it parsed to: a codec reads the members it knows and leaves the contradiction
+/// invisible to the handler, which is why this reads the document's own elements.
+///
+/// Read over the root's children alone — both are members of the container the payload IS, and
+/// either name nested deeper is an element the schema does not declare there, which
+/// [`document_fault`] already reports.
+fn create_bucket_configuration_states_two_locations(document: &[u8]) -> bool {
+    let mut constrained = false;
+    let mut placed_in_a_zone = false;
+    let mut reader = ::quick_xml::Reader::from_reader(document);
+    let mut depth = 0usize;
+    loop {
+        let (name, descends) = match reader.read_event() {
+            Ok(::quick_xml::events::Event::Start(start)) => (start.name().as_ref().to_vec(), true),
+            Ok(::quick_xml::events::Event::Empty(empty)) => (empty.name().as_ref().to_vec(), false),
+            Ok(::quick_xml::events::Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => return constrained && placed_in_a_zone,
+            Ok(_) => continue,
+        };
+        if depth == 1 {
+            match name.as_slice() {
+                b"LocationConstraint" => constrained = true,
+                b"Location" => placed_in_a_zone = true,
+                _ => {}
+            }
+        }
+        if descends {
+            depth += 1;
+        }
+    }
 }

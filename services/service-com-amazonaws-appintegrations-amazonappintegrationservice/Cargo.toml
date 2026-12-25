@@ -21,10 +21,12 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Opaque list-pagination cursors: the exclusive start key, hex-encoded.
+# The rendering of a list-pagination cursor: the authenticated token bytes, hex-encoded,
+# so a cursor travels unchanged in the query string the listings are bound to.
 hex = { workspace = true }
 # The one rule for a REST front door's body rejection (`BadRequestException`), shared
-# with every other service that has one.
+# with every other service that has one, and the shared continuation-token key a listing
+# tells a cursor it ISSUED from one a caller assembled with.
 service-common = { path = "../common" }
 # The KMS client `CreateDataIntegration` resolves its required `KmsKey` through, over the
 # in-process callback into this same emulator (no network client feature is enabled: the

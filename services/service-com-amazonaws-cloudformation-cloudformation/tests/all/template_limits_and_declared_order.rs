@@ -28,9 +28,9 @@
 //!   lookup it made — and neither is evaluated by `ValidateTemplate`, whose verdict is on the
 //!   document. The rows differ along which part of the lookup misses and along the operation.
 //! * **Each member of the `Mappings` section is a map of maps**: a member that is not one is
-//!   refused naming that member, by every operation that reads the body. The rows differ
-//!   along how the member is misspelled (a scalar, a list, one level only) and along the
-//!   operation, with a well-formed section as the control.
+//!   refused naming the KEY that holds no map, by every operation that reads the body. The rows
+//!   differ along how the member is misspelled (a scalar, a list, a top-level key holding no
+//!   map) and along the operation, with a well-formed section as the control.
 //!
 //! Beside them, two refusals a change set is held to before anything is written: a name
 //! re-created under a different `ClientToken` names that attribute, and `OnStackFailure` of
@@ -501,7 +501,7 @@ async fn a_mapping_lookup_that_misses_is_diagnosed_where_it_misses() {
 // How a Mappings member is spelled
 // ---------------------------------------------------------------------------
 
-/// One row of the Mappings-spelling table: a `Mappings` section, and the member its refusal
+/// One row of the Mappings-spelling table: a `Mappings` section, and the key its refusal
 /// names (`None` for a section every operation accepts).
 struct MappingsRow {
     case: &'static str,
@@ -524,7 +524,14 @@ fn mappings_rows() -> Vec<MappingsRow> {
         MappingsRow {
             case: "a member of one level only, whose top-level key holds no mapping",
             mappings: json!({"Sizes": {"small": "t3.micro"}}),
-            refused_member: Some("Sizes"),
+            // The KEY that holds no map is the one named, at whichever of the two levels it
+            // sits: here the member is a map and its own top-level key is not.
+            refused_member: Some("small"),
+        },
+        MappingsRow {
+            case: "the second top-level key of a member, the first holding a mapping",
+            mappings: json!({"Sizes": {"small": {"Type": "t3.micro"}, "large": ["m5.large"]}}),
+            refused_member: Some("large"),
         },
         MappingsRow {
             case: "the second of two members, the first being well formed",

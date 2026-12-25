@@ -243,6 +243,12 @@ pub struct Sending<'a> {
     /// very seam the handler's SDK calls go through. `None` for a run that was given no such
     /// seam, where that interface has nothing to read a value through.
     pub serving: Option<&'a super::aws_api::AwsAccess>,
+    /// The register of the names the SERVICES of this emulator published for their own
+    /// resources, so a URL whose host is a name its owning service publishes NOTHING under
+    /// addresses nothing ([`super::guest_resolver::published_nowhere`], the same authority the
+    /// environment's own resolver reads a name through). `None` for a run that was given no
+    /// such register, where no service states the absence of any name.
+    pub names: Option<&'a ::service_common::authoritative_dns::AuthoritativeDnsPlane>,
 }
 
 /// The media type a JSON document is answered under, which is what the runtime API serves its
@@ -425,6 +431,17 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
         }
     }
     let asked = signature_asked_for(sending.headers);
+    // A host whose OWNING service publishes NOTHING under it is a name that does not exist: the
+    // service that holds the authority for the name states so
+    // (`service_common::published_resource_names`, read through the same register the
+    // environment's own resolver reads a name through), so a request addressed there reaches no
+    // service of this emulator — exactly what it reaches for a client that resolved the name
+    // before opening a connection.
+    if authority_and_target(sending.url).is_some_and(|(authority, _target)| {
+        super::guest_resolver::published_nowhere(sending.names, host_only(authority))
+    }) {
+        return Err(Refusal::UnknownService);
+    }
     let addressed = addressed_function_url(sending.url, sending.default_region, asked.as_ref())
         .or_else(|| {
             addressed_api_invoke_endpoint(

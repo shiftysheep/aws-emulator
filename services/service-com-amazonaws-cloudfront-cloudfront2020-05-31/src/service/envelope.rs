@@ -73,12 +73,14 @@
 //!   just as surely, so it too is `MalformedXML` (400) under the sentence the boundary wrote,
 //!   which names the member and the constraint it broke. The BINDING the member travelled in
 //!   does not change that either: a member of the document, and one bound to a header, a
-//!   query parameter or a label of the URI, are the same schema. Two parts of that sentence
+//!   query parameter or a label of the URI, are the same schema. Three parts of that sentence
 //!   this service states itself: a PATTERN, which it reports as the pattern it enforces rather
-//!   than as the one the model spells ([`stated_pattern`]), and the two numbers a `@range`
+//!   than as the one the model spells ([`stated_pattern`]), the two numbers a `@range`
 //!   clause states — the value submitted and the bound declared — which are rendered in the
 //!   member's own numeric type, so a floating-point member's carry a decimal fraction
-//!   ([`with_fractional_bounds`]).
+//!   ([`with_fractional_bounds`]), and the VALUE token of a clause about a member that is
+//!   ABSENT, which is left out because an absent member supplied no value to state
+//!   ([`with_absent_member_stated`]).
 //!
 //! Two more are about the value a ROUTE of this API carries, where which refusal a surface
 //! makes is the surface's own and the boundary's constraint is not the rule:
@@ -119,6 +121,11 @@
 //! classify it by. The emulator's shared serve path has a ceiling of its own, larger and for
 //! every service alike, which is what bounds what the host buffers; this one is this API's
 //! own, and decides the ANSWER.
+//!
+//! One thing this seam does to the REQUEST rather than to the answer: a member this API
+//! carries verbatim keeps the whitespace at the edges of its own text, which the XML reader
+//! strips as a formatter's layout, so the operation is handed the request that states that
+//! whitespace as the characters it is ([`super::verbatim_text`]).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema_server::{missing_member_message, xml_escape};
@@ -354,6 +361,11 @@ const NULL_MEMBER_MARKERS: [(&str, &str); 2] = [
     ("Value null at &apos;", "&apos;"),
     ("Value null at '", "'"),
 ];
+
+/// The token those markers carry where a clause about a value the request DID supply carries
+/// that value — the word the framework writes for a member that carried none, which the
+/// service's own wording leaves out ([`with_absent_member_stated`] drops it).
+const NULL_VALUE_TOKEN: &str = "null ";
 
 /// The markers a constraint refusal names the MEMBER it is about with (`... at '<member
 /// path>' failed to satisfy constraint: ...`), with the apostrophes as they stand raw and as
@@ -904,6 +916,26 @@ fn stated_pattern(pattern: &str) -> String {
         .replace(MODELLED_ARN_PARTITION, STATED_ARN_PARTITION)
 }
 
+/// `refusal` with the VALUE token dropped from every clause about a member that is ABSENT.
+///
+/// A constraint clause states the value it is about before the member it is about (`Value
+/// '<value>' at '<member>' failed to satisfy constraint: …`), and a member that is absent
+/// carried no value to state: CloudFront words such a clause `Value at '<member>' failed to
+/// satisfy constraint: Member must not be null`, with no token between "Value" and "at". The
+/// layer that wrote the refusal writes the word `null` there ([`NULL_MEMBER_MARKERS`]), which
+/// reads as a value the request supplied — so the token is dropped here, for every clause of
+/// every refusal this service answers, whichever member is absent and whatever binding it
+/// would have travelled in. A clause about a value that WAS supplied carries that value and is
+/// handed back exactly as it stands.
+fn with_absent_member_stated(refusal: &str) -> String {
+    NULL_MEMBER_MARKERS
+        .iter()
+        .fold(refusal.to_string(), |restated, (open, _)| {
+            let stated = open.replacen(NULL_VALUE_TOKEN, "", 1);
+            restated.replace(open, &stated)
+        })
+}
+
 /// `refusal` with the value and the bound of every clause about a FLOATING-POINT member
 /// rendered as that member's own type renders a number.
 ///
@@ -1167,7 +1199,11 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
         // than a second one. The sentence states the member, the value and the constraint it
         // broke, so the code alone is restated.
         if states_a_constraint_violation(refusal) {
-            return Some(recoded(refusal, code, MALFORMED_XML));
+            return Some(recoded(
+                &with_absent_member_stated(refusal),
+                code,
+                MALFORMED_XML,
+            ));
         }
         return None;
     }
@@ -1282,7 +1318,7 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
             return Some(error_response(
                 REFUSED,
                 MALFORMED_XML,
-                &missing_member_message(payload),
+                &with_absent_member_stated(&missing_member_message(payload)),
             ));
         }
     }
@@ -1303,7 +1339,7 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
     // rendered in the member's own numeric type ([`with_fractional_bounds`]).
     if states_a_constraint_violation(refusal) {
         return Some(recoded(
-            &with_stated_pattern(&with_fractional_bounds(refusal)),
+            &with_absent_member_stated(&with_stated_pattern(&with_fractional_bounds(refusal))),
             FRAMEWORK_REFUSAL_CODE,
             MALFORMED_XML,
         ));
@@ -1481,7 +1517,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             {
                 return refused;
             }
-            let resp = op.run(svc, req, ctx).await;
+            // A member this API carries VERBATIM keeps the whitespace at the edges of its own
+            // text, which the XML reader would otherwise strip as a formatter's layout, so the
+            // operation is handed the request that STATES that whitespace
+            // ([`super::verbatim_text`]) — the same request, read as the client wrote it.
+            let verbatim = super::verbatim_text::with_verbatim_text_stated(req);
+            let served = verbatim.as_ref().unwrap_or(req);
+            let resp = op.run(svc, served, ctx).await;
             let resp = restated(req, &resp).unwrap_or(resp);
             with_request_id(resp)
         })

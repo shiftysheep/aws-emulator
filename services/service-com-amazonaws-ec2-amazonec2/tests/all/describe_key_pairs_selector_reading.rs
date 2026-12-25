@@ -289,8 +289,7 @@ async fn describe_key_pairs_reads_a_key_name_against_the_published_bounds() {
             "a name one character past the published maximum",
             past_bound.clone(),
             format!(
-                "Value ({past_bound}) for parameter keyName is invalid. A key pair name \
-                 accepts at most {} characters",
+                "Value for parameter KeyName is invalid. Length exceeds maximum of {}.",
                 ec2::state::MAX_KEY_PAIR_NAME_CHARS
             ),
         ),

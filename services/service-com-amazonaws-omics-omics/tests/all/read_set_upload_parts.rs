@@ -157,9 +157,9 @@ fn parts_of(case: &str, status: u16, body: &Value) -> Vec<Value> {
         status, 200,
         "case {case:?}: expected 200 from ListReadSetUploadParts, got {body:?}"
     );
-    // An upload that holds no part of its own states its `parts` member with null rather
-    // than with an empty array (the rule `tests/all/collection_member_presence.rs` pins), so
-    // a null reads as the page of none it stands for.
+    // An upload that holds no part of its own states its `parts` member as the empty array
+    // (the rule `tests/all/upload_page_empty_arrays.rs` pins), which `page_of` reads as the
+    // page of nothing it stands for.
     page_of(case, "parts", body)
 }
 

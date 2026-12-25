@@ -32,7 +32,7 @@
 //! because they create two different monitors. The last two tests pin both halves of that.
 
 use bytes::Bytes;
-use serde_json::json;
+use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 use crate::support::{call_in, emulator, get_app_monitor, Reply, REGION};
@@ -697,5 +697,112 @@ async fn the_service_chosen_part_is_the_node_field_of_the_monitors_own_id() {
                  service-chosen part, got {left_part:?} twice"
             );
         }
+    }
+}
+
+/// One `UpdateAppMonitor` in `region` carrying `body`, asserting it succeeded — the shape
+/// of every later call that CHANGES a monitor without deleting it.
+async fn update_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    name: &str,
+    body: Value,
+) {
+    let reply = call_in(
+        router,
+        region,
+        "PATCH",
+        &format!("/appmonitor/{name}"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: expected UpdateAppMonitor to answer 200, got {} {:?}",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
+#[tokio::test]
+async fn every_later_change_to_the_monitor_readvertises_its_one_vended_group() {
+    // The group's name is chosen ONCE, by the call that creates the monitor, and belongs to
+    // that monitor for its life: a client that stored the name must still address the one
+    // group CloudWatch Logs holds after the monitor has been changed. Each row is one later
+    // call that changes it without deleting it — the members `UpdateAppMonitor` carries
+    // besides `CwLogEnabled` (`smithy_query(query="operation", operation="UpdateAppMonitor")`:
+    // Domain, DomainList, AppMonitorConfiguration, CwLogEnabled, CustomEvents,
+    // DeobfuscationConfiguration) and a request that asserts delivery while it is already on,
+    // which is the call that could vend a second group.
+    let rows: [(&str, Value); 5] = [
+        ("a new Domain", json!({"Domain": "other.example.com"})),
+        (
+            "a DomainList in place of the Domain",
+            json!({"DomainList": ["one.example.com", "two.example.com"]}),
+        ),
+        (
+            "a new session sample rate",
+            json!({"AppMonitorConfiguration": {"SessionSampleRate": 0.5}}),
+        ),
+        (
+            "custom events turned on",
+            json!({"CustomEvents": {"Status": "ENABLED"}}),
+        ),
+        (
+            "delivery asserted while it is already on",
+            json!({"CwLogEnabled": true}),
+        ),
+    ];
+
+    // Both calls that turn delivery on, because the rule holds for either: the name is the
+    // one the monitor was vended, whichever call first advertised it.
+    for (turned_on_by, name) in [
+        (TurnedOnBy::TheCreate, "changed-after-create"),
+        (TurnedOnBy::AnUpdate, "changed-after-update"),
+    ] {
+        let (router, _engine) = emulator();
+        let setup = format!("delivery turned on by {turned_on_by:?}");
+        create_in(
+            &router,
+            &setup,
+            REGION,
+            name,
+            turned_on_by == TurnedOnBy::TheCreate,
+        )
+        .await;
+        if turned_on_by == TurnedOnBy::AnUpdate {
+            set_delivery_in(&router, &setup, REGION, name, true).await;
+        }
+        let vended = vended_group_in(&router, &setup, REGION, name).await;
+        assert_vended_shape(&setup, name, &vended);
+
+        for (row, body) in &rows {
+            let case = format!("{row}, {setup}");
+            update_in(&router, &case, REGION, name, body.clone()).await;
+
+            let advertised = vended_group_in(&router, &case, REGION, name).await;
+            assert_eq!(
+                advertised, vended,
+                "case {case:?}: a change to the monitor keeps the one group vended for it, got \
+                 {advertised:?} after {vended:?}"
+            );
+            let groups = log_groups_in(&router, &case, REGION, CW_LOG_GROUP_PREFIX).await;
+            assert_eq!(
+                groups,
+                vec![vended.clone()],
+                "case {case:?}: exactly one group may back the advertised name, got {groups:?}"
+            );
+        }
+
+        // The monitor it was vended for is still the same monitor, so the name still reads
+        // as that monitor's: the Id a read reports composes it.
+        let id = monitor_id_in(&router, &setup, REGION, name).await;
+        let composed = vended_name_for(name, &id);
+        assert_eq!(
+            vended, composed,
+            "case {setup:?}: after every change the advertised name is still the name the \
+             monitor's own Name and Id compose, got {vended:?} against {composed:?}"
+        );
     }
 }

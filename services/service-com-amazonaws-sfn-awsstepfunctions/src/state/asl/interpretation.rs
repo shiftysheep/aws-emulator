@@ -44,7 +44,7 @@ pub(super) fn interpret(
     // The `Wait` state this walk is CONTINUING from, whose own span is behind the
     // execution rather than ahead of it ([`Entry::AfterWait`]).
     let elapsed_wait = match &entry {
-        Entry::AfterWait(state_name, ..) => Some(state_name.clone()),
+        Entry::AfterWait(_frames, state_name, ..) => Some(state_name.clone()),
         _ => None,
     };
     // The work this walk may do, installed for the thread it runs on and restored when
@@ -217,23 +217,43 @@ pub(super) fn interpret(
                 entered.map(ContinuedEntry::rerun),
             ),
             // The `Wait` state whose wait has run out is entered again exactly as the
-            // step above is; that its wait is spent is carried by `elapsed_wait` below.
-            Entry::AfterWait(state_name, state_input, entered)
-                if states.contains_key(&state_name) =>
-            {
-                (
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    state_name,
-                    state_input,
-                    entered.map(ContinuedEntry::rerun),
-                )
+            // step above is — one level in where it sits inside a `Parallel`, which the
+            // walk re-enters through the frames ([`Entry::AtNested`] is entered the same
+            // way) — and that its wait is spent is carried by `elapsed_wait` below.
+            Entry::AfterWait(frames, state_name, state_input, entered) => {
+                let (begins_at, first) = match frames.first() {
+                    Some(frame) => (frame.state_name.clone(), frame.state_input.clone()),
+                    None => (state_name.clone(), state_input.clone()),
+                };
+                // A state the definition no longer declares is no step to continue from, so
+                // such a walk is an attempt of its own.
+                match states.contains_key(&begins_at) {
+                    true => {
+                        resumed_step = Some((state_name, state_input));
+                        (
+                            None,
+                            None,
+                            None,
+                            frames,
+                            begins_at,
+                            first,
+                            entered.map(ContinuedEntry::rerun),
+                        )
+                    }
+                    false => (
+                        None,
+                        None,
+                        None,
+                        Vec::new(),
+                        start_at.to_string(),
+                        input_value.clone(),
+                        None,
+                    ),
+                }
             }
             // A walk that begins at `StartAt` enters that state itself, whatever record
             // sent it here: there is no preserved entry of it to name.
-            Entry::At(..) | Entry::AfterWait(..) | Entry::Start => (
+            Entry::At(..) | Entry::Start => (
                 None,
                 None,
                 None,
@@ -415,6 +435,11 @@ pub(super) fn interpret(
     // outcome of its own, which the reporting below answers for.
     let stopped_at_timeout = interpreter.timed_out;
     let mut steps = interpreter.steps;
+    // The documents the walk reports ITS OWN in: the ones it was given where it began, and
+    // the bytes every call it made ANSWERED a document the state reports verbatim in
+    // ([`Interpreter::remember_answered`]). The local above is what the walk STARTED from,
+    // so the walk's own is what the outcome below is reported through.
+    let supplied = interpreter.supplied;
     // One execution's Map Runs are reported "in the order their states were entered",
     // which is the position each one carries. A nested Distributed Map inside another's
     // items finishes first, so the list is built in finish order and put in entry order

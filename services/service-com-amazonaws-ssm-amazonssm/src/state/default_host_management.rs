@@ -48,16 +48,21 @@ pub const PERMISSION_MODEL_SERVICE_MANAGED: &str = "SERVICE_MANAGED";
 /// `SELF_MANAGED`, this value is required" (`…Request$RoleArn`). The member is optional in
 /// the model because the other permission model must NOT carry it, so which of the two
 /// requests is well formed is settled here.
-pub const ROLE_ARN_REQUIRED: &str =
-    "RoleArn is required when PermissionModel is SELF_MANAGED: it names the self-managed IAM \
-     role to register for Default Host Management Configuration.";
+///
+/// The sentence is the CONDITION alone — the member, the model it is required under, and
+/// nothing else — which is how this service words a request whose `RoleArn` contradicts its
+/// `PermissionModel` ([`ROLE_ARN_NOT_ALLOWED`] is the same sentence for the other direction).
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-register-default-host-management-invalid-requests-refused` step `task#3`).
+pub const ROLE_ARN_REQUIRED: &str = "RoleArn is required when PermissionModel is SELF_MANAGED";
 
 /// How a `SERVICE_MANAGED` registration that names one is refused: "if `PermissionModel` is
 /// `SERVICE_MANAGED`, this value must not be set" (the same member), because the role is the
 /// one Systems Manager keeps rather than one the caller chooses.
+///
+/// The condition alone, as [`ROLE_ARN_REQUIRED`] states the other direction of the same rule.
 pub const ROLE_ARN_NOT_ALLOWED: &str =
-    "RoleArn must not be set when PermissionModel is SERVICE_MANAGED: Amazon Web Services \
-     Systems Manager provides the role for Default Host Management Configuration.";
+    "RoleArn must not be set when PermissionModel is SERVICE_MANAGED";
 
 /// How a register that would REPLACE a registration without asking to is refused.
 ///

@@ -68,7 +68,7 @@ fn is_modelled_vpc_endpoint_id(id: &str) -> bool {
 
 /// An Amazon EC2 client over the emulator's own in-process callback — the very seam the
 /// transfer handlers reach that service over.
-fn ec2(emulator: &Emulator) -> aws_sdk_ec2::Client {
+pub(crate) fn ec2(emulator: &Emulator) -> aws_sdk_ec2::Client {
     let callback = emulator.callback();
     let config = aws_sdk_ec2::Config::builder()
         .behavior_version(aws_sdk_ec2::config::BehaviorVersion::latest())
@@ -87,13 +87,13 @@ fn ec2(emulator: &Emulator) -> aws_sdk_ec2::Client {
 /// One account's network, minted through Amazon EC2's own front door: a VPC and one subnet per
 /// entry of [`SUBNET_BLOCKS`], each in a DISTINCT Availability Zone the Region offers — an
 /// interface endpoint takes one subnet per zone.
-struct Network {
-    vpc_id: String,
-    subnet_ids: Vec<String>,
+pub(crate) struct Network {
+    pub(crate) vpc_id: String,
+    pub(crate) subnet_ids: Vec<String>,
 }
 
 /// Create [`Network`] in `ec2`, reading the Region's zones out of EC2 rather than naming them.
-async fn network(ec2: &aws_sdk_ec2::Client) -> Network {
+pub(crate) async fn network(ec2: &aws_sdk_ec2::Client) -> Network {
     let vpc_id = ec2
         .create_vpc()
         .cidr_block(VPC_BLOCK)

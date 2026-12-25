@@ -59,6 +59,20 @@
 //! EC2's own records ([`VpcDnsView::vpc_endpoint_answer`]) and not authoritative, the authority for
 //! those names not being this VPC's Resolver.
 //!
+//! A name no zone of the VPC holds and no endpoint of it publishes, but which names an ENDPOINT
+//! this emulator itself published for a resource's data plane — the `host:port` a service reported
+//! for a listener it opened, or the name it announced that address under, which is the value a
+//! caller points a record of its OWN at — is answered with the addresses that endpoint is reached
+//! at inside this VPC, which are the interfaces of the interface endpoint that privatises the
+//! service answering there wherever the VPC holds one
+//! ([`::service_common::in_vpc_published_endpoint`], the one reading of that, shared with every
+//! other resolver of an in-VPC query). Not authoritative either, for the same reason.
+//!
+//! A CHAIN is followed past the zone that answered it, which is how such a value is reached: a zone
+//! holding a `CNAME` whose canonical name it does not hold answers the alias alone, and "if … a
+//! CNAME record, Resolver returns the CNAME and then resolves the name it points at" — through the
+//! very same readings, bounded by [`MAX_CNAME_HOPS`] ([`VpcDnsView::chased`]).
+//!
 //! A name under NO zone of the VPC and published by no endpoint of it is one the Resolver recurses
 //! for — which leaves this process,
 //! and nothing here does that — so what it is answered with is the only part of the public
@@ -278,6 +292,12 @@ pub struct VpcDnsView {
     /// The Amazon EC2 instance the client runs on, where the view was taken for one — which is
     /// how a record of its queries names their source.
     instance_id: Option<String>,
+    /// The REGION the VPC lies in, read off Amazon EC2's own record of it
+    /// (`ec2::ComAmazonawsEc2Amazonec2State::vpc_region`, the one reading of which Region a VPC
+    /// is in) — the Region whose service endpoints an interface endpoint of this VPC privatises
+    /// ([`VpcDnsView::published_endpoint_answer`]). `None` for a VPC no store of this plane
+    /// places in one, and then nothing is stated about the Region the client asks from.
+    region: Option<String>,
 }
 
 /// One address of the VPC that answers DNS.
@@ -455,12 +475,28 @@ impl VpcDnsView {
         {
             return diverted.answer();
         }
-        self.zone_answer(&asked, &record_type)
-            .or_else(|| self.vpc_endpoint_answer(&asked, &record_type))
-            .or_else(|| standard_public_answer(&asked, &record_type))
-            .or_else(|| self.recursed(&asked, &record_type))
+        // What the zones and the readings below them hold for the name, followed on past the zone
+        // that answered it ([`Self::chased`]).
+        let mut answered = self.resolved_name(&asked, &record_type);
+        self.chased(&asked, &record_type, &mut answered);
+        answered
+    }
+
+    /// What the ZONES and the readings below them hold for one question, with the firewall and the
+    /// Resolver rules already past.
+    ///
+    /// Asked once for the question a client sent, and again for each canonical name a chain hands
+    /// on to ([`Self::chased`]), so a name reached through an alias is resolved out of exactly the
+    /// same readings as one asked for directly.
+    fn resolved_name(&self, asked: &str, record_type: &str) -> Answer {
+        self.zone_answer(asked, record_type)
+            .or_else(|| self.vpc_endpoint_answer(asked, record_type))
+            .or_else(|| self.published_endpoint_answer(asked, record_type))
+            .or_else(|| standard_public_answer(asked, record_type))
+            .or_else(|| self.recursed(asked, record_type))
+            .or_else(|| served_endpoint_answer(asked, record_type))
             .unwrap_or_else(|| Answer {
-                code: if established_not_to_exist(&asked) {
+                code: if established_not_to_exist(asked) {
                     ResponseCode::NxDomain
                 } else {
                     ResponseCode::ServFail
@@ -468,6 +504,80 @@ impl VpcDnsView {
                 authoritative: false,
                 records: Vec::new(),
             })
+    }
+
+    /// FOLLOW the canonical name of the chain `answered` carries past the zone that answered it: a
+    /// zone holding a `CNAME` whose canonical name it does not hold itself answers the alias
+    /// alone, and "if … a CNAME record, Resolver returns the CNAME and then resolves the name it
+    /// points at" — so the chain is followed on through the same readings the question itself was
+    /// answered out of ([`Self::resolved_name`]).
+    ///
+    /// Only a question about ADDRESSES follows a chain: a question ABOUT the alias is answered
+    /// with the name it stands for and nothing further. A canonical name nothing here resolves
+    /// leaves the chain exactly as the zone answered it. Bounded by [`MAX_CNAME_HOPS`], and a
+    /// canonical name the chain has already been followed from is not followed twice, so a chain
+    /// that loops ends.
+    fn chased(&self, asked: &str, record_type: &str, answered: &mut Answer) {
+        if answered.code != ResponseCode::NoError
+            || (record_type != TYPE_A && record_type != TYPE_AAAA)
+        {
+            return;
+        }
+        let _ = asked;
+        for _hop in 0..MAX_CNAME_HOPS {
+            let Some(canonical) = unresolved_canonical(&answered.records, record_type) else {
+                return;
+            };
+            let next = self.resolved_name(&canonical, record_type);
+            if next.records.is_empty() {
+                return;
+            }
+            // The reply now carries records of two authorities at most: it is the asking VPC's
+            // zone's own only while every part of it came out of that zone.
+            answered.authoritative = answered.authoritative && next.authoritative;
+            answered.records.extend(next.records);
+        }
+    }
+
+    /// What a name an ENDPOINT this emulator PUBLISHED for a resource's own data plane is reached
+    /// at inside this VPC: the tree's one reading of such a value
+    /// ([`::service_common::in_vpc_published_endpoint`], shared with the resolver of a function
+    /// attached to a VPC and with Route 53's reading of an alias target) — the address the
+    /// endpoint answers at, or the addresses of the interface VPC endpoint that privatises the
+    /// service answering there.
+    ///
+    /// `None` for a name no service of this emulator published an endpoint at, which leaves the
+    /// query to the readings after it. Not authoritative: the authority for a published endpoint's
+    /// own name is not this VPC's Resolver, and what it answers is the address the service that
+    /// opened the listener reported.
+    fn published_endpoint_answer(&self, asked: &str, record_type: &str) -> Option<Answer> {
+        if record_type != TYPE_A && record_type != TYPE_AAAA {
+            return None;
+        }
+        let stores = self.stores.as_ref()?;
+        let addresses = ::service_common::in_vpc_published_endpoint::published_endpoint_addresses(
+            stores.published.as_ref(),
+            stores.resource_names.as_ref(),
+            &self.vpc_id,
+            self.region.as_deref().unwrap_or_default(),
+            asked,
+        )?;
+        Some(Answer {
+            code: ResponseCode::NoError,
+            authoritative: false,
+            records: addresses
+                .into_iter()
+                .filter_map(|address| {
+                    let kind = if address.is_ipv4() { TYPE_A } else { TYPE_AAAA };
+                    (kind == record_type).then(|| AnsweredRecord {
+                        name: route53::canonical_dns_name(asked),
+                        ttl: DEFAULT_TTL,
+                        record_type: kind.to_string(),
+                        value: address.to_string(),
+                    })
+                })
+                .collect(),
+        })
     }
 
     /// What a RECURSION for the canonical name `asked` of `record_type` comes to: what the PUBLIC
@@ -612,6 +722,35 @@ impl VpcDnsView {
     pub fn zone_answer(&self, asked: &str, record_type: &str) -> Option<Answer> {
         answer_from_zones(&self.zones, asked, record_type)
     }
+}
+
+/// The CANONICAL NAME an answer section has chained a question on to and NOT resolved: the value
+/// the last `CNAME` of `records` points at, where no record of `records` answers that name with a
+/// record of the type `wanted`.
+///
+/// Answered as the record set HOLDS the value rather than in this store's canonical form, because
+/// that is the spelling the readings below the zones are asked in — a published endpoint is
+/// recorded under the `host:port` its own service reported, whose every octet outside a name's
+/// plain set this store spells as an escape code ([`route53::canonical_dns_name`]). Names are
+/// COMPARED in the canonical form all the same, so either spelling of one name is one name.
+///
+/// `None` for an answer carrying no alias at all, for one whose canonical name is already
+/// answered, and for a chain that has come back to a name it was already followed from — which is
+/// a loop rather than a delegation.
+fn unresolved_canonical(records: &[AnsweredRecord], wanted: &str) -> Option<String> {
+    let target = records
+        .iter()
+        .rev()
+        .find(|record| record.record_type == TYPE_CNAME)
+        .map(|record| record.value.trim().to_string())?;
+    let canonical = route53::canonical_dns_name(&target);
+    let answered = records.iter().any(|record| {
+        route53::canonical_dns_name(&record.name) == canonical
+            // An alias STANDING AT the canonical name is one the chain was already followed from,
+            // so following it again would repeat the records already carried.
+            && (record.record_type == wanted || record.record_type == TYPE_CNAME)
+    });
+    (!answered).then_some(target)
 }
 
 /// [`VpcDnsView::zone_answer`] over the zones alone, so a caller holding nothing but a reading of
@@ -772,6 +911,42 @@ fn enclosers<'a>(zone: &'a ViewZone, owner: &'a str) -> impl Iterator<Item = &'a
 fn parent_of(name: &str) -> Option<&str> {
     let (_label, parent) = name.split_once('.')?;
     (!parent.is_empty()).then_some(parent)
+}
+
+/// The answer for a query about a host this emulator SERVES one of its own endpoints at: the
+/// address that host resolves to, and `None` for every other name.
+///
+/// What a control plane of this emulator publishes for a resource of its own is the `host[:port]`
+/// of a listener this process answers at, and that host is the LOOPBACK interface of the machine
+/// it runs on rather than a name of AWS's own naming — so a client handed such an endpoint
+/// resolves a host naming that interface, and a resolver that answered nothing for it would leave
+/// an address this process really answers at unreachable by name. Which hosts those are and what
+/// each resolves to is the tree's one reading of that interface
+/// (`service_common::data_plane_addressing::loopback_address_of`, which answers an address
+/// literal with the address it names and every other spelling with the address this emulator
+/// serves on), shared with the name service of an execution environment, so two resolvers of
+/// this emulator cannot disagree about what such a host stands for.
+///
+/// The answer carries no record for a type such a host holds none of — an endpoint of this
+/// emulator stands at an IPv4 address and nothing else — rather than reporting a name that is not
+/// there. NOT authoritative: this resolver holds no zone of those hosts, and what it answers for
+/// one is what a recursion for it comes to in this process.
+fn served_endpoint_answer(asked: &str, record_type: &str) -> Option<Answer> {
+    let address = ::service_common::data_plane_addressing::loopback_address_of(asked)?;
+    Some(Answer {
+        code: ResponseCode::NoError,
+        authoritative: false,
+        records: if record_type == TYPE_A {
+            vec![AnsweredRecord {
+                name: asked.to_string(),
+                ttl: DEFAULT_TTL,
+                record_type: TYPE_A.to_string(),
+                value: address.to_string(),
+            }]
+        } else {
+            Vec::new()
+        },
+    })
 }
 
 /// The records a query for a name whose addresses a DNS STANDARD fixes is answered with, and
@@ -937,6 +1112,17 @@ pub struct StoredVpcDns {
     /// register — then this account publishes no zone anywhere and a recursion establishes
     /// nothing.
     recursion: Option<AuthoritativeDnsPlane>,
+    /// The ENDPOINTS this emulator published for its own resources' data planes — the `host:port`
+    /// a service reported for a listener it opened and the name it announced that address under
+    /// ([`::service_common::published_data_planes`]) — so a record a caller pointed at such a
+    /// value resolves to the addresses it stands for. `None` for an engine that vends no such
+    /// register, which has published no endpoint anywhere.
+    published: Option<::service_common::published_data_planes::PublishedPlanes>,
+    /// The names a service's own resources answer inside a VPC
+    /// ([`::service_common::vpc_resource_names`]), which is where the interfaces of the interface
+    /// endpoint that privatises a service are read from. `None` for an engine that vends no such
+    /// register.
+    resource_names: Option<::service_common::vpc_resource_names::VpcResourceNameRegister>,
 }
 
 /// Written by hand rather than derived: the state handles inside carry no `Debug`, and what is
@@ -966,6 +1152,10 @@ impl StoredVpcDns {
             firewall: super::dns_firewall::StoredFirewall::of(engine),
             logs: logs::service_state(engine),
             recursion: AuthoritativeDnsPlane::of(engine),
+            published: ::service_common::published_data_planes::PublishedPlanes::of(engine),
+            resource_names: ::service_common::vpc_resource_names::VpcResourceNameRegister::of(
+                engine,
+            ),
         })
     }
 
@@ -1081,7 +1271,17 @@ impl StoredVpcDns {
             // and where a query a Resolver rule sends away is carried to.
             stores: Some(self.clone()),
             instance_id: None,
+            region: self.vpc_region(&client.vpc_id),
         }
+    }
+
+    /// The Region the VPC `vpc_id` lies in, as Amazon EC2's own record of it states
+    /// ([`ec2::ComAmazonawsEc2Amazonec2State::vpc_region`], the one reading of that question), and
+    /// `None` for a VPC no store of this plane places in one.
+    fn vpc_region(&self, vpc_id: &str) -> Option<String> {
+        let state = self.ec2.as_ref()?;
+        let store = state.lock();
+        store.vpc_region(vpc_id).map(ToString::to_string)
     }
 
     /// The client `instance_id` names, read off Amazon EC2's own store.
@@ -1536,6 +1736,9 @@ mod tests {
             // nothing, which is what a reading taken for a test alone does.
             stores: None,
             instance_id: None,
+            // A view taken for a test of the answer paths alone states no Region either: nothing
+            // of this emulator published an endpoint for its rows to point at.
+            region: None,
         }
     }
 
@@ -1568,6 +1771,105 @@ mod tests {
             },
         );
         view
+    }
+
+    /// One zone holding a `CNAME` per form a caller's own record points at, with the stores of
+    /// `engine` behind the view — which is where the endpoints this emulator published are read
+    /// from.
+    ///
+    /// The view states no Region, which is the position a view of a VPC no store places in one is
+    /// in: the endpoint is then answered with the address it is served at.
+    fn view_over(engine: &::engine::InMemoryEngine, target: &str) -> VpcDnsView {
+        let mut view = view();
+        view.stores = StoredVpcDns::of(engine);
+        let zone = view.zones.first_mut().expect("the view holds one zone");
+        zone.records.insert(
+            ("front.example.internal.".to_string(), TYPE_CNAME.to_string()),
+            ViewRecordSet {
+                ttl: DEFAULT_TTL,
+                values: vec![target.to_string()],
+                alias_to_name: false,
+            },
+        );
+        view
+    }
+
+    /// RULE: a chain is FOLLOWED past the zone that holds it — a `CNAME` whose canonical name the
+    /// zone does not hold is answered with the alias and then with what the canonical name
+    /// resolves to — and a canonical name that is an ENDPOINT this emulator published resolves to
+    /// the address that endpoint is served at. A canonical name nothing published resolves to
+    /// nothing, which leaves the chain as the zone answered it.
+    ///
+    /// The rows span what the rule generalises over: the forms a published endpoint takes (the
+    /// `host:port` of a listener, the name announced beside it) and a value nothing of this
+    /// emulator published.
+    #[test]
+    fn a_chain_is_followed_to_the_endpoint_this_emulator_published() {
+        let engine = ::engine::InMemoryEngine::new();
+        let published = ::service_common::published_data_planes::PublishedPlanes::of(&engine)
+            .expect("the engine vends the register of published endpoints");
+        let announced = "d-a1b2c3d4e5.execute-api.us-east-1.localhost";
+        published.publish("127.0.0.1:41234", "execute-api");
+        published.publish(announced, "execute-api");
+        let link_local = Ipv4Addr::from(VPC_RESOLVER_LINK_LOCAL_OCTETS).to_string();
+        /// One row: what the caller's record points at, and the records the answer carries.
+        struct Row {
+            case: &'static str,
+            /// The value the zone's `CNAME` points at.
+            target: String,
+            /// The records answered, as `(type, value)`.
+            records: Vec<(&'static str, String)>,
+        }
+        let rows: Vec<Row> = vec![
+            Row {
+                case: "the address of the listener an endpoint is served on",
+                target: "127.0.0.1:41234".to_string(),
+                records: vec![
+                    (TYPE_CNAME, "127.0.0.1:41234".to_string()),
+                    (TYPE_A, "127.0.0.1".to_string()),
+                ],
+            },
+            Row {
+                case: "the name announced beside that address",
+                target: announced.to_string(),
+                records: vec![
+                    (TYPE_CNAME, announced.to_string()),
+                    (TYPE_A, "127.0.0.1".to_string()),
+                ],
+            },
+            Row {
+                case: "a value nothing of this emulator published",
+                target: "203.0.113.9:8443".to_string(),
+                records: vec![(TYPE_CNAME, "203.0.113.9:8443".to_string())],
+            },
+        ];
+        for row in &rows {
+            let case = row.case;
+            let view = view_over(&engine, &row.target);
+            let answered = view.answer(&link_local, "front.example.internal", TYPE_A, PROTOCOL_UDP);
+            let Resolution::Answered(answer) = answered else {
+                panic!("case {case:?}: expected an answer, got {answered:?}");
+            };
+            assert_eq!(
+                answer.code,
+                ResponseCode::NoError,
+                "case {case:?}: expected NOERROR, got {answer:?}"
+            );
+            let rendered: Vec<(&str, String)> = answer
+                .records
+                .iter()
+                .map(|record| (record.record_type.as_str(), record.value.clone()))
+                .collect();
+            let expected: Vec<(&str, String)> = row
+                .records
+                .iter()
+                .map(|(kind, value)| (*kind, value.clone()))
+                .collect();
+            assert_eq!(
+                rendered, expected,
+                "case {case:?}: expected the answer {expected:?}, got {answer:?}"
+            );
+        }
     }
 
     /// RULE: a WILDCARD record set of the zone answers every name under its parent that no closer
@@ -1724,6 +2026,98 @@ mod tests {
             assert!(
                 !answer.authoritative,
                 "case {case:?}: a recursed answer is not this resolver's own, got {answer:?}"
+            );
+            let rendered: Vec<&str> = answer
+                .records
+                .iter()
+                .map(|record| record.value.as_str())
+                .collect();
+            assert_eq!(
+                rendered, *values,
+                "case {case:?}: expected the values {values:?}, got {answer:?}"
+            );
+        }
+    }
+
+    /// RULE: a host this emulator serves one of its own endpoints at resolves, through this
+    /// resolver too, to the address that host stands for — never to a server failure.
+    ///
+    /// The rows span what the rule generalises over: the loopback address written as a literal
+    /// and another address of the same interface, each answering the address it names; the name
+    /// the `localhost` zone reserves for that interface and a name under it, each answering the
+    /// address this emulator serves on; a type such a host holds no record of; and the
+    /// addresses and names OUTSIDE the class, which stay what they were — a public address
+    /// nothing of this process answers at, and an ordinary public name.
+    #[test]
+    fn a_host_this_emulator_serves_its_endpoints_at_resolves_to_that_address() {
+        let view = view();
+        let link_local = Ipv4Addr::from(VPC_RESOLVER_LINK_LOCAL_OCTETS).to_string();
+        let served =
+            ::service_common::data_plane_addressing::SERVED_LOOPBACK_ADDRESS.to_string();
+        // (case, the name asked for, the type, the response code, the values answered)
+        let rows: &[(&str, &str, &str, ResponseCode, &[&str])] = &[
+            (
+                "the served address written as a literal",
+                "127.0.0.1",
+                TYPE_A,
+                ResponseCode::NoError,
+                &[served.as_str()],
+            ),
+            (
+                "another address of the same interface",
+                "127.0.0.2",
+                TYPE_A,
+                ResponseCode::NoError,
+                &["127.0.0.2"],
+            ),
+            (
+                "the name the standard reserves for that interface",
+                "localhost",
+                TYPE_A,
+                ResponseCode::NoError,
+                &[served.as_str()],
+            ),
+            (
+                "a name under that zone",
+                "endpoint.localhost",
+                TYPE_A,
+                ResponseCode::NoError,
+                &[served.as_str()],
+            ),
+            (
+                "a type such a host holds no record of",
+                "127.0.0.1",
+                TYPE_AAAA,
+                ResponseCode::NoError,
+                &[],
+            ),
+            (
+                "an address nothing of this process answers at",
+                "203.0.113.7",
+                TYPE_A,
+                ResponseCode::ServFail,
+                &[],
+            ),
+            (
+                "an ordinary public name",
+                "aws.amazon.com",
+                TYPE_A,
+                ResponseCode::ServFail,
+                &[],
+            ),
+        ];
+        for (case, name, record_type, code, values) in rows {
+            let answered = view.answer(&link_local, name, record_type, PROTOCOL_UDP);
+            let Resolution::Answered(answer) = answered else {
+                panic!("case {case:?}: expected an answer, got {answered:?}");
+            };
+            assert_eq!(
+                answer.code, *code,
+                "case {case:?}: expected {code:?}, got {answer:?}"
+            );
+            assert!(
+                !answer.authoritative,
+                "case {case:?}: this resolver holds no zone of those hosts, got {answer:?}"
             );
             let rendered: Vec<&str> = answer
                 .records

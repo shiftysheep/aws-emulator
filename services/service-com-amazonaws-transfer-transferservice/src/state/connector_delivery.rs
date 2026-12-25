@@ -110,8 +110,9 @@ pub struct Outbound {
     /// The identifier the call answered with, which is where each file's outcome is
     /// recorded.
     pub transfer_id: String,
-    /// The connector's `Url`, whose endpoint this transfer runs against.
-    pub url: Option<String>,
+    /// WHERE the connector connects: the `Url` its endpoint is named by, or the VPC
+    /// Lattice resource configuration its egress points at.
+    pub target: sftp_target::Target,
     /// The connector's SFTP settings: the secret the session authenticates with and
     /// the host keys it trusts.
     pub sftp_config: SftpConnectorConfig,
@@ -193,7 +194,7 @@ pub async fn deliver(
         callback,
         state,
         &outbound.region,
-        outbound.url.as_deref(),
+        &outbound.target,
         &outbound.sftp_config,
     )
     .await;

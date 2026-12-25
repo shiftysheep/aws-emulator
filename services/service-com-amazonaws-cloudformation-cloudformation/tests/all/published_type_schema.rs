@@ -246,6 +246,13 @@ async fn a_published_resource_types_schema_defines_the_properties_it_publishes()
     }
 }
 
+/// The implemented resource types the workspace records NO handler package for, whose derived
+/// document therefore names no `sourceUrl`: a type with no handler package has no provider
+/// repository for one to point at. A LEGACY type CloudFormation provisions with its own code
+/// inside the stack is one of those. Written out rather than read back from the catalogue under
+/// test, so this suite states the expectation instead of re-asserting it.
+const TYPES_WITH_NO_HANDLER_PACKAGE: &[&str] = &["AWS::IAM::AccessKey"];
+
 /// EVERY published resource type in the registry carries a schema, whichever way the
 /// request identifies it — by `Type` and `TypeName`, or by the public extension ARN — and
 /// the two reads report the SAME document, because a schema is a property of the type
@@ -297,16 +304,22 @@ async fn every_published_resource_type_reports_the_same_schema_by_name_and_by_ar
                 "case {type_name:?}: expected {pointer:?} to be defined, got {by_name:?}"
             );
         }
-        // The document declares itself against the resource provider meta-schema and says
-        // where the type's provider is published, which is the record's own `SourceUrl`.
-        for member in ["$schema", "sourceUrl"] {
-            let actual = by_name.get(member).and_then(Value::as_str);
-            assert!(
-                actual.is_some_and(|value| value.starts_with("https://")),
-                "case {type_name:?}: expected a {member:?} URL, got {actual:?} in \
-                 {by_name:?}"
-            );
-        }
+        // The document declares itself against the resource provider meta-schema, and says
+        // where the type's provider is published for a type a resource provider stands behind
+        // — which is the record's own `SourceUrl`. A type with no handler package at all has
+        // no provider repository to name, so it names none.
+        let declared = by_name.get("$schema").and_then(Value::as_str);
+        assert!(
+            declared.is_some_and(|value| value.starts_with("https://")),
+            "case {type_name:?}: expected a \"$schema\" URL, got {declared:?} in {by_name:?}"
+        );
+        let source = by_name.get("sourceUrl").and_then(Value::as_str);
+        assert_eq!(
+            source.is_some_and(|value| value.starts_with("https://")),
+            !TYPES_WITH_NO_HANDLER_PACKAGE.contains(type_name),
+            "case {type_name:?}: expected a \"sourceUrl\" URL exactly for a type a provider \
+             stands behind, got {source:?} in {by_name:?}"
+        );
         // And it does NOT claim to be closed: which properties an AWS-published type
         // accepts beyond the ones it publishes is not known here, so the document asserts
         // nothing about them.

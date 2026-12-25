@@ -314,7 +314,15 @@ fn rows() -> Vec<Row> {
                              lic-00000000000000000000000000000001"
                         )],
                         "launchTemplateConfigurations": [
-                            {"launchTemplateId": "lt-00000000000000001", "setDefaultVersion": true},
+                            // Both configurations name the account they apply to: this row is
+                            // about the members a stored configuration reports, and the account
+                            // the service resolves for a request that names none has its own
+                            // suite (`tests/all/launch_template_configurations.rs`).
+                            {
+                                "launchTemplateId": "lt-00000000000000001",
+                                "accountId": ACCOUNT,
+                                "setDefaultVersion": true,
+                            },
                             {
                                 "launchTemplateId": "lt-00000000000000002",
                                 "accountId": "111111111111",
@@ -897,9 +905,12 @@ async fn an_arn_nothing_was_stored_under_is_reported_missing() {
         let arn = arn_of(REGION, name);
         let (status, read) = get(&router, &arn).await;
         assert_refused(case, status, &read, 404, "ResourceNotFoundException");
-        // The read's whole subject is the one ARN it was given, so it reports the miss by
-        // quoting that ARN alone and naming no kind.
-        let expected = format!("The resource ARN '{arn}' was not found.");
+        // Every route that resolves one of these configurations reports the miss as the
+        // required resource it is, naming the kind its ARN identifies.
+        let expected = format!(
+            "The following required resource 'DistributionConfiguration' cannot be found: \
+             '{arn}'."
+        );
         let actual = error_message(case, &read);
         assert_eq!(
             actual, expected,

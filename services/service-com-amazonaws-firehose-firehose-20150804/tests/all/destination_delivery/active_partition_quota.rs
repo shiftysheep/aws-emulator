@@ -17,9 +17,9 @@
 //! client sends.
 //!
 //! WHEN the flush happens is not what these cases are about, so each stream is created with a
-//! long buffering interval — which is what puts every record of a case in ONE buffer, whatever
-//! order the puts and the clock take — and the buffer is then made due by an
-//! `UpdateDestination` that asks for the shortest interval `IntervalInSeconds` admits.
+//! long buffering interval and every record of a case is put inside the span this emulator holds
+//! a buffer it splits per partition key for — which is what puts them in ONE buffer — and the
+//! buffer is then made due rather than waited for.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -139,8 +139,8 @@ impl Row {
 }
 
 /// The destination of a quota case: dynamic partitioning on, the partition key derived by a
-/// `MetadataExtraction` processor, and a buffer held long enough that every put of the case
-/// lands in it.
+/// `MetadataExtraction` processor, and the longest buffering its members admit, so nothing but
+/// the span a partitioned buffer is held for decides when the case's one buffer is written.
 fn destination(bucket: &str) -> Value {
     json!({
         "RoleARN": ROLE_ARN,
@@ -189,10 +189,10 @@ async fn await_active(emulator: &Emulator, stream: &str) {
 
 /// Make every held buffer of this case due.
 ///
-/// Dynamic partitioning raises both buffering hints to floors of its own — `SizeInMBs` to 64
-/// and `IntervalInSeconds` to 60 seconds — so the destination of a partitioned stream cannot
-/// be updated to a shorter interval at all: the case winds the buffers' own clock past the
-/// interval they ask for instead, which is the same flush a minute later would have written.
+/// A dynamically partitioned buffer is held for the span this emulator chooses for one, counted
+/// from the instant it opened, so a case asserting what the flush WRITES would otherwise be
+/// waiting that span out: this winds the buffers' own clock instead, which is the same flush a
+/// few seconds later would have written.
 fn flush_now(emulator: &Emulator) {
     emulator.bring_partitioned_buffers_due();
 }
@@ -273,8 +273,8 @@ async fn the_partitions_past_the_active_partition_quota_go_to_the_error_output()
                 row.case
             );
         }
-        // The premise of every assertion below: the whole case is one buffer, which the
-        // destination's own interval is what holds.
+        // The premise of every assertion below: the whole case is one buffer, which the span a
+        // partitioned buffer is held for is what holds.
         let buffered = emulator.buffered(stream).len();
         assert_eq!(
             buffered,

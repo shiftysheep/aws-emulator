@@ -567,7 +567,10 @@ async fn a_revoked_grant_is_not_retaken_by_a_read_and_comes_back_with_a_configur
     );
 
     // Every read of the table, with the permission withdrawn: each answers, and each leaves
-    // the key exactly as the revoke left it.
+    // the key exactly as the revoke left it. The table is polled to `ACTIVE` first, because
+    // a read of a table that is still being created is refused for the TABLE rather than for
+    // the key — and that transition is the clock's own work, which takes no permission.
+    describe_when_active(&router, "the table the reads address", name).await;
     for (operation, body) in reads(name) {
         let (status, answered) = call(&router, operation, body).await;
         assert_eq!(
@@ -579,7 +582,7 @@ async fn a_revoked_grant_is_not_retaken_by_a_read_and_comes_back_with_a_configur
             "case {operation}: a read must take no permission on {key} back"
         );
     }
-    // Including the read that materialises the transition the clock owed the table: it is due
+    // Including the poll that observed the transition the clock owed the table: it was due
     // whether or not anybody looked, and settling it configures no encryption.
     describe_when_active(&router, "the read that settles the table", name).await;
     assert!(

@@ -41,7 +41,11 @@ use ::aws_smithy_types::body::SdkBody;
 use ::smithy_server_runtime::ServerHttpProtocol;
 
 /// The method a CORS preflight is sent with.
-const PREFLIGHT_METHOD: &str = "OPTIONS";
+///
+/// `pub(super)`: a preflight asks what a resource ALLOWS rather than acting on it, so the seam
+/// that judges the method a SUB-RESOURCE was addressed with reads the same name
+/// ([`super::subresource_addressing`]) rather than spelling it again.
+pub(super) const PREFLIGHT_METHOD: &str = "OPTIONS";
 
 /// The request headers a preflight asks its question in.
 const ORIGIN_HEADER: &str = "origin";

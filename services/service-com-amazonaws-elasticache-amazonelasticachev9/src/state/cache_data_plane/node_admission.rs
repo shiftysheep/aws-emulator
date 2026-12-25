@@ -95,6 +95,10 @@ pub fn node_placement(
 ) -> Option<NodePlacement> {
     match identity {
         CacheIdentity::CacheCluster { cache_cluster_id }
+        | CacheIdentity::CacheClusterConfiguration { cache_cluster_id }
+        | CacheIdentity::CacheClusterNode {
+            cache_cluster_id, ..
+        }
         | CacheIdentity::ReplicationGroupMember {
             cache_cluster_id, ..
         } => {
@@ -202,6 +206,69 @@ impl CacheNetwork {
                 placement.port,
             ),
         }
+    }
+}
+
+/// The gate the security groups guarding ONE cache's node are, as a server of that node's
+/// socket asks it of each connection: the cache it serves, the store the placement is read
+/// from, and the account's own network the rules are read in.
+///
+/// The ONE reading of "may this client open a connection to this cache?", so the server of a
+/// node's socket ([`super::resp_wire`], [`super::memcached_wire`]) and the register that
+/// establishes an in-process connection to the published address
+/// ([`super::admitted_plane`]) ask the same question of the same records.
+#[derive(Clone)]
+pub struct NodeGate {
+    state: ::engine::ServiceState<crate::state::ComAmazonawsElasticacheAmazonelasticachev9State>,
+    identity: CacheIdentity,
+    network: Option<CacheNetwork>,
+}
+
+/// Written by hand rather than derived: the store behind the handle carries no `Debug`.
+impl ::std::fmt::Debug for NodeGate {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("NodeGate")
+            .field("identity", &self.identity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NodeGate {
+    /// The gate guarding the cache `identity` names, over the `network` of the same shared
+    /// engine its store lives in.
+    #[must_use]
+    pub fn new(
+        state: ::engine::ServiceState<
+            crate::state::ComAmazonawsElasticacheAmazonelasticachev9State,
+        >,
+        identity: CacheIdentity,
+        network: Option<CacheNetwork>,
+    ) -> Self {
+        Self {
+            state,
+            identity,
+            network,
+        }
+    }
+
+    /// Whether the cache's own VPC security groups admit a connection arriving from `from`.
+    ///
+    /// A cache in no VPC of the account, and one whose guarding groups cannot be read at all,
+    /// are behind no such filter and keep answering every client.
+    ///
+    /// This service's guard is taken and RELEASED before the account's network is asked: no
+    /// two store guards are ever held at once.
+    #[must_use]
+    pub fn admits(&self, from: Option<SocketAddr>) -> bool {
+        let Some(network) = self.network.as_ref() else {
+            return true;
+        };
+        let placement = node_placement(&self.state.lock(), &self.identity);
+        let Some(placement) = placement else {
+            return true;
+        };
+        network.admits(&placement, from)
     }
 }
 

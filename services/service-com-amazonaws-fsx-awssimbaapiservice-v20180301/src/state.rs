@@ -310,6 +310,11 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     /// `HashMap`) because `DescribeFileSystems` pages over it: a cursor is only meaningful
     /// over a stable order, and minted ids sort in creation order.
     pub file_systems: BTreeMap<String, FileSystemRecord>,
+    /// The FILES each of those file systems holds: the tree a client that has mounted it
+    /// reads and writes, keyed by `FileSystemId` (see [`file_system_data`]). An entry is
+    /// minted by the first mount and dropped with the file system itself, so this map is
+    /// bounded by the file systems above.
+    file_system_data: BTreeMap<String, MountedFileSystem>,
     /// `ClientRequestToken` -> the replay it stands for, for the `@idempotencyToken`
     /// behaviour on `CreateFileSystem`. Written only through
     /// [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::remember_idempotent_create`],
@@ -845,11 +850,14 @@ pub fn fsx_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
 }
 
 /// Resolving the subnet identifiers a create names against the subnets the ACCOUNT has,
-/// which is Amazon EC2's state and not this service's. Re-exported below, so a handler
-/// reaches [`resolve_requested_subnets`] through `crate::state` the way it reaches
+/// which is Amazon EC2's state and not this service's, and reading the instance tenancy of
+/// the VPCs those subnets belong to. Re-exported below, so a handler reaches
+/// [`resolve_requested_subnets`] through `crate::state` the way it reaches
 /// everything else here.
 mod ec2_subnets;
-pub use ec2_subnets::resolve_requested_subnets;
+pub use ec2_subnets::{
+    placement_has_dedicated_tenancy, resolve_requested_subnets, DEDICATED_TENANCY_MESSAGE,
+};
 
 /// The backup slice: the records `CreateBackup` writes and `DescribeBackups` reads, and
 /// what a backup keeps of the file system it was taken of. Re-exported, so a handler
@@ -907,6 +915,11 @@ pub use ontap_policies::*;
 /// `DescribeSnapshots` reads.
 mod snapshots;
 pub use snapshots::*;
+
+/// What a file system HOLDS — the files a client that has mounted it reads and writes, which
+/// is the file system's own state and not an API response. Re-exported, as above.
+mod file_system_data;
+pub use file_system_data::*;
 
 /// Remember one `ClientRequestToken` replay in a bounded map, dropping the oldest once
 /// [`MAX_IDEMPOTENCY_TOKENS`] are held.

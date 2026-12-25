@@ -181,13 +181,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(DownloadDBLogFilePortionError::invalid_parameter_value)?;
         let identifier = input.db_instance_identifier.to_ascii_lowercase();
-        // `NumberOfLines`: "the number of lines to download" — a count, so a negative one
-        // names no portion.
-        if input.number_of_lines.is_some_and(|lines| lines < 0) {
-            return Err(DownloadDBLogFilePortionError::invalid_parameter_value(
-                "invalid value for NumberOfLines: must not be negative",
-            ));
-        }
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
@@ -258,7 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // way a token can fail to name one — a position whose two halves disagree, one past
         // the end of the file, and a value of no such form at all — because the caller cannot
         // act differently on any of them: a token this file does not hold has nothing behind
-        // it.
+        // it. The token itself comes BACK, though — the operation is paginated on that one
+        // member, so the `Marker` a read answers with is the whole of what a client has to
+        // resume from, and a client whose cursor has run past the end of the log it tails
+        // keeps the position it asked from rather than being sent back to the start of the
+        // file.
         let start = match input.marker.as_deref() {
             None | Some("") => None,
             Some(crate::state::engine_log::LOG_PORTION_START_MARKER) => Some(0usize),
@@ -275,7 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     None => {
                         return Ok(DownloadDBLogFilePortionOutput {
                             log_file_data: Some(String::new()),
-                            marker: None,
+                            marker: input.marker.clone(),
                             additional_data_pending: Some(false),
                         })
                     }
@@ -291,6 +288,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lines starts that many lines before the END — which is what a client tailing a log
         // reads — and one that named a position, `0` included, starts there. Where no number
         // of lines is asked for at all, the rest of the file from that position is returned.
+        //
+        // `NumberOfLines` is a plain optional Integer with no published range, and it is this
+        // operation's `pageSize`: a count that bounds no page — zero or a negative one —
+        // bounds the read by nothing, so it is read as "no limit" and the rest of the file is
+        // served, exactly as a request naming no count at all is.
         let wanted = match input.number_of_lines {
             Some(lines) if lines > 0 => Some(lines as usize),
             _ => None,

@@ -437,14 +437,16 @@ pub const CROSS_REGION_MODELS: &[CrossRegionModel] = &[
         model_id: "meta.llama3-1-70b-instruct-v1:0",
         regions: LLAMA_3_1_REGIONS,
         published_at: LLAMA_3_1_PROFILES_PUBLISHED_AT,
-        last_revised_at: LLAMA_3_1_PROFILES_PUBLISHED_AT,
+        // Revised after publication, like the other size of its line, at the sub-second
+        // precision its record was written at.
+        last_revised_at: "2024-11-04T18:03:02.240465160Z",
     },
     CrossRegionModel {
         model_id: "meta.llama3-1-8b-instruct-v1:0",
         regions: LLAMA_3_1_REGIONS,
         published_at: LLAMA_3_1_PROFILES_PUBLISHED_AT,
-        // The one row of this table AWS has revised since publishing it, at the sub-second
-        // precision its record was written at.
+        // Revised since publication as well, a moment before the 70B profile's own
+        // revision — the two were re-pointed in one pass.
         last_revised_at: "2024-11-04T18:02:21.191757959Z",
     },
     CrossRegionModel {
@@ -804,11 +806,11 @@ fn publication_order(profile: &InferenceProfileSummary) -> (i64, u32, &str, &str
 /// record.
 ///
 /// Built out of the published catalogues rather than written out, because WHICH models carry
-/// a profile follows from what each model is published as ([`cross_region_routable`]): AWS
-/// publishes one over every model cross-region inference carries, so a catalogue of models
-/// and a catalogue of profiles over them cannot disagree about which models are routable.
-/// What AWS publishes of its own for one profile is stated in [`CROSS_REGION_MODELS`] and
-/// read from there.
+/// a profile is a published fact read off them ([`cross_region_routable`]): AWS publishes one
+/// over every model the capability's own supported-models table carries, so a catalogue of
+/// models and a catalogue of profiles over them cannot disagree about which models are
+/// routable. What AWS publishes of its own for one profile is stated in
+/// [`CROSS_REGION_MODELS`] and read from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedCrossRegionProfile {
     /// The published row of the base model the profile routes.
@@ -823,21 +825,54 @@ pub struct PublishedCrossRegionProfile {
 
 /// Whether Amazon Bedrock publishes a cross-region inference profile over `model`.
 ///
-/// Cross-region inference carries the invocations of the models that ANSWER WITH A TURN OF
-/// TEXT, which is what a row publishes in `outputModalities`: a model that answers with an
-/// image, an embedding vector or a spoken turn is invoked in a region that holds it rather
-/// than routed across a geography, so no profile is published over one. It is the published
-/// member that decides, so a model the catalogue adds is routable exactly while what it
-/// answers with says so, and a model offered through such a profile ALONE
-/// ([`INFERENCE_PROFILE_ONLY`]) necessarily carries one — nothing could invoke it otherwise.
+/// WHICH models cross-region inference carries is a published fact of the CAPABILITY, stated
+/// in its own supported-models table the way every other per-model feature of this catalogue
+/// states its support ([`BATCH_INFERENCE_FEATURE_IN_REGION`] is the same shape of published
+/// list). The table is read here in two halves, because the capability's own published list
+/// is what decides and neither half of it is derivable from the other:
+///
+/// * cross-region inference carries the invocations of the models that ANSWER WITH A TURN OF
+///   TEXT, which is what a row publishes in `outputModalities`: a model that answers with an
+///   image, an embedding vector or a spoken turn is invoked in a region that holds it rather
+///   than routed across a geography, so no profile is published over one;
+/// * of those, the models the capability's table does NOT list carry none all the same
+///   ([`MODELS_CROSS_REGION_INFERENCE_DOES_NOT_CARRY`]) — answering with text is what makes a
+///   model routABLE, not what turns the routing on for it, and AWS never turned it on for the
+///   generation of text models it published before the capability existed. A model offered
+///   through such a profile ALONE ([`INFERENCE_PROFILE_ONLY`]) is in no such row and
+///   necessarily carries one — nothing could invoke it otherwise.
 ///
 /// A `:`-qualified spelling of a model another row publishes names that same model under a
 /// second id ([`FoundationModelCatalog::qualified_model`]), and one model carries one
 /// profile per geography, so the profile is published under the model's own id alone.
 #[must_use]
 pub fn cross_region_routable(model: &FoundationModel) -> bool {
-    model.output_modalities == OUT_TEXT && !qualifies_another_published_row(model.model_id)
+    model.output_modalities == OUT_TEXT
+        && !MODELS_CROSS_REGION_INFERENCE_DOES_NOT_CARRY.contains(&model.model_id)
+        && !qualifies_another_published_row(model.model_id)
 }
+
+/// The models that answer with a turn of text and carry NO cross-region inference profile
+/// all the same, by `modelId`, in `modelId` order: the ones the capability's own
+/// supported-models table does not list.
+///
+/// Every row is a text model this catalogue published BEFORE cross-region inference was
+/// offered ([`CROSS_REGION_PROFILES_PUBLISHED_AT`]) that AWS never turned the capability on
+/// for: "Supported Regions and models for inference profiles" lists no profile over any of
+/// them, so a listing that carried one would report a profile whose id resolves to nothing on
+/// AWS — and a client that routed a model by it would bind to a profile that does not exist.
+/// A text model the table DOES list is in no row here and carries the profile the rule gives
+/// it ([`published_cross_region_profiles`]).
+pub const MODELS_CROSS_REGION_INFERENCE_DOES_NOT_CARRY: &[&str] = &[
+    "cohere.command-light-text-v14",
+    "cohere.command-text-v14",
+    "meta.llama3-70b-instruct-v1:0",
+    "meta.llama3-8b-instruct-v1:0",
+    "mistral.mistral-7b-instruct-v0:2",
+    "mistral.mistral-large-2402-v1:0",
+    "mistral.mistral-large-2407-v1:0",
+    "mistral.mixtral-8x7b-instruct-v0:1",
+];
 
 /// Whether `model_id` is the `:`-qualified spelling of a model a published row already
 /// names, read at a `:` boundary the way a qualified base model id is resolved

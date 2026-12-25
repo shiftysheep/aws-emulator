@@ -278,6 +278,41 @@ pub const LAST_PROCESSING_RESULT_OK: &str = "OK";
 /// is not checkpointed past it and a queue source deletes none of its messages.
 pub const LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED: &str = "PROBLEM: Function call failed";
 
+/// Whether `result` is the reading of a pass that ATTEMPTED A BATCH: one that handed records
+/// to the mapping's function, whatever that invocation then came to
+/// ([`LAST_PROCESSING_RESULT_OK`], [`LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED`]).
+///
+/// The other readings are of a pass that attempted none: that no record was processed
+/// ([`LAST_PROCESSING_RESULT_NO_RECORDS`]) and the failures to reach the source at all
+/// ([`LAST_PROCESSING_RESULT_CONNECTION_ERROR`],
+/// [`LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED`]), none of which invoked anything.
+///
+/// The distinction is the member's own — `LastProcessingResult` is "the result of the event
+/// source mapping's last processing ATTEMPT" — and it is what
+/// [`EventSourceMappingRecord::record_processing_pass`] holds every poller's passes to.
+#[must_use]
+pub fn is_processing_attempt(result: &str) -> bool {
+    result == LAST_PROCESSING_RESULT_OK || result == LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED
+}
+
+/// The `LastProcessingResult` a mapping already reporting `held` reports after one pass of its
+/// poller came to `result` — the whole of the rule
+/// [`EventSourceMappingRecord::record_processing_pass`] states, as a function of the two
+/// readings alone so that every poller of this store is held to it.
+#[must_use]
+pub fn reading_after_pass<'a>(held: Option<&'a str>, result: &'a str) -> &'a str {
+    match held {
+        // A pass that processed no record attempted no batch, so it leaves the reading of the
+        // attempt the mapping already reports exactly as it is.
+        Some(reported)
+            if result == LAST_PROCESSING_RESULT_NO_RECORDS && is_processing_attempt(reported) =>
+        {
+            reported
+        }
+        _ => result,
+    }
+}
+
 /// `LastProcessingResult` after a pass of a mapping on an APACHE KAFKA cluster that could not
 /// REACH its event source at all, in that same `PROBLEM: <reason>` form — the sentence Lambda
 /// words such a mapping's failure to connect in, naming the mapping's own source configuration
@@ -1234,6 +1269,27 @@ impl EventSourceMappingRecord {
         self.removal_due = Some(now + EVENT_SOURCE_MAPPING_DELETE_DELAY);
     }
 
+    /// Record what ONE pass of this mapping's poller came to, as its `LastProcessingResult`.
+    ///
+    /// "The result of the event source mapping's last processing ATTEMPT", so the reading the
+    /// member carries belongs to the last pass that ATTEMPTED A BATCH
+    /// ([`is_processing_attempt`]): a pass that attempted none leaves that reading where it is.
+    /// A pass that found the source reachable and holding nothing processed no record
+    /// ([`LAST_PROCESSING_RESULT_NO_RECORDS`]) — the reading of a mapping that has attempted
+    /// nothing yet, and what clears a recorded failure to reach the source once the source is
+    /// back — and never what a mapping that HAS attempted a batch reports in place of that
+    /// attempt's own result. A pass that could not reach the source at all records its failure
+    /// whatever came before it: that reading is the durable record a client diagnoses the
+    /// source off, so a mapping whose source goes away reports it even after a delivered batch.
+    ///
+    /// Every poller of this store records its passes through this one method, so no source type
+    /// reports the member on terms of its own.
+    pub fn record_processing_pass(&mut self, result: &str) {
+        self.last_processing_result = Some(
+            reading_after_pass(self.last_processing_result.as_deref(), result).to_string(),
+        );
+    }
+
     /// Whether this mapping is being deleted, which is what makes a second delete of it a
     /// conflict with "the resource's availability" rather than another accepted delete.
     #[must_use]
@@ -1394,5 +1450,76 @@ impl EventSourceMappingRecord {
             && qualifier.is_none_or(|qualifier| {
                 self.function_qualifier.as_deref() == Some(qualifier)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        is_processing_attempt, reading_after_pass, LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED,
+        LAST_PROCESSING_RESULT_CONNECTION_ERROR, LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED,
+        LAST_PROCESSING_RESULT_NO_RECORDS, LAST_PROCESSING_RESULT_OK,
+    };
+
+    /// Every reading a pass of any of this store's pollers records, which is the set the rule
+    /// generalises over: the two of a pass that ATTEMPTED a batch and the three of a pass that
+    /// attempted none.
+    const EVERY_READING: &[&str] = &[
+        LAST_PROCESSING_RESULT_OK,
+        LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED,
+        LAST_PROCESSING_RESULT_NO_RECORDS,
+        LAST_PROCESSING_RESULT_CONNECTION_ERROR,
+        LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED,
+    ];
+
+    /// RULE: `LastProcessingResult` is "the result of the event source mapping's last
+    /// processing ATTEMPT", so a pass that processed no record leaves the reading of an
+    /// attempt where it is, and every other pass records what it came to.
+    ///
+    /// The table spans the whole class: every reading a mapping can already hold (including
+    /// none at all) against every reading a pass can come to.
+    #[test]
+    fn a_pass_that_processed_no_record_leaves_the_last_attempts_reading() {
+        for held in EVERY_READING.iter().map(|reading| Some(*reading)).chain([None]) {
+            for result in EVERY_READING {
+                let case = format!("held {held:?} then a pass that came to {result:?}");
+                let keeps_it = *result == LAST_PROCESSING_RESULT_NO_RECORDS
+                    && held.is_some_and(is_processing_attempt);
+                let expected = if keeps_it {
+                    held.unwrap_or(result)
+                } else {
+                    result
+                };
+                let reported = reading_after_pass(held, result);
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: expected {expected:?}, got {reported:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE, the half the rows above turn on: a pass ATTEMPTED a batch when it handed records
+    /// to the function, whatever the invocation then came to — the two readings that name an
+    /// invocation — and attempted none when it processed no record or could not reach the
+    /// source at all.
+    #[test]
+    fn only_the_readings_of_an_invocation_are_processing_attempts() {
+        // (reading, whether a pass that recorded it attempted a batch)
+        let rows: &[(&str, bool)] = &[
+            (LAST_PROCESSING_RESULT_OK, true),
+            (LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED, true),
+            (LAST_PROCESSING_RESULT_NO_RECORDS, false),
+            (LAST_PROCESSING_RESULT_CONNECTION_ERROR, false),
+            (LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED, false),
+        ];
+        for (reading, attempted) in rows.iter().copied() {
+            assert_eq!(
+                is_processing_attempt(reading),
+                attempted,
+                "case {reading:?}: expected a processing attempt to be {attempted}, got {}",
+                is_processing_attempt(reading)
+            );
+        }
     }
 }

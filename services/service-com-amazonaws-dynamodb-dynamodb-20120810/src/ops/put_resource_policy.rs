@@ -339,6 +339,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already had, so a client that repeats a put sees one revision and not two
         // ([`crate::state::AttachedPolicy::revise_after`]).
         let revision_id = slot.attach(policy, now);
+        // A policy over the STREAM decides requests the DynamoDB Streams service serves,
+        // so the document it left on the resource is published into that service's own
+        // store ([`crate::state::publish_stream_resource_policy`]): the gate in front of
+        // every stream read evaluates it there. A stream the registry does not hold takes
+        // none — there is nothing to attach a document to — which is the same answer the
+        // reader above gave for an ARN naming no stream of this table.
+        let published = (resource.target == crate::state::PolicyTarget::Stream)
+            .then(|| slot.stored().map(|policy| policy.document.clone()))
+            .flatten();
+        if let Some(document) = &published {
+            crate::state::publish_stream_resource_policy(
+                crate::state::streams_state(&*self.engine).as_ref(),
+                &resource.arn,
+                Some(document),
+            );
+        }
 
         // The audit record for a state-changing call: who asked, what changed and that
         // it succeeded. Never the document itself, and never a credential.

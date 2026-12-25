@@ -59,7 +59,8 @@ const DECLARED_TYPE: &str = "REST-declared-descriptors";
 /// The phase a property of the connection's own configuration is supplied at.
 const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 
-/// The capability member a read of a connection type reports and no listing's brief does.
+/// The capability member a read of a connection type a REST configuration drives reports, and
+/// no listing's brief does.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// Read one connection type's options, which must be answered.
@@ -802,22 +803,29 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
     }
 }
 
-/// A read of a connection type an account REGISTERED reports one flag the catalog publishes
-/// for no BRIEF: whether the connector retrieves the resources of its source, which a read of
-/// one type publishes for every kind of type and a listing's brief publishes for none. Every
-/// other capability member the brief and the read report is the same member with the same
-/// value.
+/// A read of a connection type a REST CONFIGURATION drives reports one flag the catalog
+/// publishes for no BRIEF: whether the connector retrieves the resources of its source. A
+/// connector the service CATALOGUES publishes no such flag, and a brief publishes it for no
+/// type at all. Every other capability member the brief and the read report is the same
+/// member with the same value.
 ///
-/// The rows are the registered connectors of this suite and the kinds of connector the service
-/// ships, which is what the rule divides.
+/// The rows are the registered connectors of this suite, a published REST integration and the
+/// kinds of connector the service catalogues, which is what the rule divides.
 #[tokio::test]
-async fn only_a_read_of_one_type_reports_the_resource_retrieval_flag() {
+async fn only_a_rest_driven_type_reports_the_resource_retrieval_flag() {
     let router = emulator();
     given_registrations(&router).await;
     let briefs = briefs_of(&router).await;
 
-    let rows = [PUBLISHED_TYPE, DECLARED_TYPE, "ADOBEANALYTICS", "MYSQL", "NETWORK"];
-    for connection_type in rows {
+    let rows = [
+        (PUBLISHED_TYPE, true),
+        (DECLARED_TYPE, true),
+        ("TYPEFORM", true),
+        ("ADOBEANALYTICS", false),
+        ("MYSQL", false),
+        ("NETWORK", false),
+    ];
+    for (connection_type, rest_driven) in rows {
         let case = connection_type;
         let read = describe(&router, connection_type).await;
         let capabilities = read
@@ -825,9 +833,10 @@ async fn only_a_read_of_one_type_reports_the_resource_retrieval_flag() {
             .unwrap_or_else(|| panic!("case {case}: a read must report capabilities, got {read}"));
         assert_eq!(
             capabilities.get(READ_ONLY_CAPABILITY).and_then(Value::as_bool),
-            Some(false),
-            "case {case}: {READ_ONLY_CAPABILITY} is reported by a read of one type, and this \
-             service routes to no connector's resources, got {capabilities}"
+            rest_driven.then_some(false),
+            "case {case}: {READ_ONLY_CAPABILITY} is published for a connector a REST \
+             configuration drives, and this service routes to no connector's resources, got \
+             {capabilities}"
         );
         // Every row is a type the listing reports, so each comparison below really happens:
         // the listing reports one brief per type the service serves.

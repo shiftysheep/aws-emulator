@@ -30,7 +30,9 @@
 use serde_json::{json, Value};
 
 use super::put_group_configuration::make_update_due;
-use super::resource_group_lifecycle::{application_group, error_code, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{
+    application_group, error_code, queried_group, Emulator, ACCOUNT,
+};
 
 /// The path of the operation these rules are driven through.
 const PATH: &str = "/list-grouping-statuses";
@@ -100,9 +102,9 @@ fn non_application_groups() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
-            "a group holding neither a query nor a configuration",
+            "a group defined by a tag query alone",
             "target-formless",
-            json!({ "Name": "target-formless" }),
+            queried_group("target-formless"),
         ),
         (
             "a host-management group, a static-membership type that is not the application one",
@@ -333,7 +335,13 @@ async fn eligibility_follows_the_effective_configuration() {
         .call_in(
             HOME,
             "/put-group-configuration",
-            &json!({ "Group": name, "Configuration": [{ "Type": APPLICATION_GROUP_TYPE }] }),
+            &json!({
+                "Group": name,
+                "Configuration": [
+                    { "Type": "AWS::EC2::HostManagement" },
+                    { "Type": APPLICATION_GROUP_TYPE }
+                ]
+            }),
         )
         .await;
     assert_eq!(

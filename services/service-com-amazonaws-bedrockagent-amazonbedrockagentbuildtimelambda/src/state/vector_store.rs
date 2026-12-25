@@ -47,6 +47,22 @@ use crate::ops::types::{S3VectorsConfiguration, VectorKnowledgeBaseConfiguration
 /// (`smithy_query(query="shape",shape="KnowledgeBaseStorageType")`).
 pub const S3_VECTORS_STORAGE_TYPE: &str = "S3_VECTORS";
 
+/// The metadata key an Amazon S3 Vectors index holds a knowledge-base chunk's
+/// TEXT under: the published knowledge-base metadata key for THAT store, which is
+/// the key an index serving a knowledge base declares non-filterable beside
+/// `AMAZON_BEDROCK_METADATA`.
+///
+/// Each store names the chunk's text its own way — an OpenSearch Serverless index
+/// holds it in the `textField` the storage configuration maps it to
+/// ([`opensearch_serverless_chunk_fields`]) — so the chunk this plane assembles
+/// carries the text under the ONE field name the two planes agree on
+/// ([`ingestion_index::CHUNK_TEXT_METADATA_KEY`]) and each store's arm translates
+/// it into, and back out of, the key that store holds it under
+/// ([`s3_vectors_stored_metadata`], [`s3_vectors_chunk_fields`]). What the index
+/// holds is therefore what a client reading the index itself sees on AWS, and the
+/// retrieval that reads it back finds a chunk whoever wrote the vector.
+pub const S3_VECTORS_CHUNK_TEXT_METADATA_KEY: &str = "AMAZON_BEDROCK_TEXT";
+
 /// The `foundation-model` resource prefix an `embeddingModelArn` carries when it
 /// names one of the models the catalog publishes, as the modelled
 /// `BedrockEmbeddingModelArn` pattern spells the resource part.
@@ -438,8 +454,18 @@ pub fn ranked_s3_vectors_chunks<Eng: Send + Sync + 'static>(
     }
 }
 
-/// The fields the chunk held under `key` in the index `binding` names carries, as the
-/// ingestion wrote them beside the vector; `None` when that index holds no such vector.
+/// The fields the chunk held under `key` in the index `binding` names carries, with the
+/// chunk's text read off the key THAT store holds it under
+/// ([`S3_VECTORS_CHUNK_TEXT_METADATA_KEY`]) and reported under the one field name both
+/// planes name a chunk's text by — the inverse of [`s3_vectors_stored_metadata`], exactly as
+/// the OpenSearch Serverless arm reads its own mapped text field back
+/// ([`opensearch_serverless_chunk_fields`]). `None` when that index holds no such vector.
+///
+/// Every other field is reported as the index holds it, so a vector that carries the store's
+/// chunk text is a chunk of this knowledge base whether this plane's ingestion wrote it or a
+/// caller put it into the index themselves: the index IS where the knowledge base's content
+/// lives, and the reader decides what a chunk carries from the text it holds rather than from
+/// this plane's own bookkeeping.
 ///
 /// LOCK ORDER: as the module doc says.
 pub fn s3_vectors_chunk_fields<Eng: Send + Sync + 'static>(
@@ -450,7 +476,40 @@ pub fn s3_vectors_chunk_fields<Eng: Send + Sync + 'static>(
     let state = ::service_com_amazonaws_s3vectors_s3vectors::state::service_state(engine)?;
     let store = state.lock();
     let index = store.index(&binding.vector_bucket, &binding.index).ok()?;
-    Some(index.vectors.get(key)?.metadata.clone())
+    Some(rekeyed(
+        &index.vectors.get(key)?.metadata,
+        S3_VECTORS_CHUNK_TEXT_METADATA_KEY,
+        ingestion_index::CHUNK_TEXT_METADATA_KEY,
+    ))
+}
+
+/// The metadata one chunk is HELD under in an Amazon S3 Vectors index: the fields this plane
+/// records with the chunk ([`ingestion_index::chunk_metadata`]), with its text moved to the
+/// key that store holds a knowledge-base chunk's text under
+/// ([`S3_VECTORS_CHUNK_TEXT_METADATA_KEY`]).
+pub fn s3_vectors_stored_metadata(metadata: &Document) -> Document {
+    rekeyed(
+        metadata,
+        ingestion_index::CHUNK_TEXT_METADATA_KEY,
+        S3_VECTORS_CHUNK_TEXT_METADATA_KEY,
+    )
+}
+
+/// `metadata` with whatever it holds under `from` held under `to` instead, and every other
+/// field left exactly as it was; unchanged when it holds nothing under `from`, and when it
+/// is no object at all.
+fn rekeyed(metadata: &Document, from: &str, to: &str) -> Document {
+    let Document::Object(fields) = metadata else {
+        return metadata.clone();
+    };
+    let Some(value) = fields.get(from) else {
+        return metadata.clone();
+    };
+    let mut rekeyed = fields.clone();
+    let value = value.clone();
+    rekeyed.remove(from);
+    rekeyed.insert(to.to_string(), value);
+    Document::Object(rekeyed)
 }
 
 #[cfg(test)]

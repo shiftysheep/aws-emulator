@@ -19,10 +19,14 @@
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::annotate_data_quality_statistic`]), so the
 //! next read of that datapoint — the statistics listing, the annotations listing, or the model
 //! over the statistic it is a datapoint of — answers with the annotation this write left,
-//! which is what makes it observable. An entry addressing a datapoint this account does not
-//! hold is reported in `FailedInclusionAnnotations` beside its own two ids rather than
-//! refusing the whole batch, because the output models a failure PER ENTRY — which is why the
-//! modelled `EntityNotFoundException` answers no entry of this operation.
+//! which is what makes it observable. An entry whose own ids address no datapoint of this
+//! account — because an id is outside the grammar the service mints that id with, or because
+//! nothing holds the datapoint it names — is reported in `FailedInclusionAnnotations` beside
+//! its own two ids rather than refusing the whole batch, because the output models a failure
+//! PER ENTRY — which is why the modelled `EntityNotFoundException` answers no entry of this
+//! operation. What the whole REQUEST states is the batch's own: entries past the request-size
+//! bound, an entry stating no datapoint or no annotation at all, and a batch spanning two
+//! statistics are refused, because none of them is a per-entry verdict on a datapoint.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -104,6 +108,19 @@ pub const MAX_BATCH_INCLUSION_ANNOTATIONS: usize = crate::state::MAX_BATCH_NAMES
 /// [`MAX_BATCH_INCLUSION_ANNOTATIONS`] so the figure a caller reads back is the one enforced.
 fn batch_limit_message() -> String {
     format!("InclusionAnnotations may carry at most {MAX_BATCH_INCLUSION_ANNOTATIONS} entries")
+}
+
+/// The per-entry failure this write reports for an entry it could not apply: the two ids the
+/// entry itself sent and the reason it was not applied.
+///
+/// ONE builder, so the two verdicts an entry can earn — an id that is no id of this surface, and
+/// a datapoint this account does not hold — report the same shape and cannot drift apart.
+fn annotation_failure(profile_id: &str, statistic_id: &str, reason: String) -> AnnotationError {
+    AnnotationError {
+        profile_id: Some(profile_id.to_string()),
+        statistic_id: Some(statistic_id.to_string()),
+        failure_reason: Some(reason),
+    }
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -229,11 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // take annotates nothing at all. An entry states the datapoint it annotates with both
         // ids and the value to apply; each id is then read against ITS OWN grammar, in the
         // order the entry lists the two members in, because a value outside that grammar names
-        // nothing that could ever exist — the reading every operation of this surface takes of
-        // these two ids.
-        let mut annotations: Vec<(&str, &str, &str)> = Vec::with_capacity(
-            input.inclusion_annotations.len(),
-        );
+        // no datapoint that could ever exist — which is this entry's own verdict and not the
+        // batch's, so it is reported in `FailedInclusionAnnotations` beside the ids the entry
+        // sent, exactly as an entry naming a datapoint nothing holds is below.
+        //
+        // One slot per entry, in the order the request listed them, holding either the
+        // datapoint to annotate or the failure that entry earned — so the failures a batch
+        // reports stay in the caller's own order however they arose.
+        let mut entries: Vec<Result<(&str, &str, &str), AnnotationError>> =
+            Vec::with_capacity(input.inclusion_annotations.len());
         for entry in &input.inclusion_annotations {
             let (Some(profile_id), Some(statistic_id)) =
                 (entry.profile_id.as_deref(), entry.statistic_id.as_deref())
@@ -248,25 +269,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             };
             if !crate::state::is_data_quality_profile_id(profile_id) {
-                return Err(invalid_input(
-                    crate::state::messages::invalid_data_quality_profile_id(),
-                ));
+                entries.push(Err(annotation_failure(
+                    profile_id,
+                    statistic_id,
+                    crate::state::messages::not_a_valid_data_quality_profile_id(profile_id),
+                )));
+                continue;
             }
             if !crate::state::is_data_quality_statistic_id(statistic_id) {
-                return Err(invalid_input(
-                    crate::state::messages::invalid_data_quality_statistic_id(),
-                ));
+                entries.push(Err(annotation_failure(
+                    profile_id,
+                    statistic_id,
+                    crate::state::messages::not_a_valid_data_quality_statistic_id(statistic_id),
+                )));
+                continue;
             }
-            annotations.push((profile_id, statistic_id, value));
+            entries.push(Ok((profile_id, statistic_id, value)));
         }
 
         // "The list must refer to a single statisticId across multiple profileIds": a batch
         // naming two statistics is not a batch this operation serves. The refusal states HOW
         // MANY statistics the batch named, so the DISTINCT ids are counted over the whole list
         // rather than the first disagreement being reported — one set insertion per entry
-        // however long the list is, and the list's own bound is answered above.
-        let named_statistics: ::std::collections::BTreeSet<&str> = annotations
+        // however long the list is, and the list's own bound is answered above. An entry whose
+        // own id names no statistic at all names none of them, so it is counted by the failure
+        // it already earned and not here.
+        let named_statistics: ::std::collections::BTreeSet<&str> = entries
             .iter()
+            .filter_map(|entry| entry.as_ref().ok())
             .map(|(_, statistic_id, _)| *statistic_id)
             .collect();
         if named_statistics.len() > 1 {
@@ -289,8 +319,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // number of annotated datapoints one process will hold is bounded. Only an entry for a
         // datapoint nothing has annotated yet adds to that count, and the whole batch is
         // refused before any of it is written, so a request is never half applied.
-        let would_add: ::std::collections::BTreeSet<(&str, &str)> = annotations
+        let would_add: ::std::collections::BTreeSet<(&str, &str)> = entries
             .iter()
+            .filter_map(|entry| entry.as_ref().ok())
             .filter(|(profile_id, statistic_id, _)| {
                 !store.holds_data_quality_statistic_annotation(profile_id, statistic_id)
             })
@@ -316,37 +347,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which entries address a datapoint this account holds. The batch names ONE statistic,
         // so the profiles holding a datapoint of it are resolved ONCE and every entry is then a
         // lookup in that set: what the request costs the store is one walk of the account's
-        // datapoints, not one per entry.
-        let resolved: Vec<bool> = match annotations.first() {
-            Some((_, statistic_id, _)) => {
+        // datapoints, not one per entry. Decided before anything is written, so the read of the
+        // store and the writes into it do not interleave.
+        let resolved: Vec<bool> = match entries
+            .iter()
+            .filter_map(|entry| entry.as_ref().ok())
+            .map(|(_, statistic_id, _)| *statistic_id)
+            .next()
+        {
+            Some(statistic_id) => {
                 let holders = store.profiles_holding_data_quality_statistic(statistic_id);
-                annotations
+                entries
                     .iter()
-                    .map(|(profile_id, _, _)| holders.contains(profile_id))
+                    .map(|entry| {
+                        entry
+                            .as_ref()
+                            .is_ok_and(|(profile_id, _, _)| holders.contains(profile_id))
+                    })
                     .collect()
             }
-            None => Vec::new(),
+            None => vec![false; entries.len()],
         };
 
-        let mut failed: Vec<AnnotationError> = Vec::new();
-        for ((profile_id, statistic_id, value), resolved) in
-            annotations.into_iter().zip(resolved)
-        {
+        for (entry, resolved) in entries.iter_mut().zip(resolved) {
+            let Ok((profile_id, statistic_id, value)) = entry else {
+                continue;
+            };
             // An entry addresses ONE datapoint: the statistic's datapoint under that profile.
             // An address this account holds no datapoint at — a profile no run of it recorded
             // one under, or a profile holding no datapoint of the statistic named — leaves
             // that entry unapplied and is reported as the entry's own failure.
             if !resolved {
-                failed.push(AnnotationError {
-                    profile_id: Some(profile_id.to_string()),
-                    statistic_id: Some(statistic_id.to_string()),
-                    failure_reason: Some(
-                        crate::state::messages::data_quality_statistic_datapoint_not_found(
-                            statistic_id,
-                            profile_id,
-                        ),
+                *entry = Err(annotation_failure(
+                    profile_id,
+                    statistic_id,
+                    crate::state::messages::data_quality_statistic_datapoint_not_found(
+                        statistic_id,
+                        profile_id,
                     ),
-                });
+                ));
                 continue;
             }
             // "Annotate datapoints over time for a specific data quality statistic": the
@@ -355,6 +394,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // datapoint reports beside its value.
             store.annotate_data_quality_statistic(profile_id, statistic_id, value, now);
         }
+        // The entries this batch could not apply, in the order the request listed them.
+        let failed: Vec<AnnotationError> = entries
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
         ::tracing::info!(
             operation = "BatchPutDataQualityStatisticAnnotation",
             annotated = input.inclusion_annotations.len() - failed.len(),

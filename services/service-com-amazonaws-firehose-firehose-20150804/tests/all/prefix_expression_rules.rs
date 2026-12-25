@@ -14,6 +14,12 @@
 //! Each table row below is one input the rule generalises over; the recorded cases are rows
 //! of them. Every request goes through the real router, so what is asserted is the body a
 //! client reads. The harness is the lifecycle suite's.
+//!
+//! One of those rules is stated over a pair of members rather than over a prefix alone: the
+//! two namespaces whose value is a partition key of the record are expanded by DYNAMIC
+//! PARTITIONING and by nothing else, so a `Prefix` naming one is served only while the
+//! destination's `DynamicPartitioningConfiguration` is enabled — and a destination kind that
+//! declares no such member never partitions dynamically.
 
 use serde_json::{json, Value};
 
@@ -32,6 +38,9 @@ struct RefusedPair {
     prefix: &'static str,
     /// `None` leaves the member out of the configuration altogether.
     error_output_prefix: Option<&'static str>,
+    /// The `DynamicPartitioningConfiguration.Enabled` the configuration carries; `None`
+    /// leaves the configuration out of the destination altogether.
+    dynamic_partitioning: Option<bool>,
     message: fn(&RefusedPair) -> String,
 }
 
@@ -51,96 +60,112 @@ fn refused_pairs() -> Vec<RefusedPair> {
             case: "a prefix with expressions and no error output prefix at all",
             prefix: "data/!{timestamp:yyyy}/",
             error_output_prefix: None,
+            dynamic_partitioning: None,
             message: |_| constraint(ERROR_OUTPUT_PREFIX_REQUIRED),
         },
         RefusedPair {
             case: "a prefix with expressions and an empty error output prefix",
             prefix: "d=!{timestamp:yyyy-MM-dd}/!{firehose:random-string}/",
             error_output_prefix: Some(""),
+            dynamic_partitioning: None,
             message: |_| constraint(ERROR_OUTPUT_PREFIX_REQUIRED),
         },
         RefusedPair {
             case: "a partition key in the prefix and no error output prefix",
             prefix: "p/!{partitionKeyFromQuery:dept}/",
             error_output_prefix: None,
+            dynamic_partitioning: Some(true),
             message: |_| constraint(ERROR_OUTPUT_PREFIX_REQUIRED),
         },
         RefusedPair {
             case: "the error output type in the data prefix",
             prefix: "data/!{firehose:error-output-type}/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(ERROR_OUTPUT_TYPE_PLACEMENT),
         },
         RefusedPair {
             case: "the error output type in the data prefix of a pair with no error output",
             prefix: "!{firehose:error-output-type}/",
             error_output_prefix: None,
+            dynamic_partitioning: None,
             message: |_| constraint(ERROR_OUTPUT_TYPE_PLACEMENT),
         },
         RefusedPair {
             case: "an error output prefix reporting nothing about why a record failed",
             prefix: "data/!{timestamp:yyyy}/",
             error_output_prefix: Some("err/"),
+            dynamic_partitioning: None,
             message: |_| constraint(ERROR_OUTPUT_TYPE_REQUIRED),
         },
         RefusedPair {
             case: "an error output prefix of expressions, none of them the error output type",
             prefix: "data/!{timestamp:yyyy}/",
             error_output_prefix: Some("err/y=!{timestamp:yyyy}/!{firehose:random-string}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(ERROR_OUTPUT_TYPE_REQUIRED),
         },
         RefusedPair {
             case: "a namespace the language does not declare",
             prefix: "data/!{foo:bar}/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(&invalid_namespace("foo")),
         },
         RefusedPair {
             case: "a declared namespace in another case, which is another keyword",
             prefix: "data/!{Timestamp:yyyy}/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(&invalid_namespace("Timestamp")),
         },
         RefusedPair {
             case: "an expression body carrying no namespace separator",
             prefix: "data/!{timestamp}/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(&invalid_namespace("timestamp")),
         },
         RefusedPair {
             case: "an undeclared namespace in the ERROR OUTPUT prefix",
             prefix: "data/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/!{nope:1}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(&invalid_namespace("nope")),
         },
         RefusedPair {
             case: "a declared namespace with no value",
             prefix: "data/!{timestamp:}/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(&invalid_value("")),
         },
         RefusedPair {
             case: "a value the firehose namespace does not declare",
             prefix: "data/!{firehose:random-text}/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |_| constraint(&invalid_value("random-text")),
         },
         RefusedPair {
             case: "an expression the prefix never closes",
             prefix: "data/!{timestamp:yyyy/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |row| constraint(&malformed(row.prefix)),
         },
         RefusedPair {
             case: "an expression opened again inside an unclosed one",
             prefix: "data/!{timestamp:!{timestamp:yyyy}/",
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
             message: |row| constraint(&malformed(row.prefix)),
         },
         RefusedPair {
             case: "an unclosed expression in the ERROR OUTPUT prefix",
             prefix: "data/",
             error_output_prefix: Some("err/!{firehose:error-output-type/"),
+            dynamic_partitioning: None,
             message: |row| {
                 constraint(&malformed(
                     row.error_output_prefix.unwrap_or_default(),
@@ -153,13 +178,48 @@ fn refused_pairs() -> Vec<RefusedPair> {
             error_output_prefix: Some(
                 "err/!{firehose:error-output-type}/!{partitionKeyFromQuery:dept}/",
             ),
+            dynamic_partitioning: None,
             message: |_| PARTITION_KEY_IN_ERROR_OUTPUT.to_string(),
         },
         RefusedPair {
             case: "a partition key from a transformation in the error output prefix",
             prefix: "data/",
             error_output_prefix: Some("err/!{partitionKeyFromLambda:dept}/"),
+            dynamic_partitioning: None,
             message: |_| PARTITION_KEY_IN_ERROR_OUTPUT.to_string(),
+        },
+        // The partition-key namespaces are expanded by dynamic partitioning alone, so a data
+        // prefix naming one while the destination does not partition dynamically is refused —
+        // whichever of the two namespaces it names, however it is carried, and whether the
+        // configuration states the feature off or leaves it out altogether.
+        RefusedPair {
+            case: "a query partition key with no dynamic-partitioning member at all",
+            prefix: "tenants/!{partitionKeyFromQuery:tenant}/",
+            error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
+            message: |_| PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING.to_string(),
+        },
+        RefusedPair {
+            case: "a query partition key with dynamic partitioning carried but disabled",
+            prefix: "tenants/!{partitionKeyFromQuery:tenant}/",
+            error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: Some(false),
+            message: |_| PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING.to_string(),
+        },
+        RefusedPair {
+            case: "a transformation partition key with dynamic partitioning disabled",
+            prefix: "t=!{partitionKeyFromLambda:team}/",
+            error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: Some(false),
+            message: |_| PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING.to_string(),
+        },
+        RefusedPair {
+            case: "both partition-key namespaces beside a timestamp, partitioning left out",
+            prefix: "y=!{timestamp:yyyy}/q/!{partitionKeyFromQuery:dept}/\
+                     l/!{partitionKeyFromLambda:team}/",
+            error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
+            message: |_| PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING.to_string(),
         },
     ]
 }
@@ -180,6 +240,13 @@ const ERROR_OUTPUT_TYPE_REQUIRED: &str =
 /// Firehose states outside the constraint envelope.
 const PARTITION_KEY_IN_ERROR_OUTPUT: &str =
     "Dynamic Partitioning Namespaces can't be part of an error prefix expression";
+
+/// The sentence a dynamic-partitioning namespace in a DATA prefix earns from a destination
+/// that does not partition its objects dynamically, stated outside the constraint envelope
+/// in the same way.
+const PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING: &str =
+    "Dynamic Partitioning Namespaces can only be part of a prefix expression when Dynamic \
+     Partitioning is enabled.";
 
 /// The clause stated over a namespace keyword the language does not declare.
 fn invalid_namespace(namespace: &str) -> String {
@@ -210,6 +277,20 @@ fn extended_s3(prefix: &str, error_output_prefix: Option<&str>) -> Value {
     config
 }
 
+/// The same configuration, with `DynamicPartitioningConfiguration.Enabled` as
+/// `dynamic_partitioning` says (the member left out altogether for `None`).
+fn extended_s3_partitioned(
+    prefix: &str,
+    error_output_prefix: Option<&str>,
+    dynamic_partitioning: Option<bool>,
+) -> Value {
+    let mut config = extended_s3(prefix, error_output_prefix);
+    if let Some(enabled) = dynamic_partitioning {
+        config["DynamicPartitioningConfiguration"] = json!({ "Enabled": enabled });
+    }
+    config
+}
+
 #[tokio::test]
 async fn a_create_whose_prefixes_break_a_rule_is_refused_and_registers_nothing() {
     let emulator = Emulator::new();
@@ -223,8 +304,11 @@ async fn a_create_whose_prefixes_break_a_rule_is_refused_and_registers_nothing()
                 json!({
                     "DeliveryStreamName": &stream,
                     "DeliveryStreamType": "DirectPut",
-                    "ExtendedS3DestinationConfiguration":
-                        extended_s3(row.prefix, row.error_output_prefix),
+                    "ExtendedS3DestinationConfiguration": extended_s3_partitioned(
+                        row.prefix,
+                        row.error_output_prefix,
+                        row.dynamic_partitioning,
+                    ),
                 }),
             )
             .await;
@@ -312,6 +396,10 @@ struct AcceptedPair {
     case: &'static str,
     prefix: Option<&'static str>,
     error_output_prefix: Option<&'static str>,
+    /// The `DynamicPartitioningConfiguration.Enabled` the configuration carries; `None`
+    /// leaves the configuration out of the destination altogether. A prefix deriving a
+    /// partition key of the record is served only while it is enabled.
+    dynamic_partitioning: Option<bool>,
 }
 
 /// The pairs Firehose serves.
@@ -326,31 +414,43 @@ fn accepted_pairs() -> Vec<AcceptedPair> {
             case: "no prefix members at all",
             prefix: None,
             error_output_prefix: None,
+            dynamic_partitioning: None,
         },
         AcceptedPair {
             case: "a literal prefix and no error output prefix",
             prefix: Some("data/"),
             error_output_prefix: None,
+            dynamic_partitioning: None,
         },
         AcceptedPair {
             case: "a literal prefix and a literal error output prefix",
             prefix: Some("data/"),
             error_output_prefix: Some("err/"),
+            dynamic_partitioning: None,
         },
         AcceptedPair {
             case: "a timestamp expression beside an error output prefix that reports why",
             prefix: Some("d=!{timestamp:yyyy-MM-dd}/"),
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
+        },
+        AcceptedPair {
+            case: "a timestamp expression with dynamic partitioning carried but disabled",
+            prefix: Some("d=!{timestamp:yyyy-MM-dd}/"),
+            error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: Some(false),
         },
         AcceptedPair {
             case: "the unique-value expression the firehose namespace declares",
             prefix: Some("r/!{firehose:random-string}/"),
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: None,
         },
         AcceptedPair {
-            case: "both partition-key namespaces in the data prefix",
+            case: "both partition-key namespaces in the data prefix, with partitioning on",
             prefix: Some("q/!{partitionKeyFromQuery:dept}/l/!{partitionKeyFromLambda:team}/"),
             error_output_prefix: Some("err/!{firehose:error-output-type}/"),
+            dynamic_partitioning: Some(true),
         },
         AcceptedPair {
             case: "an error output prefix carrying the error output type among timestamps",
@@ -358,6 +458,7 @@ fn accepted_pairs() -> Vec<AcceptedPair> {
             error_output_prefix: Some(
                 "err/!{firehose:error-output-type}/d=!{timestamp:yyyy/MM/dd}/",
             ),
+            dynamic_partitioning: Some(true),
         },
     ]
 }
@@ -374,6 +475,9 @@ async fn a_create_whose_prefixes_compile_is_served_and_echoes_them_back() {
         }
         if let Some(error_output_prefix) = row.error_output_prefix {
             config["ErrorOutputPrefix"] = json!(error_output_prefix);
+        }
+        if let Some(enabled) = row.dynamic_partitioning {
+            config["DynamicPartitioningConfiguration"] = json!({ "Enabled": enabled });
         }
         let (status, created) = emulator
             .call(
@@ -533,6 +637,160 @@ async fn the_prefix_rules_hold_at_every_amazon_s3_location_a_destination_configu
 }
 
 #[tokio::test]
+async fn a_partition_key_namespace_needs_dynamic_partitioning_at_every_location() {
+    let emulator = Emulator::new();
+    // A prefix that derives a partition key of the record, beside the error output prefix a
+    // prefix carrying expressions needs: the only rule left for it to break is the one under
+    // test. Dynamic partitioning is a member of the EXTENDED Amazon S3 destination alone, so
+    // none of the locations below partitions anything dynamically.
+    let partitioned = json!({
+        "RoleARN": ROLE_ARN,
+        "BucketARN": BUCKET_ARN,
+        "Prefix": "tenants/!{partitionKeyFromQuery:tenant}/",
+        "ErrorOutputPrefix": "errors/!{firehose:error-output-type}/",
+    });
+
+    for (ordinal, row) in location_rows().into_iter().enumerate() {
+        let stream = format!("partition-key-location-{ordinal}");
+        let mut request = json!({
+            "DeliveryStreamName": &stream,
+            "DeliveryStreamType": "DirectPut",
+        });
+        request[row.member] = (row.config)(partitioned.clone());
+        let (status, refused) = emulator.call("CreateDeliveryStream", request).await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: the create must be refused, got {refused:?}",
+            row.case
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidArgumentException",
+            "case {:?}: expected InvalidArgumentException, got {refused:?}",
+            row.case
+        );
+        assert_eq!(
+            error_message(&refused),
+            PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING,
+            "case {:?}: expected {PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING:?}, got \
+             {refused:?}",
+            row.case
+        );
+        let (status, described) = emulator
+            .call(
+                "DescribeDeliveryStream",
+                json!({ "DeliveryStreamName": &stream }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: the refused name must resolve no stream, got {described:?}",
+            row.case
+        );
+        assert_eq!(
+            error_code(&described),
+            "ResourceNotFoundException",
+            "case {:?}: expected ResourceNotFoundException, got {described:?}",
+            row.case
+        );
+    }
+}
+
+/// The record backup of a destination that DOES partition dynamically: the backup takes the
+/// source records whole, so dynamic partitioning splits nothing there and a partition key in
+/// that location's own prefix is one nothing would expand.
+#[tokio::test]
+async fn a_partitioned_destination_still_refuses_a_partition_key_in_its_backup_prefix() {
+    let emulator = Emulator::new();
+    let backup = |prefix: &str| {
+        json!({
+            "RoleARN": ROLE_ARN,
+            "BucketARN": BUCKET_ARN,
+            "Prefix": prefix,
+            "ErrorOutputPrefix": "backup-err/!{firehose:error-output-type}/",
+        })
+    };
+    let partitioned_destination = |backup_prefix: &str| {
+        let mut config = extended_s3_partitioned(
+            "tenants/!{partitionKeyFromQuery:tenant}/",
+            Some("errors/!{firehose:error-output-type}/"),
+            Some(true),
+        );
+        config["S3BackupMode"] = json!("Enabled");
+        config["S3BackupConfiguration"] = backup(backup_prefix);
+        config
+    };
+
+    let refused_stream = "partition-key-backup-refused";
+    let (status, refused) = emulator
+        .call(
+            "CreateDeliveryStream",
+            json!({
+                "DeliveryStreamName": refused_stream,
+                "DeliveryStreamType": "DirectPut",
+                "ExtendedS3DestinationConfiguration":
+                    partitioned_destination("backup/!{partitionKeyFromQuery:tenant}/"),
+            }),
+        )
+        .await;
+    assert_eq!(status, 400, "the create must be refused, got {refused:?}");
+    assert_eq!(
+        error_code(&refused),
+        "InvalidArgumentException",
+        "expected InvalidArgumentException, got {refused:?}"
+    );
+    assert_eq!(
+        error_message(&refused),
+        PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING,
+        "expected {PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING:?}, got {refused:?}"
+    );
+    let (status, described) = emulator
+        .call(
+            "DescribeDeliveryStream",
+            json!({ "DeliveryStreamName": refused_stream }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "the refused name must resolve no stream, got {described:?}"
+    );
+    assert_eq!(
+        error_code(&described),
+        "ResourceNotFoundException",
+        "expected ResourceNotFoundException, got {described:?}"
+    );
+
+    // The same destination whose BACKUP prefix derives no key is served, which is what makes
+    // the refusal above about that location's namespace and not about the backup itself.
+    let served_stream = "partition-key-backup-served";
+    let (status, served) = emulator
+        .call(
+            "CreateDeliveryStream",
+            json!({
+                "DeliveryStreamName": served_stream,
+                "DeliveryStreamType": "DirectPut",
+                "ExtendedS3DestinationConfiguration": partitioned_destination("backup/"),
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "the create must be served, got {served:?}");
+    let (status, described) = emulator
+        .call(
+            "DescribeDeliveryStream",
+            json!({ "DeliveryStreamName": served_stream }),
+        )
+        .await;
+    assert_eq!(status, 200, "the describe got {described:?}");
+    let destination = &described["DeliveryStreamDescription"]["Destinations"][0]
+        ["ExtendedS3DestinationDescription"];
+    assert_eq!(
+        destination["S3BackupDescription"]["Prefix"].as_str(),
+        Some("backup/"),
+        "the description echoes the backup prefix, got {destination:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_update_whose_prefixes_break_a_rule_leaves_the_destination_as_it_was() {
     let emulator = Emulator::new();
     let stream = "prefix-updated";
@@ -646,5 +904,90 @@ async fn an_update_whose_prefixes_break_a_rule_leaves_the_destination_as_it_was(
         destination["ErrorOutputPrefix"].as_str(),
         Some("updated-err/!{firehose:error-output-type}/"),
         "the served update writes the error output prefix, got {destination:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_update_moving_a_prefix_onto_a_partition_key_needs_dynamic_partitioning() {
+    let emulator = Emulator::new();
+    let stream = "partition-key-updated";
+    let (status, created) = emulator
+        .call(
+            "CreateDeliveryStream",
+            json!({
+                "DeliveryStreamName": stream,
+                "DeliveryStreamType": "DirectPut",
+                "S3DestinationConfiguration": s3_configuration(),
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "the create got {created:?}");
+    emulator.await_active(stream).await;
+
+    let described = emulator
+        .call(
+            "DescribeDeliveryStream",
+            json!({ "DeliveryStreamName": stream }),
+        )
+        .await
+        .1;
+    let description = &described["DeliveryStreamDescription"];
+    let version = description["VersionId"]
+        .as_str()
+        .expect("the description carries a version id")
+        .to_string();
+    let destination_id = description["Destinations"][0]["DestinationId"]
+        .as_str()
+        .expect("the description carries a destination id")
+        .to_string();
+
+    // The destination this update leaves in force partitions nothing dynamically — the plain
+    // Amazon S3 spelling declares no such member at all — so the partition key its prefix
+    // would derive is one nothing would ever expand.
+    let (status, refused) = emulator
+        .call(
+            "UpdateDestination",
+            json!({
+                "DeliveryStreamName": stream,
+                "CurrentDeliveryStreamVersionId": version,
+                "DestinationId": destination_id,
+                "S3DestinationUpdate": {
+                    "Prefix": "tenants/!{partitionKeyFromQuery:tenant}/",
+                    "ErrorOutputPrefix": "errors/!{firehose:error-output-type}/",
+                },
+            }),
+        )
+        .await;
+    assert_eq!(status, 400, "the update must be refused, got {refused:?}");
+    assert_eq!(
+        error_code(&refused),
+        "InvalidArgumentException",
+        "expected InvalidArgumentException, got {refused:?}"
+    );
+    assert_eq!(
+        error_message(&refused),
+        PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING,
+        "expected {PARTITION_KEY_WITHOUT_DYNAMIC_PARTITIONING:?}, got {refused:?}"
+    );
+
+    // Nothing of the destination moved: the stored prefix and the stream's version stand.
+    let (status, after) = emulator
+        .call(
+            "DescribeDeliveryStream",
+            json!({ "DeliveryStreamName": stream }),
+        )
+        .await;
+    assert_eq!(status, 200, "the describe after the refusal got {after:?}");
+    let description = &after["DeliveryStreamDescription"];
+    assert_eq!(
+        description["VersionId"].as_str(),
+        Some(version.as_str()),
+        "the refused update must not move the version, got {description:?}"
+    );
+    let destination = &description["Destinations"][0]["S3DestinationDescription"];
+    assert_eq!(
+        destination["Prefix"].as_str(),
+        Some("raw/"),
+        "the refused update must leave the stored prefix, got {destination:?}"
     );
 }

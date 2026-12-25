@@ -174,8 +174,10 @@ pub fn resource_kind(arn: &str) -> Option<MissingResource> {
 }
 
 /// What a tagging call whose ARN addresses no resource answers: the not-found sentence
-/// Amazon Personalize words for the KIND the ARN names, the same sentence that kind's own
-/// describe and delete read.
+/// Amazon Personalize words for the KIND the ARN names, the same sentence a READ of that
+/// kind reads — a tagging call resolves the resource it tags rather than deleting it, so it
+/// is worded like a reference and not like that kind's own delete
+/// ([`super::delete_not_found_message`]).
 ///
 /// An ARN naming a kind this service holds no resources of reads the Arn-generic sentence,
 /// so the refusal is the same whether the kind is one this emulator keeps a map for.

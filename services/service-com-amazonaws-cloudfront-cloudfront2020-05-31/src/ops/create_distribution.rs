@@ -521,15 +521,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ));
         }
-        // A Lambda@Edge association fires only where the function's execution role admits
-        // the assume the edge makes of it, so a configuration naming a role this emulator's
-        // records show it could not be invoked under is refused BEFORE a distribution — or
-        // the socket its edge would be served on — exists. The ARN rule answers first (an
-        // association that names no published version has no role to resolve), and the
-        // resolution is a bounded number of reads of other services' records, taken before
-        // the store is locked.
+        // A Lambda@Edge association fires only where the EDGE can run the function version it
+        // names — the architecture it was built for, the environment it carries and the trust
+        // policy of its execution role — so a configuration naming a version this emulator's
+        // records show the edge could not invoke is refused BEFORE a distribution, or the
+        // socket its edge would be served on, exists. The ARN rules answer first (an
+        // association that names no published version of the edge's own Region has no function
+        // configuration to resolve), and the resolution is a bounded number of reads of other
+        // services' records, taken before the store is locked.
         if let Some(message) =
-            crate::state::edge_association_role_refusal(ctx, &input.distribution_config).await
+            crate::state::edge_association_refusal(ctx, &input.distribution_config).await
         {
             return Err(create_refusal(
                 crate::state::CreateRefusal::InvalidLambdaFunctionAssociation(message),

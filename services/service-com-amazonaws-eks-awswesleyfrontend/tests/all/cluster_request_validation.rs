@@ -24,7 +24,8 @@
 //! `tests/all/wire.rs`; the cluster request builders are `cluster_lifecycle`'s.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    MAX_CLUSTER_NAME_LEN, MAX_LIST_MAX_RESULTS, MIN_LIST_MAX_RESULTS,
+    cluster_versions_max_results_message, MAX_CLUSTER_NAME_LEN, MAX_LIST_MAX_RESULTS,
+    MIN_CLUSTER_VERSIONS_MAX_RESULTS, MIN_LIST_MAX_RESULTS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -60,8 +61,9 @@ fn too_long(member: &str, maximum: usize) -> String {
     format!("The parameter {member} should not be greater than {maximum} characters.")
 }
 
-/// The sentence a `maxResults` outside its modelled `@range` earns, whose two numbers
-/// are the bounds the model declares for every `maxResults` of this API.
+/// The sentence a `maxResults` outside its modelled `@range` earns on the listings that
+/// state the general one, whose two numbers are the bounds the model declares for every
+/// `maxResults` of this API.
 fn page_size_out_of_range() -> String {
     format!("maxResults needs to be between {MIN_LIST_MAX_RESULTS} and {MAX_LIST_MAX_RESULTS}")
 }
@@ -317,31 +319,48 @@ async fn an_omitted_required_parameter_is_refused_in_the_services_own_sentence()
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a page size outside the bounds the model declares for it is refused with the
-// sentence this service states for `maxResults`, whatever listing it was sent to.
+// RULE: a page size outside the range its own listing accepts is refused with the
+// sentence that listing states for `maxResults` — the cluster listing is held to the
+// bounds the model declares, while the published cluster-version calendar accepts a
+// page size of zero as "no page limit" and states a sentence of its own.
 // ---------------------------------------------------------------------------
+
+/// One listing of this slice as the page-size table names it: the operation, the path it
+/// is addressed at, the smallest page size it ACCEPTS, and the sentence it refuses one
+/// outside that range with.
+type PagedListing = (&'static str, &'static str, i64, fn() -> String);
 
 #[tokio::test]
 async fn a_page_size_outside_the_published_bounds_is_refused_in_the_services_own_sentence() {
     let router = emulator();
     create(&router, &minimal_request("paged")).await;
 
-    // The listings of this slice, each bounding `maxResults` 1..100, and the values
-    // that miss those bounds: each published bound's own far side, far past it, and a
-    // negative page.
-    let listings: [(&str, &str); 2] = [
-        ("ListClusters", "/clusters"),
-        ("DescribeClusterVersions", "/cluster-versions"),
-    ];
-    let outside: [(&str, i64); 4] = [
-        ("one below the minimum", MIN_LIST_MAX_RESULTS - 1),
-        ("one past the maximum", MAX_LIST_MAX_RESULTS + 1),
-        ("far past the maximum", 1_000),
-        ("a negative page", -1),
+    // The listings of this slice, with the range each ACCEPTS and the sentence each
+    // states, and the values that miss those ranges: each accepted bound's own far
+    // side, far past the maximum, and a negative page.
+    let listings: [PagedListing; 2] = [
+        (
+            "ListClusters",
+            "/clusters",
+            MIN_LIST_MAX_RESULTS,
+            page_size_out_of_range,
+        ),
+        (
+            "DescribeClusterVersions",
+            "/cluster-versions",
+            MIN_CLUSTER_VERSIONS_MAX_RESULTS,
+            cluster_versions_max_results_message,
+        ),
     ];
 
-    for (operation, path) in listings {
-        for (case, size) in outside {
+    for (operation, path, minimum, sentence) in listings {
+        let expected = sentence();
+        for (case, size) in [
+            ("one below the minimum it accepts", minimum - 1),
+            ("one past the maximum", MAX_LIST_MAX_RESULTS + 1),
+            ("far past the maximum", 1_000),
+            ("a far negative page", -100),
+        ] {
             let answer = call(
                 &router,
                 REGION,
@@ -361,16 +380,15 @@ async fn a_page_size_outside_the_published_bounds_is_refused_in_the_services_own
             );
             assert_eq!(
                 answer.message(),
-                page_size_out_of_range(),
-                "case {operation}/{case}: expected {:?}, got {:?}",
-                page_size_out_of_range(),
+                expected,
+                "case {operation}/{case}: expected {expected:?}, got {:?}",
                 answer.message()
             );
         }
 
-        // Each published bound itself is a page this service serves.
+        // Each bound of the range it accepts is a page this service serves.
         for (case, size) in [
-            ("the minimum", MIN_LIST_MAX_RESULTS),
+            ("the minimum it accepts", minimum),
             ("the maximum", MAX_LIST_MAX_RESULTS),
         ] {
             let answer = call(
@@ -457,42 +475,68 @@ async fn a_next_token_this_service_did_not_issue_is_refused_in_the_services_own_
 async fn the_cluster_version_filters_are_refused_in_the_services_own_sentences() {
     let router = emulator();
 
-    // Rows differ along HOW the status misses the value set the model declares for the
-    // filter (`ClusterVersionStatus` is `unsupported | standard-support |
-    // extended-support`, `smithy_query(query="shape", shape="ClusterVersionStatus")`):
-    // a separator swapped, the case changed, a value of the OTHER spelling of the same
-    // filter, and a word.
-    for status in [
-        "standard_support",
-        "STANDARD-SUPPORT",
-        "STANDARD_SUPPORT",
-        "bogus",
-    ] {
-        let answer = describe_versions(&router, &format!("status={status}")).await;
-        assert_eq!(
-            answer.status, 400,
-            "case {status:?}: expected HTTP 400, got {answer:?}"
-        );
-        assert_eq!(
-            error_code(&answer),
-            INVALID_PARAMETER,
-            "case {status:?}: expected {INVALID_PARAMETER}, got {answer:?}"
-        );
-        assert_eq!(
-            answer.message(),
-            format!("Provided Cluster Status is invalid: {status}"),
-            "case {status:?}: expected the status sentence, got {:?}",
-            answer.message()
-        );
+    // Rows differ along WHICH spelling of the filter carried the value — the deprecated
+    // `status`, judged against `ClusterVersionStatus` (`unsupported | standard-support |
+    // extended-support`), and its replacement `versionStatus`, judged against
+    // `VersionStatus` (`UNSUPPORTED | STANDARD_SUPPORT | EXTENDED_SUPPORT`),
+    // `smithy_query(query="shape", shape="ClusterVersionStatus,VersionStatus")` — and
+    // along HOW the value misses that set: a separator swapped, the case changed, a value
+    // of the OTHER spelling of the same filter, a status this API does not publish at all,
+    // and a word. Both spellings name the same lifecycle state, so both earn the one
+    // sentence.
+    for member in ["status", "versionStatus"] {
+        for value in [
+            "standard_support",
+            "STANDARD-SUPPORT",
+            "STANDARD_SUPPORT",
+            "standard-support",
+            "RETIRED_SUPPORT",
+            "bogus",
+        ] {
+            // Each spelling's own declared values are served rather than refused, and are
+            // asserted below; this loop holds only the values outside BOTH sets.
+            let declared = match member {
+                "status" => ["unsupported", "standard-support", "extended-support"],
+                _ => ["UNSUPPORTED", "STANDARD_SUPPORT", "EXTENDED_SUPPORT"],
+            };
+            if declared.contains(&value) {
+                continue;
+            }
+            let case = format!("{member}={value}");
+            let answer = describe_versions(&router, &format!("{member}={value}")).await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: expected HTTP 400, got {answer:?}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                INVALID_PARAMETER,
+                "case {case:?}: expected {INVALID_PARAMETER}, got {answer:?}"
+            );
+            assert_eq!(
+                answer.message(),
+                format!("Provided Cluster Status is invalid: {value}"),
+                "case {case:?}: expected the status sentence, got {:?}",
+                answer.message()
+            );
+        }
     }
 
-    // Every value the model DOES declare for that filter is served.
-    for status in ["unsupported", "standard-support", "extended-support"] {
-        let answer = describe_versions(&router, &format!("status={status}")).await;
-        assert_eq!(
-            answer.status, 200,
-            "case {status:?}: a declared status filter is served, got {answer:?}"
-        );
+    // Every value the model DOES declare for either spelling is served.
+    for (member, declared) in [
+        ("status", ["unsupported", "standard-support", "extended-support"]),
+        (
+            "versionStatus",
+            ["UNSUPPORTED", "STANDARD_SUPPORT", "EXTENDED_SUPPORT"],
+        ),
+    ] {
+        for value in declared {
+            let answer = describe_versions(&router, &format!("{member}={value}")).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {member}={value:?}: a declared status filter is served, got {answer:?}"
+            );
+        }
     }
 
     // Rows differ along HOW the version list misses the form its own refusal states:

@@ -21,7 +21,8 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, create_entry, create_profile, emulator, error_code, field_constraint, id_of,
-    semantic_error, CACHE_EXTENSION, PARAMETERS_EXTENSION, SECRETS_EXTENSION,
+    required_capability_paths, semantic_error, CACHE_EXTENSION, PARAMETERS_EXTENSION,
+    SECRETS_EXTENSION,
 };
 
 /// The releases the seeded catalog publishes for [`SECRETS_EXTENSION`], newest last.
@@ -386,11 +387,17 @@ async fn an_approved_capability_carries_the_specification_the_release_declares()
         let router = emulator();
         let profile = format!("capability-case-{row:02}");
         create_profile(&router, &profile).await;
+        // Beside the path under test, the extension's mandatory capabilities: a binding that
+        // leaves one of those unapproved is refused, whatever else it approves.
+        let mut approve = required_capability_paths(&router, extension).await;
+        if !approve.iter().any(|granted| granted == path) {
+            approve.push(path.to_string());
+        }
         let (status, entry) = create_entry(
             &router,
             &profile,
             extension,
-            json!({ "approve": [path] }),
+            json!({ "approve": approve }),
         )
         .await;
         assert_eq!(status, 201, "case {case:?}: got {entry}");
@@ -403,8 +410,8 @@ async fn an_approved_capability_carries_the_specification_the_release_declares()
                 .as_object()
                 .map(|approved| approved.len())
                 .unwrap_or_default(),
-            1,
-            "case {case:?}: only the approved path is reported, got {entry}"
+            approve.len(),
+            "case {case:?}: only the approved paths are reported, got {entry}"
         );
 
         let (_, read) = call(

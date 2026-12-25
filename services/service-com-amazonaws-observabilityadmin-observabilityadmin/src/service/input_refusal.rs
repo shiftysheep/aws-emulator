@@ -136,15 +136,19 @@ fn no_supported_provider(
 }
 
 /// One operation's door: the shared wrapper, with this service's own sentence attached where
-/// the operation's input declares the union that selects a provider and not otherwise.
+/// the operation's input declares the union that selects a provider and not otherwise — and,
+/// in front of it, the layer that states the collection a clause about a collection member
+/// quotes ([`super::quoted_collections`]), which every operation is served through for the
+/// reason stated there.
 fn door<Op: Operation + 'static>(
     served: &dyn ErasedServiceDefinition,
 ) -> (&'static str, Box<dyn ErasedOperation>) {
-    if selects_a_provider(Op::INPUT_SCHEMA) {
+    let stated = if selects_a_provider(Op::INPUT_SCHEMA) {
         StatingEveryAbsence::<Op>::serving_further(served, no_supported_provider)
     } else {
         StatingEveryAbsence::<Op>::serving(served)
-    }
+    };
+    super::quoted_collections::QuotingSubmittedCollections::<Op>::serving(stated)
 }
 
 /// Every modelled operation of this service behind the door, keyed by the routing key the

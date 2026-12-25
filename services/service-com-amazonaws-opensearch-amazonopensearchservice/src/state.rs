@@ -865,28 +865,34 @@ pub fn tagged_resource_absent() -> ValidationException {
 /// the record and materialised by whichever later call reads it — nothing sleeps.
 ///
 /// Work on the DOMAIN itself has its own, longer span ([`DOMAIN_WORK`]), and the copy a
-/// package's import starts is already done by the time that import answers
-/// ([`PACKAGE_COPY`]).
+/// package's import starts its own, shorter one ([`PACKAGE_COPY`]).
 pub const PROVISIONING: Duration = Duration::from_millis(500);
 
-/// How much of a package import's copy is still outstanding once the call that started it
-/// has answered: NONE of it, which is why this span is empty.
+/// How long the copy a package's content import starts is OUTSTANDING: the window the
+/// package rests `COPYING` in before the clock owes it the status that copy leaves it in.
 ///
-/// A package's content copy is work this emulator PERFORMS rather than work it waits for:
-/// the call that imports the content reads the bytes of the Amazon S3 object the request
-/// named inside that call ([`imported_content`]) and records them on the revision it mints,
-/// so by the time the answer is written the copy has happened and there is nothing left for
-/// a clock to make due. The call therefore answers the status the service reports for an
-/// import it has accepted (`COPYING`), and the stored record is owed `AVAILABLE` from the
-/// instant that answer leaves — so the next read of the package, whichever read path it
-/// comes through, reports the revision in place.
+/// The window is what makes a package a SINGLE-writer resource. The service copies one
+/// import of a package's content at a time, so a package whose copy is still outstanding is
+/// not in a state to take another import, and the call that asks for one is refused
+/// (`crate::ops::update_package`) rather than overtaking the copy in flight. That refusal is
+/// reachable only while the copy IS outstanding, which is why the span is not empty: two
+/// writers of one package that arrive at the same instant — on two threads, or back to back
+/// as one client's next call — must find the first import still being copied, so the window
+/// has to outlast the gap between two such calls.
 ///
-/// This is NOT the shape of a transition whose work is still outstanding afterwards: the
-/// provisioning a `CreateDomain` starts has a cluster to bring up behind it, so it keeps a
-/// window of its own ([`DOMAIN_PROVISIONING`]) and a caller acting inside that window still
-/// reads the domain coming up. Nothing sleeps for either: the due instant is stored on the
-/// record and materialised by whichever later call reads it.
-pub const PACKAGE_COPY: Duration = Duration::ZERO;
+/// It is deliberately SHORTER than every other span this module owes, and the two sides of
+/// that choice are what fix it rather than taste, so a later reader does not widen it. Below
+/// it: two writers of one package that arrive at the same instant must both meet the copy in
+/// flight, and a client's two calls can be milliseconds apart, so the window cannot be
+/// empty. Above it: a client that revises a package's content revises it again as its next
+/// step — recorded behaviour has a client importing the next revision of one package about a
+/// second and a half after the previous one and EVERY one of those imports accepted — so a
+/// window that outlasted that cadence would refuse a revision the service takes. Half a
+/// second sits inside both bounds. OpenSearch Service takes longer over the copy itself;
+/// nothing sleeps for this one either: the due instant is stored on the record and
+/// materialised by whichever later call reads it ([`Package::settle`]), so the first read
+/// taken past the window reports the revision in place and the client's wait ends there.
+pub const PACKAGE_COPY: Duration = Duration::from_millis(500);
 
 /// How long work on a domain that already EXISTS takes before the clock owes its outcome:
 /// a configuration change an `UpdateDomainConfig` started, an engine version upgrade, a

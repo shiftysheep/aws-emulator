@@ -199,7 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !owns_tables {
             return Err(DeleteIntermediateTableErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(st::authorization_denied_message(Self::NAME, &membership.arn)),
+                    // Worded as every member-ability refusal of this service is
+                    // (`st::member_ability_denied_message`): the decision was taken on the
+                    // membership's GRANT, not on the caller's IAM policy.
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_QUERY,
+                    )),
                     reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )
@@ -207,28 +214,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Scoped to the membership in the path, exactly as the read is: a table of another
-        // membership is not deletable here either. "The delete is idempotent": once the
-        // identifier names no table under this membership the deletion it asks for has already
-        // happened, so the call reports the same success as the one that removed it rather than
-        // a failure — a client that retries a delete, or deletes what it already deleted, is
-        // told the resource is gone either way.
-        let removed = store
+        // membership is not deletable here either, and an identifier this membership holds no
+        // table under is the same `ResourceNotFoundException` the read of that table answers.
+        // "The delete is idempotent" is retry safety — repeating the SAME delete removes the
+        // table once and never twice — not a promise that an identifier naming nothing is
+        // accepted, so a client that reconciles against the delete's own answer can still tell
+        // "I removed it" from "there was nothing there".
+        let Some(id) = store
             .intermediate_table_in(
                 &input.membership_identifier,
                 &input.intermediate_table_identifier,
             )
-            .map(|table| table.id.clone());
-        if let Some(id) = removed {
-            // The record, its order entry, its name index entry and its tags go together, so the
-            // membership can hold a new table under this name afterwards and no tags stay
-            // reachable through an ARN nothing is stored at.
-            store.remove_intermediate_table(&id);
-            ::tracing::debug!(
-                membership = %input.membership_identifier,
-                intermediate_table = %id,
-                "deleted an intermediate table"
-            );
-        }
+            .map(|table| table.id.clone())
+        else {
+            return Err(DeleteIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::intermediate_table_not_found_message(
+                        &input.intermediate_table_identifier,
+                        &input.membership_identifier,
+                    ),
+                    resource_id: input.intermediate_table_identifier,
+                    resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // The record, its order entry, its name index entry and its tags go together, so the
+        // membership can hold a new table under this name afterwards and no tags stay
+        // reachable through an ARN nothing is stored at.
+        store.remove_intermediate_table(&id);
+        ::tracing::debug!(
+            membership = %input.membership_identifier,
+            intermediate_table = %id,
+            "deleted an intermediate table"
+        );
 
         Ok(DeleteIntermediateTableOutput {})
     }

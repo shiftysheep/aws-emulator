@@ -498,9 +498,14 @@ async fn a_constraint_violation_states_the_member_and_no_value_of_the_request() 
         (
             "an EnvironmentType outside the modelled value set",
             emulator.create(enum_body).await,
+            // The value set is listed in the order the front door's own table over those
+            // values is walked, which for this two-value type puts `VMWARE` first: both
+            // values sit in one bucket of that table and a shared bucket is read from the
+            // head each value was pushed onto
+            // (`service_common::validation_message::in_hashed_enum_order`).
             one_violation(
                 "Value at 'environmentType' failed to satisfy constraint: Member must satisfy \
-                 enum value set: [EC2, VMWARE]",
+                 enum value set: [VMWARE, EC2]",
             ),
             "CONTAINER",
         ),
@@ -550,8 +555,8 @@ async fn a_constraint_violation_states_the_member_and_no_value_of_the_request() 
         );
     }
 
-    // A member the request left out sent no value to leave out, so it keeps the clause AWS
-    // states for an absent one.
+    // A member the request left out sent no value to leave out either, so its clause carries
+    // no value segment at all — not even the word `null` in the place a value would go.
     let mut absent = create_body("absent-name", "EC2", UNRESOLVED_ROLE_ARN);
     absent
         .as_object_mut()
@@ -568,7 +573,7 @@ async fn a_constraint_violation_states_the_member_and_no_value_of_the_request() 
     assert_eq!(
         answer.message(),
         one_violation(
-            "Value null at 'applianceName' failed to satisfy constraint: Member must not be null"
+            "Value at 'applianceName' failed to satisfy constraint: Member must not be null"
         ),
         "a create carrying no ApplianceName: got {:?}",
         answer.message()

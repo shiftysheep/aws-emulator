@@ -4,7 +4,10 @@
 //! over HTTP through the same router the emulator serves with.
 //!
 //! Every assertion in those suites reads the response the service computed from its
-//! store; no suite reaches into the state struct, so an echoed or canned answer fails.
+//! store; a suite reaches into the state struct only for a resource NO operation of this
+//! emulator can mint yet (a product API page: `CreateProductApiPage` is still a
+//! scaffold), and even then it asserts only on what the service answered, so an echoed or
+//! canned answer fails.
 #![allow(dead_code)]
 
 use std::sync::Arc;
@@ -50,6 +53,10 @@ pub const MAX_PAGES_PER_PRODUCT: usize = 40;
 /// One emulator: a router with only this service mounted, over one shared engine.
 pub struct Emulator {
     router: MultiServiceRouter,
+    /// The engine the mounted service was built from — the ONE store every handler
+    /// reads, so a suite can seed a resource no operation mints yet and then observe it
+    /// through the service's own answers.
+    pub engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -58,8 +65,8 @@ impl Emulator {
         let mut router = MultiServiceRouter::new();
         // The signature itself is not under test here; routing, handlers and state are.
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
     }
 
     /// Dispatch a request and hand back the status and the parsed JSON body
@@ -149,6 +156,18 @@ impl Emulator {
             &Value::Null,
         )
         .await
+    }
+
+    /// `ListProductApiPages` for `product_id` with the query string `query` (already
+    /// assembled, without `?`).
+    pub async fn list_product_api_pages(&self, product_id: &str, query: &str) -> Answer {
+        let path = format!("/products/{}/apipages", encode(product_id));
+        let uri = if query.is_empty() {
+            path
+        } else {
+            format!("{path}?{query}")
+        };
+        self.call("GET", &uri, &Value::Null).await
     }
 
     pub async fn create_product_page(&self, product_id: &str, request: &Value) -> Answer {

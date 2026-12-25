@@ -47,6 +47,11 @@ const MARKED_FOR_DELETION_MESSAGE: &str =
 const CDP_API_KEY_SECRET: &str =
     "YWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjZA==";
 
+// The Stripe Privy `authorizationPrivateKey` in the key format that vendor issues one in,
+// which the create of a `MANAGED` Privy provider likewise requires: the suite that pins that
+// rule owns the fixture (`super::payment_credential_key_material`).
+use crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY;
+
 /// The emulator the rows run against: the control plane, and Secrets Manager beside it on the
 /// one shared engine.
 struct Emulator {
@@ -346,7 +351,7 @@ fn rows() -> Vec<Row> {
                     "appId": "privy-app",
                     "authorizationId": "privy-authorization",
                     "appSecret": "cHJpdnktYXBwLXNlY3JldA==",
-                    "authorizationPrivateKey": "cHJpdnktcHJpdmF0ZS1rZXk=",
+                    "authorizationPrivateKey": PRIVY_AUTHORIZATION_PRIVATE_KEY,
                 }},
             }),
             minted: vec![PRIVY_APP_SECRET_POINTER, PRIVY_PRIVATE_KEY_POINTER],
@@ -372,7 +377,7 @@ fn rows() -> Vec<Row> {
                         "secretId": "my/own/privy-app-secret",
                         "jsonKey": "privyAppSecret",
                     },
-                    "authorizationPrivateKey": "cHJpdnktcHJpdmF0ZS1rZXk=",
+                    "authorizationPrivateKey": PRIVY_AUTHORIZATION_PRIVATE_KEY,
                 }},
             }),
             minted: vec![PRIVY_PRIVATE_KEY_POINTER],

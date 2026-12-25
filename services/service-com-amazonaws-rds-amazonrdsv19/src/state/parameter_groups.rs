@@ -1418,6 +1418,12 @@ pub const POSTGRES_FORCE_SSL_PARAMETER: &str = "rds.force_ssl";
 /// carries: an entry outside the releases the line names, and one the lists of the earlier
 /// lines do not carry, are both outside the family's parameters.
 ///
+/// A family publishes the entries of its ENGINE's catalog, which is also what decides an entry
+/// only one of the engines sharing that catalog publishes
+/// (`crate::ops::describe_engine_default_parameters::parameter_published_only_by`): such an
+/// entry is a setting of that engine's own build, so no family of another engine of the
+/// vocabulary carries it at any release.
+///
 /// A family is one release line of one engine (`mysql8.0`, `aurora-postgresql16`,
 /// `sqlserver-ee-15.0`), and a parameter exists in the engine from the release that
 /// introduced it until the release that removed it: the first is the fact a catalog entry's
@@ -1451,6 +1457,15 @@ pub fn family_carries_parameter(family: &str, spec: &ClusterParameterSpec) -> bo
     else {
         return true;
     };
+    // An entry only ONE engine of a shared catalog publishes is carried by that engine's
+    // families alone, whatever release either engine is at: the other engines of the
+    // vocabulary run a server with no setting of that name
+    // (`crate::ops::describe_engine_default_parameters::parameter_published_only_by`).
+    if crate::ops::describe_engine_default_parameters::parameter_published_only_by(spec.name)
+        .is_some_and(|publisher| !publisher.eq_ignore_ascii_case(engine))
+    {
+        return false;
+    }
     if !crate::ops::describe_engine_default_parameters::family_version_is_in_catalog_numbering(
         engine,
     ) {

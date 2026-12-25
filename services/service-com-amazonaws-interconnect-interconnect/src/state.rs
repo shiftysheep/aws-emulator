@@ -38,7 +38,12 @@
 //! the handler, never copied from the request.
 
 pub mod direct_connect;
+mod id_allocation;
 pub mod partner_availability;
+
+/// The ONE rule a server-owned value that becomes the KEY of a store map is drawn by,
+/// which every mint site of this service allocates through.
+pub use id_allocation::allocate_free_key;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -125,10 +130,11 @@ pub const MAX_CONNECTIONS: usize = 200;
 /// room (a live connection is never dropped — the quota refuses those instead).
 pub const MAX_STORED_RECORDS: usize = MAX_CONNECTIONS * 2;
 
-/// How many times `CreateConnection` re-rolls a random `ConnectionId` before giving
-/// up. Bounded so the allocation loop cannot spin on the shared lock; with eight
-/// hex characters against at most [`MAX_CONNECTIONS`] records, exhausting it means
-/// the random source is broken, which is a server fault.
+/// How many times a server-owned value that KEYS a store map is re-rolled before the
+/// allocation gives up ([`allocate_free_key`]). Bounded so the allocation loop cannot
+/// spin on the shared lock; with the published widths of those values against at most
+/// [`MAX_CONNECTIONS`] records, exhausting it means the random source is broken, which
+/// is a server fault.
 pub const ID_ALLOCATION_ATTEMPTS: usize = 16;
 
 /// A state change the clock owes a connection: at `due`, its state becomes `state`.

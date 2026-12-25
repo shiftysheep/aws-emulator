@@ -42,6 +42,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         ECR_REGISTRY_POLICY => Some(Provisioner::EcrRegistryPolicy),
         ECR_REPLICATION_CONFIGURATION => Some(Provisioner::EcrReplicationConfiguration),
         EC2_VPC => Some(Provisioner::Ec2Vpc),
+        ec2_instance_connect_endpoints::EC2_INSTANCE_CONNECT_ENDPOINT => {
+            Some(Provisioner::Ec2InstanceConnectEndpoint)
+        }
         EC2_SUBNET => Some(Provisioner::Ec2Subnet),
         EC2_SECURITY_GROUP => Some(Provisioner::Ec2SecurityGroup),
         EC2_VOLUME => Some(Provisioner::Ec2Volume),
@@ -712,6 +715,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
                 appstream_resources::resource_of(resource_type)
                     .map(Provisioner::AppStreamResource)
             })
+            // The five EC2 Image Builder types are catalogued beside their own arms the same
+            // way ([`imagebuilder_resources`]).
+            .or_else(|| {
+                imagebuilder_resources::resource_of(resource_type)
+                    .map(Provisioner::ImageBuilderResource)
+            })
             // The four Amazon Connect Cases types are catalogued beside their own arms the
             // same way ([`cases_resources`]).
             .or_else(|| {
@@ -728,6 +737,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 service_catalog_constraints::Kind::of(resource_type)
                     .map(Provisioner::ServiceCatalogConstraint)
+            })
+            // The tag option, its association and a portfolio's principal grant are catalogued
+            // beside their own arms the same way ([`service_catalog_tag_options`]).
+            .or_else(|| {
+                service_catalog_tag_options::resource_of(resource_type)
+                    .map(Provisioner::ServiceCatalogTagOptionResource)
             }),
     }
 }

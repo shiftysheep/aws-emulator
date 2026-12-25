@@ -633,10 +633,10 @@ async fn resource_type_filters_select_mq_resources() {
 }
 
 /// An ARN of this namespace that Amazon MQ holds no resource for is answered per RESOURCE,
-/// with that service's own refusal: its tagging path classifies such an ARN as a bad request
-/// naming the ARN, so its `BadRequestException`, its 400 and that sentence. The other ARNs of
-/// the same batch are tagged, nothing is created for the failed entry, and the same holds for
-/// `UntagResources`.
+/// with that service's own refusal: its tagging path classifies an ARN addressing a taggable
+/// resource it does not hold as that MISSING resource, so its `NotFoundException`, its 404
+/// and its fixed sentence. The other ARNs of the same batch are tagged, nothing is created
+/// for the failed entry, and the same holds for `UntagResources`.
 #[tokio::test]
 async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
     let router = emulator();
@@ -700,9 +700,9 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
         .await;
         assert_eq!(
             (status, code.as_str()),
-            (400, "BadRequestException"),
-            "case {case:?}: mq:CreateTags must refuse the ARN as a bad request, got {status} \
-             with body {refused}"
+            (404, "NotFoundException"),
+            "case {case:?}: mq:CreateTags must refuse the ARN as a missing resource, got \
+             {status} with body {refused}"
         );
         let sentence = error_message(&refused);
 
@@ -737,8 +737,8 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
                     failure["ErrorMessage"].clone(),
                 ),
                 (
-                    json!(400),
-                    json!("BadRequestException"),
+                    json!(404),
+                    json!("NotFoundException"),
                     json!(sentence)
                 ),
                 "case {case:?} ({operation}): expected the owning service's own refusal \
@@ -757,13 +757,21 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
         .await;
         assert_eq!(
             (status, code.as_str(), error_message(&after)),
-            (400, "BadRequestException", sentence.clone()),
+            (404, "NotFoundException", sentence.clone()),
             "case {case:?}: a failed entry must create nothing, got {status} with body {after}"
         );
+        let (status, code, listed) = mq_with_code(
+            &router,
+            "GET",
+            &format!("/v1/tags/{arn}"),
+            None,
+        )
+        .await;
         assert_eq!(
-            mq_tags(&router, &arn).await,
-            BTreeMap::new(),
-            "case {case:?}: an ARN naming no resource must hold no tag"
+            (status, code.as_str(), error_message(&listed)),
+            (404, "NotFoundException", sentence.clone()),
+            "case {case:?}: an ARN naming no resource must hold no tag, got {status} with \
+             body {listed}"
         );
         let page = resources_for(&router, &arn).await;
         let arns = page_arns(&page);

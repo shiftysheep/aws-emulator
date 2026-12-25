@@ -271,9 +271,13 @@ async fn a_fifo_batch_with_an_unacceptable_entry_is_refused_whole() {
             bad_at: 2,
             status: 400,
             code: "InvalidParameterValue",
-            message: "Value not a token for parameter MessageDeduplicationId is invalid. \
-                      Reason: MessageDeduplicationId can only include alphanumeric and \
-                      punctuation characters. 1 to 128 in length."
+            // A batch refusal explains the fault of ONE entry, so it carries the rule that
+            // entry's value broke and hands the submitted value back no more than the
+            // entry's own result would. RECORDED: a batch entry whose
+            // `MessageDeduplicationId` is outside the published form is refused with this
+            // sentence.
+            message: "MessageDeduplicationId can only include alphanumeric and \
+                      punctuation characters. 1 to 128 in length"
                 .to_string(),
         },
         Row {

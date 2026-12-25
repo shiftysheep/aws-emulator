@@ -991,13 +991,30 @@ pub fn team_id_refusal(team_id: &str) -> Option<String> {
 }
 
 /// Why the `(teamId, channelId)` pair a request carried is outside the constraints those
-/// members declare, or `None` when both values are ones they admit — the entry point
-/// the operations that name a channel configuration by its pair
-/// (`CreateSlackChannelConfiguration`, `UpdateSlackChannelConfiguration` and
-/// `DeleteSlackChannelConfiguration`) go through. Every clause travels in one envelope, in
-/// the order the model declares the members. See [`slack_id_refusal`] for the rule.
+/// members declare, or `None` when both values are ones they admit — the entry point the one
+/// operation that names a channel configuration by its pair and carries no other member a
+/// channel write's rule reads (`DeleteSlackChannelConfiguration`) goes through. Every clause
+/// travels in one envelope, in the order the model declares the members.
+///
+/// The PAIR's view of [`channel_write_refusal`], exactly as [`channel_role_arn_refusal`] is
+/// that member's: the clauses are drawn by [`channel_write_violations`] over a request
+/// carrying these two members and no other member that rule reads, so which path names the
+/// `teamId` clause and which names the `channelId` clause, and in which order, is stated ONCE
+/// for every operation that carries the pair — an operation carrying it alone cannot name
+/// those two members differently from the writes that carry it beside `channelName` and
+/// `channelRoleArn`. Those two members are `None` here, so no clause of theirs can enter and
+/// the pass-role branch of [`channel_write_refusal`] cannot fire: the one class this view can
+/// answer is the validation envelope over the pair's own clauses, which is why it yields the
+/// message alone rather than a [`ChannelWriteRefusal`]. See [`slack_id_refusal`] for the rule
+/// each clause is drawn from.
 pub fn channel_pair_refusal(team_id: &str, channel_id: &str) -> Option<String> {
-    slack_id_refusal(&[(TEAM_ID_PATH, team_id), (CHANNEL_ID_PATH, channel_id)])
+    ::aws_smithy_schema_server::constraints::envelope(&channel_write_violations(
+        &ChannelWriteMembers {
+            team_id: Some(team_id),
+            channel_id: Some(channel_id),
+            ..ChannelWriteMembers::default()
+        },
+    ))
 }
 
 /// `accountAlias`'s declared `@pattern`, as the model spells it — ANCHORED, which is the
@@ -1175,10 +1192,15 @@ pub struct ChannelWriteMembers<'a> {
     pub channel_role_arn: Option<&'a str>,
 }
 
-/// Every clause the members a write carries draw from a declared constraint this service
+/// Every clause the members a request carries draw from a declared constraint this service
 /// applies by hand, in the order the model declares those members: `teamId` and `channelId`
 /// ([`slack_id_violations`]), `channelName` ([`channel_name_violations`]) and
 /// `channelRoleArn`'s declared `@length` maximum ([`channel_role_arn_length_violation`]).
+///
+/// The one place this crate states WHICH path names each of those members' clauses and in
+/// which order, so every operation carrying any subset of them — the writes, through
+/// [`channel_write_refusal`], and the pair view [`channel_pair_refusal`] — names the same
+/// member the same way. A member the request does not carry draws nothing.
 ///
 /// Collected rather than returned one at a time because the clauses of ONE request belong in
 /// ONE envelope: see [`channel_write_refusal`].

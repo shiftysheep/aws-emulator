@@ -114,7 +114,16 @@ struct Row {
 ///
 /// The queue carries the policy AWS documents for an SQS subscriber — the queue's own policy is
 /// what admits the delivery from the topic.
-async fn given_topic_with_a_queue(emulator: &Emulator, case: &str, name: &str) -> (String, String) {
+///
+/// `pub(crate)` because the suite about the notifications a MAINTENANCE-WINDOW task's command
+/// publishes reads the same topic the same way
+/// (`tests/all/maintenance_window_run_command_notifications.rs`), and a second copy of it would
+/// reach into Amazon SNS and Amazon SQS a second way.
+pub(crate) async fn given_topic_with_a_queue(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+) -> (String, String) {
     let created = emulator.sns(case, "CreateTopic", &[("Name", name)]).await;
     let topic_arn = Emulator::answered(&created, "TopicArn")
         .unwrap_or_else(|| panic!("case {case:?}: CreateTopic({name}) reported no TopicArn"));
@@ -214,7 +223,9 @@ async fn send_with_notification(
 /// received message is invisible afterwards, so the loop sees each message once. What is
 /// answered is the SUMMARY each notification carried, parsed out of the Amazon SNS envelope the
 /// queue holds (`Message`).
-async fn drain(emulator: &Emulator, case: &str, url: &str) -> Vec<Value> {
+///
+/// `pub(crate)` for the reason [`given_topic_with_a_queue`] is.
+pub(crate) async fn drain(emulator: &Emulator, case: &str, url: &str) -> Vec<Value> {
     /// How many `ReceiveMessage` calls one drain makes at most.
     const MAX_RECEIVES: usize = 4;
     let mut summaries = Vec::new();
@@ -248,7 +259,9 @@ async fn drain(emulator: &Emulator, case: &str, url: &str) -> Vec<Value> {
 /// Manager while it waits: the statuses are owed to the clock, so a summary that only arrived
 /// because something read the command would not be the behaviour under test. A drain takes what
 /// it reports off the queue, so what each attempt collects is kept.
-async fn notified_about(
+///
+/// `pub(crate)` for the reason [`given_topic_with_a_queue`] is.
+pub(crate) async fn notified_about(
     emulator: &Emulator,
     case: &str,
     url: &str,
@@ -277,7 +290,9 @@ async fn notified_about(
 }
 
 /// The summaries of `summaries` that are about the command `command_id`.
-fn about<'a>(summaries: &'a [Value], command_id: &str) -> Vec<&'a Value> {
+///
+/// `pub(crate)` for the reason [`given_topic_with_a_queue`] is.
+pub(crate) fn about<'a>(summaries: &'a [Value], command_id: &str) -> Vec<&'a Value> {
     summaries
         .iter()
         .filter(|summary| summary["commandId"] == json!(command_id))

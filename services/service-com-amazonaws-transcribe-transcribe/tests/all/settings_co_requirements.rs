@@ -19,11 +19,22 @@
 //!
 //! The emulator, the call and the answer assertions are the transcription-job suite's
 //! harness (`crate::transcription_jobs`), reused rather than stood up a second time.
+//!
+//! A read-back here has to meet the job the start stored while it is still being
+//! PROCESSED, because a transcription job reports the settings its request spelled until
+//! the completion the clock owes it is materialised and the ones it RAN with afterwards.
+//! So every job this suite starts is held in flight
+//! (`crate::transcription_jobs::hold_jobs_in_flight`) before it is read, rather than the
+//! read racing the span the job runs for; both ends of that timeline are pinned by
+//! [`the_settings_a_job_reports_follow_its_status_and_not_the_clock`], which waits for the
+//! finished job by polling its status.
+
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state::DEFAULT_NOTE_TEMPLATE;
 
-use crate::transcription_jobs::Transcribe;
+use crate::transcription_jobs::{hold_jobs_in_flight, release_held_job_completions, Transcribe};
 
 /// A `DataAccessRoleArn` of the form the model's `@pattern` allows, for the Medical
 /// Scribe rows (that operation models the member `@required`).
@@ -213,7 +224,7 @@ async fn a_start_satisfying_only_one_side_of_a_settings_pair_is_refused() {
 
 #[tokio::test]
 async fn a_start_whose_settings_pairs_hold_together_is_accepted_and_read_back() {
-    let transcribe = Transcribe::new();
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
 
     for family in families() {
         for (index, (row, settings)) in whole_settings().iter().enumerate() {
@@ -223,6 +234,14 @@ async fn a_start_whose_settings_pairs_hold_together_is_accepted_and_read_back() 
                 .call(family.start, start_request(&family, &name, settings))
                 .await
                 .ok(&case);
+            // Held as it is started ([`hold_jobs_in_flight`]): what a job reports its
+            // settings as depends on whether the completion the clock owes it has been
+            // materialised yet, so the read below meets the job still being processed —
+            // the state a host fast enough to need no hold meets — instead of racing the
+            // span it runs for
+            // ([`the_settings_a_job_reports_follow_its_status_and_not_the_clock`] is where
+            // both ends of that timeline are pinned).
+            hold_jobs_in_flight(&engine);
 
             let fetched = read(&transcribe, &family, &name).await;
             let job = fetched.ok(&case)[family.record].clone();
@@ -238,11 +257,116 @@ async fn a_start_whose_settings_pairs_hold_together_is_accepted_and_read_back() 
     }
 }
 
+/// The member both transcription families carry a job's status in
+/// (`smithy_query(query="shape", shape="TranscriptionJob,MedicalTranscriptionJob")`), which
+/// is the condition a wait for a finished job looks at.
+const JOB_STATUS_MEMBER: &str = "TranscriptionJobStatus";
+
+/// One row of [`the_settings_a_job_reports_follow_its_status_and_not_the_clock`]: the
+/// settings a start asks for, and the ones the job reports once it has FINISHED.
+///
+/// The two options the service switches on or off for every job — channel identification
+/// and alternative transcriptions — are reported at the value the job ran them at, so each
+/// is `false` on a finished job whose request asked for neither; the members that name a
+/// ceiling or a resource have no default and stay exactly as the request left them
+/// (`smithy_query(query="doc", shape="MedicalTranscriptionJob", member="Settings")`).
+fn reported_settings_rows() -> Vec<(&'static str, Value, Value)> {
+    vec![
+        (
+            "no Settings member at all",
+            Value::Null,
+            json!({"ChannelIdentification": false, "ShowAlternatives": false}),
+        ),
+        (
+            "channel identification switched on",
+            json!({"ChannelIdentification": true}),
+            json!({"ChannelIdentification": true, "ShowAlternatives": false}),
+        ),
+        (
+            "the speaker pair whole at the lowest published ceiling",
+            json!({"ShowSpeakerLabels": true, "MaxSpeakerLabels": 2}),
+            json!({
+                "ShowSpeakerLabels": true,
+                "MaxSpeakerLabels": 2,
+                "ChannelIdentification": false,
+                "ShowAlternatives": false
+            }),
+        ),
+        (
+            "the alternatives pair whole at the highest published ceiling",
+            json!({"ShowAlternatives": true, "MaxAlternatives": 10}),
+            json!({
+                "ShowAlternatives": true,
+                "MaxAlternatives": 10,
+                "ChannelIdentification": false
+            }),
+        ),
+    ]
+}
+
+/// WHICH settings a job reports is decided by its status, never by how long the host took
+/// to get to the read: a job still being processed reports the settings its request
+/// spelled, and one whose clock-owed completion has been materialised reports the settings
+/// it RAN with.
+///
+/// Neither end is raced. The first read is made with every started job HELD in flight
+/// ([`hold_jobs_in_flight`]), which is what the suite's own read-back assertions above rely
+/// on; the second is made after that hold is lifted
+/// ([`release_held_job_completions`]) and the finished job is waited for by POLLING its
+/// status through the harness's own loop — the condition, not a span — so a slow host only
+/// makes the loop look again.
+#[tokio::test]
+async fn the_settings_a_job_reports_follow_its_status_and_not_the_clock() {
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
+
+    for family in families() {
+        for (index, (row, settings, effective)) in reported_settings_rows().iter().enumerate() {
+            let case = format!("{} / {row}", family.case);
+            let name = format!("reported-settings-{index}");
+            transcribe
+                .call(family.start, start_request(&family, &name, settings))
+                .await
+                .ok(&case);
+            hold_jobs_in_flight(&engine);
+
+            let fetched = read(&transcribe, &family, &name).await;
+            let in_flight = fetched.ok(&case)[family.record]["Settings"].clone();
+            assert_eq!(
+                in_flight, *settings,
+                "case {case:?}: a job still being processed reports the settings its \
+                 request spelled, expected {settings:?}, got {in_flight:?}"
+            );
+
+            release_held_job_completions(&engine);
+            let finished = transcribe
+                .job_settled(
+                    family.read,
+                    family.read_name_member,
+                    family.record,
+                    JOB_STATUS_MEMBER,
+                    &name,
+                    None,
+                )
+                .await;
+            assert_eq!(
+                finished["Settings"], *effective,
+                "case {case:?}: a finished job reports the settings it ran with, expected \
+                 {effective:?}, got {:?}",
+                finished["Settings"]
+            );
+        }
+    }
+}
+
 /// The Medical Scribe family carries only the speaker pair (its settings shape has no
 /// alternatives members), and its own "one and only one of ChannelIdentification and
 /// ShowSpeakerLabels" rule already refuses a request that names no toggle — so the row
 /// that the pair rule alone decides is a speaker ceiling beside channel
 /// identification.
+///
+/// This family's jobs need no hold: completing one of them records where its output was
+/// written and nothing else, so the settings it reports are the same before and after the
+/// completion the clock owes it, and the read below cannot race that span.
 #[tokio::test]
 async fn a_medical_scribe_start_with_a_speaker_ceiling_and_no_partitioning_is_refused() {
     let transcribe = Transcribe::new();
@@ -343,13 +467,16 @@ const STAGED_MEDIA: &[&str] = &["s3://example-media/dictation.wav"];
 /// A custom medical vocabulary's terms come only from the table file at its
 /// `VocabularyFileUri`, so a build that makes one `READY` needs a store that serves
 /// that file ([`Transcribe::medical_vocabulary_ready`]).
-async fn given_the_object_store() -> Transcribe {
-    let transcribe = Transcribe::with_object_store();
+/// The engine it is mounted on is handed back with it, so a test whose read has to meet a
+/// job still being PROCESSED can hold that job's clock-owed completion
+/// ([`hold_jobs_in_flight`]) rather than race the span it runs for.
+async fn given_the_object_store() -> (Transcribe, Arc<engine::InMemoryEngine>) {
+    let (transcribe, engine) = Transcribe::with_object_store_keeping_its_engine();
     transcribe.given_media_objects(STAGED_MEDIA).await;
     // The medical and Medical Scribe rows direct their output into a bucket of their own,
     // and a start naming one the store does not hold is refused for that bucket.
     transcribe.given_output_buckets().await;
-    transcribe
+    (transcribe, engine)
 }
 
 /// A start whose `Settings.VocabularyName` names a custom medical vocabulary this
@@ -361,7 +488,7 @@ async fn given_the_object_store() -> Transcribe {
 /// subject, so every vocabulary here is waited out until its build settled `READY`.
 #[tokio::test]
 async fn a_start_naming_a_custom_medical_vocabulary_this_account_lacks_is_refused() {
-    let transcribe = given_the_object_store().await;
+    let (transcribe, engine) = given_the_object_store().await;
     let family = families()
         .into_iter()
         .find(|family| family.start == "StartMedicalTranscriptionJob")
@@ -409,6 +536,12 @@ async fn a_start_naming_a_custom_medical_vocabulary_this_account_lacks_is_refuse
             )
             .await
             .ok(&case);
+        // Held as it is started ([`hold_jobs_in_flight`]): a job reports the settings its
+        // request spelled until the completion the clock owes it has been materialised,
+        // and then the ones it RAN with, so the read below meets the job still being
+        // processed instead of racing that span (the two ends of the timeline are pinned
+        // by [`the_settings_a_job_reports_follow_its_status_and_not_the_clock`]).
+        hold_jobs_in_flight(&engine);
 
         let fetched = read(&transcribe, &family, &name).await;
         assert_eq!(
@@ -426,7 +559,7 @@ async fn a_start_naming_a_custom_medical_vocabulary_this_account_lacks_is_refuse
 /// to a medical transcription job.
 #[tokio::test]
 async fn a_custom_vocabulary_does_not_stand_in_for_a_custom_medical_vocabulary() {
-    let transcribe = given_the_object_store().await;
+    let (transcribe, _engine) = given_the_object_store().await;
     let family = families()
         .into_iter()
         .find(|family| family.start == "StartMedicalTranscriptionJob")

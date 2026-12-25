@@ -6,10 +6,12 @@
 //! THE RULES UNDER TEST — a modelled member whose resource this emulator SERVES is resolved
 //! against the planes that own it rather than refused:
 //!
-//! * the memory a retrieval names is resolved in those planes: one the account holds and the
-//!   control plane reports `ACTIVE` is served, one it never created or has accepted the
-//!   deletion of is the modelled `ResourceNotFoundException` (404), and one still being
-//!   created is the modelled `ValidationException` (400) naming the state it is really in;
+//! * the memory a retrieval names is resolved in those planes, and a `memoryId` those planes
+//!   do not resolve to a usable container is a fault in the MEMBER: one the account holds and
+//!   the control plane reports `ACTIVE` is served, and one it never created, one it has
+//!   accepted the deletion of and one still being created are each the modelled
+//!   `ValidationException` (400) — the first two naming the account the container was looked
+//!   for in, the third the state it is really in;
 //! * the AgentCore reads and writes the leg makes are authorized as AgentCore's OWN actions on
 //!   the memory container: a read or a write the caller's grant does not cover does not make
 //!   the request wrong, so the retrieval is served with what it could read and the step that
@@ -24,7 +26,8 @@
 //!   to the bound session as ONE event, visible through the AgentCore data plane's own
 //!   `ListEvents`, and `NONE` leaves the session unchanged;
 //! * a long-term configuration makes the memory a planned ACTION and a reported SOURCE of the
-//!   retrieval, and its records are reported beside the knowledge bases' own items.
+//!   retrieval whatever came of the read, and its records are reported beside the knowledge
+//!   bases' own items.
 //!
 //! The tables span what those rules generalise over: the state of the memory the request names,
 //! the grant the caller holds, which leg the configuration carries, and which persistence mode
@@ -527,9 +530,11 @@ async fn a_bound_session_is_restored_and_the_turn_persisted_by_the_mode() {
 }
 
 /// RULE: the memory a retrieval names is resolved in the planes that OWN one — the account
-/// holds it and the control plane reports it ACTIVE — so a memory never created and one whose
-/// deletion has been accepted are the missing resource they are (404), one still being created
-/// is refused on the state the member requires (400), and an ACTIVE one is served.
+/// holds it and the control plane reports it ACTIVE — and a `memoryId` that does not resolve
+/// there is a fault in the member: a memory never created and one whose deletion has been
+/// accepted are refused on the account they were looked for in, one still being created on the
+/// state the member requires, every one of them the modelled `ValidationException` (400), and
+/// an ACTIVE one is served.
 #[tokio::test]
 async fn the_memory_a_retrieval_names_is_resolved_where_it_is_owned() {
     let plane = Plane::new().await;
@@ -566,16 +571,22 @@ async fn the_memory_a_retrieval_names_is_resolved_where_it_is_owned() {
         (
             "a memory the account never created",
             "absentMemory-9f8e7d6c5b".to_string(),
-            404,
-            "ResourceNotFoundException",
-            "Memory not found: absentMemory-9f8e7d6c5b".to_string(),
+            400,
+            "ValidationException",
+            format!(
+                "Memory resource absentMemory-9f8e7d6c5b not found in account {}",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
         ),
         (
             "a memory whose deletion the account has accepted",
             deleted.clone(),
-            404,
-            "ResourceNotFoundException",
-            format!("Memory not found: {deleted}"),
+            400,
+            "ValidationException",
+            format!(
+                "Memory resource {deleted} not found in account {}",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
         ),
         (
             "a memory the control plane still reports CREATING",
@@ -771,7 +782,8 @@ async fn the_agentcore_grants_the_leg_needs_decide_what_it_reads_and_writes() {
     let frames = reply.frames(case);
     single_result(case, &frames);
     // The step the refused read belongs to is the retrieval itself, which reports it as the
-    // read that did not happen; nothing of the memory is reported as a source of it.
+    // read that did not happen — beside the retriever that read was asked of, because a step
+    // names every source its plan asked it to read.
     let failed = step_attributes(case, &frames, RETRIEVAL_STEP, STEP_FAILED);
     assert_eq!(
         failed["failures"],
@@ -780,13 +792,24 @@ async fn the_agentcore_grants_the_leg_needs_decide_what_it_reads_and_writes() {
         failed["failures"]
     );
     assert!(
-        !failed["retrievalMetadata"]
+        failed["retrievalMetadata"]
             .as_array()
             .unwrap_or(&Vec::new())
             .iter()
-            .any(|source| source["retrievalType"] == json!(MEMORY_SOURCE)),
-        "case {case:?}: a read the grant did not cover is no source of the retrieval, got {:?}",
+            .any(|source| source["identifier"] == json!(memory_id)
+                && source["retrievalType"] == json!(MEMORY_SOURCE)),
+        "case {case:?}: the step carrying the refusal must name the retriever the read was \
+         asked of, got {:?}",
         failed["retrievalMetadata"]
+    );
+    assert!(
+        single_result(case, &frames)["results"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .all(|item| item["sourceRetriever"]["identifier"] != json!(memory_id)),
+        "case {case:?}: a read the grant did not cover returns no record, got {:?}",
+        single_result(case, &frames)["results"]
     );
 
     let granted_key = plane
@@ -937,6 +960,340 @@ async fn the_agentcore_grants_the_leg_needs_decide_what_it_reads_and_writes() {
             read.len(),
             expected,
             "case {case:?} ({scope}): expected {expected} record(s), got {read:?}"
+        );
+    }
+}
+
+/// The sentence a `memoryId` the owning planes do not resolve is refused with: fixed text
+/// around the identifier the request carried and the account the container was looked for in.
+fn unresolved_memory_sentence(memory_id: &str) -> String {
+    format!(
+        "Memory resource {memory_id} not found in account {}",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// RULE: a `memoryConfiguration.memoryId` the planes that own a memory do not resolve to a
+/// container this account holds is a fault in that MEMBER — the member names "a resource
+/// [that] must exist in your account", so the request is wrong whatever the retrieval would
+/// have found — and is refused with the modelled `ValidationException` (400) naming the
+/// identifier the request carried and the account it was looked for in, before the stream
+/// opens, so no event travels ahead of the refusal.
+///
+/// The rows span what "does not resolve" generalises over — a container never created and one
+/// whose deletion the account has accepted — crossed with what the configuration asks of it:
+/// the session leg, the long-term leg and both together. An ACTIVE container is the control
+/// row, and a container the control plane still reports CREATING keeps its own sentence, which
+/// states the state the member requires rather than the account.
+#[tokio::test]
+async fn a_memory_id_the_owning_planes_do_not_resolve_is_refused_on_the_member() {
+    let plane = Plane::new().await;
+
+    let active = plane.active_memory("unresolved_active").await;
+    plane.seed_session(&active, &SEEDED_TURNS).await;
+    let deleted = plane.active_memory("unresolved_deleted").await;
+    plane.delete_memory(&deleted).await;
+    // A `memoryId` inside `AgentCoreMemoryId`'s pattern
+    // (`^[a-zA-Z][a-zA-Z0-9\-_]{0,99}-[a-zA-Z0-9]{10}$`, source:
+    // `smithy_query(query="shape",shape="AgenticRetrieveMemoryConfiguration")`) that no
+    // container of this account was ever created for.
+    let never = "neverCreatedMemory-0a1b2c3d4e".to_string();
+
+    /// The legs a configuration can ask of the memory it names, each stated as the members
+    /// beside `memoryId`: the refusal is about the member, so every leg earns the same one.
+    fn legs() -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "the session leg",
+                json!({ "sessionBinding": { "actorId": ACTOR, "sessionId": SESSION } }),
+            ),
+            (
+                "the long-term leg",
+                json!({ "retrievalConfigs": [{ "namespace": "support/facts/actor-1" }] }),
+            ),
+            (
+                "both legs",
+                json!({
+                    "sessionBinding": { "actorId": ACTOR, "sessionId": SESSION },
+                    "retrievalConfigs": [{ "namespace": "support/facts/actor-1" }],
+                    "persistenceMode": "NONE",
+                }),
+            ),
+        ]
+    }
+
+    // (case, the memory the configuration names, whether the call is served)
+    let memories: Vec<(&str, String, bool)> = vec![
+        ("a container the account holds, reported ACTIVE", active, true),
+        ("a container the account never created", never.clone(), false),
+        (
+            "a container whose deletion the account has accepted",
+            deleted.clone(),
+            false,
+        ),
+    ];
+
+    for (memory_case, memory_id, served) in memories {
+        for (leg_case, leg) in legs() {
+            let case = format!("{memory_case}, asking for {leg_case}");
+            let mut configuration = json!({ "memoryId": memory_id });
+            for (member, value) in leg.as_object().expect("a JSON object") {
+                configuration[member] = value.clone();
+            }
+            let reply = plane
+                .agentic(
+                    ACCOUNT_KEY,
+                    json!({
+                        "memoryConfiguration": configuration,
+                        "generateResponse": true,
+                    }),
+                )
+                .await;
+            if served {
+                assert_eq!(
+                    reply.status,
+                    200,
+                    "case {case:?}: expected 200, got {} {:?}",
+                    reply.status,
+                    String::from_utf8_lossy(&reply.body)
+                );
+                let frames = reply.frames(&case);
+                single_result(&case, &frames);
+                continue;
+            }
+            assert_eq!(
+                reply.status,
+                400,
+                "case {case:?}: expected 400, got {} {:?}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            );
+            assert_eq!(
+                reply.error_code(&case),
+                "ValidationException",
+                "case {case:?}: expected the modelled ValidationException, got {:?}",
+                reply.message(&case)
+            );
+            assert_eq!(
+                reply.message(&case),
+                unresolved_memory_sentence(&memory_id),
+                "case {case:?}: expected {:?}, got {:?}",
+                unresolved_memory_sentence(&memory_id),
+                reply.message(&case)
+            );
+            assert_ne!(
+                reply.content_type, EVENT_STREAM,
+                "case {case:?}: the refusal is taken before the stream opens, so it must not \
+                 answer an event stream"
+            );
+        }
+    }
+
+    // A container the control plane has not finished creating IS held by the account, so it is
+    // refused on the state the member requires rather than on the account: the two refusals
+    // report different things and are not one sentence.
+    let creating = plane.created_memory("unresolved_creating").await;
+    {
+        let state = service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::
+            state::service_state(&*plane.emulator.engine)
+            .expect("the AgentCore control plane store is on this engine");
+        let mut store = state.lock();
+        let record = store
+            .memories
+            .get_mut(&creating)
+            .expect("the created memory is in the control plane's store");
+        record.settles_at = std::time::SystemTime::now() + Duration::from_secs(3_600);
+    }
+    let case = "a container the control plane still reports CREATING";
+    let reply = plane
+        .agentic(
+            ACCOUNT_KEY,
+            json!({
+                "memoryConfiguration": bound(&creating, json!({ "persistenceMode": "NONE" })),
+                "generateResponse": true,
+            }),
+        )
+        .await;
+    assert_eq!(
+        reply.status,
+        400,
+        "case {case:?}: expected 400, got {} {:?}",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        reply.message(case),
+        format!(
+            "The AgentCore Memory resource {creating} must exist in your account and be in the \
+             ACTIVE state; it is in the CREATING state."
+        ),
+        "case {case:?}: expected the sentence naming the state it is really in, got {:?}",
+        reply.message(case)
+    );
+}
+
+/// One row of the verdict table below: the case, the AgentCore actions the caller is granted
+/// beside this operation's own, the `memoryConfiguration` members beside `memoryId`, the step
+/// that carries the memory's verdict, the status that step reports, the AgentCore action a
+/// refusal of the step names (none where nothing was refused), and how many records the
+/// retrieval reports from the memory.
+type MemoryVerdictRow = (
+    &'static str,
+    Vec<&'static str>,
+    Value,
+    &'static str,
+    &'static str,
+    Option<String>,
+    usize,
+);
+
+/// RULE: a trace step names among its sources every retriever its plan asked it to read, and
+/// the verdict for one of those reads — what it returned, or the refusal that stopped it — is
+/// reported on the step that names it, so a client reads the verdict for a retriever beside the
+/// retriever itself.
+///
+/// The rows span what that generalises over: which leg the memory was asked for (the session's
+/// history, the long-term records, both) and whether the caller's grant covers the AgentCore
+/// action that read performs — so the one memory retriever is named by the step carrying its
+/// verdict whether that verdict is a refusal, an empty read or a record.
+#[tokio::test]
+async fn the_step_reporting_a_memory_read_names_the_retriever_it_was_asked_of() {
+    let plane = Plane::new().await;
+    let memory_id = plane.active_memory("verdict_memory").await;
+    plane.seed_session(&memory_id, &SEEDED_TURNS).await;
+    let namespace = "prefs/actor-1";
+    plane
+        .seed_record(&memory_id, namespace, "the spring volunteer day is planned for April")
+        .await;
+
+    let session_leg = json!({ "actorId": ACTOR, "sessionId": SESSION });
+    let long_term_leg = json!([{ "namespace": namespace }]);
+
+    // (case, the actions granted beside this operation's own, the memoryConfiguration members
+    // beside memoryId, the step that carries the memory's verdict, the status that step
+    // reports, the failures it carries, how many records the retrieval reports from the memory)
+    let rows: Vec<MemoryVerdictRow> = vec![
+        (
+            "a session binding, read by a caller the long-term action is withheld from",
+            vec![RETRIEVAL_ACTION, LIST_EVENTS_ACTION, CREATE_EVENT_ACTION],
+            json!({ "sessionBinding": session_leg.clone() }),
+            SESSION_HISTORY_LOAD_STEP,
+            STEP_SUCCEEDED,
+            None,
+            0,
+        ),
+        (
+            "a long-term read the caller's grant does not cover",
+            vec![RETRIEVAL_ACTION],
+            json!({ "retrievalConfigs": long_term_leg.clone() }),
+            RETRIEVAL_STEP,
+            STEP_FAILED,
+            Some(RETRIEVE_RECORDS_ACTION.to_string()),
+            0,
+        ),
+        (
+            "the same long-term read once that action is granted",
+            vec![RETRIEVAL_ACTION, RETRIEVE_RECORDS_ACTION],
+            json!({ "retrievalConfigs": long_term_leg.clone() }),
+            RETRIEVAL_STEP,
+            STEP_SUCCEEDED,
+            None,
+            1,
+        ),
+        (
+            "both legs, with only the session read granted",
+            vec![RETRIEVAL_ACTION, LIST_EVENTS_ACTION],
+            json!({
+                "sessionBinding": session_leg.clone(),
+                "retrievalConfigs": long_term_leg.clone(),
+                "persistenceMode": "NONE",
+            }),
+            RETRIEVAL_STEP,
+            STEP_FAILED,
+            Some(RETRIEVE_RECORDS_ACTION.to_string()),
+            0,
+        ),
+        (
+            "both legs, with the long-term read granted too",
+            vec![
+                RETRIEVAL_ACTION,
+                LIST_EVENTS_ACTION,
+                RETRIEVE_RECORDS_ACTION,
+            ],
+            json!({
+                "sessionBinding": session_leg,
+                "retrievalConfigs": long_term_leg,
+                "persistenceMode": "NONE",
+            }),
+            RETRIEVAL_STEP,
+            STEP_SUCCEEDED,
+            None,
+            1,
+        ),
+    ];
+
+    for (index, (case, actions, members, step, status, denied, records)) in
+        rows.into_iter().enumerate()
+    {
+        let key = plane
+            .emulator
+            .assumed_role_key(&format!("verdict-caller-{index}"), Some(&allow(&actions)))
+            .await;
+        let mut configuration = json!({ "memoryId": memory_id });
+        for (member, value) in members.as_object().expect("a JSON object") {
+            configuration[member] = value.clone();
+        }
+        let reply = plane
+            .agentic(
+                &key,
+                json!({
+                    "memoryConfiguration": configuration,
+                    "generateResponse": true,
+                }),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "case {case:?}: a read the grant does not cover does not make the request wrong, so \
+             the call is served; got {} {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        let frames = reply.frames(case);
+        let result = single_result(case, &frames);
+        let attributes = step_attributes(case, &frames, step, status);
+        assert!(
+            attributes["retrievalMetadata"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .any(|source| source["identifier"] == json!(memory_id)
+                    && source["retrievalType"] == json!(MEMORY_SOURCE)),
+            "case {case:?}: the {step} step must name the memory retriever its verdict is \
+             about, got {:?}",
+            attributes["retrievalMetadata"]
+        );
+        let expected_failures = match &denied {
+            Some(action) => json!([{ "message": format!("AccessDeniedException ({action})") }]),
+            None => Value::Null,
+        };
+        assert_eq!(
+            attributes["failures"], expected_failures,
+            "case {case:?}: expected the {step} step to carry {expected_failures:?}, got {:?}",
+            attributes["failures"]
+        );
+        let read: Vec<Value> = result["results"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| item["sourceRetriever"]["identifier"] == json!(memory_id))
+            .collect();
+        assert_eq!(
+            read.len(),
+            records,
+            "case {case:?}: expected {records} record(s) read from the memory, got {read:?}"
         );
     }
 }

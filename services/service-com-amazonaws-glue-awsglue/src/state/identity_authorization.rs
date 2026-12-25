@@ -41,6 +41,13 @@
 //! ([`IAM_ACTION_PREFIX`]) and the operation's own shape name — so one statement scoped to this
 //! service's actions covers every operation of it and nothing outside it.
 //!
+//! A few operations are authorized under ANOTHER operation's action rather than their own,
+//! which this service states in the operation's own documentation ("the Identity and Access
+//! Management (IAM) permission required for this operation is …"): a caller that may perform
+//! that named action may make the call, and one that may not is refused naming THAT action.
+//! Such an operation asks [`identity_refusal_for_action`] with the operation whose action it is
+//! authorized under; every other one asks [`identity_refusal`], which takes its own name.
+//!
 //! The resource is what the REQUEST addresses, built from what the request carried rather than
 //! from a stored record: the table a table call names ([`table_arn`]), the database a database
 //! call names ([`database_arn`]), and the catalog itself for a call that addresses the catalog
@@ -131,7 +138,22 @@ pub fn identity_refusal<Eng: Send + Sync + 'static>(
     operation: &str,
     resource: &str,
 ) -> Option<String> {
-    let action = format!("{IAM_ACTION_PREFIX}{operation}");
+    identity_refusal_for_action(engine, ctx, operation, resource)
+}
+
+/// The same decision for an operation the service authorizes under ANOTHER operation's action
+/// (see the module docs): `action_operation` is the operation whose IAM action the call is
+/// taken as, and the refusal names that action rather than the operation that was called.
+///
+/// `action_operation` is the bare operation name — the namespace ([`IAM_ACTION_PREFIX`]) is put
+/// on it here, so every gate of this service spells a Glue action one way.
+pub fn identity_refusal_for_action<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action_operation: &str,
+    resource: &str,
+) -> Option<String> {
+    let action = format!("{IAM_ACTION_PREFIX}{action_operation}");
     let caller = caller(engine, ctx);
     let reason = refused(&caller, &action, resource)?;
     Some(iam::not_authorized_by_identity_policy(

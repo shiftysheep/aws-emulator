@@ -155,6 +155,7 @@ use crate::ops::types::{
     ProxyConfiguration,
     ResolvedConfiguration, Resource, Rollback, RuntimePlatform, Scale, Service,
     ServiceConnectConfiguration,
+    ServiceConnectServiceResource,
     ServiceCurrentRevisionSummary, ServiceDeployment, ServiceDeploymentAlarms,
     ServiceDeploymentBrief, ServiceDeploymentCircuitBreaker, ServiceEvent, ServiceRegistry,
     ServiceRevision, ServiceRevisionLoadBalancer, ServiceRevisionSummary,
@@ -274,6 +275,16 @@ pub use service_discovery::*;
 /// of the namespace's own tasks makes to such a name.
 mod service_connect;
 pub use service_connect::*;
+
+/// The Cloud Map namespace a cluster's Service Connect default names — provisioned for a name
+/// nothing holds — and how this store reads two spellings of one namespace as one.
+mod service_connect_cloud_map;
+pub use service_connect_cloud_map::*;
+
+/// The Cloud Map services Amazon ECS creates for a service that enables Service Connect, and
+/// the `serviceConnectResources` its deployment publishes them as.
+mod service_connect_registry;
+pub use service_connect_registry::*;
 
 /// The CPU and memory a container instance has left once the tasks on it are accounted
 /// for, and the placement that is held to it.
@@ -888,6 +899,11 @@ pub use gateway_wire_refusals::*;
 mod container_instance_records;
 pub use container_instance_records::*;
 
+/// The container AGENT a host runs: the version information the host reports for it, and the
+/// release an accepted agent update brings it to.
+mod container_agent_versions;
+pub use container_agent_versions::*;
+
 /// The TASK record's own readings and moves: what a stored task answers about where it is in
 /// its lifecycle, and the transitions it takes.
 mod task_record;
@@ -1444,18 +1460,16 @@ pub const AGENT_UPDATE_UPDATED: &str = "UPDATED";
 /// (`UPDATED`) nor terminal failure (`FAILED`).
 pub const AGENT_UPDATE_IN_FLIGHT: [&str; 4] = ["PENDING", "STAGING", "STAGED", "UPDATING"];
 
-/// The container-agent version this emulator publishes as the update target: the version
-/// an instance's agent is brought to by `UpdateContainerAgent`, and the one an instance
-/// already reporting it has no update available for. EMULATOR-CHOSEN — no model member
-/// carries it — and the single source for both halves of that rule.
-pub const LATEST_CONTAINER_AGENT_VERSION: &str = "1.89.3";
-
-/// `NoUpdateAvailableException$message` for an instance whose agent already runs
-/// [`LATEST_CONTAINER_AGENT_VERSION`], as the error's own doc states the condition
-/// ("There's no update available for this Amazon ECS container agent. This might be
-/// because the agent is already running the latest version").
+/// `NoUpdateAvailableException$message` for an instance whose agent has nothing to update to
+/// ([`agent_update_available`]).
+///
+/// The sentence Amazon ECS sends for this error class, which is NOT the error shape's
+/// documentation: a shape's doc describes the condition for a reader, while the wire
+/// `message` is the service's own text for it. This one is fixed in full — it names neither
+/// the version the agent runs nor the one it was weighed against — so nothing of the request
+/// or of the stored instance reaches it.
 pub const NO_AGENT_UPDATE_AVAILABLE_MESSAGE: &str =
-    "There is no update available for this Amazon ECS container agent.";
+    "There is no update available for your container agent.";
 
 /// `MissingVersionException$message` for an instance this service has recorded no agent
 /// version for.
@@ -2210,7 +2224,7 @@ pub fn empty_capacity_provider_message(provider_name: &str) -> String {
 /// guide's "awsvpc network mode" requirements), reported through
 /// `TaskDefinition$requiresAttributes` so a client can check an instance before placing
 /// a task on it. Recorded `awsvpc` revisions pair it with the Docker remote-API FLOOR
-/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]) and with no later API version.
+/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]), the mode itself asking for no later version.
 pub const ATTRIBUTE_TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The Docker remote-API version a container's own logging and labelling members need on
@@ -4631,6 +4645,12 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// beside it, so no caller assembles the key itself and none of them can read across
     /// Regions.
     pub clusters: HashMap<(String, String), ClusterRecord>,
+    /// Cloud Map namespace `Id` -> that namespace's `Name`, learned whenever this service
+    /// resolved a Service Connect namespace reference against Cloud Map's own records (see
+    /// [`service_connect_cloud_map`]). It is what lets a cluster default stored as an ARN and a
+    /// service configuration naming the same namespace by name be read as ONE namespace with no
+    /// cross-store read under this store's guard.
+    pub service_connect_namespace_names: HashMap<String, String>,
     /// `capacityProviderName` -> the capacity provider. Provider names are unique within
     /// the account ("The name of the capacity provider" identifies it, and a
     /// `capacityProviderStrategy` entry names one by that name alone), which is exactly

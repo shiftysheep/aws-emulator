@@ -1512,9 +1512,9 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     ///
     /// `volumes` are the observed volumes the plan resolved ([`ExportPlan::analysed_volumes`]),
     /// which is the SAME selection `GetEBSVolumeRecommendations` reads, and each recommendation
-    /// is derived under the look-back period in force for the account's volumes — the one that
-    /// reader resolves — so a file and a read of that moment hold the same volumes with the same
-    /// analysis behind every cell.
+    /// is derived under the preferences in force for THAT volume — the ones that reader
+    /// resolves, off the one resolution of this service — so a file and a read of that moment
+    /// hold the same volumes with the same analysis behind every cell.
     fn volume_export_rows(
         &self,
         volumes: &[ObservedVolume],
@@ -1522,24 +1522,24 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         last_refresh: Option<f64>,
     ) -> Vec<ExportRow> {
         let account_id = ::engine::emulator_account_id();
-        let look_back_period =
-            self.effective_look_back_period(RESOURCE_TYPE_EBS_VOLUME, account_id);
         let last_refresh_timestamp = last_refresh.map(::aws_smithy_types::DateTime::from_secs_f64);
         volumes
             .iter()
             .map(|volume| {
-                // The savings members net of discounts are in the file exactly where the
-                // reader reports them: only once the account activated the preference that
-                // activates them, resolved the way the reader resolves it.
-                let after_discounts = self.reports_savings_after_discounts(
+                // The preferences behind a cell are the ones the reader resolves for the same
+                // volume, read off the one resolution of this service: the look-back period
+                // the analysis reads its samples over, and whether the savings members net of
+                // discounts are in the file at all — only once the account activated the
+                // preference that activates them.
+                let preferences = self.effective_preferences_for(
                     &volume.volume_arn(region),
                     RESOURCE_TYPE_EBS_VOLUME,
                     account_id,
                 );
                 let recommendation = volume.to_recommendation(
                     region,
-                    &look_back_period,
-                    after_discounts,
+                    &preferences.look_back_period,
+                    preferences.after_discounts(),
                     last_refresh_timestamp,
                 );
                 volume_row(&recommendation, last_refresh)
@@ -1560,9 +1560,9 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// `functions` are the observed function versions the plan resolved
     /// ([`ExportPlan::analysed_functions`]), which is the SAME selection
     /// `GetLambdaFunctionRecommendations` reads, and each recommendation is derived under the
-    /// look-back period in force for the account's functions — the one that reader resolves —
-    /// so a file and a read of that moment hold the same functions with the same analysis
-    /// behind every cell.
+    /// preferences in force for THAT function — the ones that reader resolves, off the one
+    /// resolution of this service — so a file and a read of that moment hold the same functions
+    /// with the same analysis behind every cell.
     ///
     /// "Functions with a finding of unavailable are not returned unless you specify the filter
     /// parameter with a value of `Unavailable`": a function the analysis reached no finding for
@@ -1578,8 +1578,6 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         last_refresh: Option<f64>,
     ) -> Vec<ExportRow> {
         let account_id = ::engine::emulator_account_id();
-        let look_back_period =
-            self.effective_look_back_period(RESOURCE_TYPE_LAMBDA_FUNCTION, account_id);
         let last_refresh_timestamp = last_refresh.map(::aws_smithy_types::DateTime::from_secs_f64);
         let include_unavailable = super::lambda_filters_name_unavailable(
             filters
@@ -1589,18 +1587,20 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         functions
             .iter()
             .filter_map(|function| {
-                // The savings members net of discounts are in the file exactly where the reader
-                // reports them: only once the account activated the preference that activates
-                // them, resolved the way the reader resolves it.
-                let after_discounts = self.reports_savings_after_discounts(
+                // The preferences behind a cell are the ones the reader resolves for the same
+                // function, read off the one resolution of this service: the look-back period
+                // the analysis reads its samples over, and whether the savings members net of
+                // discounts are in the file at all — only once the account activated the
+                // preference that activates them.
+                let preferences = self.effective_preferences_for(
                     &function.function_arn(region),
                     RESOURCE_TYPE_LAMBDA_FUNCTION,
                     account_id,
                 );
                 let recommendation = function.to_recommendation(
                     region,
-                    &look_back_period,
-                    after_discounts,
+                    &preferences.look_back_period,
+                    preferences.after_discounts(),
                     last_refresh_timestamp,
                 );
                 let unavailable =

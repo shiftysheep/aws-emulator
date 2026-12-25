@@ -9,6 +9,17 @@
 //! has succeeded, so a list carrying one unsupported op leaves the stored API as it was
 //! rather than half-patched.
 //!
+//! The `endpointConfiguration` a list leaves behind is held to the rules its members publish,
+//! on the copy and before it is written back: the endpoint TYPE is MIGRATED by a `replace`,
+//! which is the documented way to move an API from one endpoint type to another
+//! ([`apply_endpoint_type_patch`]); a list that NAMES a VPC endpoint id for an API that is not
+//! private is refused with the create's own sentence
+//! (`crate::state::require_private_api_for_vpc_endpoint_ids`), and each id it names is resolved
+//! against the VPC endpoints Amazon EC2 holds for the account
+//! (`crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints`); and an API the list MOVED to
+//! a public endpoint type names no VPC endpoint at all, since the ids belong to the private
+//! endpoint it no longer has (`crate::state::without_vpc_endpoint_ids_of_a_public_api`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -199,6 +210,18 @@ fn apply_patch(entry: &mut RestApiEntry, patch: &Patch) -> Result<(), PatchFailu
     }
 }
 
+/// Whether `patch` NAMES a VPC endpoint id for the api's endpoint configuration — the write
+/// that specifies one, which is what the member's own rule is about.
+///
+/// Only an `add` puts an id ON the record: a `remove` names one to take AWAY, which no endpoint
+/// type refuses, and the set takes no `replace` at all ([`patch_string_set`], which refuses that
+/// op for every string collection of this service).
+fn names_a_vpc_endpoint_id(patch: &Patch) -> bool {
+    patch.member() == "endpointConfiguration"
+        && patch.rebased(1).member() == "vpcEndpointIds"
+        && patch.op == crate::state::PatchOpKind::Add
+}
+
 /// Apply one patch that reaches into the `endpointConfiguration` structure.
 fn apply_endpoint_patch(entry: &mut RestApiEntry, patch: &Patch) -> Result<(), PatchFailure> {
     let mut configuration = entry.endpoint_configuration.clone().unwrap_or_default();
@@ -206,21 +229,7 @@ fn apply_endpoint_patch(entry: &mut RestApiEntry, patch: &Patch) -> Result<(), P
     // `endpointConfiguration` token dropped.
     let nested = patch.rebased(1);
     match nested.member() {
-        "types" => {
-            let endpoint_type = nested.collection_entry(1)?;
-            if patch.op == crate::state::PatchOpKind::Add
-                && !ENDPOINT_TYPE_VALUES.contains(&endpoint_type.as_str())
-            {
-                return Err(PatchFailure::BadRequest(format!(
-                    "{} takes one of {}, got {endpoint_type:?}",
-                    patch.path,
-                    ENDPOINT_TYPE_VALUES.join(", ")
-                )));
-            }
-            let mut types = configuration.types.unwrap_or_default();
-            patch_string_set(&mut types, &nested, &endpoint_type, MAX_COLLECTION_ENTRIES)?;
-            configuration.types = Some(types);
-        }
+        "types" => apply_endpoint_type_patch(&mut configuration, patch, &nested)?,
         "vpcEndpointIds" => {
             let vpc_endpoint_id = nested.collection_entry(1)?;
             crate::state::bound_chars(&patch.path, &vpc_endpoint_id, MAX_STRING_CHARS)
@@ -239,6 +248,67 @@ fn apply_endpoint_patch(entry: &mut RestApiEntry, patch: &Patch) -> Result<(), P
         _ => return Err(patch.unsupported_path()),
     }
     entry.endpoint_configuration = Some(configuration);
+    Ok(())
+}
+
+/// Apply one patch of `endpointConfiguration.types`: the endpoint type the API is served at.
+///
+/// Three ops reach the set, and each is the one API Gateway documents for it:
+///
+/// * `replace` MIGRATES the API from one endpoint type to another — the documented way to
+///   change an API's endpoint type, where the path may name the type being migrated FROM
+///   (`/endpointConfiguration/types/EDGE`) or the set itself and the op's `value` names the
+///   type being migrated TO. An API is served at exactly one endpoint type — the `types`
+///   member documents `EDGE` for "an edge-optimized API", `REGIONAL` for "regional API
+///   endpoint setup" and `PRIVATE` for "a private API" — so what the set holds afterwards is
+///   that one type and nothing beside it. A path naming a type the API is NOT served at names
+///   no entry of this set, which is the path refusal every unapplicable pointer earns;
+/// * `add` and `remove` write ONE entry of the set, as they do for every string collection of
+///   this service ([`patch_string_set`]).
+///
+/// Unlike a custom domain name's own migration, `PRIVATE` is among the types an API moves to
+/// and from: an API is addressed by the id the create minted for it whichever endpoint serves
+/// it, so changing its endpoint type leaves it the same record.
+fn apply_endpoint_type_patch(
+    configuration: &mut EndpointConfiguration,
+    patch: &Patch,
+    nested: &Patch,
+) -> Result<(), PatchFailure> {
+    // The type this patch names, from the path beyond `types` or from the op's own value —
+    // the two spellings one entry of a string collection is addressed with.
+    let endpoint_type = nested.collection_entry(1)?;
+    if patch.op == crate::state::PatchOpKind::Replace {
+        let held = configuration.types.clone().unwrap_or_default();
+        // The reference token beyond `types`, where the path carries one, names the endpoint
+        // type being migrated FROM, so it must be the one the API is served at.
+        if let Some(migrated_from) = nested.tokens.get(1) {
+            if !held.iter().any(|kind| kind == migrated_from) {
+                return Err(patch.unsupported_path());
+            }
+        }
+        let value = patch.require_value()?;
+        if !ENDPOINT_TYPE_VALUES.contains(&value) {
+            return Err(PatchFailure::BadRequest(format!(
+                "{} takes one of {}, got {value:?}",
+                patch.path,
+                ENDPOINT_TYPE_VALUES.join(", ")
+            )));
+        }
+        configuration.types = Some(vec![value.to_string()]);
+        return Ok(());
+    }
+    if patch.op == crate::state::PatchOpKind::Add
+        && !ENDPOINT_TYPE_VALUES.contains(&endpoint_type.as_str())
+    {
+        return Err(PatchFailure::BadRequest(format!(
+            "{} takes one of {}, got {endpoint_type:?}",
+            patch.path,
+            ENDPOINT_TYPE_VALUES.join(", ")
+        )));
+    }
+    let mut types = configuration.types.clone().unwrap_or_default();
+    patch_string_set(&mut types, nested, &endpoint_type, MAX_COLLECTION_ENTRIES)?;
+    configuration.types = Some(types);
     Ok(())
 }
 
@@ -315,7 +385,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
 
@@ -327,6 +396,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::UnsupportedOpRefusal::Ops(REST_API_INVALID_PATCH_OPERATION),
         )
         .map_err(patch_failure)?;
+
+        // The VPC endpoints a patch NAMES are Amazon EC2's records, so each id is resolved
+        // against that service BEFORE the store lock is taken: an id the account has no
+        // endpoint under associates nothing, and the refusal is the one every member of this
+        // service that names an endpoint id answers
+        // ([`crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints`]).
+        let named_endpoint_ids: Vec<String> = patches
+            .iter()
+            .filter(|patch| names_a_vpc_endpoint_id(patch))
+            .filter_map(|patch| patch.rebased(1).collection_entry(1).ok())
+            .collect();
+        if !named_endpoint_ids.is_empty() {
+            crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints(
+                ctx,
+                &crate::state::request_region(ctx.parts()),
+                &named_endpoint_ids,
+            )
+            .await
+            .map_err(|message| patch_failure(PatchFailure::BadRequest(message)))?;
+        }
 
         let mut store = state.lock();
 
@@ -372,6 +461,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated.security_policy.as_deref(),
         )
         .map_err(|message| patch_failure(PatchFailure::BadRequest(message)))?;
+        // ...and `vpcEndpointIds` "is only supported for PRIVATE endpoint type". The sentence is
+        // about SPECIFYING them, so a list that NAMES an endpoint id for an api that is not
+        // private is refused with the create's own sentence
+        // ([`crate::state::require_private_api_for_vpc_endpoint_ids`]), while a list that names
+        // none — one that only moves the api from one endpoint type to another — specifies
+        // nothing to refuse.
+        if patches.iter().any(names_a_vpc_endpoint_id) {
+            crate::state::require_private_api_for_vpc_endpoint_ids(
+                updated.endpoint_configuration.as_ref(),
+            )
+            .map_err(|message| patch_failure(PatchFailure::BadRequest(message)))?;
+        }
+        // An api an update MOVED to a public endpoint type is reached at that endpoint and names
+        // no VPC endpoint at all: the ids belong to the private endpoint it no longer has
+        // ([`crate::state::without_vpc_endpoint_ids_of_a_public_api`]).
+        if let Some(configuration) = updated.endpoint_configuration.as_mut() {
+            crate::state::without_vpc_endpoint_ids_of_a_public_api(configuration);
+        }
 
         store.rest_apis.insert(input.rest_api_id.clone(), updated);
         let stored = store

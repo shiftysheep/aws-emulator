@@ -246,19 +246,20 @@ const EXPECTED: &[Expected] = &[
         publishes_product_url: true,
         publishes_license_url: true,
     },
-    // The application stacks: AWS publishes each on a Marketplace listing named
-    // by a product CODE, which this catalog does not hold, so these rows publish
-    // neither link.
+    // The application stacks: AWS publishes each on a Marketplace listing, named
+    // by a product CODE for the row a recording quotes one for, and this catalog
+    // publishes neither link for a row no recording names a listing for.
     Expected {
         blueprint_id: "wordpress",
         blueprint_type: "app",
-        name: "Wordpress",
+        name: "WordPress",
         group: "wordpress",
         platform: "LINUX_UNIX",
         is_active: true,
-        min_power: APPLICATION_STACK_MIN_POWER,
-        publishes_product_url: false,
-        publishes_license_url: false,
+        // The floor this image's own entry publishes: it runs on every plan.
+        min_power: 0,
+        publishes_product_url: true,
+        publishes_license_url: true,
     },
     Expected {
         blueprint_id: "lamp_8_bitnami",

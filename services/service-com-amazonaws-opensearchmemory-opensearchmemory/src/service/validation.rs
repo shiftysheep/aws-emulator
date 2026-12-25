@@ -6,18 +6,23 @@
 //!
 //! The envelope, the member paths, the clause count and every requirement sentence stay the
 //! framework's and the shared tree's
-//! (`service_common::validation_message::aws_validation_refusal_withholding_violations`), so
-//! nothing about them can drift per crate. Two things are this service's own:
+//! (`service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations`),
+//! so nothing about them can drift per crate. Three things are this service's own:
 //!
 //! * a `@pattern` requirement is quoted as the expression a value has to satisfy, without
 //!   the whole-value anchors the model writes around it — the shared rendering every entry
-//!   point of that module applies;
+//!   point of that module applies — and, where the expression names this service's ARN
+//!   namespace, over both namespaces its ARNs are accepted in ([`stated_expression`]);
 //! * whether the clause carries a `Value '<the submitted value>'` half at all. For a value
 //!   this service holds as TEXT — a string, or a collection of strings — that is a property
 //!   of the MEMBER the clause is about rather than of the constraint it broke
 //!   ([`states_the_submitted_value`]); a NUMBER is stated whichever member carried it
 //!   ([`states_a_submitted_number`]), because a numeric member's clause is about a bound
-//!   and the number that missed it, and this service discloses no member's number.
+//!   and the number that missed it, and this service discloses no member's number;
+//! * WHERE a constraint broken inside a collection is stated, and what the clause there
+//!   nests: at the collection MEMBER, over the element shape's whole declared set
+//!   ([`super::collection_constraint_clauses`]), rather than at the position the walk
+//!   reported it at over the one constraint that failed.
 //!
 //! Where the clause does carry that half it carries the value WHOLE — the request's own
 //! bytes, and a list as its bracketed elements in request order. The framework's constraint
@@ -35,7 +40,8 @@
 //! `Member must have unique values` requirement reaches no caller of this service, neither
 //! on its own nor as one clause beside another member's ([`stated`]).
 
-use ::service_common::validation_message::aws_validation_refusal_withholding_violations;
+use ::service_common::validation::unanchored;
+use ::service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations;
 use aws_smithy_schema_server::constraints::ViolationKind;
 use smithy_server_runtime::{Refusal, Refused, Violation};
 
@@ -48,8 +54,9 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///
 /// The whole `Service::override_refusal` body: HTTP 400 `ValidationException` carrying the
 /// shared envelope `N validation error(s) detected: <clause>, …`, with each clause's value
-/// half decided by [`withholds_value`] — except for a list member that carried one value
-/// TWICE, which this service states as [`repetition`] rather than as a clause of that
+/// half decided by [`withholds_value`] and a constraint broken inside a COLLECTION stated at
+/// the collection member ([`stated_over_collections`]) — except for a list member that carried
+/// one value TWICE, which this service states as [`repetition`] rather than as a clause of that
 /// envelope.
 ///
 /// The repetition check is the service's OWN, made once the constraints the model declares on
@@ -57,8 +64,24 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// declared constraint is stated over those clauses alone, and one whose only fault is the
 /// repetition is stated as that sentence.
 pub fn stated(refusal: &Refusal) -> Option<Refused> {
+    stated_quoting(refusal, &|_| None)
+}
+
+/// [`stated`], asking `quoted_collection` for the collection a clause stated at a COLLECTION
+/// member quotes — the one value no violation carries, because the walk reports a constraint
+/// an ELEMENT broke at that element while this service states it at the member the element
+/// belongs to.
+///
+/// The form the pre-handler layer in front of every modelled operation words a refusal through
+/// ([`super::submitted_values`]), which is the only layer still holding the request those
+/// collections are read from; [`stated`] is the same body with no collection to quote, so a
+/// refusal the walk words and one that layer words differ in nothing but that value half.
+pub fn stated_quoting(
+    refusal: &Refusal,
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
+) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
-        return aws_validation_refusal_withholding_violations(refusal, withholds_value);
+        return stated_over_collections(refusal, quoted_collection);
     };
     let (repetitions, declared): (Vec<Violation>, Vec<Violation>) = violations
         .iter()
@@ -69,14 +92,68 @@ pub fn stated(refusal: &Refusal) -> Option<Refused> {
         (Some(stated), true) => Some(stated),
         // A declared constraint was broken too, so the request never reached the repetition
         // check: the envelope states those clauses, and the repetition is not among them.
-        (Some(_), false) => aws_validation_refusal_withholding_violations(
-            &Refusal::Invalid(declared),
-            withholds_value,
-        ),
+        (Some(_), false) => {
+            stated_over_collections(&Refusal::Invalid(declared), quoted_collection)
+        }
         // No repetition to state — or none this service can name, the walk having withheld
         // the value — so the refusal is stated exactly as it was before.
-        (None, _) => aws_validation_refusal_withholding_violations(refusal, withholds_value),
+        (None, _) => stated_over_collections(refusal, quoted_collection),
     }
+}
+
+/// The shared envelope over `refusal`'s clauses, with the two collection groupings this
+/// service's refusals show stated at the member the model declares
+/// ([`super::collection_constraint_clauses`]) and the value half of every other clause decided
+/// by [`withholds_value`].
+///
+/// A grouped clause quotes the collection the request carried only where the MEMBER it is
+/// stated at is one whose clauses quote a submitted value at all
+/// ([`states_the_submitted_value`]) — the same decision every other clause of this service
+/// takes, so the grouping cannot disclose a value a reported member's own clause would have
+/// withheld.
+fn stated_over_collections(
+    refusal: &Refusal,
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
+        refusal,
+        stated_expression,
+        |member| {
+            states_the_submitted_value(member)
+                .then(|| quoted_collection(member))
+                .flatten()
+        },
+        withholds_value,
+        super::collection_constraint_clauses::stated_element_set,
+        super::collection_constraint_clauses::stated_map_value_clause,
+    )
+}
+
+/// The ARN namespace this service's model writes into every ARN expression it declares.
+const MODELLED_ARN_NAMESPACE: &str = "arn:aws:osm:";
+
+/// The ARN namespaces this service's own validator admits, as a clause quoting one of its ARN
+/// expressions states them: the current one the model declares, and the legacy one the service
+/// still answers for, as the alternation a value may satisfy either branch of.
+const STATED_ARN_NAMESPACES: &str = "arn:aws:(ocm|osm):";
+
+/// The expression a clause of this service quotes for the `@pattern` written `declared`.
+///
+/// Two things separate it from the model's own text, and both are what this service's refusals
+/// state rather than renderings of a requirement:
+///
+/// * the whole-value anchors a model writes around an expression are dropped, leaving the
+///   expression a value has to satisfy ([`unanchored`], the shared rendering);
+/// * an expression naming this service's ARN namespace is quoted over BOTH namespaces its ARNs
+///   are accepted in, because that is the expression the service holds an ARN to — the model
+///   publishes the current namespace alone, and a caller repairing an ARN from the clause would
+///   otherwise conclude the legacy one names no space of this service.
+///
+/// The CHECK is unaffected either way: the boundary holds a value to the expression the model
+/// declares, so this decides only what a clause quotes back.
+#[must_use]
+pub fn stated_expression(declared: &str) -> String {
+    unanchored(declared).replace(MODELLED_ARN_NAMESPACE, STATED_ARN_NAMESPACES)
 }
 
 /// The refusal this service states for the FIRST of `repetitions` it can name: the member
@@ -287,7 +364,7 @@ mod tests {
     /// half is this service's choice, and a `@pattern` is quoted without its anchors.
     #[test]
     fn a_refusal_states_the_shared_envelope() {
-        let rows: [(&str, Violation, &str); 3] = [
+        let rows: [(&str, Violation, &str); 4] = [
             (
                 "a withheld id",
                 violation("memoryId", ViolationKind::MaxLength(128), Some(&"q".repeat(129))),
@@ -301,7 +378,7 @@ mod tests {
                  constraint: Member must have length less than or equal to 4096",
             ),
             (
-                "a quoted ARN outside its expression",
+                "a quoted ARN outside its expression, stated over both ARN namespaces",
                 violation(
                     "resourceArn",
                     ViolationKind::Pattern("^arn:aws:osm:[a-z0-9-]+$".to_string()),
@@ -309,7 +386,18 @@ mod tests {
                 ),
                 "1 validation error detected: Value 'arn:aws:osm:?' at 'resourceArn' failed \
                  to satisfy constraint: Member must satisfy regular expression pattern: \
-                 arn:aws:osm:[a-z0-9-]+",
+                 arn:aws:(ocm|osm):[a-z0-9-]+",
+            ),
+            (
+                "an expression naming no ARN namespace, quoted as the model writes it",
+                violation(
+                    "spaceId",
+                    ViolationKind::Pattern("^sp-[a-f0-9]{12}$".to_string()),
+                    Some("sp-not-a-space"),
+                ),
+                "1 validation error detected: Value at 'spaceId' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \
+                 sp-[a-f0-9]{12}",
             ),
         ];
         for (case, broken, expected) in rows {

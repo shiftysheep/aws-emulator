@@ -131,6 +131,12 @@ use crate::state::{
 /// don't specify a value, Route 53 returns up to 100 change batches."
 const MAX_PAGE_SIZE: i32 = 1_000;
 
+/// The input member a listing names the batch it resumes AFTER in
+/// (`smithy_query(query="operation",operation="ListHostedZoneChangeBatches")`:
+/// `StartAfterChangeId`), which the refusal of a value this zone's retained history does not
+/// hold names so the caller knows which parameter to correct.
+const START_AFTER_CHANGE_ID_MEMBER: &str = "StartAfterChangeId";
+
 /// The refusal a time bound that is not an instant is answered with, worded by the ONE place
 /// this service states it.
 fn unreadable_time_bound(member: &str, value: &str) -> InvalidInput {
@@ -337,9 +343,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 InvalidInput {
                     // A change id the zone's RETAINED history does not hold stands at no
                     // position in the listing, so there is nothing to resume after: the
-                    // refusal states exactly that, in the one sentence this service words it
-                    // in ([`change_history::NOT_RETAINED_MESSAGE`]).
-                    message: Some(change_history::NOT_RETAINED_MESSAGE.to_string()),
+                    // refusal states exactly that, naming the member the value arrived in
+                    // ([`change_history::resume_point_not_retained_message`]).
+                    message: Some(change_history::resume_point_not_retained_message(
+                        START_AFTER_CHANGE_ID_MEMBER,
+                    )),
                 },
             )
             .into());

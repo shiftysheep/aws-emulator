@@ -122,9 +122,9 @@ async fn rule_group(emulator: &Emulator, case: &str) -> String {
 }
 
 /// Create the AutoAllowlist rule of one row in `group`, and answer the id of the managed domain
-/// list DNS Firewall maintains for it — the list the row's domains are recorded through and the
-/// read under test names.
-async fn auto_allowlist_list(emulator: &Emulator, case: &str, group: &str) -> String {
+/// list DNS Firewall maintains for it beside the rule's own threat protection id — the list the
+/// row's domains are recorded through, and the two members the read under test names the rule by.
+async fn auto_allowlist_list(emulator: &Emulator, case: &str, group: &str) -> (String, String) {
     let created = ok(
         emulator,
         "CreateFirewallRule",
@@ -149,7 +149,10 @@ async fn auto_allowlist_list(emulator: &Emulator, case: &str, group: &str) -> St
             panic!("case {case:?}: the rule carries FirewallRuleType.AutoAllowlist, got {rule}")
         })
         .clone();
-    string_member(&configuration, "AutoAllowlistFirewallDomainListId")
+    (
+        string_member(&configuration, "AutoAllowlistFirewallDomainListId"),
+        string_member(&rule, "FirewallThreatProtectionId"),
+    )
 }
 
 /// Set the stored `AddedTime` of each recorded domain to the timestamp the row chose, through the
@@ -208,7 +211,7 @@ async fn time_added_orders_the_reported_domains_by_their_instant() {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let emulator = emulator_on(Arc::clone(&engine));
         let group = rule_group(&emulator, case).await;
-        let list_id = auto_allowlist_list(&emulator, case, &group).await;
+        let (list_id, threat_protection_id) = auto_allowlist_list(&emulator, case, &group).await;
 
         // Recorded one call at a time, so the order DNS Firewall holds them in is the order the
         // row lists them in — which is the tiebreaker the rule names.
@@ -231,27 +234,45 @@ async fn time_added_orders_the_reported_domains_by_their_instant() {
             "FirewallDomainListId": list_id,
         });
         let expected: Vec<String> = row.newest_first.iter().map(|name| name.to_string()).collect();
-        let defaulted = reported_domains(&emulator, case, query.clone()).await;
+        let defaulted = reported_domains(&emulator, case, query).await;
         assert_eq!(
             defaulted, expected,
             "case {case:?}: the default order is the instants' order, newest first, got \
              {defaulted:?}"
         );
 
-        // The attribute named outright answers the same order…
-        let mut named = query.clone();
-        named["QueryOptions"] = json!({ "SortBy": "TIME_ADDED", "SortOrder": "DESC" });
+        // The attribute named outright answers the same order… `QueryOptions` belong to the
+        // rule's own review view, which names a domain without the trailing dot the managed
+        // list reports it with and selects these domains by the status the list gives them.
+        let unrooted: Vec<String> = expected
+            .iter()
+            .map(|name| name.trim_end_matches('.').to_string())
+            .collect();
+        let reviewed = json!({
+            "FirewallRuleGroupId": group,
+            "FirewallThreatProtectionId": threat_protection_id,
+        });
+        let mut named = reviewed.clone();
+        named["QueryOptions"] = json!({
+            "DomainStatus": "ALLOWED",
+            "SortBy": "TIME_ADDED",
+            "SortOrder": "DESC",
+        });
         let named = reported_domains(&emulator, case, named).await;
         assert_eq!(
-            named, expected,
+            named, unrooted,
             "case {case:?}: TIME_ADDED DESC is the default order, got {named:?}"
         );
 
         // …and `ASC` is that order reversed, oldest first.
-        let mut ascending = query;
-        ascending["QueryOptions"] = json!({ "SortBy": "TIME_ADDED", "SortOrder": "ASC" });
+        let mut ascending = reviewed;
+        ascending["QueryOptions"] = json!({
+            "DomainStatus": "ALLOWED",
+            "SortBy": "TIME_ADDED",
+            "SortOrder": "ASC",
+        });
         let ascending = reported_domains(&emulator, case, ascending).await;
-        let mut oldest_first = expected.clone();
+        let mut oldest_first = unrooted;
         oldest_first.reverse();
         assert_eq!(
             ascending, oldest_first,

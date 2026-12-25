@@ -241,9 +241,10 @@ fn resume_key(
 /// carries.
 ///
 /// Every member is a term the contract recorded for the summary: the amount is
-/// rendered from the minor units this service holds money in
-/// ([`crate::state::amount`], the crate's one rendering of that scale), and the
-/// optional `maxAllowedInvestmentDisbursementValue` is absent for a summary the
+/// paired with the currency the ceiling is denominated in and rendered from the
+/// minor units this service holds money in
+/// ([`crate::state::modeled_amount`], the crate's one projection of a stored
+/// amount onto the modeled shape), and the optional `maxAllowedInvestmentDisbursementValue` is absent for a summary the
 /// contract puts no ceiling on rather than reported as a ceiling of zero. No
 /// investment detail is reported here: the summary list "does not provide
 /// investment details".
@@ -255,9 +256,8 @@ fn reported(stored: &crate::state::ContractualInvestmentSummary) -> InvestmentSu
         max_allowed_investment_disbursement_value: stored
             .max_allowed_disbursement
             .as_ref()
-            .map(|ceiling| Amount {
-                currency_code: ceiling.currency_code.clone(),
-                currency_amount: crate::state::amount(ceiling.value_minor),
+            .map(|ceiling| {
+                crate::state::modeled_amount(&ceiling.currency_code, ceiling.value_minor)
             }),
     }
 }

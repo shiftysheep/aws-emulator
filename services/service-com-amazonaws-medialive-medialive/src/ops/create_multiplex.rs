@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(str::to_string)
         {
             let multiplex = state
-                .multiplex_description(&existing)
+                .created_multiplex_description(&existing)
                 .ok_or_else(unavailable)?;
             return Ok(CreateMultiplexOutput {
                 multiplex: Some(multiplex),
@@ -207,7 +207,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gone (`multiplex_for_token` answers only for a multiplex that exists).
         state.record_multiplex_token(input.request_id, &id);
 
-        let multiplex = state.multiplex_description(&id).ok_or_else(unavailable)?;
+        // Every value comes out of the record just written. The newly created
+        // multiplex publishes no output destination yet — the entitlements its
+        // pipelines are granted come with bringing it up, which the reads after
+        // this one report
+        // ([`crate::state::ComAmazonawsMedialiveMedialiveState::created_multiplex_description`]).
+        let multiplex = state
+            .created_multiplex_description(&id)
+            .ok_or_else(unavailable)?;
         Ok(CreateMultiplexOutput {
             multiplex: Some(multiplex),
         })

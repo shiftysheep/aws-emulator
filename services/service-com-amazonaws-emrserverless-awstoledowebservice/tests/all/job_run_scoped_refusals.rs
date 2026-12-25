@@ -17,16 +17,14 @@
 //!    `x-amzn-errortype` identity a client branches on — whatever the route's other label
 //!    says.
 //! 2. An id that IS of that form names ONE run together with the application label, so the
-//!    pair is resolved AS A WHOLE, and what a pair naming no stored run is answered with
-//!    follows from WHAT THE ROUTE DOES. A route that REPORTS the run or acts on it states
-//!    the JOB RUN's own not-found refusal (HTTP 404 `ResourceNotFoundException`, the class's
-//!    fixed sentence) whichever half of the pair failed — an application holding no such
-//!    run, a run owned by ANOTHER application, or an `applicationId` naming no application
-//!    at all. A route that MINTS AN ACCESS GRANT for the run (the dashboard URL) has nothing
-//!    to mint the grant for, which is a fault in the request: HTTP 400 on the modelled
-//!    `ValidationException` carrying the identifier class's own sentence, for every
-//!    unresolvable reference alike. The application's own phrase belongs to the operations
-//!    that address an application ITSELF.
+//!    pair is resolved AS A WHOLE, and a pair naming no stored run is a run that is NOT
+//!    THERE on every such route — the one that mints an access grant for the run (the
+//!    dashboard URL) included, because minting a grant for a run still addresses that run by
+//!    an id this service could have issued. Each states the JOB RUN's own not-found refusal
+//!    (HTTP 404 `ResourceNotFoundException`, the class's fixed sentence, no terminating
+//!    period) whichever half of the pair failed — an application holding no such run, a run
+//!    owned by ANOTHER application, or an `applicationId` naming no application at all. The
+//!    application's own phrase belongs to the operations that address an application ITSELF.
 //! 3. Neither refusal writes anything: the run and the application that DO exist are served
 //!    exactly as before afterwards.
 
@@ -69,11 +67,10 @@ struct Route {
     /// What the route appends to `/applications/{applicationId}/jobruns/{jobRunId}`.
     suffix: &'static str,
     /// Whether the route MINTS an access grant for the run rather than reporting it or
-    /// acting on it, which is what decides how it refuses an unresolvable reference: a grant
-    /// path states the identifier class's own sentence and echoes nothing, whether the value
-    /// is of no form this service's ids take or of that form and names no run, while a report
-    /// echoes a malformed id and states the run's own not-found class for a well-formed one
-    /// naming nothing.
+    /// acting on it, which is what decides how it refuses an identifier of no form this
+    /// service's ids take: a grant path states the identifier class's own sentence and echoes
+    /// nothing, while a report echoes the malformed id. An id of that form naming no run is
+    /// the run that is not there on every one of these routes alike.
     mints_a_grant: bool,
 }
 
@@ -288,30 +285,17 @@ async fn a_job_run_route_refuses_an_identifier_of_no_id_form_as_client_input() {
 }
 
 /// Rule 2: an id of this service's form that the route's pair does not name is the job run's
-/// own not-found refusal on every job-run route that REPORTS the run or acts on it, and input
-/// validation on the route that mints a GRANT for it — whichever half of the pair failed to
+/// own not-found refusal on every job-run route — the ones that REPORT the run or act on it
+/// and the one that mints a GRANT for it alike — whichever half of the pair failed to
 /// resolve.
 #[tokio::test]
 async fn a_job_run_route_states_the_job_run_class_for_a_pair_that_names_no_run() {
     let router = emulator();
     let (owner, other, job_run_id) = fixture(&router).await;
 
-    /// Assert the answer for a pair naming no stored run: the run's own not-found class on a
-    /// route that reports the run, and the grant path's own input-validation sentence on the
-    /// route that mints a grant for it.
-    fn assert_unresolved(case: &str, route: &Route, answer: &Answer, submitted: &[&str]) {
-        if route.mints_a_grant {
-            assert_validation(case, answer, GRANT_INVALID_ID);
-            for id in submitted {
-                assert!(
-                    !answer.body.to_string().contains(id),
-                    "case {case:?}: this path's refusal echoes no identifier, got {id:?} in \
-                     {:?}",
-                    answer.body
-                );
-            }
-            return;
-        }
+    /// Assert the answer for a pair naming no stored run: the run's own not-found class,
+    /// whatever the route does with the run it names.
+    fn assert_unresolved(case: &str, answer: &Answer, submitted: &[&str]) {
         assert_job_run_not_found(case, answer, submitted);
     }
 
@@ -325,25 +309,25 @@ async fn a_job_run_route_states_the_job_run_class_for_a_pair_that_names_no_run()
             );
             let case = format!("{}(the owner, absent run {absent})", route.operation);
             let answer = call_route(&router, route, &owner, &absent).await;
-            assert_unresolved(&case, route, &answer, &[absent.as_str()]);
+            assert_unresolved(&case, &answer, &[absent.as_str()]);
 
             // The same id under an application that does not exist either: still the run.
             let case = format!("{}(no such application, absent run {absent})", route.operation);
             let answer = call_route(&router, route, &absent, &absent).await;
-            assert_unresolved(&case, route, &answer, &[absent.as_str()]);
+            assert_unresolved(&case, &answer, &[absent.as_str()]);
         }
 
         // A run id that names a REAL run — of another application. Run ids are scoped to
         // the application that owns them, so this pair names no run either.
         let case = format!("{}(another application's run)", route.operation);
         let answer = call_route(&router, route, &other, &job_run_id).await;
-        assert_unresolved(&case, route, &answer, &[]);
+        assert_unresolved(&case, &answer, &[]);
 
         // And an application label that names nothing, with the run id that DOES name a
         // run under its owner.
         let case = format!("{}(no such application, a stored run)", route.operation);
         let answer = call_route(&router, route, "00fakeapplicat00", &job_run_id).await;
-        assert_unresolved(&case, route, &answer, &[]);
+        assert_unresolved(&case, &answer, &[]);
     }
 }
 
@@ -374,10 +358,9 @@ async fn a_refused_job_run_route_leaves_the_stored_run_alone() {
             );
         }
         let cross = call_route(&router, route, &other, &job_run_id).await;
-        let expected_status = if route.mints_a_grant { 400 } else { 404 };
         assert_eq!(
-            cross.status, expected_status,
-            "case {}(another application's run): expected {expected_status}, got {} with {:?}",
+            cross.status, 404,
+            "case {}(another application's run): expected 404, got {} with {:?}",
             route.operation, cross.status, cross.body
         );
     }

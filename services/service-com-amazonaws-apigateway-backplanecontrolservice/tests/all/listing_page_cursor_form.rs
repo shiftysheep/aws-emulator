@@ -11,9 +11,11 @@
 //!
 //! The RULE under test, over a SET of collections rather than one recorded call: a listing's
 //! `position` is "the current pagination position in the paged result set" — the position of
-//! the page's LAST element, which is the identifier every other operation of that collection
-//! addresses that element by — and a request carrying it resumes AFTER that element, so a
-//! caller can resume a walk from an element it already holds.
+//! the page's LAST element, which for these collections is the identifier every other operation
+//! of that collection addresses that element by — and a request carrying it resumes AFTER that
+//! element, so a caller can resume a walk from an element it already holds. (The account's API
+//! KEYS are walked by an OPAQUE cursor instead of by a key's identity, which is the subject of
+//! `crate::api_key_collection_cursor`.)
 //!
 //! A value naming no element of the sequence being walked names no position, so it is refused
 //! rather than read as some insertion point in it: that covers a value a caller assembled, one
@@ -21,11 +23,11 @@
 //! ANOTHER parent's collection.
 //!
 //! The rows span what the rule generalises over — the kind of identity a collection's elements
-//! carry: an account record's ten-character id (the account's api keys, its rest apis, its
-//! usage plans and its client certificates), a sub-resource's six-character id (the resources
-//! of one api) and an address the caller composed (a model's name). So the rule is asserted on
-//! an account-level collection and on a collection held inside a parent alike, and on both
-//! kinds of element identity.
+//! carry: an account record's ten-character id (the account's rest apis, its usage plans and its
+//! client certificates), a sub-resource's six-character id (the resources of one api) and an
+//! address the caller composed (a model's name). So the rule is asserted on an account-level
+//! collection and on a collection held inside a parent alike, and on both kinds of element
+//! identity.
 
 use serde_json::{json, Value};
 
@@ -92,28 +94,6 @@ fn reported(body: &Value, collection: &Collection, case: &str) -> Vec<String> {
         .iter()
         .map(|item| string_member(item, collection.identity, case))
         .collect()
-}
-
-/// The account's api keys, stood up with [`COUNT`] keys.
-async fn api_keys(gateway: &Gateway) -> Collection {
-    let mut elements = Vec::with_capacity(COUNT);
-    for index in 0..COUNT {
-        let case = format!("CreateApiKey(#{index})");
-        let body = created(
-            gateway,
-            "/apikeys",
-            json!({ "name": format!("cursor-key-{index}") }),
-            &case,
-        )
-        .await;
-        elements.push(string_member(&body, "id", &case));
-    }
-    Collection {
-        listing: "GetApiKeys",
-        uri: "/apikeys".to_string(),
-        identity: "id",
-        elements,
-    }
 }
 
 /// The account's rest apis, stood up with [`COUNT`] apis.
@@ -243,7 +223,6 @@ async fn models(gateway: &Gateway) -> Collection {
 async fn collections() -> Vec<(Gateway, Collection)> {
     let mut rows = Vec::new();
     for stand_up in [
-        "GetApiKeys",
         "GetRestApis",
         "GetUsagePlans",
         "GetClientCertificates",
@@ -252,7 +231,6 @@ async fn collections() -> Vec<(Gateway, Collection)> {
     ] {
         let gateway = Gateway::new();
         let collection = match stand_up {
-            "GetApiKeys" => api_keys(&gateway).await,
             "GetRestApis" => rest_apis(&gateway).await,
             "GetUsagePlans" => usage_plans(&gateway).await,
             "GetClientCertificates" => client_certificates(&gateway).await,
@@ -407,15 +385,15 @@ async fn a_cursor_resumes_only_the_listing_whose_element_it_names() {
     // cursor one of them handed out names an element of that collection alone, so the other
     // refuses it rather than resuming its own walk somewhere.
     let gateway = Gateway::new();
-    let keys = api_keys(&gateway).await;
+    let plans = usage_plans(&gateway).await;
     let apis = rest_apis(&gateway).await;
 
-    let key_cursor = cursors(&gateway, &keys).await[0].1.clone();
+    let plan_cursor = cursors(&gateway, &plans).await[0].1.clone();
     let api_cursor = cursors(&gateway, &apis).await[0].1.clone();
 
     for (collection, foreign, row) in [
-        (&keys, &api_cursor, "a cursor GetRestApis handed out"),
-        (&apis, &key_cursor, "a cursor GetApiKeys handed out"),
+        (&plans, &api_cursor, "a cursor GetRestApis handed out"),
+        (&apis, &plan_cursor, "a cursor GetUsagePlans handed out"),
     ] {
         let case = format!("{}({row})", collection.listing);
         let answer = page(&gateway, collection, &format!("position={foreign}")).await;
@@ -429,7 +407,7 @@ async fn a_cursor_resumes_only_the_listing_whose_element_it_names() {
     }
 
     // Its own cursor still resumes its own walk, so the refusals above took nothing away.
-    for collection in [&keys, &apis] {
+    for collection in [&plans, &apis] {
         let own = cursors(&gateway, collection).await[0].1.clone();
         let case = format!("{}(its own cursor)", collection.listing);
         let body = listed(&gateway, collection, &format!("position={own}"), &case).await;

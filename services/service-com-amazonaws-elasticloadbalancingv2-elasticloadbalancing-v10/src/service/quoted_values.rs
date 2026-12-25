@@ -24,48 +24,35 @@
 //! # Where it is applied
 //!
 //! The walk that writes those renderings is vendored and read-only, and
-//! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) — where
-//! this service words its refusals — is handed the violations ALONE, never the request they
-//! were found in, so the value cannot be recovered there. It can be recovered at the one
-//! layer that still holds the request: around the operation. So every operation of this
-//! service is served behind the shared wrapper
-//! ([`service_common::quoted_refusals::QuotedRefusals`]), which re-reads the request through
-//! the framework's OWN deserializer and constraint walk — the same violations, and that
-//! walk's own bounds on what one clause may quote — and then words the refusal through this
-//! service's own [`Service::override_refusal`] and the generated envelope, exactly as the
-//! walk would have. The status, the `ValidationError` code, the `<RequestId>` envelope, the
-//! clause count, the member paths, the requirements and the stated enum value-set order are
-//! therefore unchanged: only the value half of a clause differs, and only where the framework
-//! wrote its own rendering in place of the request's value.
+//! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) — the seam
+//! a service words its refusals in — is handed the violations ALONE, never the request they
+//! were found in, so the value cannot be recovered there. It is recovered at the one layer
+//! that still holds the request, the per-operation wrapper every operation of this service is
+//! served behind ([`super::constraint_clauses`], which also states WHERE a clause about a
+//! list's elements is stated and reads the request once for both).
 //!
-//! Two clause classes are restored, which is the mode named below
-//! ([`QuotedRefusals::over_restoring_elided_values_and_collections`]): the one whose stored
-//! text IS the framework's elision of a submitted value, and the one whose stored text is the
-//! framework's size summary of a collection the request carried. Every other clause keeps the
-//! framework's text — a collection the shared walk cannot render, or one past the bounds that
-//! walk states, keeps the summary, which is the fail-safe direction.
+//! This module is the CHOICE of restoring rules that wrapper applies, and nothing else: both
+//! rules are `service_common`'s ([`restored_values_and_collections`], the one step for the two
+//! of them), so the status, the `ValidationError` code, the `<RequestId>` envelope, the clause
+//! count, the member paths, the requirements and the stated enum value-set order are
+//! unchanged, and only the value half of a clause differs — and only where the framework wrote
+//! its own rendering in place of the request's value.
 //!
-//! # Which operations
-//!
-//! EVERY modelled operation, through the one table that already constructs them
-//! ([`super::management_events::audited_table`]), because this model constrains string
-//! members across its whole surface — a name, an ARN, a tag key or value, an attribute key, a
-//! pool id, a page marker — and bounds collections on inputs of every kind. An operation
-//! whose request breaks no modelled constraint pays nothing for it: the walk finds no
-//! violation and the request is handed straight to the operation behind the wrapper.
+//! Two clause classes are restored: the one whose stored text IS the framework's elision of a
+//! submitted value, and the one whose stored text is the framework's size summary of a
+//! collection the request carried. Every other clause keeps the framework's text — a
+//! collection the shared walk cannot render, or one past the bounds that walk states, keeps
+//! the summary, which is the fail-safe direction.
 
-use service_common::quoted_refusals::QuotedRefusals;
-use smithy_server_runtime::{ErasedOperation, Operation};
+use service_common::quoted_refusals::restored_values_and_collections;
+use service_common::validation::SubmittedEcho;
+use smithy_server_runtime::Violation;
 
-/// Serve `operation` — already constructed, and already behind the audit recorder — with
-/// every constraint clause of its refusals quoting the value the request carried.
-///
-/// `O` is the modelled operation whose input schema the request is read against, named
-/// explicitly because `operation` arrives erased: the audit wrapper around it is an
-/// [`ErasedOperation`] and no longer an [`Operation`], so the input shape has to be named
-/// rather than inferred.
-pub(crate) fn quoting_submitted_values<O: Operation>(
-    operation: Box<dyn ErasedOperation>,
-) -> QuotedRefusals {
-    QuotedRefusals::over_restoring_elided_values_and_collections::<O>(operation)
+/// `refusing` — every violation of one request paired with how a clause can state the value it
+/// is about — with the value half of each clause restored to what the request carried, under
+/// the two rules this module's header names.
+pub(crate) fn quoting_submitted_values(
+    refusing: Vec<(Violation, SubmittedEcho)>,
+) -> Vec<Violation> {
+    restored_values_and_collections(refusing)
 }

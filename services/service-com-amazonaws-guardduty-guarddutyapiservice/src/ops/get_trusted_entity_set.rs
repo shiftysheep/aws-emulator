@@ -6,10 +6,14 @@
 //! outside the alphabet the member is constrained to is refused with the
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no record — one no create minted, one minted under another detector and
-//! one a `DeleteTrustedEntitySet` took away — is refused with the family's own
+//! that names no record — one no create minted and one minted under another
+//! detector — is refused with the family's own
 //! absence wording under the not-found class
-//! ([`crate::state::entity_set_not_found`]), never a hollow 200.
+//! ([`crate::state::entity_set_not_found`]), never a hollow 200. A set whose
+//! `DeleteTrustedEntitySet` has been accepted is still REPORTED, carrying the
+//! deletion's own status (`DELETE_PENDING`, then the terminal `DELETED` the clock
+//! owes it), because deleting an entity set is asynchronous and this read is how a
+//! caller follows it.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -201,8 +205,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller a store a later reader would not have seen.
         detector.settle_trusted_entity_sets(now);
         // An id the detector holds no record for is one absence however it came to
-        // name no set: a value no create minted, one minted under another detector
-        // and one a delete took away.
+        // name no set: a value no create minted and one minted under another
+        // detector. A set whose delete has been ACCEPTED is not that absence — its
+        // record is retained to be reported, and reporting the deletion's own status
+        // is what lets a caller follow an asynchronous delete through to its terminal
+        // one.
         let Some(set) = detector
             .trusted_entity_sets
             .get(&input.trusted_entity_set_id)

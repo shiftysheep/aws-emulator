@@ -213,6 +213,18 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
     let auto_increment_key_clause = column_list_close
         .and_then(|close| mysql_auto_increment_key_clause(tokens, close))
         .inspect(|clause| table_constraints.push(clause.rewrite()));
+    // Those clauses INDEXED by the token each starts at, because the walk below asks once per
+    // token: a list of m clauses searched per token would cost the product of m and the
+    // statement's length, the same squared cost the note below is written to avoid, and one
+    // `CREATE TABLE` may carry a clause per column. Where two rewritings somehow name one
+    // position the FIRST keeps it, which is the entry a search of the list in order found.
+    let table_constraints: ::std::collections::HashMap<usize, TableConstraintRewrite> = {
+        let mut indexed = ::std::collections::HashMap::with_capacity(table_constraints.len());
+        for rewrite in table_constraints {
+            indexed.entry(rewrite.from).or_insert(rewrite);
+        }
+        indexed
+    };
     // Whether the auto-increment column being declared is still waiting for the PRIMARY KEY
     // its counter is declared with, which the client may write after the keyword.
     let mut counter_pending = false;
@@ -249,10 +261,7 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
         }
         // A table-constraint clause of a MySQL `CREATE TABLE`, written as the engine
         // declares the same constraint.
-        if let Some(rewrite) = table_constraints
-            .iter()
-            .find(|rewrite| rewrite.from == index)
-        {
+        if let Some(rewrite) = table_constraints.get(&index) {
             match &rewrite.declared {
                 Some(declared) => out.push(declared.clone()),
                 // A clause the engine declares nothing for leaves the list, and the comma
@@ -966,10 +975,12 @@ fn system_variable_name(tokens: &[Token], at: usize, suffix: &str) -> (String, u
     } else {
         (suffix.to_string(), 1)
     };
-    for scope in ["global", "session", "local"] {
-        if let Some(rest) = name.to_ascii_lowercase().strip_prefix(&format!("{scope}.")) {
-            return (rest.to_string(), consumed);
-        }
+    // The scope joined to the name (`@@session.autocommit`), read the one way this tree reads
+    // it ([`variable_without_scope`]), so the write path strips it identically.
+    if let Some(without_scope) = variable_without_scope(&name) {
+        return (without_scope.to_string(), consumed);
+    }
+    for scope in VARIABLE_SCOPES {
         if name.eq_ignore_ascii_case(scope) {
             // `@@session` `.` `name`: the scope word, the separator and the name.
             if matches!(tokens.get(at + consumed), Some(Token::Period)) {
@@ -983,6 +994,32 @@ fn system_variable_name(tokens: &[Token], at: usize, suffix: &str) -> (String, u
         }
     }
     (name, consumed)
+}
+
+/// The SCOPES a MySQL system-variable reference may carry, as the reference spells them: where
+/// the variable is read or written, which is not part of the variable's name.
+///
+/// Source: the MySQL Reference Manual's "System Variables" — `GLOBAL` is the server's own value,
+/// `SESSION` the session's and `LOCAL` its synonym.
+pub(super) const VARIABLE_SCOPES: [&str; 3] = ["global", "session", "local"];
+
+/// The VARIABLE a `@@scope.name` reference names: `name` with the scope it carried taken off, and
+/// `None` for a reference that carries none.
+///
+/// The one reading of that question, asked by both paths that resolve such a reference — the READ
+/// of a system variable ([`system_variable_name`]) and the assignment that writes one
+/// ([`super::wire_session`]) — so the two cannot disagree about which variable a reference names.
+/// The comparison is case-insensitive, as a MySQL scope word is.
+///
+/// `name` is whatever the client wrote, so the reference is split at its own separator and never
+/// at a byte count taken from a scope word: a name of any shape is answered here rather than
+/// read as bytes it does not have.
+pub(super) fn variable_without_scope(name: &str) -> Option<&str> {
+    let (scope, variable) = name.split_once('.')?;
+    VARIABLE_SCOPES
+        .iter()
+        .any(|named| scope.eq_ignore_ascii_case(named))
+        .then_some(variable)
 }
 
 /// The expression a `::` casts, taken back off what has already been emitted.

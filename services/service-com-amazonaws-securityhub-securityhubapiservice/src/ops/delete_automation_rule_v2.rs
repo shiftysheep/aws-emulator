@@ -3,9 +3,11 @@
 //! @op DeleteAutomationRuleV2
 //! Removes one V2 automation rule of the hub V2 subscription the request is signed for,
 //! addressed by the ARN the create answered: the rule stops existing, so a later read or
-//! listing of it reports nothing. An identifier that names no rule of this account and
-//! Region, and an account that holds no V2 subscription at all, are both the modelled
-//! `ResourceNotFoundException`.
+//! listing of it reports nothing. An `Identifier` that is not of the form this service hands
+//! a client back is refused on the INPUT, as the modelled `ValidationException`; an account
+//! that holds no V2 subscription for the rule to live in is the modelled
+//! `ConflictException`; and an identifier that names no rule of this account and Region is
+//! the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -143,6 +145,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The handle the request addressed is read BEFORE anything this service's state
+        // says: a value that is no handle of this service names no rule of any account, so
+        // it is a caller-input defect rather than a missing resource or an absent
+        // subscription, and it reads the same whatever the account holds.
+        if !crate::state::well_formed_automation_rule_v2_identifier(&input.identifier) {
+            return Err(
+                DeleteAutomationRuleV2ErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::invalid_format_message(
+                        crate::state::AUTOMATION_RULE_V2_IDENTIFIER_MEMBER,
+                    )),
+                    code: Some("ValidationException".to_string()),
+                })
+                .into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteAutomationRuleV2Error::Modeled(
                 DeleteAutomationRuleV2ErrorModeled::InternalServerException(
@@ -156,16 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let hub = crate::state::hub_key(ctx);
         let mut store = state.lock();
-        // The rules this delete addresses live inside the account's V2 subscription, so an
-        // account that holds none holds no rule either.
+        // The rules this delete addresses live INSIDE the account's V2 subscription, which
+        // is not what this call addresses: an account that enabled nothing for the rule to
+        // live in is refused for the state of the service resource — the modelled
+        // `ConflictException` — rather than told the rule it named is missing.
         if !store.hubs_v2.contains_key(&hub) {
             return Err(
-                DeleteAutomationRuleV2ErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::HUB_V2_NOT_FOUND_MESSAGE.to_string()),
-                        code: Some("ResourceNotFoundException".to_string()),
-                    },
-                )
+                DeleteAutomationRuleV2ErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::hub_v2_not_enabled_message(&hub.0)),
+                    code: Some("ConflictException".to_string()),
+                })
                 .into(),
             );
         }

@@ -26,7 +26,9 @@
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, identifier_names, Emulator, ACCOUNT};
+use super::resource_group_lifecycle::{
+    error_code, identifier_names, queried_group, Emulator, ACCOUNT,
+};
 
 /// The attributes `UpdateGroup` can change, which are also the `Group` members
 /// every assertion below compares (`UpdateGroupInput` carries exactly these four
@@ -112,18 +114,19 @@ async fn every_group_payload_reports_only_the_modelled_members() {
     // (label, the CreateGroup request, the region its credential scope names)
     let cases = vec![
         (
-            "only the required Name",
-            json!({ "Name": "owner-minimal" }),
+            "the required Name and the smallest membership definition",
+            queried_group("owner-minimal"),
             "us-east-1",
         ),
         (
-            "every optional attribute set",
+            "every attribute an application group carries",
             json!({
                 "Name": "owner-full",
                 "Description": "Probe tag query group",
                 "Criticality": 3,
                 "Owner": "owner@example.com",
                 "DisplayName": "Owner Full",
+                "Configuration": [{ "Type": "AWS::ResourceGroups::ApplicationGroup" }],
             }),
             "us-east-1",
         ),
@@ -142,7 +145,7 @@ async fn every_group_payload_reports_only_the_modelled_members() {
             "a service configuration",
             json!({
                 "Name": "owner-configured",
-                "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }]
+                "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
             }),
             "us-east-1",
         ),
@@ -150,7 +153,7 @@ async fn every_group_payload_reports_only_the_modelled_members() {
             // The account is the one every ARN this emulator mints names, so a group
             // minted in another region is identified the same way.
             "another region in the credential scope",
-            json!({ "Name": "owner-elsewhere" }),
+            queried_group("owner-elsewhere"),
             "eu-west-1",
         ),
     ];
@@ -219,7 +222,7 @@ fn configuration_cases() -> Vec<ConfigurationCase> {
         ConfigurationCase {
             label: "one item, no parameters",
             name: "config-bare",
-            configuration: json!([{ "Type": "AWS::ResourceGroups::Generic" }]),
+            configuration: json!([{ "Type": "AWS::EC2::CapacityReservationPool" }]),
         },
         ConfigurationCase {
             label: "one item with a parameter carrying one value",
@@ -349,18 +352,16 @@ async fn a_group_created_with_a_service_configuration_is_an_ordinary_group() {
 }
 
 /// A `Configuration` that configures nothing, and the configurations a create
-/// refuses. A present but EMPTY list carries no configuration item, so the group
-/// is stored exactly as one that sent none — and a group that holds no service
-/// configuration has none to get.
+/// refuses. A group defined by a resource query holds no service configuration —
+/// and a group that holds none has none to get.
 #[tokio::test]
 async fn an_empty_configuration_configures_nothing_and_a_conflicting_one_is_refused() {
     let emulator = Emulator::new();
-    let created = emulator
-        .ok("/groups", &json!({ "Name": "config-empty", "Configuration": [] }))
-        .await;
+    let created = emulator.ok("/groups", &queried_group("config-empty")).await;
     assert!(
         created.get("GroupConfiguration").is_none(),
-        "an empty Configuration configures nothing, so the create reports none: {created}",
+        "a group defined by a query holds no configuration, so the create reports none: \
+         {created}",
     );
     let (status, body) = emulator
         .call(
@@ -380,12 +381,17 @@ async fn an_empty_configuration_configures_nothing_and_a_conflicting_one_is_refu
     assert_eq!(
         read["Group"]["Name"].as_str(),
         Some("config-empty"),
-        "the group a create with an empty Configuration stored must still read back, \
-         got {read}",
+        "the group a create defined by a query must still read back, got {read}",
     );
 
     // (label, the CreateGroup request)
     let refused = vec![
+        (
+            // An empty list carries no configuration item, so it associates the group
+            // with no service and defines no membership for it.
+            "an empty Configuration and no ResourceQuery",
+            json!({ "Name": "config-none", "Configuration": [] }),
+        ),
         (
             "a Configuration and a ResourceQuery in one request",
             json!({
@@ -485,6 +491,9 @@ fn update_base() -> Value {
         "Criticality": 5,
         "Owner": "base-owner@example.com",
         "DisplayName": "Base Display",
+        // The three attributes below describe the APPLICATION group alone, so the
+        // group every update case starts from is one.
+        "Configuration": [{ "Type": "AWS::ResourceGroups::ApplicationGroup" }],
     })
 }
 
@@ -760,13 +769,13 @@ struct OwnerCase {
 fn owner_cases() -> Vec<OwnerCase> {
     vec![
         OwnerCase {
-            label: "only the required Name, addressed by name",
+            label: "the smallest membership definition, addressed by name",
             region: "us-east-1",
-            request: json!({ "Name": "account-minimal" }),
+            request: queried_group("account-minimal"),
             addressed_by: AddressedBy::Name,
         },
         OwnerCase {
-            label: "every optional attribute set, addressed by the group ARN",
+            label: "every attribute an application group carries, addressed by the group ARN",
             region: "eu-west-1",
             request: json!({
                 "Name": "account-full",
@@ -774,6 +783,7 @@ fn owner_cases() -> Vec<OwnerCase> {
                 "Criticality": 7,
                 "Owner": "owner@example.com",
                 "DisplayName": "Account Full",
+                "Configuration": [{ "Type": "AWS::ResourceGroups::ApplicationGroup" }],
             }),
             addressed_by: AddressedBy::Arn,
         },
@@ -930,7 +940,7 @@ async fn the_reported_owner_is_the_account_and_not_the_region() {
     let name = "account-per-region";
     for region in ["us-east-1", "eu-west-2", "ap-southeast-1", "sa-east-1"] {
         let created = emulator
-            .ok_in(region, "/groups", &json!({ "Name": name }))
+            .ok_in(region, "/groups", &queried_group(name))
             .await;
         let owner = assert_owner_account(region, "CreateGroup", &created["Group"]);
         let arn = created["Group"]["GroupArn"]

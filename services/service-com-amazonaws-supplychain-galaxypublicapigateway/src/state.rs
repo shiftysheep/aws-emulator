@@ -1792,7 +1792,10 @@ pub fn tagged_resource(arn: &str) -> Option<TaggedResource> {
 /// caller-supplied strings and a tag write MERGES into what the resource already carries,
 /// so this is the growth term a caller controls and it is enforced at that one write site,
 /// which refuses past the cap with the `ValidationException` (HTTP 400) `TagResource`
-/// declares for an input the service cannot satisfy.
+/// declares for an input the service cannot satisfy, worded where every constraint refusal of
+/// this service is worded ([`crate::service::validation`]) — the bound is the model's own, so
+/// a write refused against it reads as the same `tags` clause the boundary walk answers a
+/// single over-sized map with.
 pub const MAX_TAGS_PER_RESOURCE: usize = 200;
 
 /// The not-found sentence the KIND of resource `arn` names is refused with, for a resource

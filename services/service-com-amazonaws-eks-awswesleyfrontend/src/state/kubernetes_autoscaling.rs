@@ -53,6 +53,24 @@
 //! unable to compute a replica count: the object carries `ScalingActive` false with
 //! the reason the controller words a metric it could not get, and the replica count
 //! is left alone.
+//!
+//! # What the controller ACTS ON
+//!
+//! A recommendation is not acted on the moment it is computed. "When the metrics
+//! indicate that the target should be scaled down the algorithm looks into previously
+//! computed desired states, and uses the highest value from the specified interval" —
+//! the interval being `behavior.scaleDown.stabilizationWindowSeconds`, which "defaults
+//! to 300" (five minutes), while the same member of `behavior.scaleUp` defaults to 0.
+//! So a target is scaled OUT as soon as a measurement asks for it and is scaled IN only
+//! once every recommendation inside that window agrees, and the count the controller
+//! first saw the target running is one of them — which is why a client that creates an
+//! autoscaler over a workload reads that workload's own replica count back rather than
+//! the lower bound, however idle its pods are.
+//!
+//! The recommendations are held on the object with the instant each was computed
+//! ([`AutoscalerObject::recommendations`]), so the window is read off stored instants
+//! and nothing sleeps for it; a manifest that states a window of its own is held to it
+//! instead of to the default.
 
 use ::std::collections::BTreeMap;
 use ::std::time::{Duration, SystemTime};
@@ -113,6 +131,33 @@ pub const DEFAULT_MIN_REPLICAS: u64 = 1;
 /// before any decision has been taken on it. The due instant is stored on the
 /// object; nothing sleeps for it.
 pub const AUTOSCALER_SYNC_PERIOD: Duration = UPDATE_COMPLETION_DELAY;
+
+/// How long a recommendation to scale IN is held before the controller acts on it, for
+/// an object that states no window of its own.
+///
+/// PUBLISHED, not chosen: `HPAScalingRules$stabilizationWindowSeconds` "defaults to 300"
+/// for `behavior.scaleDown` — "the default stabilization window for scale down is 300
+/// seconds (5 minutes)" — so a workload is not taken down to its lower bound by the
+/// first measurement that asks for it.
+pub const DEFAULT_SCALE_DOWN_STABILIZATION_WINDOW: Duration = Duration::from_secs(300);
+
+/// The same for scaling OUT, which the same member "defaults to 0" for on
+/// `behavior.scaleUp`: a recommendation to add replicas is acted on at once.
+pub const DEFAULT_SCALE_UP_STABILIZATION_WINDOW: Duration = Duration::from_secs(0);
+
+/// The longest window an object may state: `stabilizationWindowSeconds` is "greater than
+/// or equal to zero and less than or equal to 3600 (one hour)".
+pub const MAX_STABILIZATION_WINDOW_SECONDS: u64 = 3600;
+
+/// How many recommendations ONE autoscaler holds.
+///
+/// CHOSEN, under the rule every bound of this data plane follows: the controller decides
+/// again every [`AUTOSCALER_SYNC_PERIOD`] for as long as a cluster is called on, so the
+/// history a window of up to [`MAX_STABILIZATION_WINDOW_SECONDS`] spans has to be bounded
+/// by something. A run of syncs that recommend the SAME count is one entry
+/// ([`AutoscalerObject::recommend`]), so this is reached only by an autoscaler whose
+/// recommendation keeps changing, and the oldest entry is the one dropped.
+const MAX_RECOMMENDATIONS_HELD: usize = 256;
 
 /// How far a measurement may sit from the target without the controller acting, as a
 /// share of the target in hundredths.
@@ -183,6 +228,8 @@ const REASON_FAILED_GET_PODS_METRIC: &str = "FailedGetPodsMetric";
 const REASON_FAILED_GET_OBJECT_METRIC: &str = "FailedGetObjectMetric";
 const REASON_FAILED_GET_EXTERNAL_METRIC: &str = "FailedGetExternalMetric";
 const REASON_FAILED_GET_CONTAINER_METRIC: &str = "FailedGetContainerResourceMetric";
+const REASON_SCALE_DOWN_STABILIZED: &str = "ScaleDownStabilized";
+const REASON_SCALE_UP_STABILIZED: &str = "ScaleUpStabilized";
 const REASON_DESIRED_WITHIN_RANGE: &str = "DesiredWithinRange";
 const REASON_TOO_FEW_REPLICAS: &str = "TooFewReplicas";
 const REASON_TOO_MANY_REPLICAS: &str = "TooManyReplicas";
@@ -209,6 +256,98 @@ pub struct AutoscalerObject {
     pub status: AutoscalerStatus,
     /// The instant the controller's next sync of this autoscaler falls due.
     pub next_sync_at: SystemTime,
+    /// The replica counts this autoscaler's controller has RECOMMENDED, oldest first,
+    /// each with the instant it recommended it: the "previously computed desired
+    /// states" a scale IN is held against ([`DEFAULT_SCALE_DOWN_STABILIZATION_WINDOW`]).
+    ///
+    /// Empty for an autoscaler no sync has reached yet; the first sync records the count
+    /// the target was already running beside its own recommendation, so the window a
+    /// scale in is held for runs from the instant the controller first saw the target.
+    pub recommendations: Vec<Recommendation>,
+}
+
+/// ONE recommendation of the controller: the count it computed and when.
+#[derive(Debug, Clone, Copy)]
+pub struct Recommendation {
+    pub at: SystemTime,
+    pub replicas: u64,
+}
+
+impl AutoscalerObject {
+    /// Record that the controller recommended `replicas` at `at`, and answer the count
+    /// it ACTS ON once the recommendations inside the stabilization windows are taken
+    /// into account.
+    ///
+    /// `running` is the count the target's own spec states, which is where every
+    /// decision starts: "the algorithm looks into previously computed desired states,
+    /// and uses the highest value from the specified interval" for a move DOWN and the
+    /// lowest for a move UP, and the count that comes out is the one the target is
+    /// written with. The first sync of an autoscaler records the count the target was
+    /// already running as well, so the window a scale in is held for runs from the
+    /// instant the controller first saw it rather than from the first measurement.
+    ///
+    /// Answers the count and, where a window held the recommendation back, the reason
+    /// the controller words that on `AbleToScale` with.
+    fn recommend(
+        &mut self,
+        replicas: u64,
+        running: u64,
+        windows: (Duration, Duration),
+        at: SystemTime,
+    ) -> (u64, Option<&'static str>) {
+        if self.recommendations.is_empty() {
+            self.recommendations.push(Recommendation {
+                at,
+                replicas: running,
+            });
+        }
+        match self.recommendations.last_mut() {
+            // A run of syncs recommending the same count is ONE recommendation that
+            // still stands, which is what keeps the history bounded.
+            Some(held) if held.replicas == replicas => held.at = at,
+            _ => self.recommendations.push(Recommendation { at, replicas }),
+        }
+        let (up_window, down_window) = windows;
+        let up_cutoff = at.checked_sub(up_window);
+        let down_cutoff = at.checked_sub(down_window);
+        // Everything older than the longest window is past: it decides nothing and is
+        // dropped, and so is the oldest entry of a history at its bound.
+        let longest = up_window.max(down_window);
+        let keep_from = at.checked_sub(longest);
+        self.recommendations
+            .retain(|held| keep_from.is_none_or(|from| held.at >= from));
+        let over = self
+            .recommendations
+            .len()
+            .saturating_sub(MAX_RECOMMENDATIONS_HELD);
+        self.recommendations.drain(..over);
+        let mut lowest = replicas;
+        let mut highest = replicas;
+        for held in &self.recommendations {
+            if up_cutoff.is_none_or(|cutoff| held.at >= cutoff) {
+                lowest = lowest.min(held.replicas);
+            }
+            if down_cutoff.is_none_or(|cutoff| held.at >= cutoff) {
+                highest = highest.max(held.replicas);
+            }
+        }
+        let mut acted_on = running;
+        let mut stabilized = None;
+        if acted_on < lowest {
+            acted_on = lowest;
+            stabilized = Some(REASON_SCALE_UP_STABILIZED);
+        }
+        if acted_on > highest {
+            acted_on = highest;
+            stabilized = Some(REASON_SCALE_DOWN_STABILIZED);
+        }
+        // A window that held the move back is one the count the metrics asked for was
+        // not reached by; a decision that reached it is no stabilization.
+        (
+            acted_on,
+            stabilized.filter(|_| acted_on != replicas),
+        )
+    }
 }
 
 /// What one sync of the controller decided about one autoscaler.
@@ -349,6 +488,76 @@ fn stated_count(
     }
 }
 
+/// The two halves of `spec.behavior` a scaling rule may be stated for, with the window
+/// each defaults to: the moves they govern are a scale OUT and a scale IN.
+const SCALING_RULES: [(&str, Duration); 2] = [
+    ("scaleUp", DEFAULT_SCALE_UP_STABILIZATION_WINDOW),
+    ("scaleDown", DEFAULT_SCALE_DOWN_STABILIZATION_WINDOW),
+];
+
+/// How long a recommendation to move the count UP, and how long one to move it DOWN, is
+/// held before the controller acts on it: the window the object's own
+/// `behavior.<rule>.stabilizationWindowSeconds` states, and the published default for a
+/// rule that states none.
+#[must_use]
+fn stabilization_windows(spec: &::serde_json::Value) -> (Duration, Duration) {
+    let window = |rule: &str, default: Duration| {
+        spec.get("behavior")
+            .and_then(|behavior| behavior.get(rule))
+            .and_then(|rules| rules.get("stabilizationWindowSeconds"))
+            .and_then(::serde_json::Value::as_u64)
+            .map_or(default, Duration::from_secs)
+    };
+    (
+        window(SCALING_RULES[0].0, SCALING_RULES[0].1),
+        window(SCALING_RULES[1].0, SCALING_RULES[1].1),
+    )
+}
+
+/// Hold the window each scaling rule of `spec` states to the range that member is
+/// declared with, refusing one outside it the way the API server refuses an invalid
+/// member.
+fn admitted_scaling_rules(
+    name: &str,
+    spec: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Result<(), ApiRefusal> {
+    let Some(behavior) = spec.get("behavior") else {
+        return Ok(());
+    };
+    for (rule, _) in SCALING_RULES {
+        let Some(stated) = behavior
+            .get(rule)
+            .and_then(|rules| rules.get("stabilizationWindowSeconds"))
+            .filter(|stated| !stated.is_null())
+        else {
+            continue;
+        };
+        let member = format!("behavior.{rule}.stabilizationWindowSeconds");
+        // "must be greater than or equal to zero": a window is a count of seconds, so a
+        // value below none is refused rather than read as a default.
+        let Some(seconds) = stated.as_u64() else {
+            let detail = match stated.as_i64() {
+                Some(negative) => {
+                    format!("Invalid value: {negative}: must be greater than or equal to zero")
+                }
+                None => "Invalid value: must be a whole number".to_string(),
+            };
+            return Err(invalid(name, &member, &detail));
+        };
+        if seconds > MAX_STABILIZATION_WINDOW_SECONDS {
+            return Err(invalid(
+                name,
+                &member,
+                &format!(
+                    "Invalid value: {seconds}: must be less than or equal to \
+                     {MAX_STABILIZATION_WINDOW_SECONDS}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The `spec` of an autoscaler AS THE API SERVER ADMITS IT: the one the manifest
 /// carried, with the replica bounds validated and the lower bound Kubernetes
 /// defaults filled in.
@@ -456,6 +665,7 @@ fn admitted_autoscaler_spec(
     // to, so a client reads back the bound the controller acts on.
     admitted.insert("minReplicas".to_string(), ::serde_json::json!(minimum));
     admitted.insert("maxReplicas".to_string(), ::serde_json::json!(maximum));
+    admitted_scaling_rules(name, &admitted)?;
     Ok(::serde_json::Value::Object(admitted))
 }
 
@@ -598,6 +808,10 @@ struct AutoscalerVerdict {
     metric_failure: Option<(&'static str, String)>,
     /// The reason `ScalingLimited` carries, and `None` for a count inside the bounds.
     limited: Option<&'static str>,
+    /// The reason `AbleToScale` carries when the count the metrics recommended was NOT
+    /// the count acted on because the recommendations inside the stabilization window
+    /// disagreed with it, and `None` for a decision no window held back.
+    stabilized: Option<&'static str>,
 }
 
 /// What a resource metric could not be measured for, as the controller words it.
@@ -692,6 +906,7 @@ impl ClusterObjects {
                 spec,
                 status: AutoscalerStatus::default(),
                 next_sync_at: now + AUTOSCALER_SYNC_PERIOD,
+                recommendations: Vec::new(),
             },
         );
         self.autoscaler_json(namespace, &name)
@@ -890,6 +1105,31 @@ impl ClusterObjects {
         let stated = verdict.target.as_ref().and_then(|(resource, target)| {
             self.stated_replica_count(namespace, *resource, target)
         });
+        // What the controller ACTS ON: the recommendation held against the ones inside
+        // the stabilization windows, which is what keeps a scale IN from being taken on
+        // the first measurement that asks for it. A target the controller could not
+        // reach is recommended nothing, so nothing is recorded for it either.
+        let verdict = match verdict.target.is_some() {
+            false => verdict,
+            true => {
+                let windows = stabilization_windows(&spec);
+                let running = stated.unwrap_or(verdict.current_replicas);
+                let Some(autoscaler) = self
+                    .namespaces
+                    .get_mut(namespace)
+                    .and_then(|held| held.autoscalers.get_mut(name))
+                else {
+                    return;
+                };
+                let (acted_on, stabilized) =
+                    autoscaler.recommend(verdict.desired_replicas, running, windows, due_at);
+                AutoscalerVerdict {
+                    desired_replicas: acted_on,
+                    stabilized,
+                    ..verdict
+                }
+            }
+        };
         let scaled = match verdict.target.as_ref() {
             Some((resource, target)) if stated != Some(verdict.desired_replicas) => {
                 self.scale_workload(*resource, namespace, target, verdict.desired_replicas, due_at)
@@ -1039,6 +1279,7 @@ impl ClusterObjects {
                 )),
                 metric_failure: None,
                 limited: None,
+                stabilized: None,
             };
         };
         // The count the controller READ OFF the target: the replicas the workload is
@@ -1111,6 +1352,7 @@ impl ClusterObjects {
                 }),
             },
             limited,
+            stabilized: None,
         }
     }
 
@@ -1352,12 +1594,28 @@ fn decided_conditions(verdict: &AutoscalerVerdict, at: SystemTime) -> Vec<Autosc
             });
             return conditions;
         }
-        None if verdict.desired_replicas == verdict.current_replicas => {
+        None if verdict.desired_replicas == verdict.current_replicas
+            || verdict.stabilized.is_some() =>
+        {
             conditions.push(AutoscalerCondition {
                 condition: CONDITION_ABLE_TO_SCALE,
                 holds: true,
-                reason: REASON_READY_FOR_NEW_SCALE,
-                message: "recommended size matches current size".to_string(),
+                // A move the stabilization window held back is what the controller
+                // reports about its own ability to scale: the count it acted on is the
+                // one the recommendations inside that window agree on, not the one this
+                // measurement asked for.
+                reason: verdict.stabilized.unwrap_or(REASON_READY_FOR_NEW_SCALE),
+                message: match verdict.stabilized {
+                    Some(REASON_SCALE_DOWN_STABILIZED) => {
+                        "recent recommendations were higher than current one, applying the \
+                         highest recent recommendation"
+                            .to_string()
+                    }
+                    Some(_) => "recent recommendations were lower than current one, applying \
+                                the lowest recent recommendation"
+                        .to_string(),
+                    None => "recommended size matches current size".to_string(),
+                },
                 since: at,
             });
         }

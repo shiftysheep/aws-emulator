@@ -1038,6 +1038,27 @@ impl DatabaseEntry {
         }
     }
 
+    /// The same database as a LISTING of this catalog answers with it: what the single read
+    /// reports ([`Self::to_database`]) without the two identity members the model does not
+    /// declare.
+    ///
+    /// RECORDED, per operation: a single-database read answers with the id the catalog assigned
+    /// the database and the catalog it attributes it to beside the modelled definition, while a
+    /// LISTING answers each element with the `Database` the model declares and nothing besides —
+    /// so a client reading a database out of a listing sees the definition, and one that wants
+    /// the catalog's own identity members reads that database. The TABLE listing is recorded the
+    /// other way round — every element of a `GetTables` page carries the identity its
+    /// single-table read does ([`TableEntry::to_table`], pinned by
+    /// `tests/all/catalog_projections.rs`) — so the two listings are what each operation's own
+    /// recording shows, and neither is derived from the other.
+    pub fn to_listed_database(&self) -> Database {
+        Database {
+            catalog_identifier: None,
+            database_id: None,
+            ..self.to_database()
+        }
+    }
+
     /// Overwrite this database's definition with the one the client submitted.
     ///
     /// `DatabaseInput` is the WHOLE client-settable definition of a database — the

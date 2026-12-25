@@ -221,14 +221,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An update replaces the package's content, which the service does by COPYING
-        // the new content out of the Amazon S3 location named: a package that is not in
-        // its available state is not one another import can replace the content of, so
-        // the call is refused and the package keeps the version and the copy it already
-        // had. Judged on the record as the settling pass above left it, so an import
-        // whose copy this control plane has already accounted for is a package a further
-        // import of the same package is served on. The refusal is this operation's
-        // `BaseException`, the error it models for a request that is well formed and
-        // names a package that exists.
+        // the new content out of the Amazon S3 location named, and it copies ONE import of
+        // a package at a time: a package that is not in its available state is not one
+        // another import can replace the content of, so the call is refused and the
+        // package keeps the version and the copy it already had. That is what admits a
+        // single writer per package — a second import arriving while the first is still
+        // being copied is told the package is not in a state to take it, and the client
+        // retries it once the package has settled back. Judged on the record as the
+        // settling pass above left it, so an import whose copy the clock has already
+        // landed ([`crate::state::PACKAGE_COPY`]) is a package a further import is served
+        // on, however soon after the previous one it arrives. The refusal is this
+        // operation's `BaseException`, the error it models for a request that is well
+        // formed and names a package that exists.
         if package.status != PACKAGE_STATUS_AVAILABLE {
             return Err(UpdatePackageErrorModeled::BaseException(BaseException {
                 message: Some(NOT_IN_DESIRED_STATE.to_string()),
@@ -279,11 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         package.add_version(input.commit_message, configuration, now, content);
 
         // The new content has been READ by this call ([`crate::state::imported_content`]),
-        // so the copy is accounted for by the time the answer below is written: the call
-        // reports the import it accepted (`COPYING`), and the record is owed the status that
-        // copy left it in from the instant this call answers — at which point the version
-        // just recorded is the version the package has available
-        // ([`crate::state::PACKAGE_COPY`]).
+        // and the copy of it the service performs is outstanding from here: the call
+        // reports the import it accepted (`COPYING`), and the record is owed the status
+        // that copy leaves it in once the window it takes has passed
+        // ([`crate::state::PACKAGE_COPY`]) — at which point the version just recorded is
+        // the version the package has available, and the next import of it is served.
         package.status = PACKAGE_STATUS_COPYING.to_string();
         package.owed = Some(OwedStatus {
             status: PACKAGE_STATUS_AVAILABLE.to_string(),

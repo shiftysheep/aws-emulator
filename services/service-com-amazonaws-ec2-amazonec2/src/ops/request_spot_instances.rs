@@ -187,6 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_CLIENT_TOKEN_CHARS, MAX_SECURITY_GROUPS_PER_INSTANCE,
             MAX_SPOT_INSTANCES_PER_REQUEST, MAX_STORED_BYTES, MAX_STORED_INSTANCES,
             MAX_STORED_SPOT_INSTANCE_REQUESTS, MAX_TAGS_PER_RESOURCE, MAX_USER_DATA_BYTES,
+            tag_limit_exceeded_message,
             SPOT_INSTANCE_TYPES, SPOT_REQUEST_STATE_OPEN, SPOT_REQUEST_TAGGABLE_RESOURCE,
             SPOT_STATUS_MESSAGE_PENDING_EVALUATION, SPOT_STATUS_PENDING_EVALUATION,
             SPOT_INSTANCE_TYPE_ONE_TIME, SpotTransition, TRANSITION_DELAY,
@@ -365,10 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if tags.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "A Spot Instance request carries at most {MAX_TAGS_PER_RESOURCE} tags, not {}",
-                tags.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
 
         // The zone a Spot Instance launches into must be one the Region has, and the naming

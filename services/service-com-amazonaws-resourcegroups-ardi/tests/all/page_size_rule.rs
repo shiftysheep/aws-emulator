@@ -18,7 +18,7 @@
 use serde_json::{json, Value};
 
 use super::resource_group_lifecycle::{
-    application_group, error_code, is_modelled_token, query_encode, Emulator,
+    application_group, error_code, is_modelled_token, queried_group, query_encode, Emulator,
 };
 use super::tag_sync_tasks::role_arn;
 
@@ -131,7 +131,7 @@ async fn populated() -> (Emulator, Vec<Vec<String>>) {
         let body = if name == MEMBER_GROUP {
             application_group(&name)
         } else {
-            json!({ "Name": name })
+            queried_group(&name)
         };
         emulator.ok("/groups", &body).await;
         group_names.push(name);

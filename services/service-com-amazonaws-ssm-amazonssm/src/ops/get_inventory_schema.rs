@@ -230,14 +230,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A request for the SUB-TYPE schemas is served the nothing this endpoint holds of
         // them (see the module docs); every other request is served the schemas it holds.
         let held = if input.sub_type.unwrap_or_default() {
-            ::std::collections::BTreeMap::new()
+            ::std::vec::Vec::new()
         } else {
             inventory::reported_schemas(&store, &region, input.aggregator)
         };
         let matching: Vec<&InventoryItemSchema> = held
             .iter()
-            .filter(|(type_name, _)| wanted.is_none_or(|wanted| wanted == type_name.as_str()))
-            .map(|(_, schema)| schema)
+            .filter(|schema| wanted.is_none_or(|wanted| wanted == schema.type_name.as_str()))
             .collect();
 
         // The token a page hands out is the type name the next page starts at, so a value

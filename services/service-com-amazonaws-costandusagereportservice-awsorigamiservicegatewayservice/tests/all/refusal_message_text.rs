@@ -28,22 +28,13 @@
 
 use serde_json::{json, Value};
 
-use super::report_definition_lifecycle::{error_code, minimal_definition, Cur};
+use super::report_definition_lifecycle::{
+    error_code, error_message_text, minimal_definition, Cur,
+};
 
 /// The longest name the model allows: `ReportName` is length 0..256
 /// (`smithy_query(shape="ReportName")`).
 const REPORT_NAME_MAX: usize = 256;
-
-/// The `message` member of an error body, under either spelling: the model names the
-/// member `Message`, and the JSON protocols render an error message member lowercase.
-fn error_message(body: &Value) -> String {
-    ["Message", "message"]
-        .into_iter()
-        .find_map(|key| body.get(key))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
 
 /// The clause the envelope states for one offending member.
 fn clause(value: &str, path: &str, requirement: &str) -> String {
@@ -366,7 +357,7 @@ async fn a_constraint_refusal_states_the_counted_envelope_over_every_offending_m
             error_code(&response)
         );
 
-        let actual = error_message(&response);
+        let actual = error_message_text(&response);
         let opening = match clauses.len() {
             1 => "1 validation error detected: ".to_string(),
             n => format!("{n} validation errors detected: "),
@@ -404,7 +395,7 @@ async fn a_quoted_pattern_carries_neither_anchor() {
         } = row;
         let cur = Cur::new();
         let (status, response) = cur.call(operation, &request).await;
-        let actual = error_message(&response);
+        let actual = error_message_text(&response);
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400 from {operation}, got {status} {response:?}"
@@ -439,7 +430,7 @@ async fn a_clause_quotes_the_value_whole() {
         } = row;
         let cur = Cur::new();
         let (status, response) = cur.call(operation, &request).await;
-        let actual = error_message(&response);
+        let actual = error_message_text(&response);
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400 from {operation}, got {status} {response:?}"
@@ -536,7 +527,7 @@ async fn updating_a_report_the_account_does_not_hold_names_report_type_and_accou
              account [{}]",
             engine::emulator_account_id()
         );
-        let actual = error_message(&response);
+        let actual = error_message_text(&response);
         assert_eq!(
             actual, expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"

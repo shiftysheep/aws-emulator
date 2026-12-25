@@ -93,6 +93,18 @@ aws-sdk-kms = { version = "1", default-features = false }
 # Firehose records in this workspace are pinned to, so one version of the client is locked.
 # Only the generated client is needed — the emulator supplies the transport.
 aws-sdk-firehose = { version = "=1.126.0", default-features = false }
+# The AWS SDK for Amazon ElastiCache, driven over the same in-process callback: a resource
+# metrics configuration is created for a resource that has to EXIST, and a replication group is
+# held by ElastiCache, so the resource a configuration names is resolved with
+# `DescribeReplicationGroups` (`state::resource_metrics_targets`). Only the generated client is
+# needed — the emulator supplies the transport.
+aws-sdk-elasticache = { version = "1", default-features = false }
+# The AWS SDK for Amazon ECS, over the same callback and for the same resolution: a cluster whose
+# detailed metrics a configuration collects is held by Amazon ECS, asked with `DescribeClusters`.
+aws-sdk-ecs = { version = "1", default-features = false }
+# The AWS SDK for Amazon EKS, over the same callback and for the same resolution: a cluster whose
+# detailed metrics a configuration collects is held by Amazon EKS, asked with `DescribeCluster`.
+aws-sdk-eks = { version = "1", default-features = false }
 # GetMetricData's cursor carries a fixed-size digest of the request it was minted for, so a
 # token replayed against a different request is refused at constant token size.
 sha2 = { workspace = true }
@@ -235,6 +247,13 @@ percent-encoding = "2"
 aws-sigv4 = { workspace = true }
 # The credential pair that signer signs with, as it takes one.
 aws-credential-types = { workspace = true }
+# Amazon ElastiCache, Amazon ECS and Amazon EKS are mounted beside CloudWatch on one engine in
+# the target-resolution suite, because a resource metrics configuration is created for a
+# resource THOSE services own: the resource under test is created with their own APIs, so what
+# the create resolves is the record its owner really holds.
+service-com-amazonaws-elasticache-amazonelasticachev9 = { workspace = true }
+service-com-amazonaws-ecs-amazonec2containerservicev20141113 = { workspace = true }
+service-com-amazonaws-eks-awswesleyfrontend = { workspace = true }
 # `proptest`: the generator behind the drawn dashboard documents of the size invariant suite
 # (`tests/all/dashboard_size_drawn_documents.rs`), which draws a document's widgets, its text, its
 # member order, its rendering and the members it leaves to the service rather than choosing them.

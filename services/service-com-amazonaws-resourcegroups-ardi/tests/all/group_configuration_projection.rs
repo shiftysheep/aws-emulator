@@ -80,7 +80,7 @@ fn configuration_cases() -> Vec<ConfigurationCase> {
         ConfigurationCase {
             label: "one item, one parameter with one value",
             configuration: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::EC2::HostManagement",
                 "Parameters": [{ "Name": protection, "Values": [unless_empty] }]
             }]),
         },
@@ -112,7 +112,7 @@ fn configuration_cases() -> Vec<ConfigurationCase> {
         ConfigurationCase {
             label: "one item carrying two parameters",
             configuration: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::EC2::CapacityReservationPool",
                 "Parameters": [
                     { "Name": allowed, "Values": ["AWS::EC2::CapacityReservation"] },
                     { "Name": protection, "Values": [unless_empty] }
@@ -135,14 +135,14 @@ fn configuration_cases() -> Vec<ConfigurationCase> {
         ConfigurationCase {
             label: "a parameter that names no value",
             configuration: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::EC2::HostManagement",
                 "Parameters": [{ "Name": allowed }]
             }]),
         },
         ConfigurationCase {
             label: "a parameter whose value list is empty",
             configuration: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::EC2::CapacityReservationPool",
                 "Parameters": [{ "Name": allowed, "Values": [] }]
             }]),
         },
@@ -280,9 +280,13 @@ async fn applying_a_configuration_answers_the_empty_document_and_writes_the_proj
         let label = case.label;
         let emulator = Emulator::new();
         let name = "configuration-applied";
-        // A group created with neither a configuration nor a query: it holds none in
-        // effect until this row's put attaches one.
-        let (_created, arn) = create(&emulator, &json!({ "Name": name })).await;
+        // The group the put updates, created with the same document: a put keeps the
+        // item the group is associated with its service through.
+        let (_created, arn) = create(
+            &emulator,
+            &json!({ "Name": name, "Configuration": case.configuration }),
+        )
+        .await;
 
         let (status, answered) = emulator
             .call(
@@ -378,11 +382,11 @@ fn replacement_cases() -> Vec<ReplacementCase> {
         ReplacementCase {
             label: "one parameter's values replaced by others",
             initial: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::EC2::CapacityReservationPool",
                 "Parameters": [{ "Name": allowed, "Values": ["AWS::EC2::CapacityReservation"] }]
             }]),
             replacement: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::EC2::CapacityReservationPool",
                 "Parameters": [{
                     "Name": allowed,
                     "Values": ["AWS::EC2::Instance", "AWS::EC2::Volume"]
@@ -392,7 +396,7 @@ fn replacement_cases() -> Vec<ReplacementCase> {
         ReplacementCase {
             label: "a document that sets parameters replaced by one that sets none",
             initial: json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::EC2::CapacityReservationPool",
                 "Parameters": [{ "Name": protection, "Values": [unless_empty] }]
             }]),
             replacement: json!([{ "Type": "AWS::EC2::CapacityReservationPool" }]),
@@ -402,8 +406,8 @@ fn replacement_cases() -> Vec<ReplacementCase> {
             initial: json!([{ "Type": "AWS::EC2::CapacityReservationPool" }]),
             replacement: json!([
                 {
-                    "Type": "AWS::EC2::HostManagement",
-                    "Parameters": [{ "Name": "allowed-host-families", "Values": ["c5", "m5"] }]
+                    "Type": "AWS::EC2::CapacityReservationPool",
+                    "Parameters": [{ "Name": allowed, "Values": ["AWS::EC2::CapacityReservation"] }]
                 },
                 {
                     "Type": "AWS::ResourceGroups::Generic",
@@ -422,13 +426,13 @@ fn replacement_cases() -> Vec<ReplacementCase> {
             ]),
             replacement: json!([
                 {
-                    "Type": "AWS::EC2::HostManagement",
+                    "Type": "AWS::EC2::CapacityReservationPool",
                     "Parameters": [
-                        { "Name": "allowed-host-families", "Values": ["m5"] },
+                        { "Name": allowed, "Values": ["AWS::EC2::CapacityReservation"] },
                         { "Name": protection, "Values": [unless_empty] }
                     ]
                 },
-                { "Type": "AWS::EC2::CapacityReservationPool" }
+                { "Type": "AWS::ResourceGroups::Generic" }
             ]),
         },
     ]

@@ -215,18 +215,17 @@ impl SearchIndex {
 }
 
 impl Domain {
-    /// Whether this domain's CLUSTER exists: a domain whose first provisioning
-    /// span has elapsed and which is not being deleted.
+    /// Whether this domain's CLUSTER exists: a domain whose creation has
+    /// finished ([`Domain::created`]) and which is not being deleted.
     ///
     /// What the data plane serves at all. A domain that is still being created
     /// has no cluster behind the endpoint yet, and one being deleted no longer
     /// has one; a domain applying a LATER configuration change does — a change
-    /// is applied to a running cluster, which keeps answering while it lands.
+    /// is applied to a running cluster, which keeps answering while it lands,
+    /// which is why this follows the creation clock and not `Processing`.
     #[must_use]
     pub fn cluster_exists(&self, now: SystemTime) -> bool {
-        self.created
-            && !self.deleted
-            && (self.config_version > FIRST_CONFIG_VERSION || !self.processing(now))
+        self.created(now) && !self.deleted
     }
 
     /// How many DATA nodes this domain's cluster has, which is what decides how

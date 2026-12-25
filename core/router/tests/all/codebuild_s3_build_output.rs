@@ -159,7 +159,10 @@ pub(crate) async fn create_bucket(router: &MultiServiceRouter, bucket: &str) {
 }
 
 /// The keys the bucket holds, as its own `ListObjectsV2` reports them.
-async fn object_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
+///
+/// `pub(crate)` with the rest of this harness: the suite that pins what a report group's S3
+/// export puts in the store (`codebuild_report_export_to_s3.rs`) reads the same bucket.
+pub(crate) async fn object_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
     let (status, body) = send(
         router,
         "s3",
@@ -175,7 +178,13 @@ async fn object_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
 }
 
 /// The bytes the object at `bucket`/`key` holds — `None` when the store holds none.
-async fn object_bytes(router: &MultiServiceRouter, bucket: &str, key: &str) -> Option<Vec<u8>> {
+///
+/// `pub(crate)` for the reason [`object_keys`] is.
+pub(crate) async fn object_bytes(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+) -> Option<Vec<u8>> {
     let (status, body) = send(
         router,
         "s3",

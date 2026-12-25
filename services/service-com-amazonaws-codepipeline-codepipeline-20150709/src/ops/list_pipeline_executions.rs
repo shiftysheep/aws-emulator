@@ -237,7 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             ListPipelineExecutionsErrorModeled::InvalidNextTokenException(
                                 InvalidNextTokenException {
                                     message: Some(
-                                        crate::state::invalid_next_token_message(token),
+                                        crate::state::execution_history_invalid_next_token_message(
+                                            token,
+                                        ),
                                     ),
                                 },
                             ),

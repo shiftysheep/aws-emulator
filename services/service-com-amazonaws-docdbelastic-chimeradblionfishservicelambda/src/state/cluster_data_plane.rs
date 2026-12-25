@@ -64,6 +64,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ::service_com_amazonaws_docdb_amazonrdsv19::state::cluster_data_plane as document_engine;
+// The one rule that decides whether a stored transition has fallen due, shared with every
+// control-plane call that reaches a record of this store.
+use super::SettlingRecord;
 
 pub use document_engine::auth::ScramCredentials;
 pub use document_engine::commands::EndpointFacts;
@@ -405,7 +408,7 @@ impl ClusterDataPlanes {
 /// The facts of the cluster `cluster_arn`, read under this service's own store lock.
 ///
 /// The transition the clock already owes the cluster is materialised first
-/// ([`super::ClusterRecord::settle_reported`]), exactly as a reporting operation does: a
+/// ([`SettlingRecord::settle_reported`]), exactly as a reporting operation does: a
 /// cluster whose `CREATING` -> `ACTIVE` move fell due is serving to a session too, whether or
 /// not a control-plane read noticed it.
 fn cluster_facts(

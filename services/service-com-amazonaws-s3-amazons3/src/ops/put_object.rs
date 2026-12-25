@@ -1095,6 +1095,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 return Err(refusal);
             }
         }
+
+        // And a write that asks for a RENAME through the `?renameObject` parameter without
+        // saying what to rename is refused rather than stored: the source is the one member
+        // such a request cannot leave out, and without it the request has the shape of an
+        // ordinary write, so this path is the one that has to answer it
+        // ([`crate::service::object_write::missing_rename_source_refusal`] holds the rule).
+        // After the refusal above, so a general purpose bucket keeps the one answer every
+        // request asking it for a rename earns.
+        if let Some(refusal) = crate::service::object_write::missing_rename_source_refusal(
+            &ctx.parts().headers,
+            ctx.parts().uri.query().unwrap_or_default(),
+        ) {
+            return Err(refusal);
+        }
         let encryption = {
             let mut encryption = if requested.names_no_member() {
                 // The SESSION comes first for a Zonal endpoint write: "you don't need to

@@ -173,8 +173,8 @@ pub(super) fn string_at(case: &str, body: &Value, path: &[&str]) -> String {
         .to_string()
 }
 
-/// Assert the SHAPE of the authority `uri` leads with — this gallery's own universal prefix
-/// over an address this emulator is reached at,
+/// Assert the SHAPE of the authority `uri` leads with — an address this emulator answers the
+/// gallery's registry API at,
 /// carrying nothing of the registry's identity and nothing of AWS's own hosts — that it is
 /// `published`, the authority this gallery is published at, and that the path behind it is
 /// `expected_path`.
@@ -196,8 +196,8 @@ pub(super) fn assert_served_authority_shape(
     );
     assert_eq!(
         authority, published,
-        "case {case:?}: expected the gallery prefix over the address this emulator serves the \
-         gallery's registry API on, got {authority:?} in {uri:?}"
+        "case {case:?}: expected the address this emulator serves the gallery's registry API \
+         on, got {authority:?} in {uri:?}"
     );
     // An authority and nothing else: a client writes the value into an image reference, so a
     // scheme, a path or a userinfo in the registry component is not an address at all. The port
@@ -207,17 +207,12 @@ pub(super) fn assert_served_authority_shape(
             && !authority.contains('@'),
         "case {case:?}: expected a bare authority, got {authority:?} in {uri:?}"
     );
-    // The reading side of the publishing: what the universal prefix stands over is an address
+    // The reading side of the publishing: what is published is an address
     // this emulator answers on, which is what keeps a reference composed on the value resolving
     // to this gallery.
     assert!(
         registry_address::names_this_emulator(authority),
         "case {case:?}: expected an address this emulator answers on, got {authority:?}"
-    );
-    assert!(
-        registry_address::gallery_zone_of(authority).is_some(),
-        "case {case:?}: expected the universal prefix a public registry carries, got \
-         {authority:?}"
     );
     // Nor the host an unserved process reports for itself: what is published is the address the
     // gallery's registry API is SERVED on, which is a socket this emulator really answers at.
@@ -248,9 +243,9 @@ pub(super) fn assert_served_authority_shape(
 }
 
 #[tokio::test]
-async fn every_published_authority_names_the_gallery_over_a_served_address() {
-    // RULE: the authority of every published URI is this gallery's own universal prefix over the
-    // address this emulator SERVES the gallery's registry API on — the zone and port of the
+async fn every_published_authority_is_the_served_address_of_the_registry_api() {
+    // RULE: the authority of every published URI is the address this emulator SERVES the
+    // gallery's registry API on — the `host:port` of the
     // socket it opened for that plane — and
     // the path behind it is the registry's alias and the repository's own name.
     for case in cases() {

@@ -19,8 +19,8 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, call_in, create_entry, create_profile, create_profile_in, emulator, error_code,
-    error_message, field_constraint, id_of, CACHE_EXTENSION, PARAMETERS_EXTENSION, REGION,
-    SECRETS_EXTENSION,
+    error_message, field_constraint, id_of, required_capability_paths, CACHE_EXTENSION,
+    PARAMETERS_EXTENSION, REGION, SECRETS_EXTENSION,
 };
 
 /// Every member `ProfileEntrySummary` declares, from the model (`smithy_query(query="shape",
@@ -469,7 +469,11 @@ async fn entries_are_listed_only_through_the_profile_and_region_that_hold_them()
         elsewhere,
         "POST",
         "/profiles/owner-elsewhere/entries",
-        Some(&json!({ "extensionIdentifier": CACHE_EXTENSION })),
+        Some(&json!({
+            "extensionIdentifier": CACHE_EXTENSION,
+            // A binding approves what the extension declares as mandatory.
+            "approve": required_capability_paths(&router, CACHE_EXTENSION).await,
+        })),
     )
     .await;
     assert_eq!(status, 201, "create the distant entry, got {distant}");

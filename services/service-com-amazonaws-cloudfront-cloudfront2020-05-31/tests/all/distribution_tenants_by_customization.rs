@@ -29,7 +29,7 @@
 //! The rows differ along what the rules generalise over: WHICH web ACL is filtered by (one
 //! per web ACL WAF holds in CloudFront's namespace, [`crate::web_acl_association::held_web_acls`]
 //! — a tenant may be put only behind one of those) and three ACM certificate ARNs spanning
-//! regions and partitions, the KIND of customization a tenant carries (a web ACL
+//! the account and the id, the KIND of customization a tenant carries (a web ACL
 //! overridden, a web ACL disabled, a certificate, both, geographic restrictions only, none
 //! at all), how many tenants share one ARN, and every page size from one up past the
 //! matching set, plus this service's own page ceiling and one past it.
@@ -147,22 +147,25 @@ fn summary_ids(answer: &Answer) -> Vec<String> {
 ///
 /// The form comes from the model's own `Certificate$Arn` — "the Amazon Resource Name (ARN)
 /// of the ACM certificate"
-/// (`smithy_query(query="shape",shape="Certificate")`) — and the rows span the region, the
-/// account and the partition segments, because an ARN is matched whole.
+/// (`smithy_query(query="shape",shape="Certificate")`) — and the rows span the account and the
+/// id segments, because an ARN is matched whole. The Region segment is the one CloudFront
+/// presents an ACM certificate from in every row: a tenant may not be created under a
+/// certificate held anywhere else, which is
+/// [`crate::tenant_customization_certificate`]'s rule.
 const CERTIFICATES: &[(&str, &str)] = &[
     (
-        "acm-us-east-1",
+        "acm-first-account",
         "arn:aws:acm:us-east-1:123456789012:certificate/\
          12345678-1234-1234-1234-123456789012",
     ),
     (
-        "acm-eu-west-1",
-        "arn:aws:acm:eu-west-1:210987654321:certificate/\
+        "acm-second-account",
+        "arn:aws:acm:us-east-1:210987654321:certificate/\
          abcdefab-cdef-abcd-efab-cdefabcdefab",
     ),
     (
-        "acm-other-partition",
-        "arn:aws-cn:acm:cn-north-1:123456789012:certificate/\
+        "acm-same-account-other-id",
+        "arn:aws:acm:us-east-1:123456789012:certificate/\
          99998888-7777-6666-5555-444433332222",
     ),
 ];

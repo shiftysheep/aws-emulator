@@ -140,7 +140,13 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // The same type declared for a group of Regions publishes the table's own `TableId`
         // beside them.
         DYNAMODB_GLOBAL_TABLE => &["Arn", "StreamArn", "TableId"],
-        "AWS::Lambda::Function" => &["Arn"],
+        // "Fn::GetAtt … Arn: the ARN of the function" and the two members of the composite
+        // `SnapStartResponse` the function reports its SnapStart setting through.
+        "AWS::Lambda::Function" => &[
+            "Arn",
+            "SnapStartResponse.ApplyOn",
+            "SnapStartResponse.OptimizationStatus",
+        ],
         // "Fn::GetAtt … FunctionArn: the ARN of the version. Version: the version number."
         LAMBDA_VERSION => &["FunctionArn", "Version"],
         // "Fn::GetAtt … AliasArn: the Amazon Resource Name (ARN) of the alias."

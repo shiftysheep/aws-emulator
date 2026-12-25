@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateInstanceStorageConfigErrorModeled::InternalServiceException(
@@ -178,57 +178,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        let mut store = state.lock();
+        let region = crate::state::request_region(ctx.parts());
 
-        // An EXISTING configuration is updated, so both resources the path names are
-        // resolved first: the instance that holds the configuration, and then the
-        // association that identifies it. The two are different resources, so they are
-        // refused in different words: the instance takes the service's one fixed
-        // not-found sentence (`crate::state::resource_not_found`), and the association
-        // a CHANGE was asked of takes the storage configuration's own
-        // (`crate::state::storage_config_not_found`) — the sentence the reads of that
-        // same association do NOT state. Neither quotes anything the request carried.
-        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
-            UpdateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
+        // The instance is resolved, the association resolved and the replacement
+        // configuration judged under the lock; the guard is then RELEASED, because what
+        // follows asks AWS KMS for the authorization an encrypted configuration needs and no
+        // lock of this store is held across that call. Every check made here is made AGAIN
+        // when the record is written, so what is decided here is never the only decision.
+        let service_role = {
+            let store = state.lock();
+
+            // An EXISTING configuration is updated, so both resources the path names are
+            // resolved first: the instance that holds the configuration, and then the
+            // association that identifies it. The two are different resources, so they are
+            // refused in different words: the instance takes the service's one fixed
+            // not-found sentence (`crate::state::resource_not_found`), and the association
+            // a CHANGE was asked of takes the storage configuration's own
+            // (`crate::state::storage_config_not_found`) — the sentence the reads of that
+            // same association do NOT state. Neither quotes anything the request carried.
+            let instance = store
+                .instances
+                .get(&input.instance_id)
+                .ok_or_else(instance_not_found)?;
+            // An association identifies ONE resource type's configuration, so an
+            // association id paired with another resource type names nothing to update —
+            // the same pairing `DescribeInstanceStorageConfig` reads it back by.
+            instance
+                .storage_config(&input.association_id, &input.resource_type)
+                .ok_or_else(storage_config_not_found)?;
+
+            // Like the association, the update does not create the storage resource, so
+            // nothing about the bucket or stream it names is checked — but the replacement
+            // configuration still has to describe the storage type it declares.
+            if let Some(problem) = crate::state::storage_config_problem(&input.storage_config) {
+                return Err(
+                    UpdateInstanceStorageConfigErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(problem),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            // And a replacement configuration stores the same resource type, so it has to
+            // name a storage type that stores that kind of data: the compatibility gate the
+            // association is held to holds a change to an association just as well.
+            if let Some(refusal) = crate::state::unsupported_storage_type_refusal(
+                &input.resource_type,
+                &input.storage_config,
+            ) {
+                return Err(
+                    UpdateInstanceStorageConfigErrorModeled::InvalidRequestException(refusal)
+                        .into(),
+                );
+            }
+
+            // The principal this instance presents, which is the identity a grant on the
+            // replacement configuration's key is taken for.
+            instance.service_role.clone()
+        };
+
+        // A replacement configuration whose data is written under a customer managed key
+        // needs the instance's own principal authorized on THAT key, and that authorization
+        // is KMS's to hold: a key KMS will not let this service take the grant on is a key
+        // the data cannot be written under, so the configuration is not replaced.
+        let key_grant = match crate::state::encryption_key_id(&input.storage_config) {
+            None => None,
+            Some(key_id) => crate::state::take_storage_key_grant(
+                &*self.engine,
+                ctx,
+                &region,
+                key_id,
+                &service_role,
             )
-        })?;
-        // An association identifies ONE resource type's configuration, so an
-        // association id paired with another resource type names nothing to update —
-        // the same pairing `DescribeInstanceStorageConfig` reads it back by.
-        let record = instance
-            .storage_config_mut(&input.association_id, &input.resource_type)
-            .ok_or_else(|| {
-                UpdateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
-                    crate::state::storage_config_not_found(),
-                )
-            })?;
-
-        // Like the association, the update does not create the storage resource, so
-        // nothing about the bucket or stream it names is checked — but the replacement
-        // configuration still has to describe the storage type it declares.
-        if let Some(problem) = crate::state::storage_config_problem(&input.storage_config) {
-            return Err(
-                UpdateInstanceStorageConfigErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(problem),
-                    },
-                )
-                .into(),
-            );
-        }
-
-        // And a replacement configuration stores the same resource type, so it has to
-        // name a storage type that stores that kind of data: the compatibility gate the
-        // association is held to holds a change to an association just as well.
-        if let Some(refusal) = crate::state::unsupported_storage_type_refusal(
-            &input.resource_type,
-            &input.storage_config,
-        ) {
-            return Err(
-                UpdateInstanceStorageConfigErrorModeled::InvalidRequestException(refusal).into(),
-            );
-        }
+            .await
+            .map_err(|refusal| key_refusal(&refusal))?,
+        };
 
         // What this resource type's data is stored in from now on, which is what the
         // reads project. `ClientToken` deduplicates nothing here: the update writes the
@@ -236,8 +262,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state — which is what makes this operation idempotent. The stored token stays
         // the one the ASSOCIATION carried, so a repeat of that association still
         // reports the call that minted this association rather than making a second.
-        record.apply(input.storage_config);
+        //
+        // Under the lock the hop above was not allowed to hold, so the two resources the
+        // path names are resolved AGAIN as they are NOW.
+        let replaced = {
+            let mut store = state.lock();
+            let instance = store
+                .instances
+                .get_mut(&input.instance_id)
+                .ok_or_else(instance_not_found);
+            match instance {
+                Err(refusal) => Err(refusal),
+                Ok(instance) => instance
+                    .storage_config_mut(&input.association_id, &input.resource_type)
+                    .ok_or_else(storage_config_not_found)
+                    .map(|record| record.apply(input.storage_config, key_grant.clone())),
+            }
+        };
+        let superseded = match replaced {
+            Ok(superseded) => superseded,
+            Err(refusal) => {
+                // Nothing was replaced, so the authorization taken for the replacement
+                // covers nothing and is taken back again.
+                if let Some(grant) = key_grant {
+                    crate::state::retire_storage_key_grant(ctx, &region, &grant).await;
+                }
+                return Err(refusal);
+            }
+        };
+
+        // The configuration the grant it held was taken for is gone, so that authorization
+        // covers nothing: re-keying a configuration leaves no grant behind for the key it
+        // used to be written under.
+        if let Some(grant) = superseded {
+            crate::state::retire_storage_key_grant(ctx, &region, &grant).await;
+        }
 
         Ok(UpdateInstanceStorageConfigOutput)
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an `InstanceId` that resolved to no
+/// instance is refused with ([`crate::state::resource_not_found`]).
+///
+/// One function, so both passes over the store — the one before KMS is asked and the one that
+/// writes the record — refuse the same cause in the same words.
+fn instance_not_found() -> UpdateInstanceStorageConfigError {
+    UpdateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+        crate::state::resource_not_found(),
+    )
+    .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an association that names no stored
+/// configuration of this resource type is refused with
+/// ([`crate::state::storage_config_not_found`]).
+///
+/// One function, for the reason [`instance_not_found`] gives.
+fn storage_config_not_found() -> UpdateInstanceStorageConfigError {
+    UpdateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+        crate::state::storage_config_not_found(),
+    )
+    .into()
+}
+
+/// How a key AWS KMS would not let this service take the instance's grant on refuses the
+/// update, on the terms `AssociateInstanceStorageConfig` refuses an association for it: the key
+/// is the resource the replacement configuration could not be written against, so the update is
+/// refused as the key it could not find ([`crate::state::kms_key_not_found`]), and what KMS
+/// answered is recorded for an operator.
+fn key_refusal(refusal: &crate::state::GrantRefusal) -> UpdateInstanceStorageConfigError {
+    ::tracing::warn!(
+        cause = %refusal.cause(),
+        "the instance could not be granted the use of this storage configuration's KMS key"
+    );
+    UpdateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+        crate::state::kms_key_not_found(&refusal.key),
+    )
+    .into()
 }

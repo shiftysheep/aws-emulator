@@ -420,14 +420,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
         }
 
+        // The role the request HANDS this service is one to perform authorization on before the
+        // operation can be carried out as it, rather than a datum the request describes a
+        // resource with: a value that names no role of the form the member publishes is refused
+        // by that step and in its own sentence, never by the door's modelled-constraint report
+        // ([`crate::state::role_authorization`]). Taken with no store locked and before
+        // anything the request names is resolved, so a refused call changes nothing.
+        if let Some(refusal) = crate::state::failed_authorization(input.role_arn.as_deref()) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         // `PatchDocument`'s declared length, stated before anything the request names is
         // resolved because it is what the boundary walk would have stated: a member carrying
         // no document at all describes no patch, and one past the length the model declares
         // is refused for that length alone. A document INSIDE those bounds is read by the
-        // RFC 6902 reader whatever its size (`crate::state::document_refusal`).
-        if let Some(refusal) =
-            crate::state::document_refusal("PatchDocument", &input.patch_document)
-        {
+        // RFC 6902 reader whatever its size (`crate::state::patch_document_refusal`).
+        if let Some(refusal) = crate::state::patch_document_refusal(&input.patch_document) {
             return Err(validation(refusal));
         }
 
@@ -496,10 +504,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // makes that handler's own read call with the reference it carried: a reference the
         // OWNING service's read will not take is answered with the verdict that handler fails
         // with, rather than reported as a resource that cannot be found
-        // ([`crate::state::unreadable_identifier`], the one reading of it for every operation
-        // that resolves a reference through that read).
+        // ([`crate::state::unreadable_update_identifier`], the reading for the handler that
+        // carries out an UPDATE — which makes the read's calls and may name the resource on a
+        // member of its own).
         if let Some(refusal) =
-            crate::state::unreadable_identifier(&native, &input.type_name, &input.identifier)
+            crate::state::unreadable_update_identifier(&native, &input.type_name, &input.identifier)
         {
             let message = Some(crate::state::unreadable_identifier_refusal(
                 &input.type_name,

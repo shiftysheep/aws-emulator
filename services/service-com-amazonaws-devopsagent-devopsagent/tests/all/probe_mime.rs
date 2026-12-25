@@ -4,12 +4,10 @@
 //! REVISION of the asset, rather than the revision the asset is at.
 //!
 //! THE RULE: the `mimeType` member this service maintains for a file describes that
-//! individual file — the media type its own NAME identifies, and the generic media type of the
-//! FORM its content was stored in where that name identifies none — so a read
+//! individual file — the generic media type of the FORM its content was stored in — so a read
 //! of an
 //! earlier revision reports the media type of the file THAT revision holds, and a write that
-//! changes the form its content is carried in moves the value the new revision reports where
-//! the name names nothing.
+//! changes the form its content is carried in moves the value the new revision reports.
 //!
 //! Every case drives `CreateAsset`, `CreateAssetFile`, `UpdateAssetFile` and the
 //! version-selected `GetAssetFile` / `ListAssetFiles` reads through the same router the
@@ -165,27 +163,27 @@ struct RevisionRow {
 /// rewrite left it in.
 ///
 /// The rows at a `.json` or `.png` name are there because the IANA media-type registry
-/// publishes a type for those suffixes and the service reports it for both revisions; the
-/// rows at a name the registry publishes nothing for are where the stored FORM answers, and
-/// a rewrite moves the reported value with it.
+/// publishes a type for those suffixes and the service reports it for neither revision; under
+/// every one of these names the stored FORM answers, and a rewrite moves the reported value
+/// with it.
 fn rows() -> Vec<RevisionRow> {
     vec![
         RevisionRow {
             case: "a file at a registered suffix rewritten from text into bytes",
             path: "revisions/config.json",
             created_content: json!({"text": "{\"stage\": \"draft\"}"}),
-            created_media_type: "application/json",
+            created_media_type: MEDIA_TYPE_MARKDOWN,
             updated_content: json!({"bytes": "AAECAw=="}),
-            // The name still names the type, so the reported value stays where it was.
-            updated_media_type: "application/json",
+            // The form the rewrite left is what the new revision reports.
+            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         RevisionRow {
             case: "a file at a registered suffix rewritten from bytes into text",
             path: "revisions/pixels.png",
             created_content: json!({"bytes": "AAECAw=="}),
-            created_media_type: "image/png",
+            created_media_type: MEDIA_TYPE_OCTET_STREAM,
             updated_content: json!({"text": "# not an image"}),
-            updated_media_type: "image/png",
+            updated_media_type: MEDIA_TYPE_MARKDOWN,
         },
         RevisionRow {
             case: "a file at a name with no suffix rewritten from text into bytes",

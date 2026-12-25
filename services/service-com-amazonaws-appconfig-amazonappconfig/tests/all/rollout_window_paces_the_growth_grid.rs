@@ -192,20 +192,21 @@ fn a_rollout_is_paced_over_the_window_its_strategy_declares() {
              {rollout:?}"
         );
 
-        // Each interval's share has RECEIVED the configuration by the END of that interval,
-        // and stands until the next interval's share falls due — which is what makes a
+        // Each interval's share RECEIVES the configuration inside that interval, one delivery
+        // after it opens, and stands until the next interval delivers — which is what makes a
         // partial rollout observable for exactly one interval of the declared window, the
         // FIRST share included.
+        let delivery = state::growth_delivery::delivery_span(interval);
         for (step, reached) in row.grid.iter().enumerate() {
-            let elapsed = u32::try_from(step + 1).expect("a step index fits");
-            let due = started_at + interval * elapsed;
+            let elapsed = u32::try_from(step).expect("a step index fits");
+            let due = started_at + interval * elapsed + delivery;
             let before = *row.grid.get(step.wrapping_sub(1)).unwrap_or(&0.0);
 
             let mut just_before = Deployment::start(new_deployment(), &paced_by, started_at);
             just_before.materialize(due - SLACK);
             assert!(
                 (just_before.percentage_complete - before).abs() < PERCENTAGE_SLACK,
-                "case {case:?} step {step}: just before this interval's share fell due the \
+                "case {case:?} step {step}: just before this interval delivered its share the \
                  rollout had reached {before}% of its targets, got {}",
                 just_before.percentage_complete
             );

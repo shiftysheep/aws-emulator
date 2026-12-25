@@ -291,6 +291,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Both resource lists carry the Region constraints the model states for
+        // them, decided in the one place that states them
+        // (`state::cross_region_resources`) over the lists this create would
+        // STORE: a monitor measures flows from hosts in the Region it lives in,
+        // which is the Region this request is made in. `UpdateMonitor` holds the
+        // lists it would leave behind to the same rule, so a pair of lists is
+        // admissible through both or through neither.
+        if let Some(refusal) =
+            crate::state::cross_region_resources(&local_resources, &remote_resources, &region)
+        {
+            return Err(CreateMonitorErrorModeled::ValidationException(refusal).into());
+        }
+
         let monitor_name = input.monitor_name;
         let monitor_arn =
             crate::state::resource_arn(&region, crate::state::MONITOR_RESOURCE, &monitor_name);
@@ -301,6 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // monitor reports it until the clock owes it ACTIVE.
             monitor_status: crate::state::MonitorStatus::Pending,
             scope_arn: input.scope_arn,
+            region: region.clone(),
             local_resources,
             // `remoteResources` is optional on the way in and `@required` on the way
             // out: a monitor created without any has none, not a missing member.

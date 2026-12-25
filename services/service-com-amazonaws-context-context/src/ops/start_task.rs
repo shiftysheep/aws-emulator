@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -140,12 +131,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `StartTaskError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#StartTask")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#StartTask",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum StartTaskErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -199,18 +194,150 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTask"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // `accessControlConfig` admits a list the service narrows to one entry, so
+        // the combination the boundary walk let through is refused here — "and no
+        // task is started", which is why this comes before anything is written.
+        if let Some(refusal) =
+            crate::state::task_access_control_rejection(input.access_control_config.as_ref())
+        {
+            return Err(StartTaskErrorModeled::ValidationException(refusal).into());
+        }
+
+        let input_summary = crate::state::task_input_summary(&input.input_configuration, &region);
+        let description = crate::state::stored_description(input.description.clone());
+        let fingerprint = request_fingerprint(&input, &input_summary);
+        // `clientToken`'s doc: "The token is scoped to your account and the agent
+        // context", so a token is remembered under the agent context it was used on
+        // and the same token sent to another one is a token that scope has not seen.
+        let token_scope = format!(
+            "{}#{}",
+            Self::NAME,
+            crate::state::agent_context_id_of(&input.agent_context_id)
+        );
+        let mut store = state.lock();
+        // Materialise what the clock already owes before this request reads or writes
+        // the store, so a replay reports the task as it stands now.
+        store.settle_tasks(now);
+
+        // The rest of the same sentence: "If you reuse a token on the same agent
+        // context with different parameters, the request fails with
+        // ValidationException."
+        let remembered = store.replayed(&token_scope, input.client_token.as_deref(), |s, id| {
+            s.tasks.contains_key(id)
+        });
+        if let Some(remembered) = remembered {
+            if remembered.fingerprint != fingerprint {
+                return Err(StartTaskErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "clientToken",
+                        format!(
+                            "The clientToken {} was already used for a different \
+                             StartTask request.",
+                            input.client_token.unwrap_or_default()
+                        ),
+                    ),
+                )
+                .into());
+            }
+            if let Some(reported) =
+                store.settled_task(&input.agent_context_id, &remembered.resource_id, now)
+            {
+                return Ok(crate::task_output!(StartTaskOutput, &reported));
+            }
+        }
+
+        // The task imports into an agent context, so the request addresses one: a
+        // reference this account does not hold is the modelled 404.
+        let Some(agent_context) = store.settled_agent_context(&input.agent_context_id, now) else {
+            return Err(StartTaskErrorModeled::ResourceNotFoundException(
+                crate::state::agent_context_not_found(&region, &input.agent_context_id),
+            )
+            .into());
+        };
+        // The stored id, whichever of the two forms `agentContextId` carried.
+        let agent_context_id = agent_context.id.clone();
+
+        if store.task_count_of(&agent_context_id) >= crate::state::MAX_TASKS_PER_AGENT_CONTEXT {
+            return Err(StartTaskErrorModeled::ServiceQuotaExceededException(
+                crate::state::tasks_quota_exceeded(&agent_context_id),
+            )
+            .into());
+        }
+
+        let id = store.mint_task_id();
+        let seq = store.next_seq();
+        let record = crate::state::StoredTask {
+            arn: crate::state::task_arn(&region, &agent_context_id, &id),
+            id: id.clone(),
+            agent_context_id,
+            // `description`'s doc across this service: "An empty string is the same
+            // as none."
+            description,
+            // "The task runs asynchronously": it has not started when the call that
+            // started it answers, which `TaskStatus.PENDING` is — "The task hasn't
+            // started."
+            status: crate::state::TASK_STATUS_PENDING.to_string(),
+            // `statusReasonCode` and `statusMessage` are "Present only when status is
+            // FAILED".
+            status_reason_code: None,
+            status_message: None,
+            input_summary,
+            // Nothing is analysed and nothing is written until the task runs.
+            analyzed_documents: 0,
+            change_set_ids: Vec::new(),
+            created_at: now,
+            // `updatedAt`'s doc: "Equal to createdAt until the task first changes."
+            updated_at: now,
+            starts_at: Some(now + crate::state::STATUS_SETTLE_AFTER),
+            finishes_at: None,
+            seq,
+        };
+        let reported = store.reported_task(&record);
+        store.tasks.insert(id.clone(), record);
+        store.remember(&token_scope, input.client_token.as_deref(), &id, fingerprint);
+
+        Ok(crate::task_output!(StartTaskOutput, &reported))
     }
+}
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The task store is unavailable.";
+
+/// The fingerprint a `clientToken` retry is compared against: the agent context the
+/// token is scoped to, and everything the request configures — so "the same token and
+/// the same parameters" can be told from the same token carrying different ones.
+///
+/// The input is fingerprinted through the SUMMARY of its documents rather than their
+/// content: the content is `@sensitive`, and the name, size and content type are what
+/// identify the import.
+fn request_fingerprint(
+    input: &StartTaskInput,
+    input_summary: &TaskInputConfigurationSummary,
+) -> String {
+    let mut fingerprint = String::new();
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "agentContextId",
+        &crate::state::agent_context_id_of(&input.agent_context_id),
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "description",
+        &input.description,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "inputConfiguration",
+        &input_summary,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "accessControlConfig",
+        &input.access_control_config,
+    ));
+    fingerprint
 }

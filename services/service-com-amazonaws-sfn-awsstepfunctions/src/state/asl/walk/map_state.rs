@@ -32,9 +32,7 @@ impl Interpreter<'_> {
     /// a worker's reply, a job that ended, a redrive — is a different entry and answers
     /// `false`.
     fn continues_this_map_run(&self, name: &str) -> bool {
-        self.resumed_step
-            .as_ref()
-            .is_some_and(|(state_name, _)| state_name == name)
+        self.continues_this_state(name)
     }
 
     #[allow(clippy::too_many_arguments)]

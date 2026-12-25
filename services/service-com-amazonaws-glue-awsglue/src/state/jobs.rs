@@ -301,8 +301,29 @@ pub(super) fn stored_command(
         };
         stored.python_version = Some(filled.to_string());
     }
+    // A PYTHON SHELL job runs under ONE concrete interpreter release, so its command is stored
+    // naming that release ([`PYTHON_SHELL_PYTHON_RELEASE`]) wherever the version resolves to
+    // the generic Python 3 major version — whether the write named it or the service filled it
+    // in. A client reconciling its template against a read then sees which interpreter the job
+    // has, and the definition a read reports is one a write can submit again unchanged.
+    if command.name.as_deref() == Some(PYTHON_SHELL_COMMAND)
+        && stored.python_version.as_deref().map(str::trim) == Some(PYTHON_VERSION_3)
+    {
+        stored.python_version = Some(PYTHON_SHELL_PYTHON_RELEASE.to_string());
+    }
     stored
 }
+
+/// The Python RELEASE a Python shell job that named the generic major version
+/// ([`PYTHON_VERSION_3`]) runs under, and so reads back naming.
+///
+/// `JobCommand$PythonVersion` admits the major version and this release side by side
+/// (`^([2-3]|3[.]9)$`), and a Python shell job runs under ONE interpreter — so the service
+/// resolves the major version the write named to the release it runs such a job on, which is
+/// what every later read of the definition reports and what tells a client which interpreter
+/// its job has. A command that named the release keeps it, and one that named nothing is given
+/// the version the write's own Glue version calls for ([`default_python_version`]).
+pub const PYTHON_SHELL_PYTHON_RELEASE: &str = "3.9";
 
 /// The capacity, in DPUs, a Spark job whose definition names none runs with: "When you
 /// specify an Apache Spark ETL job (`JobCommand.Name`="glueetl") or Apache Spark
@@ -328,6 +349,93 @@ pub const DEFAULT_SPARK_WORKER_TYPE: &str = "G.1X";
 /// See [`DEFAULT_SPARK_WORKER_TYPE`]: ten one-DPU workers are the ten DPUs
 /// `CreateJob$MaxCapacity` documents as a Spark job's default.
 pub const DEFAULT_SPARK_WORKERS: i32 = 10;
+
+/// The job argument that turns AUTO SCALING on for a run: "`--enable-auto-scaling` … setting
+/// your value to true enables auto scaling" (AWS Glue's special job parameters), whose value
+/// is read as a boolean the way every such flag's is.
+pub const ENABLE_AUTO_SCALING_ARGUMENT: &str = "--enable-auto-scaling";
+
+/// The arguments ONE run of `job` is given: the job's `DefaultArguments` with the start's own
+/// `Arguments` applied over them ("for this job run, they replace the default arguments set in
+/// the job definition itself", `StartJobRun$Arguments`), then the job's
+/// `NonOverridableArguments` — the "arguments for this job that are not overridden when
+/// providing job arguments in a job run" (`CreateJob$NonOverridableArguments`).
+///
+/// ONE resolution, so the arguments a start is JUDGED against and the ones the run's script is
+/// then given cannot disagree: the start reads them to decide what the run would ask for
+/// ([`auto_scaling_defect`]) and the recorded run carries them
+/// ([`JobRunEntry::effective_arguments`]).
+#[must_use]
+pub fn effective_job_run_arguments(
+    job: &JobEntry,
+    requested: Option<&HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut effective = job.default_arguments.clone().unwrap_or_default();
+    if let Some(requested) = requested {
+        effective.extend(
+            requested
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+    }
+    if let Some(locked) = job.non_overridable_arguments.as_ref() {
+        effective.extend(
+            locked
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+    }
+    effective
+}
+
+/// The worker type AUTO SCALING is not available on: the pre-worker capacity model, whose
+/// capacity is a DPU figure a run is given once ("for Glue version 1.0 or earlier jobs, using
+/// the standard worker type, the number of Glue data processing units (DPUs) that can be
+/// allocated when this job runs", `StartJobRun$MaxCapacity`) rather than a set of executors a
+/// scaler sizes while the run goes.
+pub const STANDARD_WORKER_TYPE: &str = "Standard";
+
+/// Whether `arguments` turn auto scaling on, read off [`ENABLE_AUTO_SCALING_ARGUMENT`].
+///
+/// A job argument is named by the `--name` a script resolves it under, and the arguments a run
+/// is given carry that marker or not depending on how they were written, so both forms are
+/// read. The VALUE is a boolean the caller wrote as text, so it is read case-insensitively and
+/// anything other than `true` leaves the scaling off — which is also what a run that names the
+/// argument at all without a value has asked for.
+#[must_use]
+pub fn auto_scaling_is_enabled<'a, I>(arguments: I) -> bool
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let flag = ENABLE_AUTO_SCALING_ARGUMENT.trim_start_matches('-');
+    arguments.into_iter().any(|(name, value)| {
+        name.trim().trim_start_matches('-') == flag && value.trim().eq_ignore_ascii_case("true")
+    })
+}
+
+/// Why the service refuses a run asking for AUTO SCALING on `worker_type`, or `None` when the
+/// pair is one a run can have.
+///
+/// Auto scaling sizes a run's EXECUTORS while the run goes, which the worker types sized in
+/// workers have and [`STANDARD_WORKER_TYPE`] — whose capacity is the DPU figure a run is given
+/// once — does not. So the two together ask for a configuration no run has, and the start is
+/// refused rather than admitted in a shape the run cannot take
+/// ([`messages::auto_scaling_unsupported_for_worker_type`]).
+///
+/// `worker_type` is the one the RUN would use: the one the start named, else the one its job
+/// definition carries, since a run uses its job's where it names none.
+#[must_use]
+pub fn auto_scaling_defect<'a, I>(worker_type: Option<&str>, arguments: I) -> Option<String>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    if worker_type.map(str::trim) != Some(STANDARD_WORKER_TYPE) {
+        return None;
+    }
+    auto_scaling_is_enabled(arguments).then(|| {
+        messages::auto_scaling_unsupported_for_worker_type(STANDARD_WORKER_TYPE)
+    })
+}
 
 /// The fewest workers of ANY worker type a job definition may allocate: the floor the
 /// service's published figures put under a worker configuration, which is two, because a
@@ -572,6 +680,22 @@ pub struct JobEntry {
     /// beside it because both operations address it by `JobName` alone, so the bookmark is
     /// reclaimed with the definition it belongs to.
     pub bookmark: Option<JobBookmarkState>,
+    /// The auto-upgrade ASSESSMENTS of this definition, oldest first: the one that is
+    /// OBSERVING the job while it sits on the automatic release channel, and the ones earlier
+    /// writes ended ([`super::job_upgrade_analysis`]).
+    ///
+    /// They live on the job because every operation that addresses one names the job as well
+    /// (`GetJobUpgradeAnalysis`/`StopJobUpgradeAnalysis` both take `JobName`), so an analysis
+    /// is reclaimed with the definition it observes.
+    pub upgrade_analyses: Vec<JobUpgradeAnalysis>,
+    /// The instant the service's own assessment of this definition is DUE to begin, and `None`
+    /// while none is owed — a definition off the channel, and one already being assessed
+    /// ([`JOB_UPGRADE_ANALYSIS_BEGINS_AFTER`]).
+    pub upgrade_analysis_due_at: Option<SystemTime>,
+    /// The release this definition was on when the write that put it on the channel was made,
+    /// which the assessment that write owes reports as the version it came from
+    /// (`AutoUpgradeMetadata$SourceVersion`), and `None` for a definition created on it.
+    pub upgrade_analysis_source_version: Option<String>,
 }
 
 /// The bookmark of one job: the point a further run of it would resume processing from.
@@ -717,7 +841,7 @@ impl JobEntry {
             &command,
             &glue_version,
         );
-        Self {
+        let mut entry = Self {
             name: input.name.clone(),
             job_mode: input
                 .job_mode
@@ -757,7 +881,18 @@ impl JobEntry {
             runs: Vec::new(),
             // And no bookmark until one of those runs writes it.
             bookmark: None,
-        }
+            // A create found the definition on no release at all, so it owes no auto-upgrade
+            // assessment: there is no upgrade for one to be of
+            // ([`JobEntry::reconcile_upgrade_analysis`]).
+            upgrade_analyses: Vec::new(),
+            upgrade_analysis_due_at: None,
+            upgrade_analysis_source_version: None,
+        };
+        // The relation between a definition and its assessment is reconciled in ONE place, so a
+        // create leaves the same relation an update does: this create found the definition on no
+        // pinned release, so nothing assesses it, whichever release it was created on.
+        entry.reconcile_upgrade_analysis(None, now);
+        entry
     }
 
     /// Overwrite this job definition with the one an `UpdateJob` request submits.
@@ -807,6 +942,13 @@ impl JobEntry {
         // Carried over for the same reason as the runs: `JobUpdate` has no member for the
         // bookmark, and an update of the definition does not undo the runs that wrote it.
         let bookmark = self.bookmark.take();
+        // And carried over for the same reason: `JobUpdate` has no member for the auto-upgrade
+        // assessments either. Which of them is still OBSERVING follows the release this update
+        // leaves the definition on, which is reconciled once the record is written below.
+        let upgrade_analyses = ::std::mem::take(&mut self.upgrade_analyses);
+        let upgrade_analysis_due_at = self.upgrade_analysis_due_at.take();
+        let upgrade_analysis_source_version = self.upgrade_analysis_source_version.take();
+        let was_on = ::std::mem::take(&mut self.glue_version);
         *self = Self {
             name,
             job_mode: update
@@ -845,7 +987,16 @@ impl JobEntry {
             tags,
             runs,
             bookmark,
+            upgrade_analyses,
+            upgrade_analysis_due_at,
+            upgrade_analysis_source_version,
         };
+        // "Set `GlueVersion` to `auto` to turn on automatic version upgrades for the job": an
+        // update that pins a concrete release ENDS the assessment that was observing this job,
+        // one that leaves it on the channel keeps the assessment it has, and one that puts it
+        // back on the channel begins another — naming the release the definition was on before
+        // this write as the version it came from.
+        self.reconcile_upgrade_analysis(Some(&was_on), now);
     }
 
     /// The source control configuration this job is left carrying after a synchronization
@@ -884,6 +1035,45 @@ impl JobEntry {
         for run in &mut self.runs {
             run.settle_if_due(now);
         }
+        self.begin_queued_runs(now);
+    }
+
+    /// Begin as many of this job's QUEUED runs as its concurrency now admits.
+    ///
+    /// "A value of true means job run queuing is enabled for the job run"
+    /// (`StartJobRun$JobRunQueuingEnabled`): a start of such a run that would exceed
+    /// `ExecutionProperty$MaxConcurrentRuns` is recorded WAITING rather than refused, and the
+    /// run begins when a slot frees. The slot freed the instant the run occupying it came to
+    /// rest, whether or not anybody called, so this materialises a transition the CLOCK had
+    /// already made due — it is called from [`JobEntry::settle_due_runs`], right after the
+    /// states that freed the slot, and never because something was read.
+    ///
+    /// Oldest first, because a queue is served in the order it was joined, and bounded by the
+    /// runs one job holds ([`MAX_RUNS_PER_JOB`]). Each run begins at the instant the slot it
+    /// waited for FREED — the instant the run occupying it finished, read off that run — rather
+    /// than at the instant somebody called, so a queued run's own span does not depend on when
+    /// it was polled; `now` bounds that instant, because nothing begins in the future.
+    pub fn begin_queued_runs(&mut self, now: SystemTime) {
+        let allowed = usize::try_from(self.max_concurrent_runs()).unwrap_or(usize::MAX);
+        // When the slot last freed: the latest instant one of this job's runs finished at, and
+        // `now` for a job none of whose runs has.
+        let freed = self
+            .runs
+            .iter()
+            .filter_map(|run| run.completed_on)
+            .max()
+            .unwrap_or(now)
+            .min(now);
+        while self.runs_in_flight() < allowed {
+            let Some(queued) = self
+                .runs
+                .iter_mut()
+                .find(|run| run.state == JOB_RUN_STATE_WAITING)
+            else {
+                return;
+            };
+            queued.begin_queued_run(freed);
+        }
     }
 
     /// CLAIM the one script execution a run of this job is still owed, and answer which run
@@ -898,7 +1088,12 @@ impl JobEntry {
     /// ([`JobEntry::release_script_claim`]), so nothing is left owed by nobody. The walk is
     /// bounded by the runs one job holds ([`MAX_RUNS_PER_JOB`]).
     pub fn claim_run_awaiting_script(&mut self) -> Option<String> {
-        let run = self.runs.iter_mut().find(|run| run.awaiting_script)?;
+        let run = self
+            .runs
+            .iter_mut()
+            // A run that is QUEUED has not begun: its script is owed from the instant it
+            // begins, not from the instant it joined the queue.
+            .find(|run| run.awaiting_script && run.state != JOB_RUN_STATE_WAITING)?;
         run.awaiting_script = false;
         Some(run.id.clone())
     }
@@ -973,8 +1168,12 @@ impl JobEntry {
     ///
     /// Call [`JobEntry::settle_due_runs`] first, or a run the clock has already finished
     /// still counts as in flight.
+    ///
+    /// A run this job has QUEUED is NOT in flight: it occupies no slot of the job's
+    /// concurrency — that is what being queued means — so it neither counts against the
+    /// ceiling nor keeps itself from beginning.
     pub fn runs_in_flight(&self) -> usize {
-        self.runs.iter().filter(|run| !run.is_terminal()).count()
+        self.runs.iter().filter(|run| run.is_in_flight()).count()
     }
 
     /// Append a run, keeping at most [`MAX_RUNS_PER_JOB`] of them.
@@ -1027,6 +1226,16 @@ impl JobEntry {
     pub fn matches_create_input(&self, input: &CreateJobInput) -> bool {
         let mut candidate = Self::from_create_input(input, self.created_on);
         candidate.last_modified_on = self.last_modified_on;
+        // The auto-upgrade assessment is no part of the submitted definition: it is the
+        // SERVICE's own record of a job on the automatic release channel, carrying a
+        // server-minted `AnalysisId`, so a retry that submits the very same definition is
+        // compared against the assessment this record already carries rather than against the
+        // fresh one building the candidate began.
+        candidate.upgrade_analyses = self.upgrade_analyses.clone();
+        candidate.upgrade_analysis_due_at = self.upgrade_analysis_due_at;
+        candidate
+            .upgrade_analysis_source_version
+            .clone_from(&self.upgrade_analysis_source_version);
         match (
             rendered_shape(&Job::SCHEMA, &self.to_job()),
             rendered_shape(&Job::SCHEMA, &candidate.to_job()),
@@ -1072,10 +1281,13 @@ impl JobEntry {
             // `ProfileName` names a usage profile, which `CreateJob` cannot set.
             profile_name: None,
             // "The auto-upgrade assessment information for a job configured with
-            // glueVersion=auto": the assessment is the work `StartJobUpgradeAnalysis`
-            // produces, which this emulator does not serve yet, so no stored job has one and
-            // a read reports none rather than an assessment nothing ran.
-            auto_upgrade_metadata: None,
+            // glueVersion=auto. This field is null when the job is not configured to auto":
+            // the assessment is the one OBSERVING this definition, which exists for exactly as
+            // long as the definition sits on that channel
+            // ([`JobEntry::reconcile_upgrade_analysis`]).
+            auto_upgrade_metadata: self
+                .live_upgrade_analysis()
+                .map(JobUpgradeAnalysis::to_auto_upgrade_metadata),
         }
     }
 }
@@ -1238,6 +1450,30 @@ pub const JOB_RUN_STATE_WAITING: &str = "WAITING";
 /// The `JobRunState` of a queued run that waited past its queuing window. See
 /// [`JOB_RUN_STATE_STARTING`].
 pub const JOB_RUN_STATE_EXPIRED: &str = "EXPIRED";
+
+/// `JobRun$StateDetail` of a run job-run queuing is holding back: "when a job run is in a
+/// `WAITING` state as a result of job run queuing, the field has the reason why".
+///
+/// Whole fixed text, and the reason itself: the run is waiting because its job is already
+/// running as many runs at once as `ExecutionProperty$MaxConcurrentRuns` admits. It names no
+/// job, run or figure of its own — those are the members of the run the detail sits on.
+pub const JOB_RUN_QUEUED_STATE_DETAIL: &str =
+    "Job run is queued because the job is at its maximum number of concurrent runs.";
+
+/// `JobRun$ErrorMessage` of a run its own `Timeout` terminated: "the maximum time that a job
+/// run can consume resources before it is terminated and enters `TIMEOUT` status"
+/// (`JobRun$Timeout`).
+///
+/// NOT recorded: the corpus pins the STATE a run past its timeout comes to rest in and not the
+/// sentence it carries, so this wording is the emulator's own. The only variable part is the
+/// run's OWN timeout in minutes, read off the run, so the sentence states the bound that was
+/// reached rather than a value from any one recording.
+#[must_use]
+pub fn job_run_timed_out(timeout_minutes: i32) -> String {
+    format!(
+        "Job run exceeded its timeout of {timeout_minutes} minutes and was terminated."
+    )
+}
 
 /// The `JobRunState` values a run never moves out of again: of the modelled enum quoted
 /// on [`JOB_RUN_STATE_STARTING`], the ones that name a finished run. The other four
@@ -1405,6 +1641,14 @@ pub struct JobRunEntry {
     /// state its own execution came to once it has been there ([`JobRunEntry::rests_in`]),
     /// and [`JOB_RUN_STATE_STOPPED`] once a stop has been submitted for it.
     pub settles_to: String,
+    /// The instant the clock owes this run the `TIMEOUT` state, and `None` for a run nothing
+    /// owes one — a QUEUED run, which is consuming no resources yet.
+    ///
+    /// `Timeout` is "the maximum time that a job run can consume resources before it is
+    /// terminated and enters `TIMEOUT` status" (`JobRun$Timeout`), so the instant is recorded
+    /// when the run BEGINS, from the timeout it begins with — like every other instant the
+    /// clock owes a run ([`JobRunEntry::settles_at`]) — rather than recomputed per read.
+    pub times_out_at: Option<SystemTime>,
     /// `JobRun$ErrorMessage` the run carries once it has come to rest, and `None` for a run
     /// that comes to rest having failed at nothing: the reason travels with the run from
     /// the instant the execution answered until the clock settles it, so the message a run
@@ -1535,21 +1779,18 @@ impl JobRunEntry {
         )
         .or(job.max_capacity);
 
-        let mut effective_arguments = job.default_arguments.clone().unwrap_or_default();
-        if let Some(requested) = input.arguments.as_ref() {
-            effective_arguments.extend(
-                requested
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
-        }
-        if let Some(locked) = job.non_overridable_arguments.as_ref() {
-            effective_arguments.extend(
-                locked
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
-        }
+        let effective_arguments = effective_job_run_arguments(job, input.arguments.as_ref());
+
+        // "Jobs must have timeout values less than 7 days or 10080 minutes" and "any existing
+        // Glue jobs that had a timeout value greater than 7 days will be defaulted to 7 days.
+        // For instance if you have specified a timeout of 20 days for a batch job, it will be
+        // stopped on the 7th day" (`JobRun$Timeout`): a start that asks for a longer timeout is
+        // HELD at the published ceiling rather than refused, so the run is bounded by the
+        // longest span the service runs one for.
+        let timeout = input
+            .timeout
+            .unwrap_or(job.timeout)
+            .min(MAX_TIMEOUT_MINUTES);
 
         Self {
             id,
@@ -1588,7 +1829,17 @@ impl JobRunEntry {
             // Nothing has failed yet: a run carries an error message only once it has.
             error_message: None,
             max_capacity,
-            timeout: input.timeout.unwrap_or(job.timeout),
+            // "Jobs must have timeout values less than 7 days or 10080 minutes" and "any
+            // existing Glue jobs that had a timeout value greater than 7 days will be
+            // defaulted to 7 days" (`JobRun$Timeout`): a start that asks for a longer timeout
+            // is HELD at the published ceiling rather than refused, so the run is bounded by
+            // the longest span the service runs one for.
+            timeout,
+            // "The maximum time that a job run can consume resources before it is terminated
+            // and enters `TIMEOUT` status": the instant that span runs out, recorded here, so
+            // the run is terminated then whatever is or is not still running its script.
+            times_out_at: now
+                .checked_add(timeout_minutes_as_duration(timeout, MAX_TIMEOUT_MINUTES)),
             worker_type,
             number_of_workers,
             security_configuration: input
@@ -1599,8 +1850,10 @@ impl JobRunEntry {
                 .notification_property
                 .clone()
                 .or_else(|| job.notification_property.clone()),
-            // `GlueVersion` is not a `StartJobRun` member: a run uses its job's.
-            glue_version: job.glue_version.clone(),
+            // `GlueVersion` is not a `StartJobRun` member: a run uses its job's — and a job on
+            // the automatic release channel names no runtime of its own, so the run reports
+            // the RELEASE it really ran on ([`effective_glue_version`]).
+            glue_version: effective_glue_version(&job.glue_version).to_string(),
             // Which log group the run writes under follows from the job's command and the
             // security configuration the run ends up with, so it is resolved here, once.
             log_group_name: job_run_log_group(
@@ -1700,6 +1953,67 @@ impl JobRunEntry {
         TERMINAL_JOB_RUN_STATES.contains(&self.state.as_str())
     }
 
+    /// Whether this run occupies one of its job's concurrent-run slots: one that has neither
+    /// finished nor is still QUEUED for a slot to free ([`JobEntry::runs_in_flight`]).
+    pub fn is_in_flight(&self) -> bool {
+        !self.is_terminal() && self.state != JOB_RUN_STATE_WAITING
+    }
+
+    /// Record this run as QUEUED rather than begun: the state a start that would exceed its
+    /// job's `ExecutionProperty$MaxConcurrentRuns` leaves a run with job run queuing enabled
+    /// in.
+    ///
+    /// The clock owes a queued run nothing — what it waits for is a SLOT, not a span — so it
+    /// carries no due instant until one frees ([`JobEntry::begin_queued_runs`]).
+    pub fn queue(&mut self) {
+        self.state = JOB_RUN_STATE_WAITING.to_string();
+        self.settles_at = None;
+    }
+
+    /// Begin a run this job had QUEUED, at the instant the slot it waited for freed.
+    ///
+    /// From here it is an ordinary started run: it is [`JOB_RUN_STATE_STARTING`] with
+    /// [`JOB_RUN_STATE_RUNNING`] owed one span later, it owes its job's script the one
+    /// execution every run owes, and its `StartedOn` is the instant it really began — which is
+    /// also when its own `Timeout` starts to run. A slot cannot free for a run before that run
+    /// JOINED the queue, so a run that joined later begins when it joined.
+    pub fn begin_queued_run(&mut self, freed: SystemTime) {
+        let began = freed.max(self.started_on);
+        self.state = JOB_RUN_STATE_STARTING.to_string();
+        self.started_on = began;
+        self.last_modified_on = began;
+        self.settles_at = Some(began.checked_add(JOB_RUN_SETTLES_AFTER).unwrap_or(began));
+        self.settles_to = JOB_RUN_STATE_RUNNING.to_string();
+        // The run's own `Timeout` bounds the resources it consumes, which it begins consuming
+        // now: a run that waited in the queue spent none of it waiting.
+        self.times_out_at = began
+            .checked_add(timeout_minutes_as_duration(self.timeout, MAX_TIMEOUT_MINUTES));
+    }
+
+    /// The instant the clock owes this run the `TIMEOUT` state, or `None` when it owes none.
+    ///
+    /// The instant was recorded when the run began ([`JobRunEntry::times_out_at`]); a run that
+    /// has already finished is terminated by nothing, and a run a stop has been submitted for
+    /// is coming to rest on that stop.
+    pub fn timeout_due_at(&self) -> Option<SystemTime> {
+        if self.is_terminal()
+            || self.state == JOB_RUN_STATE_WAITING
+            || self.state == JOB_RUN_STATE_STOPPING
+        {
+            return None;
+        }
+        self.times_out_at
+    }
+
+    /// The earliest instant the clock owes this run anything at: the next state it is owed,
+    /// and the instant its own `Timeout` runs out.
+    pub fn next_due_at(&self) -> Option<SystemTime> {
+        [self.settles_at, self.timeout_due_at()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
     /// The RETRY of this run: the next attempt of the same job, under the configuration
     /// this attempt ran with, carrying one past this run's `Attempt` ("The number of the
     /// attempt to run this job") and naming this run as the `PreviousRunId` it retries
@@ -1738,6 +2052,10 @@ impl JobRunEntry {
             // execution answers.
             settles_to: JOB_RUN_STATE_RUNNING.to_string(),
             settles_error: None,
+            // The attempt's own `Timeout` runs from the instant the attempt began, not from
+            // the instant the attempt it retries did.
+            times_out_at: started_on
+                .checked_add(timeout_minutes_as_duration(self.timeout, MAX_TIMEOUT_MINUTES)),
             // Nor has anything decided what this attempt comes to rest in: its own
             // execution will.
             rests_at: None,
@@ -1769,7 +2087,7 @@ impl JobRunEntry {
     pub fn settle_if_due(&mut self, now: SystemTime) {
         while let Some(due) = self.settles_at {
             if due > now {
-                return;
+                break;
             }
             self.settles_at = None;
             self.state = self.settles_to.clone();
@@ -1791,6 +2109,37 @@ impl JobRunEntry {
                 self.settles_error = self.rests_error.take();
             }
         }
+        self.time_out_if_due(now);
+    }
+
+    /// Terminate this run in [`JOB_RUN_STATE_TIMEOUT`] if its own `Timeout` had run out by
+    /// `now`.
+    ///
+    /// "This is the maximum time that a job run can consume resources before it is terminated
+    /// and enters `TIMEOUT` status" (`JobRun$Timeout`) is a bound on the RUN, so it is the
+    /// run's state machine that holds it: a run still in flight when the instant its start
+    /// made due passes ([`JobRunEntry::times_out_at`]) was terminated then, whatever its script
+    /// was doing and whether or not anything was still running one. Recorded at the DUE instant
+    /// rather than at the instant somebody read it, like every other state the clock owes, and
+    /// the run owes its script nothing further: it was terminated.
+    fn time_out_if_due(&mut self, now: SystemTime) {
+        let Some(due) = self.timeout_due_at() else {
+            return;
+        };
+        if due > now {
+            return;
+        }
+        self.state = JOB_RUN_STATE_TIMEOUT.to_string();
+        self.error_message = Some(job_run_timed_out(self.timeout));
+        self.completed_on = Some(due);
+        self.last_modified_on = due;
+        self.awaiting_script = false;
+        self.times_out_at = None;
+        self.settles_at = None;
+        self.settles_error = None;
+        self.rests_at = None;
+        self.rests_in = None;
+        self.rests_error = None;
     }
 
     /// Submit a stop for this run, as `BatchStopJobRun` asks for one, and answer whether
@@ -1902,9 +2251,11 @@ impl JobRunEntry {
             // `StartJobRun` can set.
             profile_name: None,
             // "For example, when a job run is in a WAITING state as a result of job run
-            // queuing, the field has the reason why": this run was never queued, and the
-            // reason it failed is its `ErrorMessage`.
-            state_detail: None,
+            // queuing, the field has the reason why": a run job-run queuing is holding back
+            // reports why it is waiting ([`JOB_RUN_QUEUED_STATE_DETAIL`]), and a run in any
+            // other state reports none — the reason a run failed is its `ErrorMessage`.
+            state_detail: (self.state == JOB_RUN_STATE_WAITING)
+                .then(|| JOB_RUN_QUEUED_STATE_DETAIL.to_string()),
             execution_role_session_policy: self.execution_role_session_policy.clone(),
         }
     }

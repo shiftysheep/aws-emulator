@@ -688,9 +688,10 @@ async fn a_secret_hash_is_refused_by_an_app_client_configured_with_no_secret() {
 }
 
 /// RULE: a delete of a user pool domain RESOLVES the name it was given rather than judging
-/// its grammar, so every name the pool holds no domain under — of either documented form,
-/// and of neither — earns the one not-found sentence, while a name ANOTHER pool holds is
-/// reported as the pairing it is.
+/// its grammar, so a name of neither documented form — which no stored domain could ever
+/// have — earns the sentence for a value that names nothing, while every name a domain CAN
+/// have that the named pool holds no domain under, one ANOTHER pool holds included, is
+/// reported as the configuration this pool does not have.
 #[tokio::test]
 async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
     let emulator = emulator();
@@ -719,12 +720,12 @@ async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
         (
             "a well-formed prefix the pool holds no domain under",
             "unheld-prefix",
-            "No such domain or user pool exists.",
+            "The domain is not configured for this user pool.",
         ),
         (
             "a well-formed fully-qualified name the pool holds no domain under",
             "unheld.example.com",
-            "No such domain or user pool exists.",
+            "The domain is not configured for this user pool.",
         ),
         (
             "a prefix ANOTHER pool holds",

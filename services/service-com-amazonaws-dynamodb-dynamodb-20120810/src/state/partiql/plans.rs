@@ -842,16 +842,17 @@ pub(super) fn pinned_key_map(table: &Table, predicate: &Predicate) -> Result<Ite
     Ok(key)
 }
 
-/// How a `WHERE` clause that constrains ONE key attribute more than once is refused: the
-/// attribute the clause states twice, and the fixed sentence naming the three single-item
+/// How a `WHERE` clause that COMPARES ONE key attribute more than once is refused: the
+/// attribute the clause compares twice, and the fixed sentence naming the three single-item
 /// writes the rule holds for.
 ///
 /// "ExecuteStatement allows you to perform reads and SINGLETON writes" (the operation's doc):
 /// such a write addresses the ONE item its key names, which is the item the equalities on each
-/// key attribute pin — so a second condition on one of those attributes asks for an item the
+/// key attribute pin — so a second COMPARISON of one of those attributes asks for an item the
 /// key cannot name, whether or not any stored item happens to satisfy both. The statement is
 /// refused as the shape it is, rather than evaluated against the addressed item and reported as
-/// a condition that did not hold.
+/// a condition that did not hold. A condition FUNCTION naming a key attribute compares nothing
+/// and names no second item ([`constrained_attributes`]), so it earns no such refusal.
 pub(super) fn multiple_conditions_on_key(attribute: &str) -> RequestError {
     RequestError::Validation(format!(
         "Multiple conditions on same key {attribute}. Only single item Update/Insert/Delete are \
@@ -859,15 +860,16 @@ pub(super) fn multiple_conditions_on_key(attribute: &str) -> RequestError {
     ))
 }
 
-/// Refuse a single-item write whose `WHERE` clause states more than one condition on one of
-/// the table's KEY attributes ([`multiple_conditions_on_key`]).
+/// Refuse a single-item write whose `WHERE` clause COMPARES one of the table's KEY attributes
+/// more than once ([`multiple_conditions_on_key`]).
 ///
 /// One TERM of the clause is one condition, however many times it names the attribute (a
 /// range on one attribute, a membership test over several values), and the terms of a
 /// conjunction are read in the order the clause spells them, so the attribute reported is the
-/// first one a second condition is stated on. Only the table's own key attributes are held to
+/// first one a second comparison is stated on. Only the table's own key attributes are held to
 /// it: every other attribute of an item is an ordinary condition a single-item write may
-/// state as often as it likes.
+/// state as often as it likes — and so is a term that compares no attribute at all
+/// ([`constrained_attributes`]), whichever attribute it names.
 pub fn check_one_condition_per_key(
     table: &Table,
     predicate: &Predicate,
@@ -910,7 +912,22 @@ pub(super) fn conjunction_terms(predicate: &Predicate) -> Vec<&Predicate> {
     terms
 }
 
-/// Every TOP-LEVEL attribute one term of a clause constrains, appended to `named`.
+/// Every TOP-LEVEL attribute one term of a clause CONSTRAINS — compares against a value or
+/// another path — appended to `named`.
+///
+/// An attribute is constrained by being COMPARED: an equality, an inequality, a range
+/// (`BETWEEN`) or a membership test (`IN`) states which values of it a clause admits, which
+/// is the only form a statement can address an item by and so the only form a second
+/// condition on one key attribute can take ([`check_one_condition_per_key`]).
+///
+/// A term that applies one of the dialect's condition functions — `begins_with`, `contains`,
+/// `attribute_type`, `attribute_exists`, `attribute_not_exists` — or asks whether an
+/// attribute is null or missing constrains NOTHING here, whichever attribute it names: it
+/// states something the ADDRESSED item must satisfy rather than naming an item, so it is part
+/// of the condition the write is evaluated under ([`parsed_condition_beside_the_key`]) and a
+/// key attribute may stand in it as freely as any other. The `size` of an attribute is a
+/// value computed FROM it rather than the attribute, so comparing that constrains the
+/// attribute no more than a function of it does.
 ///
 /// A path into a nested value (`a.b`, `a[0]`) constrains the attribute at its root, which is
 /// what a key is; a value the term compares against names none. The walk is ITERATIVE, over an
@@ -932,20 +949,19 @@ pub(super) fn constrained_attributes(predicate: &Predicate, named: &mut Vec<Stri
                 operands.push(value);
                 operands.extend(members.iter());
             }
-            Predicate::IsNull(path, _)
-            | Predicate::IsMissing(path, _)
-            | Predicate::Exists(path, _) => paths.push(path),
-            Predicate::BeginsWith(path, value)
-            | Predicate::Contains(path, value)
-            | Predicate::AttributeType(path, value) => {
-                paths.push(path);
-                operands.push(value);
-            }
+            // A condition on the addressed item, stating no values of any attribute the
+            // clause could address a second item by.
+            Predicate::IsNull(..)
+            | Predicate::IsMissing(..)
+            | Predicate::Exists(..)
+            | Predicate::BeginsWith(..)
+            | Predicate::Contains(..)
+            | Predicate::AttributeType(..) => {}
         }
         for operand in operands {
             match operand {
-                PredicateOperand::Path(path) | PredicateOperand::Size(path) => paths.push(path),
-                PredicateOperand::Value(_) => {}
+                PredicateOperand::Path(path) => paths.push(path),
+                PredicateOperand::Size(_) | PredicateOperand::Value(_) => {}
             }
         }
         named.extend(paths.into_iter().map(|path| path.attribute().to_string()));

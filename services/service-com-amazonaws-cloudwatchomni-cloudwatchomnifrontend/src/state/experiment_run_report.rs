@@ -1,0 +1,742 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What a REPORT of results into a run is judged by: the definition the creating call has to
+//! carry, the state a run has to be in to take more results, and the status the service
+//! derives for each reported case.
+//!
+//! It lives beside the run record because every one of these is a reading of that record: a
+//! later call's definition is judged against the one the run was created with, a report is
+//! refused against the status the run already carries, and a case's status is derived from the
+//! scores the producer reported and the rule the run holds. `PutExperimentRunResults` is the
+//! only operation that writes any of it, but `CompleteExperimentRun` and `GetExperimentRun`
+//! read the statuses it derived, so the derivation belongs to the state rather than to one
+//! handler.
+
+use crate::ops::types::{
+    CaseEvaluatorResult, CaseCriterion, ControlSource, ExperimentCaseResult, ExperimentEvaluator,
+    ExperimentRule, ExperimentTarget, ReportedRunInfo, RunMetric, TargetConfig, TargetDefinition,
+};
+
+use super::{StoredExperiment, StoredExperimentRun};
+
+/// `ExperimentRunSource`'s value for a run the caller's own code reports — "Whether the run is
+/// reported by the caller's code or hosted by the service" (`ExperimentRunDetails$source`).
+pub const RUN_SOURCE_REPORTED: &str = "REPORTED";
+
+/// `CaseExecutionStatus`'s value for a case that ran to the end against the target, "before
+/// scoring".
+pub const CASE_EXECUTION_COMPLETED: &str = "COMPLETED";
+
+/// `CaseExecutionStatus`'s value for a case the target failed to answer.
+pub const CASE_EXECUTION_TARGET_ERROR: &str = "TARGET_ERROR";
+
+/// `CaseExecutionStatus`'s value for a case that ran out of time.
+pub const CASE_EXECUTION_TIMED_OUT: &str = "TIMED_OUT";
+
+/// `CaseExecutionStatus`'s value for a case that was never run.
+pub const CASE_EXECUTION_NOT_RUN: &str = "NOT_RUN";
+
+/// `CaseStatus`'s value for a case that "met every case criterion of the run's rule".
+pub const CASE_STATUS_PASSED: &str = "PASSED";
+
+/// `CaseStatus`'s value for a case that did not meet one.
+pub const CASE_STATUS_FAILED: &str = "FAILED";
+
+/// `CaseStatus`'s value for a case that "ran and was scored, and the run has no rule to pass
+/// or fail it against".
+pub const CASE_STATUS_COMPLETED: &str = "COMPLETED";
+
+/// `CaseStatus`'s value for a case the target failed to answer.
+pub const CASE_STATUS_TARGET_ERROR: &str = "TARGET_ERROR";
+
+/// `CaseStatus`'s value for a case that ran out of time.
+pub const CASE_STATUS_TIMED_OUT: &str = "TIMED_OUT";
+
+/// `CaseStatus`'s value for a case that "ran but could not be scored".
+pub const CASE_STATUS_NOT_SCORED: &str = "NOT_SCORED";
+
+/// `CaseStatus`'s value for a case that was never run, "including cases that were never
+/// reported" (`ExperimentCaseSummary$notRun`).
+pub const CASE_STATUS_NOT_RUN: &str = "NOT_RUN";
+
+/// How many runs one experiment holds before `PutExperimentRunResults` refuses to create
+/// another with the modelled `ServiceQuotaExceededException`.
+///
+/// This emulator models neither Service Quotas nor an account's adjustments, so this is the
+/// emulator's OWN bound on the record rather than a claim about any account's limit — set far
+/// above any workflow an emulator serves, beside the other per-kind bounds of this service
+/// ([`super::EXPERIMENT_QUOTA`]). It is what stops one experiment's `runs` map growing without
+/// end.
+pub const RUN_QUOTA: usize = 10_000;
+
+/// How many cases one run holds before a report into it is refused with the same quota
+/// failure.
+///
+/// `ExperimentRunDataset$caseCount` is bounded at 100,000 by its own `@range`, so a run cannot
+/// test more cases than that; the bound on what one run holds is that same number.
+pub const CASES_PER_RUN_QUOTA: usize = 100_000;
+
+/// The whole text a report into a run that has already ended carries.
+///
+/// `PutExperimentRunResults`: "Fails with a ConflictException (RUN_TERMINAL) for a run that has
+/// ended". FIXED text carrying the error code, what the run's state is and what it means for
+/// the call; nothing of the request appears in it, so every such refusal reads the same way.
+pub const RUN_TERMINAL: &str =
+    "RUN_TERMINAL: the run has ended and takes no more results. Report the remaining cases \
+     under a new runId";
+
+/// The whole text a report under the id of a DELETED run carries.
+///
+/// `DeleteExperimentRun`: "a deleted run's ID cannot be reused: PutExperimentRunResults fails
+/// with a ConflictException (RUN_ID_DELETED)". FIXED text, for the same reason
+/// [`RUN_TERMINAL`] is.
+pub const RUN_ID_DELETED: &str =
+    "RUN_ID_DELETED: a run with this runId was deleted and its records are kept, so the id \
+     cannot be reused. Report the cases under a new runId";
+
+/// The whole text a report whose `run` block differs from the one the run was created with
+/// carries.
+///
+/// `ReportedRunInfo`: "Later calls must repeat it exactly or omit the run block
+/// (RUN_DEFINITION_MISMATCH)." FIXED text: what differs is named by the member the caller can
+/// compare, not by the values either side holds.
+pub const RUN_DEFINITION_MISMATCH: &str =
+    "RUN_DEFINITION_MISMATCH: the run block differs from the one this run was created with. \
+     Repeat it exactly or omit it";
+
+/// The whole text a creating report that carries no `run` block carries.
+///
+/// `PutExperimentRunResults`: "The first call with a new runId creates the run and must
+/// include the run block."
+pub const RUN_DEFINITION_REQUIRED: &str =
+    "RUN_DEFINITION_REQUIRED: the first call for a runId creates the run and must carry the \
+     run block";
+
+/// The whole text a creating report whose `run` block declares no evaluators carries.
+///
+/// `ReportedRunInfo$evaluators`: "The evaluators the run is scored with, from 1 to 20.
+/// Required on the creating call."
+pub const RUN_EVALUATORS_REQUIRED: &str =
+    "RUN_EVALUATORS_REQUIRED: run.evaluators is required on the call that creates the run";
+
+/// The whole text a `control` naming a target rather than a run carries.
+///
+/// `ReportedRunInfo$control`: "Only runId or latestPassed is supported
+/// (CONTROL_TARGET_UNSUPPORTED for target)."
+pub const CONTROL_TARGET_UNSUPPORTED: &str =
+    "CONTROL_TARGET_UNSUPPORTED: a reported run's control is named by runId or latestPassed, \
+     not by a target";
+
+/// The whole text a `run.target` of another kind than the experiment's own target carries.
+///
+/// `ReportedRunInfo$target`: "Must be the same kind as the experiment's target."
+pub const RUN_TARGET_KIND_MISMATCH: &str =
+    "RUN_TARGET_KIND_MISMATCH: run.target must be the same kind of target as the experiment's \
+     own target";
+
+/// The whole text a rule that needs a control, on a run that has none, carries.
+///
+/// `ReportedRunInfo$control`: "Required by rules that use vsControl bounds or paired metrics."
+pub const RUN_CONTROL_REQUIRED: &str =
+    "RUN_CONTROL_REQUIRED: run.control is required by a rule whose gates use vsControl bounds \
+     or paired metrics";
+
+/// The message a `control.runId` that names no run of the experiment carries: the run id the
+/// request named, which is the only variable in it.
+pub fn control_run_not_found_message(run_id: &str) -> String {
+    format!("CONTROL_RUN_NOT_FOUND: control.runId names {run_id}, which is not a run of this experiment")
+}
+
+/// The message a result item the service refuses carries: the item and the member it sits at,
+/// as the operation's own doc words it ("a ValidationException that names the item and field,
+/// for example results[3].caseId"), then the requirement that member has to satisfy.
+///
+/// The requirement is what every value of that member has to satisfy rather than the one value
+/// that did not, as this service's constraint refusals are worded
+/// ([`crate::service::validation`]), so nothing the caller submitted appears in it beyond the
+/// position of the item.
+pub fn result_item_rejection(index: usize, member: &str, requirement: &str) -> String {
+    format!("results[{index}].{member}: {requirement}")
+}
+
+/// Why the results a request carries may not be written, or `None` when they may.
+///
+/// "The batch is atomic: an invalid item fails the whole request with a ValidationException
+/// that names the item and field … and nothing is written", so every item is judged BEFORE any
+/// of them is applied. The rules are the ones the model states and the framework cannot:
+///
+/// * "Each case can appear at most once in a request" (`ExperimentCaseResult$caseId`);
+/// * `statusReason` is "Required when executionStatus is TARGET_ERROR or TIMED_OUT … and absent
+///   for COMPLETED" (`ExperimentCaseResult$statusReason`);
+/// * "The turns of a case. Empty only when executionStatus is NOT_RUN" (`CaseTurnList`);
+/// * "Each entry refers to one of the run's evaluators" (`ExperimentCaseResult$evaluators`) —
+///   "every reported case can name only these evaluators" (`ReportedRunInfo$evaluators`).
+pub fn results_rejection(
+    results: &[ExperimentCaseResult],
+    evaluators: &[ExperimentEvaluator],
+) -> Option<String> {
+    let mut seen: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+    for (index, result) in results.iter().enumerate() {
+        if !seen.insert(result.case_id.as_str()) {
+            return Some(result_item_rejection(
+                index,
+                "caseId",
+                "each case can appear at most once in a request",
+            ));
+        }
+        let reason_required = result.execution_status == CASE_EXECUTION_TARGET_ERROR
+            || result.execution_status == CASE_EXECUTION_TIMED_OUT;
+        if reason_required && result.status_reason.is_none() {
+            return Some(result_item_rejection(
+                index,
+                "statusReason",
+                "a reason is required when executionStatus is TARGET_ERROR or TIMED_OUT",
+            ));
+        }
+        if result.execution_status == CASE_EXECUTION_COMPLETED && result.status_reason.is_some() {
+            return Some(result_item_rejection(
+                index,
+                "statusReason",
+                "no reason is reported when executionStatus is COMPLETED",
+            ));
+        }
+        let turns = result.turns.as_ref().map_or(0, Vec::len);
+        if turns == 0 && result.execution_status != CASE_EXECUTION_NOT_RUN {
+            return Some(result_item_rejection(
+                index,
+                "turns",
+                "a case has at least one turn unless its executionStatus is NOT_RUN",
+            ));
+        }
+        for (scored, scoring) in result.evaluators.iter().flatten().enumerate() {
+            if !evaluators
+                .iter()
+                .any(|declared| declared.evaluator_id == scoring.evaluator_id)
+            {
+                return Some(result_item_rejection(
+                    index,
+                    &format!("evaluators[{scored}].evaluatorId"),
+                    "each entry names one of the evaluators the run is scored with",
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Why the `run` block a creating call carries may not define a run, or `None` when it may.
+///
+/// The rules the model states for a reported run's definition, each applied wherever it holds
+/// rather than to one call: the evaluators the creating call has to declare, the kind of
+/// target the experiment fixes, the control a reported run may name, and the control a rule's
+/// own gates require.
+pub fn reported_run_rejection(info: &ReportedRunInfo, target: &ExperimentTarget) -> Option<String> {
+    if info.evaluators.as_ref().is_none_or(Vec::is_empty) {
+        return Some(RUN_EVALUATORS_REQUIRED.to_string());
+    }
+    if let Some(run_target) = &info.target {
+        if !same_target_kind(run_target, target) {
+            return Some(RUN_TARGET_KIND_MISMATCH.to_string());
+        }
+    }
+    if matches!(info.control, Some(ControlSource::Target(_))) {
+        return Some(CONTROL_TARGET_UNSUPPORTED.to_string());
+    }
+    if info.control.is_none()
+        && info
+            .rule
+            .as_ref()
+            .is_some_and(|rule| rule.gates.iter().any(gate_needs_control))
+    {
+        return Some(RUN_CONTROL_REQUIRED.to_string());
+    }
+    None
+}
+
+/// Whether a run's target is the same KIND of target as the experiment's own.
+fn same_target_kind(run_target: &TargetConfig, target: &ExperimentTarget) -> bool {
+    matches!(
+        (run_target, &target.definition),
+        (
+            TargetConfig::agentCoreRuntime(_),
+            TargetDefinition::agentCoreRuntime(_)
+        ) | (
+            TargetConfig::httpsEndpoint(_),
+            TargetDefinition::httpsEndpoint(_)
+        ) | (TargetConfig::Custom(_), TargetDefinition::Custom(_))
+    )
+}
+
+/// Whether a gate can only be checked against a CONTROL run: one bounded against the control
+/// ("vsControl"), or one measuring a metric that pairs the run's cases with the control's.
+pub fn gate_needs_control(gate: &crate::ops::types::RunGate) -> bool {
+    matches!(
+        gate.bound,
+        Some(crate::ops::types::GateBound::vsControl(_))
+    ) || matches!(
+        gate.metric,
+        RunMetric::regressedCases(_)
+            | RunMetric::fixedCases(_)
+            | RunMetric::regressedScores(_)
+            | RunMetric::unpairedCaseRate(_)
+    )
+}
+
+/// Whether a later call's `run` block is the one the run was created with.
+///
+/// "Later calls must repeat it exactly or omit the run block": every member of the definition
+/// counts, so the comparison is over the whole block as it is stored on the run.
+pub fn same_reported_run(run: &StoredExperimentRun, info: &ReportedRunInfo) -> bool {
+    let detail = &run.detail;
+    let declared_evaluators: Vec<&str> = info
+        .evaluators
+        .iter()
+        .flatten()
+        .map(|evaluator| evaluator.evaluator_id.as_str())
+        .collect();
+    let stored_evaluators: Vec<&str> = detail
+        .evaluators
+        .iter()
+        .map(|evaluator| evaluator.evaluator_id.as_str())
+        .collect();
+    detail
+        .producer
+        .as_ref()
+        .is_some_and(|producer| same_producer(producer, &info.producer))
+        && declared_evaluators == stored_evaluators
+        && detail.dataset.as_ref().is_some_and(|dataset| {
+            dataset.source == info.dataset.source
+                && dataset.id == info.dataset.id
+                && dataset.name == info.dataset.name
+                && dataset.version == info.dataset.version
+                && dataset.case_count == info.dataset.case_count
+                && dataset.content_hash == info.dataset.content_hash
+        })
+        && run.summary.description == info.description
+        && detail.rule.as_ref().map(rule_identity) == info.rule.as_ref().map(rule_identity)
+}
+
+/// Whether two producers are the same producer.
+fn same_producer(
+    stored: &crate::ops::types::ExperimentProducer,
+    declared: &crate::ops::types::ExperimentProducer,
+) -> bool {
+    stored.kind == declared.kind
+        && stored.name == declared.name
+        && stored.version == declared.version
+        && stored.external_id == declared.external_id
+}
+
+/// A rule's identity for the purpose of comparing two `run` blocks: its source, its name and
+/// the content hash that fixes "the same case criteria and gates"
+/// (`ExperimentRunSummary$ruleContentHash`), beside how many gates it declares.
+fn rule_identity(rule: &ExperimentRule) -> (String, Option<String>, Option<String>, usize) {
+    (
+        rule.source.clone(),
+        rule.name.clone(),
+        rule.content_hash.clone(),
+        rule.gates.len(),
+    )
+}
+
+/// The run of `experiment` a reported run's `control` names, or `None` when it names none the
+/// experiment holds.
+///
+/// `ExperimentRunDetails$controlRunId` is "The ID of the run this run is compared with,
+/// resolved when the run starts: either the live control run or the earlier run", so the
+/// reading happens once, as the run is created, and the id is held on the run from then on. A
+/// `latestPassed` control names "the latest run that passed", which is the most recently
+/// started run of the experiment that ended with a PASSED verdict.
+pub fn resolve_control_run(
+    experiment: &StoredExperiment,
+    control: &ControlSource,
+) -> Option<String> {
+    match control {
+        ControlSource::runId(run_id) => experiment
+            .runs
+            .get(run_id)
+            .map(|run| run.summary.run_id.clone()),
+        ControlSource::latestPassed(_) => experiment
+            .runs
+            .values()
+            .filter(|run| run.summary.verdict.as_deref() == Some(super::VERDICT_PASSED))
+            .max_by_key(|run| (run.started_at.secs(), run.started_at.subsec_nanos(), run.seq))
+            .map(|run| run.summary.run_id.clone()),
+        // Refused before a run is created ([`CONTROL_TARGET_UNSUPPORTED`]), so no stored run
+        // carries one.
+        ControlSource::Target(_) => None,
+    }
+}
+
+/// The status the service derives for one reported case, and the reason that status carries.
+///
+/// `CaseWriteResult$status` is "derived from its scores and the run's rule, if the run has
+/// one", and each value the model declares states when it holds: a case the target did not
+/// answer keeps the execution outcome it was reported with, a case that "ran but could not be
+/// scored" is NOT_SCORED, a case scored under a rule's case criteria PASSED or FAILED by them,
+/// and a case scored with no criteria to judge it is COMPLETED.
+pub fn derived_case_status(
+    rule: Option<&ExperimentRule>,
+    result: &ExperimentCaseResult,
+) -> (String, Option<String>) {
+    match result.execution_status.as_str() {
+        CASE_EXECUTION_TARGET_ERROR => (
+            CASE_STATUS_TARGET_ERROR.to_string(),
+            result.status_reason.clone(),
+        ),
+        CASE_EXECUTION_TIMED_OUT => (
+            CASE_STATUS_TIMED_OUT.to_string(),
+            result.status_reason.clone(),
+        ),
+        CASE_EXECUTION_NOT_RUN => (
+            CASE_STATUS_NOT_RUN.to_string(),
+            result.status_reason.clone(),
+        ),
+        // Every other value of `CaseExecutionStatus` is COMPLETED: the case ran, so what it is
+        // is decided by its scores and the run's criteria.
+        _ => scored_case_status(rule, result),
+    }
+}
+
+/// [`derived_case_status`] for a case that RAN: what its scores and the run's case criteria
+/// make of it.
+fn scored_case_status(
+    rule: Option<&ExperimentRule>,
+    result: &ExperimentCaseResult,
+) -> (String, Option<String>) {
+    let scored: Vec<&CaseEvaluatorResult> = result
+        .evaluators
+        .iter()
+        .flatten()
+        .filter(|scoring| is_scored(scoring))
+        .collect();
+    if scored.is_empty() {
+        return (
+            CASE_STATUS_NOT_SCORED.to_string(),
+            first_scoring_error(result),
+        );
+    }
+    let criteria: &[CaseCriterion] = rule
+        .and_then(|rule| rule.case_criteria.as_deref())
+        .unwrap_or_default();
+    if criteria.is_empty() {
+        return (CASE_STATUS_COMPLETED.to_string(), None);
+    }
+    for criterion in criteria {
+        let CaseCriterion::Evaluator(criterion) = criterion;
+        match scored
+            .iter()
+            .find(|scoring| scoring.evaluator_id == criterion.evaluator_id)
+        {
+            // A criterion whose evaluator did not score this case cannot be judged, so the
+            // case "ran but could not be scored".
+            None => {
+                return (
+                    CASE_STATUS_NOT_SCORED.to_string(),
+                    first_scoring_error(result),
+                )
+            }
+            Some(scoring) => {
+                if !meets_threshold(scoring, &criterion.threshold) {
+                    return (CASE_STATUS_FAILED.to_string(), None);
+                }
+            }
+        }
+    }
+    (CASE_STATUS_PASSED.to_string(), None)
+}
+
+/// Whether one evaluator's result for a case IS a score: an evaluator that answered with a
+/// score or a label scored the case, and one that answered with an error did not.
+pub fn is_scored(scoring: &CaseEvaluatorResult) -> bool {
+    scoring.error.is_none() && (scoring.score.is_some() || scoring.label.is_some())
+}
+
+/// The code of the first scoring error a case's evaluators reported, which is the reason a
+/// case that could not be scored carries. `ScoringErrorCode`'s values are a subset of
+/// `CaseStatusReason`'s, so the code a scorer reported IS the reason the case carries.
+fn first_scoring_error(result: &ExperimentCaseResult) -> Option<String> {
+    result
+        .evaluators
+        .iter()
+        .flatten()
+        .find_map(|scoring| scoring.error.as_ref().map(|error| error.code.clone()))
+}
+
+/// Whether one evaluator's result for a case meets `threshold`.
+///
+/// `RuleThreshold` declares the three forms a criterion takes: a score at or above a minimum,
+/// a score at or below a maximum, and a label among the labels that pass. A result carrying
+/// nothing the threshold reads — a label where a score is required, or the other way round —
+/// does not meet it.
+pub fn meets_threshold(
+    scoring: &CaseEvaluatorResult,
+    threshold: &crate::ops::types::RuleThreshold,
+) -> bool {
+    match threshold {
+        crate::ops::types::RuleThreshold::minScore(min) => {
+            scoring.score.is_some_and(|score| score >= *min)
+        }
+        crate::ops::types::RuleThreshold::maxScore(max) => {
+            scoring.score.is_some_and(|score| score <= *max)
+        }
+        crate::ops::types::RuleThreshold::passLabels(labels) => scoring
+            .label
+            .as_ref()
+            .is_some_and(|label| labels.contains(label)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::{
+        CaseEvaluatorResult, CaseTurn, EvaluatorCriterion, RuleThreshold, ScoringError,
+    };
+
+    /// What one evaluator answered for a case: its id, the score and the label it gave, and the
+    /// code it failed with.
+    type Scored<'a> = (&'a str, Option<f64>, Option<&'a str>, Option<&'a str>);
+
+    /// One reported case, scored by each entry of `scores`.
+    fn case(
+        case_id: &str,
+        execution_status: &str,
+        scores: Vec<Scored<'_>>,
+    ) -> ExperimentCaseResult {
+        ExperimentCaseResult {
+            case_id: case_id.to_string(),
+            session_id: None,
+            execution_status: execution_status.to_string(),
+            status_reason: (execution_status == CASE_EXECUTION_TARGET_ERROR
+                || execution_status == CASE_EXECUTION_TIMED_OUT)
+                .then(|| "TARGET_INVOKE_ERROR".to_string()),
+            turns: (execution_status != CASE_EXECUTION_NOT_RUN).then(|| {
+                vec![CaseTurn {
+                    trace_id: None,
+                    input: Some("ask".to_string()),
+                    output: Some("answer".to_string()),
+                    truncated: None,
+                }]
+            }),
+            evaluators: Some(
+                scores
+                    .into_iter()
+                    .map(|(id, score, label, error)| CaseEvaluatorResult {
+                        evaluator_id: id.to_string(),
+                        score,
+                        label: label.map(str::to_string),
+                        explanation: None,
+                        explanation_truncated: None,
+                        error: error.map(|code| ScoringError {
+                            code: code.to_string(),
+                        }),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// A rule whose one case criterion requires `evaluator_id` to score at least `min`.
+    fn rule_requiring(evaluator_id: &str, min: f64) -> ExperimentRule {
+        ExperimentRule {
+            source: "INLINE".to_string(),
+            name: None,
+            case_criteria: Some(vec![CaseCriterion::Evaluator(EvaluatorCriterion {
+                evaluator_id: evaluator_id.to_string(),
+                threshold: RuleThreshold::minScore(min),
+            })]),
+            gates: Vec::new(),
+            content_hash: None,
+        }
+    }
+
+    /// A case's status follows from how it ran and from what the run's rule asks of its
+    /// scores. The rows span every `CaseExecutionStatus` the model declares, a scored case
+    /// with and without a rule to judge it, a case whose scorer errored, and a case the rule's
+    /// evaluator did not score.
+    #[test]
+    fn a_case_status_follows_from_its_scores_and_the_runs_rule() {
+        let rule = rule_requiring("helpfulness", 4.0);
+        for (label, rule_in_force, reported, expected) in [
+            (
+                "a scored case meeting the rule's criterion",
+                Some(&rule),
+                case("a", CASE_EXECUTION_COMPLETED, vec![("helpfulness", Some(4.5), None, None)]),
+                CASE_STATUS_PASSED,
+            ),
+            (
+                "a scored case below the rule's criterion",
+                Some(&rule),
+                case("b", CASE_EXECUTION_COMPLETED, vec![("helpfulness", Some(2.0), None, None)]),
+                CASE_STATUS_FAILED,
+            ),
+            (
+                "a scored case on a run with no rule",
+                None,
+                case("c", CASE_EXECUTION_COMPLETED, vec![("helpfulness", Some(2.0), None, None)]),
+                CASE_STATUS_COMPLETED,
+            ),
+            (
+                "a case whose only scorer errored",
+                Some(&rule),
+                case(
+                    "d",
+                    CASE_EXECUTION_COMPLETED,
+                    vec![("helpfulness", None, None, Some("SCORING_ERROR"))],
+                ),
+                CASE_STATUS_NOT_SCORED,
+            ),
+            (
+                "a case the rule's evaluator did not score",
+                Some(&rule),
+                case("e", CASE_EXECUTION_COMPLETED, vec![("tone", Some(5.0), None, None)]),
+                CASE_STATUS_NOT_SCORED,
+            ),
+            (
+                "a case the target failed to answer",
+                Some(&rule),
+                case("f", CASE_EXECUTION_TARGET_ERROR, vec![]),
+                CASE_STATUS_TARGET_ERROR,
+            ),
+            (
+                "a case that ran out of time",
+                Some(&rule),
+                case("g", CASE_EXECUTION_TIMED_OUT, vec![]),
+                CASE_STATUS_TIMED_OUT,
+            ),
+            (
+                "a case that was never run",
+                Some(&rule),
+                case("h", CASE_EXECUTION_NOT_RUN, vec![]),
+                CASE_STATUS_NOT_RUN,
+            ),
+        ] {
+            let (status, _) = derived_case_status(rule_in_force, &reported);
+            assert_eq!(
+                status, expected,
+                "case {label:?}: expected {expected:?}, got {status:?}"
+            );
+        }
+    }
+
+    /// Every form of threshold the model declares decides a result by what that result
+    /// carries, and a result carrying nothing the threshold reads does not meet it.
+    #[test]
+    fn a_threshold_is_met_only_by_what_it_reads() {
+        let numeric = |score: f64| CaseEvaluatorResult {
+            evaluator_id: "helpfulness".to_string(),
+            score: Some(score),
+            label: None,
+            explanation: None,
+            explanation_truncated: None,
+            error: None,
+        };
+        let categorical = |label: &str| CaseEvaluatorResult {
+            evaluator_id: "helpfulness".to_string(),
+            score: None,
+            label: Some(label.to_string()),
+            explanation: None,
+            explanation_truncated: None,
+            error: None,
+        };
+        for (label, scoring, threshold, expected) in [
+            ("a score at the minimum", numeric(4.0), RuleThreshold::minScore(4.0), true),
+            ("a score below the minimum", numeric(3.9), RuleThreshold::minScore(4.0), false),
+            ("a score at the maximum", numeric(0.2), RuleThreshold::maxScore(0.2), true),
+            ("a score above the maximum", numeric(0.3), RuleThreshold::maxScore(0.2), false),
+            (
+                "a label among the passing labels",
+                categorical("good"),
+                RuleThreshold::passLabels(vec!["good".to_string(), "great".to_string()]),
+                true,
+            ),
+            (
+                "a label outside them",
+                categorical("poor"),
+                RuleThreshold::passLabels(vec!["good".to_string()]),
+                false,
+            ),
+            (
+                "a label where a score is required",
+                categorical("good"),
+                RuleThreshold::minScore(4.0),
+                false,
+            ),
+            (
+                "a score where a label is required",
+                numeric(4.0),
+                RuleThreshold::passLabels(vec!["good".to_string()]),
+                false,
+            ),
+        ] {
+            let met = meets_threshold(&scoring, &threshold);
+            assert_eq!(
+                met, expected,
+                "case {label:?}: expected {expected}, got {met}"
+            );
+        }
+    }
+
+    /// Every rule the batch is judged by names the item and the member it sits at, and a batch
+    /// that breaks none is accepted. The rows span each rule the service applies.
+    #[test]
+    fn an_invalid_item_names_the_item_and_the_member() {
+        let evaluators = vec![ExperimentEvaluator {
+            evaluator_id: "helpfulness".to_string(),
+            rating_scale: None,
+            score_direction: None,
+        }];
+        let scored = |id: &str| case(id, CASE_EXECUTION_COMPLETED, vec![("helpfulness", Some(4.0), None, None)]);
+        for (label, results, expected) in [
+            ("a well-formed batch", vec![scored("a"), scored("b")], None),
+            (
+                "the same case twice",
+                vec![scored("a"), scored("a")],
+                Some("results[1].caseId"),
+            ),
+            (
+                "a case naming an evaluator the run is not scored with",
+                vec![case(
+                    "a",
+                    CASE_EXECUTION_COMPLETED,
+                    vec![("tone", Some(4.0), None, None)],
+                )],
+                Some("results[0].evaluators[0].evaluatorId"),
+            ),
+            (
+                "a case that ran with no turns",
+                vec![ExperimentCaseResult {
+                    turns: None,
+                    ..scored("a")
+                }],
+                Some("results[0].turns"),
+            ),
+            (
+                "a case that timed out with no reason",
+                vec![ExperimentCaseResult {
+                    status_reason: None,
+                    ..case("a", CASE_EXECUTION_TIMED_OUT, vec![])
+                }],
+                Some("results[0].statusReason"),
+            ),
+        ] {
+            let rejection = results_rejection(&results, &evaluators);
+            match expected {
+                None => assert!(
+                    rejection.is_none(),
+                    "case {label:?}: expected the batch to be accepted, got {rejection:?}"
+                ),
+                Some(member) => {
+                    let stated = rejection.unwrap_or_else(|| {
+                        panic!("case {label:?}: expected a refusal naming {member}, got none")
+                    });
+                    assert!(
+                        stated.starts_with(member),
+                        "case {label:?}: expected a refusal naming {member}, got {stated:?}"
+                    );
+                }
+            }
+        }
+    }
+}

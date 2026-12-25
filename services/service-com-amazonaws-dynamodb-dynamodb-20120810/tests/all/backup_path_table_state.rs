@@ -9,11 +9,13 @@
 //! > a table is one the backup path can act on only once its creation has FINISHED and
 //! > while its deletion has not started; in any other state there is no settled table to
 //! > act on under that name, and the refusal is the one each operation's OWN model
-//! > declares for it, with nothing stored. A table that is not there at all is the
-//! > `TableNotFoundException` both operations model — HTTP 400, `Table not found: <table
-//! > name>`. A table in a TRANSIENT status is, for `CreateBackup`, the
-//! > `TableInUseException` it models for exactly that state — "A target table with the
-//! > specified name is either being created or deleted" (that shape's doc) — HTTP 400,
+//! > declares for it, with nothing stored. A table that is not there at all, and one whose
+//! > creation has not finished — nothing was registered under that name for either
+//! > operation to copy or to hold a setting on — are the `TableNotFoundException` both
+//! > operations model: HTTP 400, `Table not found: <table name>`. A table whose DELETION
+//! > has started is one the path did hold and can no longer act on, which for `CreateBackup`
+//! > is the `TableInUseException` it models for exactly that state — "A target table with
+//! > the specified name is either being created or deleted" (that shape's doc) — HTTP 400,
 //! > `Table is being created or deleted: <table name>`; `UpdateContinuousBackups` declares
 //! > no in-use error at all, so it reports no table under that name. A table whose
 //! > configuration is being UPDATED is a table, and is acted on.
@@ -50,9 +52,9 @@ const OPERATIONS: [&str; 2] = ["CreateBackup", "UpdateContinuousBackups"];
 /// error code and the sentence its own model declares for that state.
 fn expected_refusal(operation: &str, state: State, addressed: &str) -> (String, String) {
     match state {
-        // Still being created, or already being deleted: `CreateBackup` models the in-use
-        // conflict for exactly that state, and `UpdateContinuousBackups` models none.
-        State::Creating | State::Deleting if operation == "CreateBackup" => (
+        // Already being deleted: `CreateBackup` models the in-use conflict for a table the
+        // path did hold and can no longer act on, and `UpdateContinuousBackups` models none.
+        State::Deleting if operation == "CreateBackup" => (
             "TableInUseException".to_string(),
             format!("Table is being created or deleted: {addressed}"),
         ),
@@ -200,7 +202,8 @@ fn expected_status(state: State) -> Value {
 /// (`crate::state::STATUS_TRANSITION`, counted from the call that started it), so a run
 /// whose whole sequence finished inside that span was answered about that state, and one
 /// that overran it was answered about the settled table and is driven again. It is read
-/// off the clock rather than through `DescribeTable`, which waits a creation out.
+/// off the clock rather than through `DescribeTable`, so a row is judged by one reading
+/// whatever the reader reports.
 fn held(state: State, span_started: std::time::Instant) -> bool {
     match state {
         State::NeverCreated | State::Deleted | State::Active => true,

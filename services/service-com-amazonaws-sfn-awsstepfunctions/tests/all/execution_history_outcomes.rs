@@ -54,7 +54,7 @@ const FAIL_DEFINITION: &str =
 /// optimized integration of a service whose wire facts it does not carry), so the
 /// execution ends `FAILED` with ASL's own [`RUNTIME_ERROR`] and a cause naming what
 /// was not run.
-const UNRUNNABLE_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#;
+const UNRUNNABLE_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}}}"#;
 
 /// A definition that waits far longer than these tests run, so an execution of it is
 /// still `RUNNING` when it is stopped.
@@ -238,7 +238,7 @@ async fn the_terminal_event_reports_what_the_attempt_ended_with() {
             event_type: "ExecutionFailed",
             output: None,
             error: Some(RUNTIME_ERROR),
-            cause: Cause::Naming("arn:aws:states:::codebuild:startBuild"),
+            cause: Cause::Naming("arn:aws:states:::elasticmapreduce:createCluster"),
         },
         Row {
             case: "an execution stopped with an error and a cause",

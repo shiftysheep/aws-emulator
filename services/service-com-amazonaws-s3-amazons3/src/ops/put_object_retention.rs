@@ -6,10 +6,14 @@
 //! the one `versionId` names, or the key's current object — and answers 200.
 //! `GetObjectRetention` reads the same state back.
 //!
-//! The container STATES the period it places: a container stating ONE member of that pair
-//! without the other does not validate against the schema this API publishes and is refused
-//! 400 [`crate::state::MALFORMED_XML_CODE`] for the document, before the addressed bucket is
-//! consulted at all.
+//! The container STATES the period it places, as the `Mode`/`RetainUntilDate` pair or — where
+//! it names an `EventHold` — as the mode alone, the hold's own duration being where that
+//! period ends. A container stating ONE member of the pair without the other and without a
+//! hold does not validate against the schema this API publishes and is refused 400
+//! [`crate::state::MALFORMED_XML_CODE`] for the document, before the addressed bucket is
+//! consulted at all; a duration past the maximum its unit publishes is the refused ARGUMENT
+//! instead ([`crate::state::event_hold_duration_above_maximum_message`]), and leaves the hold
+//! the version carries as it was.
 //!
 //! A retention is part of S3 Object Lock, so it is served only by a bucket that has an
 //! Object Lock configuration: a call addressed to a bucket without one is refused 400
@@ -241,6 +245,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The DOCUMENT's own SHAPE is judged ahead of everything it says, from the bytes the
+        // request carried: a codec reads an element it does not know by IGNORING it, so a
+        // document that misspells, misnests or invents one — or that names a single member of
+        // the container twice, or whose root names another container of this API — parses to a
+        // retention MISSING what that element was meant to carry, and what S3 answers such a
+        // document is that it did not validate against the published schema rather than that
+        // the retention it parsed to is wrong ([`crate::state::retention_document_is_malformed`],
+        // the walk every document of this service is judged by). Before the address is
+        // resolved, the order the half-stated period below is refused in.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(crate::state::retention_document_is_malformed)
+        {
+            return Err(malformed_retention_document());
+        }
+
         // The retention this call asks for, read out of the `Retention` container it carries
         // ([`requested_retention`] carries the rule) — judged HERE, before the address is
         // resolved and before the bucket's own Object Lock configuration is consulted,
@@ -326,12 +346,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let acted_on = bucket.reported_version_id(object.version_id.as_deref());
         // The retention IN FORCE on the addressed version, read out here so the judgement
         // below works over an owned value and the store is free to be written through.
-        // A retention whose date has passed has expired and restricts nothing.
+        // A retention whose date has passed has expired and restricts nothing
+        // ([`crate::state::Object::retention_in_force_at`] judges that by the date the
+        // version's readers report, so an event hold holding the period open counts).
         let now = ::std::time::SystemTime::now();
         let current = object.retention.clone();
-        let in_force = current
-            .clone()
-            .filter(|retention| retention.in_force_at(now));
+        let current_hold = object.event_hold;
+        let in_force = object.retention_in_force_at(now).cloned();
 
         // What the version is to carry afterwards: the retention the container described with
         // the event hold beside it, or — for a container naming only the event hold — the
@@ -360,6 +381,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 }
                 (Some(kept), Some(hold))
+            }
+            // A container stating a mode and an event hold but no date: the period runs to
+            // where the hold ends. The duration it is measured by is the one this container
+            // states, or — for a container RELEASING the hold, which states none — the one the
+            // version was being held for, so the release FIXES the date at the release instant
+            // plus that duration. A call that names neither leaves the period the version
+            // already carries standing.
+            RequestedRetention::HeldPeriod { mode, hold } => {
+                let duration = hold
+                    .duration
+                    .or_else(|| current_hold.and_then(|held| held.duration));
+                let retain_until = match duration.and_then(|duration| duration.ends_at(now)) {
+                    Some(retain_until) => retain_until,
+                    None => match current.as_ref() {
+                        Some(kept) => kept.retain_until,
+                        // Nothing states where the period ends and the version carries none,
+                        // so the container describes no period at all — the half-stated pair
+                        // the published schema does not accept.
+                        None => return Err(malformed_retention_document()),
+                    },
+                };
+                (
+                    Some(crate::state::ObjectRetention { mode, retain_until }),
+                    Some(hold),
+                )
             }
         };
 
@@ -507,6 +553,16 @@ enum RequestedRetention {
     Replace(Option<crate::state::ObjectRetention>),
     /// Leave the version's period as it stands and put this event hold on it.
     EventHoldOnly(crate::state::ObjectEventHold),
+    /// Replace the version's retention with one running in this mode to the date the EVENT
+    /// HOLD beside it derives: a container that names a mode and a hold but no
+    /// `RetainUntilDate` states where its period ends through the hold's own duration
+    /// ([`crate::state::ObjectEventHold::protects_until`]), so the caller owes no date.
+    HeldPeriod {
+        /// The `ObjectLockRetentionMode` the period runs in.
+        mode: String,
+        /// The hold the container named, whose duration the period's end is measured by.
+        hold: crate::state::ObjectEventHold,
+    },
 }
 
 /// The refusal this call answers a retention its members cannot describe with: built in the
@@ -553,7 +609,10 @@ fn object_lock_refusal(
 /// the schema this API publishes, which is [`malformed_retention_document`] — answered here,
 /// before the address is resolved, because it is the DOCUMENT that is refused. A container
 /// that states NEITHER member names nothing the schema rejects (every member of it is one the
-/// schema declares) and asks for the version to carry no retention at all.
+/// schema declares) and asks for the version to carry no retention at all. A container naming
+/// a MODE beside an event hold states its period too: the hold is "how long the object remains
+/// protected" (`ObjectLockRetention$EventHoldDuration`), so the period runs to where the hold
+/// ends and no date is owed.
 ///
 /// A container naming ONLY the event hold changes that hold on the retention already in force
 /// and keeps its mode and period: the hold is a member OF that retention, so such a container
@@ -587,16 +646,7 @@ fn requested_retention(
             Some(hold) => RequestedRetention::EventHoldOnly(hold),
         },
         (Some(mode), Some(date)) => {
-            // `Mode` targets the `ObjectLockRetentionMode` enum, whose values the boundary
-            // validator already refuses anything outside; checked again here because what is
-            // stored decides whether a later write may weaken it, so an unknown mode must
-            // never reach the store.
-            if !super::types::OBJECT_LOCK_RETENTION_MODE_VALUES.contains(&mode) {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "Retention.Mode {mode:?} is not one of {:?}",
-                    super::types::OBJECT_LOCK_RETENTION_MODE_VALUES
-                )));
-            }
+            let mode = checked_mode(mode)?;
             let Some(retain_until) = crate::state::instant_of(date) else {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
                     "Retention.RetainUntilDate {} is outside the range of dates this emulator \
@@ -631,6 +681,23 @@ fn requested_retention(
                 retain_until,
             }))
         }
+        // A mode with no date beside it, in a container that NAMES AN EVENT HOLD: the hold
+        // states "how long the object remains protected after the event hold is released"
+        // (`ObjectLockRetention$EventHoldDuration`), so the period runs to where the hold ends
+        // and the container states one without carrying a date of its own. The date itself is
+        // derived where the version is in hand, because a container RELEASING a hold states no
+        // duration and the one the hold was running for is the version's own.
+        (Some(mode), None) if requested_event_hold.is_some() => {
+            let mode = checked_mode(mode)?;
+            match requested_event_hold {
+                Some(hold) => RequestedRetention::HeldPeriod {
+                    mode: mode.to_string(),
+                    hold,
+                },
+                // Unreachable: the arm's own guard is that the container named a hold.
+                None => return Err(malformed_retention_document()),
+            }
+        }
         // One member of the pair without the other describes no period: a retention runs in a
         // mode TO a date. In a DOCUMENT that is a document the published schema does not
         // accept — the container states half of a required pair — which is what
@@ -642,6 +709,22 @@ fn requested_retention(
         _ => return Err(malformed_retention_document()),
     };
     Ok((requested, requested_event_hold))
+}
+
+/// `mode` once it is known to be an `ObjectLockRetentionMode` value, or the refusal for one
+/// outside that set.
+///
+/// `Mode` targets that enum, whose values the boundary validator already refuses anything
+/// outside; checked again here because what is stored decides whether a later write may weaken
+/// it, so an unknown mode must never reach the store.
+fn checked_mode(mode: &str) -> Result<&str, PutObjectRetentionError> {
+    if super::types::OBJECT_LOCK_RETENTION_MODE_VALUES.contains(&mode) {
+        return Ok(mode);
+    }
+    Err(crate::scaffolded::Scaffolded::validation(format!(
+        "Retention.Mode {mode:?} is not one of {:?}",
+        super::types::OBJECT_LOCK_RETENTION_MODE_VALUES
+    )))
 }
 
 /// The refusal a `Retention` container the API's published schema does not accept is answered

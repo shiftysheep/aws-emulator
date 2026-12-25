@@ -10,12 +10,11 @@
 //! `smithy_query(query="service_info")` reports it under `common_errors`) BEFORE the record
 //! is touched, and the companion read still reports what the last accepted write stored.
 //! Being reachable at a Region is not the same as the action being offered there: the
-//! second Region AWS publishes an `api.ecr-public` endpoint in serves every
-//! Region-independent operation of this service and is still refused this one.
+//! second Region AWS publishes an `api.ecr-public` endpoint in is refused this call too.
 //!
 //! This suite is the sequence a client depends on — write the control value from the Region
 //! that performs the action, have the wrong-Region write refused, read the control value
-//! back from BOTH Regions — rather than the decision function (`registry_catalog_write_regions.rs`)
+//! back — rather than the decision function (`registry_catalog_write_regions.rs`)
 //! or the offered-Region table (`registry_catalog_write_published_regions.rs`). The table
 //! spans the classes the rule generalises over: the other Region this API publishes an
 //! endpoint in, Regions from four further partitions, and each in the letter cases a Region
@@ -30,7 +29,7 @@ use crate::repository_image_lifecycle::{call_signed_for, service};
 /// The operation whose Region is part of its contract.
 const CATALOG_WRITE: &str = "PutRegistryCatalogData";
 
-/// The companion read, which every Region serves.
+/// The companion read, which the Region that performs these actions serves.
 const CATALOG_READ: &str = "GetRegistryCatalogData";
 
 /// The refusal AWS answers a caller whose Region does not offer the action: fixed wording
@@ -132,8 +131,9 @@ async fn a_write_from_a_region_that_does_not_perform_it_is_refused_and_changes_n
             );
 
             // The refusal is pre-mutation: the account-global record still holds the
-            // control value, whichever Region the read is signed for.
-            for reader in [API_REGION, region.as_str()] {
+            // control value, read back where the read itself is served — the one Region
+            // these actions are performed in.
+            for reader in [API_REGION] {
                 let case = format!("{case}, read back from {reader}");
                 let (status, got) =
                     call_signed_for(&router, CATALOG_READ, json!({}), reader).await;

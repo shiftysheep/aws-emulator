@@ -237,6 +237,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // each row states ([`management_events::audited_table`]), so an operation added
         // later is added in one place rather than two.
         let stated = management_events::audited_table(&engine);
+        // The `execute-api` names this service's APIs publish, recorded on the engine so every
+        // resolver of this emulator answers them out of this one store: a PRIVATE api's own
+        // endpoint host is a name that does not exist outside the VPC its interface endpoints
+        // sit in (`crate::state::register_published_execute_api_names`).
+        crate::state::register_published_execute_api_names(&*engine);
         Self {
             entry: anonymous_request::MissingCredentialDefinition::new(
                 crate::ServiceDefinition::new(Arc::clone(&engine)),

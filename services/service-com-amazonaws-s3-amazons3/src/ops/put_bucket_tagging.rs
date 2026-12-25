@@ -247,6 +247,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
+        // The DOCUMENT's own SHAPE is judged first, from the bytes the request carried: a codec
+        // reads an element it does not know by IGNORING it, so a document that misspells,
+        // misnests or invents one — or that names a single member of a tag twice, or whose root
+        // names another container of this API — parses to a tag set MISSING what that element
+        // was meant to carry, and what S3 answers such a document is that it did not validate
+        // against the published schema rather than that the tag set it parsed to is wrong
+        // ([`crate::state::tagging_document_is_malformed`], the walk every document of this
+        // service is judged by and the one both tag-set writes share). Before the bucket lookup,
+        // which is where the boundary's own refusal of this document would have been answered
+        // too, and before anything is written, so the bucket keeps the tags it had.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(crate::state::tagging_document_is_malformed)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                crate::state::MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         // The bucket is looked up FIRST, so a request that names a bucket this emulator
         // does not hold answers that — the way the service orders the two refusals —
         // rather than reporting whatever is wrong with a tag set the bucket could never

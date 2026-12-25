@@ -52,10 +52,9 @@ struct Case {
 }
 
 /// The table every assertion runs over: rows differ in the kind of resource exported (a
-/// whole bot and one locale of one), in the bot version it is taken from, in the file
-/// format (members of the modelled `ImportExportFileFormat` enum,
-/// `smithy_query(query="shape",shape="ImportExportFileFormat")`: CSV | LexJson | TSV) and
-/// in the status the job is in when it is deleted.
+/// whole bot and one locale of one), in the bot version it is taken from, and in the status
+/// the job is in when it is deleted. Every row asks for the `fileFormat` the resource it
+/// names is exported in — the one the file-format suite asserts per kind of resource.
 fn cases(bot_id: &str, bot_version: &str) -> Vec<Case> {
     vec![
         Case {
@@ -73,7 +72,7 @@ fn cases(bot_id: &str, bot_version: &str) -> Vec<Case> {
                 json!({
                     "botExportSpecification": { "botId": bot_id, "botVersion": bot_version },
                 }),
-                "TSV",
+                "LexJson",
                 json!({}),
             ),
             delete_when_ready: false,
@@ -88,7 +87,7 @@ fn cases(bot_id: &str, bot_version: &str) -> Vec<Case> {
                         "localeId": "en_US",
                     },
                 }),
-                "CSV",
+                "LexJson",
                 json!({}),
             ),
             delete_when_ready: true,

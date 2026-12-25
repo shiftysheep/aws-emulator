@@ -117,10 +117,24 @@ pub struct QueryContext {
 }
 
 impl QueryContext {
+    /// The members of the search-area group the retained context names — the
+    /// three alternative ways a request says WHERE ([`AREA_GROUP`]), in the
+    /// group's own order, as a refusal about the group names them.
+    pub fn named_areas(&self) -> Vec<&'static str> {
+        members_present(
+            &AREA_GROUP,
+            &[
+                self.bias_position.is_some(),
+                self.bounding_box.is_some(),
+                self.circle.is_some(),
+            ],
+        )
+    }
+
     /// Does the retained context name a search area — one of the three
     /// alternative ways a request says WHERE ([`AREA_GROUP`])?
     pub fn names_area(&self) -> bool {
-        self.bias_position.is_some() || self.bounding_box.is_some() || self.circle.is_some()
+        !self.named_areas().is_empty()
     }
 
     /// Write the retained context into a `QueryId` payload: every entry it has,
@@ -390,6 +404,14 @@ fn decode_context(payload: &mut Payload<'_>) -> Option<QueryContext> {
             }
             _ => return None,
         }
+    }
+    // "The fields BiasPosition, FilterBoundingBox, and FilterCircle are mutually
+    // exclusive" (`SuggestRequest$BiasPosition`), so a request that named two of
+    // them was refused before it shaped anything: a payload retaining more than
+    // one member of that group ([`AREA_GROUP`]) spells a query no Suggest request
+    // could have asked for, which makes it an id this service never minted.
+    if context.named_areas().len() > 1 {
+        return None;
     }
     Some(context)
 }

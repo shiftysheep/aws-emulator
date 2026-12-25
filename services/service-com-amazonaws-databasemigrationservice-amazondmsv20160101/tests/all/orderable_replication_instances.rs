@@ -38,15 +38,15 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_databasemigrationservice_amazondmsv20160101::state::{
-    orderable_replication_instance_classes, DEFAULT_ALLOCATED_STORAGE, DEFAULT_ENGINE_VERSION,
-    DEFAULT_ORDERABLE_STORAGE, ENGINE_VERSIONS, MAX_ORDERABLE_STORAGE, MAX_RECORDS_MAX,
-    MAX_RECORDS_MIN, MIN_ORDERABLE_STORAGE, ORDERABLE_STORAGE_TYPES,
+    orderable_replication_instance_classes, orderable_storage_allowance, DEFAULT_ENGINE_VERSION,
+    ENGINE_VERSIONS, MAX_ORDERABLE_STORAGE, MAX_RECORDS_MAX, MAX_RECORDS_MIN,
+    MIN_ORDERABLE_STORAGE, ORDERABLE_STORAGE_TYPES,
 };
 
 use crate::migration_task_slice::{error_code, text, Emulator, REGION};
 
 /// The operation under test.
-const OPERATION: &str = "DescribeOrderableReplicationInstances";
+pub(crate) const OPERATION: &str = "DescribeOrderableReplicationInstances";
 
 /// The error code a request this service refuses on a rule the model cannot express
 /// carries.
@@ -60,7 +60,7 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 const OTHER_REGION: &str = "eu-west-1";
 
 /// The entries one call reports.
-fn entries(response: &Value) -> Vec<Value> {
+pub(crate) fn entries(response: &Value) -> Vec<Value> {
     response
         .pointer("/OrderableReplicationInstances")
         .and_then(Value::as_array)
@@ -70,12 +70,12 @@ fn entries(response: &Value) -> Vec<Value> {
 
 /// The integer at `member` of `entry`, or a value no storage figure takes so a missing
 /// member fails the case it is asserted in.
-fn number(entry: &Value, member: &str) -> i64 {
+pub(crate) fn number(entry: &Value, member: &str) -> i64 {
     entry.get(member).and_then(Value::as_i64).unwrap_or(-1)
 }
 
 /// The `(EngineVersion, ReplicationInstanceClass)` pair an entry offers.
-fn pair(entry: &Value) -> (String, String) {
+pub(crate) fn pair(entry: &Value) -> (String, String) {
     (
         text(entry, "/EngineVersion"),
         text(entry, "/ReplicationInstanceClass"),
@@ -83,14 +83,18 @@ fn pair(entry: &Value) -> (String, String) {
 }
 
 /// The `(EngineVersion, ReplicationInstanceClass, StorageType)` offer an entry publishes.
-fn offer(entry: &Value) -> (String, String, String) {
+pub(crate) fn offer(entry: &Value) -> (String, String, String) {
     let (version, class) = pair(entry);
     (version, class, text(entry, "/StorageType"))
 }
 
 /// Every entry of the whole catalog, in the order the report serves it, walked page by
 /// page with `max_records` (or the report's own default when `None`).
-async fn whole_catalog(emulator: &Emulator, region: &str, max_records: Option<i32>) -> Vec<Value> {
+pub(crate) async fn whole_catalog(
+    emulator: &Emulator,
+    region: &str,
+    max_records: Option<i32>,
+) -> Vec<Value> {
     let case = format!("walk {region} with MaxRecords {max_records:?}");
     let mut collected: Vec<Value> = Vec::new();
     let mut marker: Option<String> = None;
@@ -142,7 +146,7 @@ async fn whole_catalog(emulator: &Emulator, region: &str, max_records: Option<i3
 }
 
 /// The Region's Availability Zones, read from the service that owns them.
-async fn zones_of(ec2: &::aws_sdk_ec2::Client, region: &str) -> Vec<String> {
+pub(crate) async fn zones_of(ec2: &::aws_sdk_ec2::Client, region: &str) -> Vec<String> {
     ec2.describe_availability_zones()
         .send()
         .await
@@ -201,9 +205,9 @@ async fn the_report_publishes_every_offered_version_and_class_with_that_classs_s
         .expect("the service offers an engine version");
     for (case, version, class, storage_type) in [
         (
-            "the smallest burstable class, oldest version",
+            "the smallest burstable class offered, oldest version",
             oldest.version,
-            "dms.t3.micro",
+            "dms.t3.small",
             "gp2",
         ),
         (
@@ -258,8 +262,8 @@ async fn the_report_publishes_every_offered_version_and_class_with_that_classs_s
             (
                 i64::from(MIN_ORDERABLE_STORAGE),
                 i64::from(MAX_ORDERABLE_STORAGE),
-                i64::from(DEFAULT_ALLOCATED_STORAGE),
-                i64::from(DEFAULT_ORDERABLE_STORAGE),
+                i64::from(orderable_storage_allowance(class)),
+                i64::from(orderable_storage_allowance(class)),
                 None,
             ),
             "case {case:?}: expected the storage this offer carries and no release status, \
@@ -399,19 +403,33 @@ async fn every_family_the_report_offers_is_published_in_full_and_can_be_ordered(
     let catalog = whole_catalog(&emulator, REGION, None).await;
     let offers: BTreeSet<(String, String, String)> = catalog.iter().map(offer).collect();
 
-    // Rule 1, read family by family: a family the report offers is offered in EVERY size the
-    // class catalog holds for it, on every version and storage type, and a family it no
-    // longer offers appears in no size at all. The rows span the generations and the sizes:
-    // the smallest and the largest size of each offered family, a mid-range size, and the
+    // Rule 1, read family by family: a family the report offers is offered in every size the
+    // class catalog holds for it bar the ones DMS has stopped offering, on every version and
+    // storage type, and a family it no longer offers appears in no size at all. The rows span
+    // the generations and the sizes: the smallest and the largest size of each offered
+    // family, a mid-range size, a size of a current family that is no longer offered, and the
     // same sizes of previous-generation families.
     for (case, class, offered) in [
-        ("the smallest burstable size", "dms.t3.micro", true),
+        ("the smallest burstable size offered", "dms.t3.small", true),
+        // A class of a current family DMS has stopped offering: accepted for an instance,
+        // published by no entry of this report.
+        ("a burstable size no longer offered", "dms.t3.micro", false),
         ("a compute-optimized size", "dms.c5.4xlarge", true),
         ("the largest compute-optimized size", "dms.c6i.32xlarge", true),
         ("the smallest size of the newest family", "dms.c7i.large", true),
         ("a mid-range size of the newest family", "dms.c7i.8xlarge", true),
         ("the largest size of the newest family", "dms.c7i.48xlarge", true),
         ("a memory-optimized size", "dms.r6i.24xlarge", true),
+        (
+            "the smallest size of the newest memory-optimized family",
+            "dms.r7i.large",
+            true,
+        ),
+        (
+            "the largest size of the newest memory-optimized family",
+            "dms.r7i.48xlarge",
+            true,
+        ),
         ("a previous-generation burstable size", "dms.t2.medium", false),
         ("a previous-generation compute-optimized size", "dms.c4.large", false),
         ("a previous-generation memory-optimized size", "dms.r4.8xlarge", false),

@@ -6,22 +6,22 @@
 //! party can dereference.
 //!
 //! RULE: **the `iss` claim a user-pool authorizer publishes to its integration is the minting
-//! pool's own stored issuer, passed through verbatim: the pool's PROVIDER NAME,
-//! `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>`, whichever endpoint the create or
-//! the sign-in reached. The documents a relying party then dereferences —
-//! `/.well-known/openid-configuration` and the `/.well-known/jwks.json` that document
-//! locates — are SERVED by this emulator under the pool's id on an address it answers on, the
-//! key set holding the key the presented token names.**
+//! pool's own stored issuer, passed through verbatim: the base this emulator SERVES that
+//! pool's OpenID Connect documents at — the endpoint the create reached, with the pool's id as
+//! the path — whichever endpoint the create or the sign-in reached. A relying party reading
+//! that claim dereferences `/.well-known/openid-configuration` and the
+//! `/.well-known/jwks.json` that document locates UNDER it, and this emulator answers both
+//! there, the key set holding the key the presented token names.**
 //!
 //! The issuer is token content, which no model describes. What states its FORM is API
 //! Gateway V2's `JWTConfiguration$Issuer` — "the base domain of the identity provider that
 //! issues JSON Web Tokens. For example, an Amazon Cognito user pool has the following format:
-//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`" — which is the pool's own
-//! provider name, the value a relying party registers and pins. What a verifier DEREFERENCES
-//! is the key set and the discovery document (Amazon Cognito Developer Guide, "Verifying
-//! a JSON web token") UNDER that issuer, and those have to lead back HERE: a host in a zone
-//! AWS serves resolves nowhere near this process, so an emulator served on a port announces
-//! the address it is reached at.
+//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`" — which on AWS is both the
+//! pool's provider name and the base those documents are served at. What a verifier
+//! DEREFERENCES is the key set and the discovery document (Amazon Cognito Developer Guide,
+//! "Verifying a JSON web token") UNDER that issuer, and those have to lead back HERE: a host in
+//! a zone AWS serves resolves nowhere near this process, so an emulator served on a port
+//! announces the address it is reached at.
 //!
 //! Five crates have to agree for that to hold — Amazon Cognito user pools mint the token,
 //! store the issuer and serve the two documents under it, IAM holds the execution role,
@@ -481,9 +481,9 @@ async fn pool(router: &MultiServiceRouter, row: &Row, index: usize) -> Pool {
     )
     .await;
     let served_base = format!("https://{}/{id}", row.expected_authority);
-    // The issuer the pool's tokens name is its PROVIDER NAME, whatever endpoint the create
-    // reached; `served_base` is where this emulator serves the documents under it.
-    let expected_issuer = format!("https://{}/{id}", published_host());
+    // The issuer the pool's tokens name is the base this emulator SERVES the pool's documents
+    // at, whatever endpoint the create reached: a verifier reads `iss` and dereferences it.
+    let expected_issuer = served_base.clone();
     Pool {
         case: row.case,
         id,

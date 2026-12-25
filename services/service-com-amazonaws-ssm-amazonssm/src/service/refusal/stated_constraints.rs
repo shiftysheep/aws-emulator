@@ -116,6 +116,23 @@ const OPS_ITEM_ID_PATTERN: &str = "^(oi)-[0-9a-f]{12}$";
 const COMMAND_ID_PATTERN: &str =
     "^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$";
 
+/// The UUID an `AutomationExecutionId` is. The shape this checkout's model declares carries a
+/// `@length` of exactly 36 and no `@pattern` at all
+/// (`smithy_query(query="shape",shape="AutomationExecutionId")`), while the live service also
+/// requires the hyphenated hexadecimal form — which is the form this emulator itself mints
+/// (`crate::state::automation`), so no id it hands a caller is refused by it.
+///
+/// Published WITHOUT the whole-value pair it is written in, which is how this service
+/// publishes every expression with no row above ([`quoted_pattern`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-automation-get-execution-id-above-fixed-length` and
+/// `ssm-automation-stop-execution-id-above-fixed-length`, each step `task#1`): an id one
+/// character past the fixed length is refused with TWO clauses about that one member, this
+/// expression first and the length second.
+const AUTOMATION_EXECUTION_ID_PATTERN: &str =
+    "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$";
+
 /// `com.amazonaws.ssm#InstanceId`'s expression as the model declares it
 /// (`smithy_query(query="shape",shape="InstanceId")`). What a clause QUOTES for it is the
 /// alternation inside the pair the model wraps it in, which this crate states once as
@@ -261,21 +278,17 @@ const MAINTENANCE_WINDOW_UUID_PATTERN: &str =
 /// expression, so two literals of one text could not be told apart by either.
 const MAINTENANCE_WINDOW_NAME_PATTERN: &str = DOCUMENT_NAME_PATTERN;
 
-/// The version of the Automation runbook a maintenance window TASK runs, as the live service
-/// publishes it for that parameter: the same alternation
-/// [`DOCUMENT_VERSION_PATTERN`] holds, widened by the two DOCUMENT REVIEW labels a shared
-/// runbook may be selected by.
-///
-/// This checkout's model gives the member the shape `DocumentVersion` carried by every other
-/// document-version member of this service, whose recorded refusals publish the narrower
-/// alternation, so the wider one belongs to this PARAMETER — which is why the row stating it
-/// names the operations it holds for ([`STATED_PATHS`]).
-///
-/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
-/// `ssm-maintenance-window-automation-task-document-version-grammar` step `task#6`): a
-/// `RegisterTaskWithMaintenanceWindow` whose automation `DocumentVersion` is outside the
-/// alternation is refused with the five-branch expression quoted.
-const MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION_PATTERN: &str =
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`): the automation runbook version a
+/// `RegisterTaskWithMaintenanceWindow` registers
+/// (`ssm-maintenance-window-automation-task-document-version-grammar` step `task#6`), the
+/// version a `DescribeDocument` reads a document at
+/// (`ssm-describe-document-name-and-version-pattern` step `task#7`), the version an
+/// `UpdateAssociation` binds to its targets
+/// (`ssm-update-association-id-and-document-version-pattern-edges` step `task#4`) and the
+/// version a `DeleteDocument` removes
+/// (`ssm-delete-document-name-and-version-pattern` step `task#6`) are each refused with this
+/// five-branch expression quoted.
+const REVIEWED_DOCUMENT_VERSION_PATTERN: &str =
     r"^([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)$";
 
 /// `com.amazonaws.ssm#ConfigConnectorArn`'s expression, which this service publishes as the
@@ -291,6 +304,21 @@ const CONFIG_CONNECTOR_ARN_PATTERN: &str =
 /// a `roleArn` outside it is refused with the whole-value pair still quoted.
 const CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN: &str =
     r"^arn:aws[a-z0-9-]*:iam::\d{12}:role\/[\w-\/.@+=,]{1,1017}$";
+
+/// `com.amazonaws.ssm#DHMCRoleArn`'s expression, which this service publishes as the model
+/// declares it (`smithy_query(query="shape",shape="DHMCRoleArn")`: `length 20..2048` with this
+/// pattern) — the whole-value pair included, so the grammar a clause hands a caller admits
+/// exactly the role ARNs the service accepts rather than every value that merely CONTAINS one.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-register-default-host-management-invalid-requests-refused` steps `task#2` and
+/// `task#3`): a `RegisterDefaultHostManagementConfiguration` whose `RoleArn` is no IAM role
+/// ARN is refused with this expression quoted, the anchors included.
+///
+/// It is NOT the text a cloud connector's role ARN declares
+/// ([`CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN`], which bounds the resource part's length), so a
+/// row keyed by this text is about the host-management registration's own parameter.
+const DHMC_ROLE_ARN_PATTERN: &str = r"^arn:aws[a-z0-9-]*:iam::\d{12}:role/[\w+=,.@/-]+$";
 
 /// The hyphenated lowercase-hex identifier `com.amazonaws.ssm#CloudConnectorId` is, which
 /// this service publishes as the model declares it
@@ -536,6 +564,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     BASELINE_ID_PATTERN,
     DOCUMENT_DISPLAY_NAME_PATTERN,
     AT_TIME_PATTERN,
+    DHMC_ROLE_ARN_PATTERN,
 ];
 
 /// The expressions this service publishes as the bare expression the model's own GROUP
@@ -779,6 +808,23 @@ struct StatedElements {
 /// refuses the expression first and the length second).
 const COMMAND_ID: &[Constraint] = &[
     Constraint::Pattern(COMMAND_ID_PATTERN),
+    Constraint::MaxLength(36),
+    Constraint::MinLength(36),
+];
+
+/// `com.amazonaws.ssm#AutomationExecutionId`: the modelled exact length, and the UUID the live
+/// service requires, stated before it — the pair of clauses the sibling id of the Run Command
+/// plane is stated with ([`COMMAND_ID`]), over the same two constraint classes in the same
+/// order.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-automation-get-execution-id-above-fixed-length` and
+/// `ssm-automation-stop-execution-id-above-fixed-length`, each step `task#1`): an
+/// `automationExecutionId` one character past the fixed length is refused for the expression
+/// AND for the ceiling, the expression first — where this checkout's model, declaring the
+/// length alone, refused it for the ceiling only.
+const AUTOMATION_EXECUTION_ID: &[Constraint] = &[
+    Constraint::Pattern(AUTOMATION_EXECUTION_ID_PATTERN),
     Constraint::MaxLength(36),
     Constraint::MinLength(36),
 ];
@@ -1233,6 +1279,22 @@ const STATED_SHAPES: &[StatedShape] = &[
         constraints: COMMAND_ID,
     },
     StatedShape {
+        // The id of one automation execution, under the same signature as the command id
+        // above — three shapes of this model are bounded to exactly 36 characters and nothing
+        // else — so the row names the member it holds at.
+        shapes: &["com.amazonaws.ssm#AutomationExecutionId"],
+        declared: Declared {
+            pattern: None,
+            min_length: Some(36),
+            max_length: Some(36),
+            min_value: None,
+            max_value: None,
+        },
+        members: &["automationExecutionId"],
+        operations: &[],
+        constraints: AUTOMATION_EXECUTION_ID,
+    },
+    StatedShape {
         // The per-node Run Command read states this shape's two clauses the other way round
         // ([`RUN_COMMAND_INSTANCE_ID`]), so it is matched before the shape-wide row below:
         // the lookup takes the first row whose signature, member and operation all hold.
@@ -1262,6 +1324,32 @@ const STATED_SHAPES: &[StatedShape] = &[
         members: &[],
         operations: &[],
         constraints: INSTANCE_ID,
+    },
+    StatedShape {
+        // The version of a document an addressed document's READ, a document's DELETE and an
+        // association's WRITE
+        // select, which the live service publishes the review-widened alternation for. Keyed
+        // to those operations because the five-branch text belongs to the PARAMETER: the
+        // shape this model gives every version member names three branches, and the parameter
+        // whose recorded refusals quote those three (the execution preview's own version)
+        // keeps the shape-wide row below.
+        shapes: &["com.amazonaws.ssm#DocumentVersion"],
+        declared: Declared {
+            pattern: Some(DOCUMENT_VERSION_PATTERN),
+            min_length: None,
+            max_length: None,
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[
+            "DescribeDocument",
+            "GetDocument",
+            "DeleteDocument",
+            "CreateAssociation",
+            "UpdateAssociation",
+        ],
+        constraints: REVIEWED_DOCUMENT_VERSION,
     },
     StatedShape {
         shapes: &["com.amazonaws.ssm#DocumentVersion"],
@@ -1563,14 +1651,32 @@ const COMMAND_FILTER_VALUE: &[Constraint] = &[
 ];
 
 /// The version of the Automation runbook a maintenance window task runs: the expression the
-/// live service publishes for that parameter
-/// ([`MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION_PATTERN`]), which admits the two document
-/// review labels the narrower alternation of every other document-version member does not.
+/// live service publishes for a version a parameter may select UNDER REVIEW
+/// ([`REVIEWED_DOCUMENT_VERSION_PATTERN`]), which admits the two document review labels the
+/// narrower alternation of the shape this model gives it does not.
 ///
 /// The LENGTH half of [`DOCUMENT_VERSION`] is not stated here: the recorded refusal of this
 /// parameter carries the expression clause alone.
 const MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION: &[Constraint] =
-    &[Constraint::Pattern(MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION_PATTERN)];
+    &[Constraint::Pattern(REVIEWED_DOCUMENT_VERSION_PATTERN)];
+
+/// The version of a document an ADDRESSED document's read, a document's DELETE and an
+/// association's write select:
+/// the expression the live service publishes for a version a parameter may select under review
+/// ([`REVIEWED_DOCUMENT_VERSION_PATTERN`]), then the length [`DOCUMENT_VERSION`] holds every
+/// version of this service to — the same two clauses in the same order the shape-wide row
+/// states, with the published expression in place of the model's narrower text.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-describe-document-name-and-version-pattern` step `task#7`,
+/// `ssm-update-association-id-and-document-version-pattern-edges` step `task#4` and
+/// `ssm-delete-document-name-and-version-pattern` step `task#6`): a version
+/// that is neither a label the five-branch alternation names nor a version number is refused
+/// with that alternation quoted.
+const REVIEWED_DOCUMENT_VERSION: &[Constraint] = &[
+    Constraint::Pattern(REVIEWED_DOCUMENT_VERSION_PATTERN),
+    Constraint::MaxLength(8),
+];
 
 /// `com.amazonaws.ssm#ParameterStringFilterKey`: the expression the service publishes for a
 /// parameter filter's key ([`PARAMETER_STRING_FILTER_KEY_PATTERN`]), then the band the model
@@ -1665,12 +1771,12 @@ const STATED_PATHS: &[StatedPath] = &[
         constraints: SESSION_FILTER_VALUE,
     },
     StatedPath {
-        // The two document reads whose `Name` ADDRESSES a document at the width the service
+        // The three document reads whose `Name` ADDRESSES a document at the width the service
         // publishes for one (`smithy_query(query="operation",operation="DescribeDocument,
-        // ListDocumentVersions")`). Named because the expression is these PARAMETERS' rather
-        // than the shape's: the create's own `Name` is a `DocumentName`, whose narrower
-        // expression the service publishes as declared.
-        operations: &["DescribeDocument", "ListDocumentVersions"],
+        // ListDocumentVersions,GetDocument")`). Named because the expression is these
+        // PARAMETERS' rather than the shape's: the create's own `Name` is a `DocumentName`,
+        // whose narrower expression the service publishes as declared.
+        operations: &["DescribeDocument", "ListDocumentVersions", "GetDocument"],
         member: "name",
         shape: "com.amazonaws.ssm#DocumentARN",
         constraints: ADDRESSED_DOCUMENT_NAME,

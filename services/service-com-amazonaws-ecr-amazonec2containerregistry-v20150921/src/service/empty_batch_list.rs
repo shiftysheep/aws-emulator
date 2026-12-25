@@ -15,9 +15,11 @@
 //! ([`Service::override_refusal`]) is per SERVICE — it is handed the violations and not the
 //! operation, so it cannot tell this read's empty list from the empty list of a read whose
 //! refusal IS the walk's (`DescribeRepositories`, whose recorded clause states the
-//! modelled minimum against the member `repositoryNames`). The list's MAXIMUM is ECR's own
-//! either way — the ceiling on how much one call may carry, stated against this same
-//! published list ([`crate::service`]) — so only the EMPTINESS of a list is decided here.
+//! modelled minimum against the member `repositoryNames`). The list's MAXIMUM is the
+//! model's to state here: the recorded refusal of a batch one name past it is the walk's,
+//! stating that maximum about the `Member` at the wire member the request spells, so only
+//! the EMPTINESS of a list is decided here ([`crate::service`] carries the value classes
+//! whose ceiling ECR does state in its own voice).
 //!
 //! So the requirement is stated where the operation is still known and the walk has not
 //! run: [`Service::override_operation`], the one seam a service has before dispatch — the

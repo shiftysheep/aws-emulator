@@ -28,6 +28,31 @@ use service_com_amazonaws_sesv2_simpleemailservice_v2::state::ComAmazonawsSesv2S
 use service_com_amazonaws_sesv2_simpleemailservice_v2::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The whole `DeliveryOptions` a read of a configuration set reports, given the members a
+/// write of it configured.
+///
+/// Shared with the sibling suites of this test target, so every case that reads a set's
+/// delivery configuration expects it the same way. `SharedPoolDeliveryMode` documents that
+/// "if you don't specify a value, the configuration set uses the shared pool delivery mode
+/// of your account" — which is exactly what its `ACCOUNT` value names — so a read always
+/// states the mode the set is delivered under: the one a write configured, or `ACCOUNT` for
+/// a set that configured none. The members the model gives no such value for (`TlsPolicy`,
+/// `SendingPoolName`, `MaxDeliverySeconds`) are reported only where a write stated them.
+pub(crate) fn reported_delivery_options(stated: Value) -> Value {
+    let mut reported = stated;
+    reported
+        .as_object_mut()
+        .expect("the stated delivery members are a JSON object")
+        .entry("SharedPoolDeliveryMode")
+        .or_insert_with(|| json!(DEFAULTED_SHARED_POOL_DELIVERY_MODE));
+    reported
+}
+
+/// `SharedPoolDeliveryMode`'s value for a set that states none of its own: "the
+/// configuration set uses the shared pool delivery mode of your account"
+/// (`smithy_query(query="shape",shape="DeliveryOptions",member="SharedPoolDeliveryMode")`).
+pub(crate) const DEFAULTED_SHARED_POOL_DELIVERY_MODE: &str = "ACCOUNT";
+
 /// One answered request: the status, the error shape when there was one, and the parsed
 /// body.
 ///
@@ -330,8 +355,9 @@ struct ConfigurationSetCase {
     name: String,
     body: Value,
     /// `DeliveryOptions` as the read must report it: the structure is there for every
-    /// existing set, carrying exactly the members the request configured — an EMPTY structure
-    /// where the request configured no delivery options.
+    /// existing set, carrying the members the request configured and the mode the set is
+    /// delivered under, which a request that configured none leaves to the account
+    /// ([`reported_delivery_options`]).
     delivery_options: Value,
     /// `ReputationOptions$ReputationMetricsEnabled`.
     /// What the request configured, or the state a set nobody configured starts in,
@@ -376,7 +402,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             case: "nothing configured, one-character name",
             name: "a".to_string(),
             body: json!({"ConfigurationSetName": "a"}),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -388,7 +414,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             case: "nothing configured, longest allowed name",
             name: longest_name.clone(),
             body: json!({"ConfigurationSetName": longest_name}),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -403,7 +429,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "tracking-only-set",
                 "TrackingOptions": {"CustomRedirectDomain": "click.example.com"},
             }),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({"CustomRedirectDomain": "click.example.com"}),
@@ -423,7 +449,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "HttpsPolicy": "REQUIRE_OPEN_ONLY",
                 },
             }),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({
@@ -443,10 +469,10 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "tls-require-300",
                 "DeliveryOptions": {"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 300},
             }),
-            delivery_options: json!({
+            delivery_options: reported_delivery_options(json!({
                 "TlsPolicy": "REQUIRE",
                 "MaxDeliverySeconds": 300,
-            }),
+            })),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -462,10 +488,10 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "tls-optional-50400",
                 "DeliveryOptions": {"TlsPolicy": "OPTIONAL", "MaxDeliverySeconds": 50400},
             }),
-            delivery_options: json!({
+            delivery_options: reported_delivery_options(json!({
                 "TlsPolicy": "OPTIONAL",
                 "MaxDeliverySeconds": 50400,
-            }),
+            })),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -481,7 +507,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ReputationOptions": {"ReputationMetricsEnabled": true},
                 "SendingOptions": {"SendingEnabled": false},
             }),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: false,
             tracking_options: Value::Null,
@@ -496,7 +522,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "reputation-off",
                 "ReputationOptions": {"ReputationMetricsEnabled": false},
             }),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: false,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -517,7 +543,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "SuppressionScope": "ACCOUNT",
                 },
             }),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -538,7 +564,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "SuppressionScope": "TENANT",
                 },
             }),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -561,7 +587,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "GuardianOptions": {"OptimizedSharedDelivery": "DISABLED"},
                 },
             }),
-            delivery_options: json!({}),
+            delivery_options: reported_delivery_options(json!({})),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -591,10 +617,10 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     {"Key": "owner", "Value": "configuration-sets"},
                 ],
             }),
-            delivery_options: json!({
+            delivery_options: reported_delivery_options(json!({
                 "TlsPolicy": "REQUIRE",
                 "MaxDeliverySeconds": 1800,
-            }),
+            })),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({

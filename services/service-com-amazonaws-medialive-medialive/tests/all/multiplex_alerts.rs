@@ -850,12 +850,12 @@ async fn an_asked_for_page_size_cuts_a_long_alert_listing() {
 }
 
 /// Rule: a request the listing cannot serve as asked is refused rather than
-/// answered — a `MultiplexId` no multiplex of the account has is the modelled
-/// `NotFoundException` (404) naming it, and a page size that asks for nothing, a
-/// `StateFilter` outside the three values its documentation enumerates and a
-/// `NextToken` this operation never handed out are each the modelled
-/// `BadRequestException` (400); every value the member's documentation does
-/// enumerate succeeds.
+/// answered — a page size that asks for nothing, a `StateFilter` outside the
+/// three values its documentation enumerates and a `NextToken` this operation
+/// never handed out are each the modelled `BadRequestException` (400); every
+/// value the member's documentation does enumerate succeeds. A `MultiplexId` no
+/// multiplex of the account has is NOT one of them: nothing was ever observed on
+/// it, so it holds no alert, which is an empty page.
 #[tokio::test]
 async fn a_request_the_listing_cannot_serve_is_refused() {
     let case = "a multiplex holding one alerting program";
@@ -863,24 +863,18 @@ async fn a_request_the_listing_cannot_serve_is_refused() {
     let multiplex_id = mixed_alerts(&router, case, 1).await;
 
     // A multiplex that exists answers an empty page for a filter nothing
-    // matches, never a refusal — and a multiplex id no multiplex has is a 404.
+    // matches, never a refusal — and so does an id no multiplex has.
     for unknown in ["6999999", "0", "not-an-id"] {
         let (status, body) = list(&router, unknown, "").await;
         assert_eq!(
-            status, 404,
-            "case {unknown:?}: expected an unknown multiplex id to be refused 404, got \
-             {status}: {body}"
+            status, 200,
+            "case {unknown:?}: expected an id nothing was observed on to answer an empty page, \
+             got {status}: {body}"
         );
         assert_eq!(
-            error_code(status, &body),
-            "NotFoundException",
-            "case {unknown:?}: expected NotFoundException, got {body}"
-        );
-        assert!(
-            error_message(&body).contains(unknown),
-            "case {unknown:?}: expected the refusal to name the identifier the request carried, \
-             got {:?}",
-            error_message(&body)
+            body["alerts"],
+            json!([]),
+            "case {unknown:?}: expected no alert on an id nothing was observed on, got {body}"
         );
     }
 

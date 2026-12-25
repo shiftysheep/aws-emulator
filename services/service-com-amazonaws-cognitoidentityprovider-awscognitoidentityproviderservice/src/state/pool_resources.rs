@@ -620,6 +620,19 @@ pub fn absent_pool_for_app_client_message(user_pool_id: &str, client_id: &str) -
     }
 }
 
+/// The sentence the terms-document operations addressed by the pair `UserPoolId` +
+/// `TermsId` — the read, the delete and the update of one set of documents — carry when
+/// the `UserPoolId` names no stored pool.
+///
+/// The fixed text is `User pool ` and ` does not exist`, with NO terminating full stop,
+/// and the one variable part is the `UserPoolId` the REQUEST carried. A not-found
+/// sentence belongs to the operation that answers it rather than to the resource kind —
+/// the operations that punctuate the same lookup word it
+/// [`user_pool_not_found_message`] — which is why these three keep their own.
+pub fn terms_user_pool_not_found_message(user_pool_id: &str) -> String {
+    format!("User pool {user_pool_id} does not exist")
+}
+
 /// The `ClientType` an app client minted through `CreateUserPoolClient` carries: "The
 /// app client wasn't created through dynamic client registration. For example, you created
 /// it with `CreateUserPoolClient`" (`ClientTypeType.REGULAR`, this service's model), as
@@ -1092,6 +1105,117 @@ fn permits_attribute(permitted: Option<&[String]>, name: &str) -> bool {
 /// not authorized and nothing about the configuration that refused it.
 pub const UNAUTHORIZED_ATTRIBUTE_WRITE_MESSAGE: &str =
     "A client attempted to write unauthorized attribute";
+
+/// WHICH write of an app client a `ReadAttributes`/`WriteAttributes` grant was submitted to,
+/// which is the only thing the refusal of such a grant differs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientWriter {
+    /// The create that configures a new app client.
+    Create,
+    /// The update that reconfigures an app client that already exists.
+    Update,
+}
+
+impl ClientWriter {
+    /// How a refusal of this writer names what it was doing.
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Create => "creating",
+            Self::Update => "updating",
+        }
+    }
+}
+
+/// The refusal an app client's attribute GRANTS owe the pool they are configured against, or
+/// `None` where every attribute they name is one that pool's schema declares and the grant can
+/// be given over.
+///
+/// `ReadAttributes` and `WriteAttributes` name "user attributes that you want your app client
+/// to have read \[or write\] access to" (`CreateUserPoolClient` in this service's model), so
+/// each entry names an attribute of the pool the client belongs to: an entry naming an
+/// attribute the pool's schema does not declare grants access to nothing, and is refused
+/// rather than stored as a grant no token could ever carry. A WRITE grant asks for one thing
+/// more — `SchemaAttributeType.Mutable` "specifies whether the value of the attribute can be
+/// changed" (the same model) — so a grant to write an attribute whose value the schema fixes
+/// is refused too, while a READ grant over it is not. The read grant is checked first, as the
+/// member the model and this service's own projections list first.
+///
+/// A name is matched exactly as the schema stores it ([`UserPool::declares_attribute`]), which
+/// for a custom attribute is its prefixed name — the same reading every other grant check of
+/// this service applies — and a write that configures no grant at all narrows nothing and owes
+/// nothing.
+#[must_use]
+pub fn unknown_client_attribute_grant(
+    pool: &UserPool,
+    read_attributes: Option<&[String]>,
+    write_attributes: Option<&[String]>,
+    writer: ClientWriter,
+) -> Option<String> {
+    for (grant, requested) in [
+        (ClientAttributeGrant::Read, read_attributes),
+        (ClientAttributeGrant::Write, write_attributes),
+    ] {
+        let granted = requested.unwrap_or_default();
+        if granted.iter().any(|name| !grant.grantable(pool, name)) {
+            return Some(unknown_attribute_grant_message(grant, writer));
+        }
+    }
+    None
+}
+
+/// Which of an app client's two attribute grants a refusal is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientAttributeGrant {
+    /// `ReadAttributes`.
+    Read,
+    /// `WriteAttributes`.
+    Write,
+}
+
+impl ClientAttributeGrant {
+    /// How a refusal names this grant.
+    fn named(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    /// Whether `pool` can give this grant over the attribute `name`: the schema declares it,
+    /// and — for the grant to CHANGE a value — the schema lets that value be changed and the
+    /// value is not one the POOL itself maintains.
+    ///
+    /// A verification FLAG is one of those: `email_verified` and `phone_number_verified` record
+    /// what the pool's own verification of an attribute settled
+    /// ([`verified_attribute_of`]), so a user cannot be granted the writing of them, while
+    /// READING them is what an app client with no grant at all already does ("your app can read
+    /// the values of `email_verified`, `phone_number_verified`, and the standard attributes of
+    /// your user pool", `CreateUserPoolClient.ReadAttributes` in this service's model).
+    fn grantable(self, pool: &UserPool, name: &str) -> bool {
+        pool.declares_attribute(name)
+            && match self {
+                Self::Read => true,
+                Self::Write => {
+                    pool.attribute_mutable(name) && verified_attribute_of(name).is_none()
+                }
+            }
+    }
+}
+
+/// The sentence a grant naming an attribute the pool's schema does not declare is refused
+/// with.
+///
+/// Fixed text naming the grant that carried the attribute and the write that submitted it —
+/// `Invalid read attributes specified while creating a client` — and neither the attribute, the
+/// pool nor the app client: what the caller learns is which member of which write was not
+/// accepted.
+fn unknown_attribute_grant_message(grant: ClientAttributeGrant, writer: ClientWriter) -> String {
+    format!(
+        "Invalid {} attributes specified while {} a client",
+        grant.named(),
+        writer.doing()
+    )
+}
 
 /// The sentence the sign-in refuses the legacy refresh flow with on an app client
 /// that ROTATES its refresh tokens: one fixed sentence, which names neither the

@@ -11,7 +11,8 @@
 //!   /44 and /64", `CreateSecondarySubnetRequest$Ipv6CidrBlock`, the one sentence this model
 //!   states a subnet-level IPv6 block size in) — so a block of any of those sizes, inside an
 //!   IPv6 block its VPC holds, is served, and one of a size between two of them, or outside
-//!   the bounds, is refused: `InvalidSubnet.Range` by the later association of a block, and
+//!   the bounds, is refused: `InvalidSubnet.Range` by the later association of a block — whose
+//!   sentence ENUMERATES the sizes a subnet's block comes in — and
 //!   `InvalidParameterValue` about the `ipv6CidrBlock` parameter by the create, each on its
 //!   own recorded refusal. The rows span every size between the two bounds, each bound, one
 //!   past each bound, a size between two of them and a single address, and they drive BOTH
@@ -116,6 +117,21 @@ fn every_prefix_length_in_range() -> Vec<u8> {
     (ec2::state::MIN_SUBNET_IPV6_PREFIX..=ec2::state::MAX_SUBNET_IPV6_PREFIX).collect()
 }
 
+/// The sentence the later association of a block answers for a block whose SIZE is none of the
+/// published subnet block sizes: the block the request sent and then the sizes themselves, so a
+/// caller reads what to ask for instead off the refusal.
+///
+/// Written from the published bounds rather than read off the crate's own list, so a drift in
+/// either fails this suite.
+fn expected_size_refusal_message(block: &str) -> String {
+    let sizes: Vec<String> = (ec2::state::MIN_SUBNET_IPV6_PREFIX
+        ..=ec2::state::MAX_SUBNET_IPV6_PREFIX)
+        .step_by(4)
+        .map(|prefix_length| format!("/{prefix_length}"))
+        .collect();
+    format!("The CIDR '{block}' must be one of {}", sizes.join(", "))
+}
+
 /// THE RULE, both halves, through `AssociateSubnetCidrBlock`: a block of a published size
 /// inside the VPC's own block is associated and reads back, and a block of any other size in
 /// the same span is refused `InvalidSubnet.Range` — with one subnet per row, since a subnet
@@ -177,8 +193,9 @@ async fn a_subnet_block_takes_one_of_the_published_ipv6_sizes() {
             );
             assert_eq!(
                 error_message(&body),
-                format!("The IPv6 CIDR '{block}' is invalid."),
-                "case {case:?}: expected the sentence EC2 words for an IPv6 block, got {body}"
+                expected_size_refusal_message(&block),
+                "case {case:?}: expected the sentence EC2 words for a size no subnet block \
+                 has, got {body}"
             );
             refused.push(prefix_length);
         }
@@ -281,6 +298,12 @@ async fn a_size_past_either_published_bound_is_refused_by_both_calls() {
             (400, INVALID_SUBNET_RANGE),
             "case {case:?}: the later association must refuse the same size, \
              got {status} with body {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected_size_refusal_message(&block),
+            "case {case:?}: the association names the sizes a subnet's block comes in, \
+             got {body}"
         );
     }
 }

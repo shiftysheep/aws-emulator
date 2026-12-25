@@ -994,6 +994,9 @@ enum RefusalBody {
     /// A refusal the gateway states about a handshake that named no call at all; see
     /// [`Refusal::addressed_nowhere`].
     GatewayWithoutTheCall(String),
+    /// A refusal the gateway states about a handshake that placed no CONNECTION REQUEST; see
+    /// [`Refusal::no_stage_addressed`].
+    GatewayWithoutAConnection(String),
     Backend(Option<String>),
 }
 
@@ -1019,6 +1022,21 @@ impl Refusal {
         Self {
             status,
             body: RefusalBody::GatewayWithoutTheCall(message.to_string()),
+        }
+    }
+
+    /// A refusal the gateway states about a handshake whose address resolved NO SERVED STAGE:
+    /// an api this socket no longer serves, a target naming no stage of it, a target addressing
+    /// a path below the stage it names, and a stage with no deployment released to it.
+    ///
+    /// The envelope is the gateway's own, as every answer of this plane carries, and the
+    /// connection it names is NONE: a connection belongs to the connection request a handshake
+    /// places against a served stage, and this address resolved no stage to place one against
+    /// ([`super::super::data_plane::NO_CONNECTION_ID`]).
+    fn no_stage_addressed(status: u16, message: &str) -> Self {
+        Self {
+            status,
+            body: RefusalBody::GatewayWithoutAConnection(message.to_string()),
         }
     }
 
@@ -1064,6 +1082,19 @@ impl Refusal {
                     ::serde_json::json!({ FRAME_MESSAGE_MEMBER: message }).to_string(),
                 )
             }
+            // The gateway's own envelope naming no connection: this handshake placed no
+            // connection request ([`Refusal::no_stage_addressed`]).
+            RefusalBody::GatewayWithoutAConnection(message) => {
+                response = response.header(
+                    "content-type",
+                    super::super::data_plane::JSON_CONTENT_TYPE,
+                );
+                Some(gateway_frame(
+                    message,
+                    super::super::data_plane::NO_CONNECTION_ID,
+                    request_id,
+                ))
+            }
             // The integration's own bytes, relayed as it returned them: nothing here says
             // what they are, so no media type is stated for them.
             RefusalBody::Backend(body) => body.clone(),
@@ -1101,9 +1132,9 @@ impl Refusal {
     /// refuses a client words its reason.
     fn logged_message(&self) -> Option<String> {
         match &self.body {
-            RefusalBody::Gateway(message) | RefusalBody::GatewayWithoutTheCall(message) => {
-                Some(message.clone())
-            }
+            RefusalBody::Gateway(message)
+            | RefusalBody::GatewayWithoutTheCall(message)
+            | RefusalBody::GatewayWithoutAConnection(message) => Some(message.clone()),
             RefusalBody::Backend(body) => ::serde_json::from_str::<::serde_json::Value>(
                 body.as_deref().unwrap_or_default(),
             )
@@ -1297,8 +1328,14 @@ async fn admission(plane: &WebSocketPlane, call: &ConnectionRequest<'_>) -> Deci
     let mut connection = offered.connection;
     let mut decided_by_the_authorizer = None;
     if let Some((authorizer, identity)) = offered.authorizer {
-        match super::connect_authorizer::decided(callback, &connection, &authorizer, &identity)
-            .await
+        match super::connect_authorizer::decided(
+            callback,
+            &served_by.role,
+            &connection,
+            &authorizer,
+            &identity,
+        )
+        .await
         {
             Ok(decided) => {
                 connection.authorizer_context = decided.context.clone();
@@ -1530,7 +1567,10 @@ fn offered(
             stage = %stage_name,
             "a handshake named no deployed stage of this api"
         );
-        return Err(forbidden());
+        return Err(Refusal::no_stage_addressed(
+            super::super::data_plane::FORBIDDEN_STATUS,
+            super::super::data_plane::FORBIDDEN_MESSAGE,
+        ));
     };
     // An api's OWN socket IS its DEFAULT `execute-api` endpoint — its address is the one the
     // api's `ApiEndpoint` announces — so it upgrades nothing for a stage whose DEPLOYMENT

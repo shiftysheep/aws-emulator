@@ -78,6 +78,93 @@ pub fn dedicated_ip_pool_already_exists(pool_name: &str) -> String {
     format!("Dedicated IP pool <{pool_name}> already exists.")
 }
 
+/// The longest a dedicated IP pool's name may be.
+///
+/// `PoolName` carries no modelled pattern or length, so the bound is the one SES states in
+/// the sentence it refuses a name outside the rule with ([`invalid_pool_name`]): a name may
+/// "contain up to 64 characters".
+pub const MAX_POOL_NAME_LEN: usize = 64;
+
+/// The pool names SES keeps for ITS OWN sending, which therefore name no pool an account
+/// creates or addresses.
+///
+/// `ses-default-dedicated-pool` is the pool SES routes an account's standard dedicated IPs
+/// through when a send names no pool of its own, so the name already describes a pool —
+/// SES's — and a request may neither create a second pool under it nor address it as one of
+/// the account's ([`reserved_pool_name`]).
+pub const RESERVED_POOL_NAMES: [&str; 1] = ["ses-default-dedicated-pool"];
+
+/// Whether every character of `pool_name` is one a pool name is built from — a LOWER-CASE
+/// ASCII letter, a digit, an underscore or a hyphen — and there is at least one of them.
+///
+/// The set is the one SES names in the sentence it refuses a name outside it with
+/// ([`invalid_pool_name`]): "lowercase letters, numbers, underscores (_) and hyphens (-)".
+/// An upper-case letter is outside it, so a pool name is not merely case-insensitive but
+/// lower case.
+fn is_pool_name_text(pool_name: &str) -> bool {
+    !pool_name.is_empty()
+        && pool_name.chars().all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || matches!(character, '_' | '-')
+        })
+}
+
+/// Whether `pool_name` is a name SES keeps for one of its own pools
+/// ([`RESERVED_POOL_NAMES`]).
+pub fn pool_name_is_reserved(pool_name: &str) -> bool {
+    RESERVED_POOL_NAMES.contains(&pool_name)
+}
+
+/// How this service words `BadRequestException` for a `PoolName` outside the rule a pool
+/// name is held to — a character the set does not admit, or a name past
+/// [`MAX_POOL_NAME_LEN`].
+///
+/// One sentence for both halves of the rule, because SES states the whole rule rather than
+/// the half the name broke, and entirely FIXED text: it names neither the rejected name nor
+/// anything else from the request.
+pub fn invalid_pool_name() -> String {
+    format!(
+        "Pool names can contain lowercase letters, numbers, underscores (_) and hyphens (-). \
+         They can contain up to {MAX_POOL_NAME_LEN} characters."
+    )
+}
+
+/// How this service words `BadRequestException` for a `PoolName` SES keeps for one of its
+/// own pools ([`pool_name_is_reserved`]).
+///
+/// Entirely fixed text naming no value of the request: what is refused is that the name
+/// already describes a pool SES runs, whichever of them the request named.
+pub fn reserved_pool_name() -> String {
+    "Pool name describes either a shared or a default dedicated pool.".to_string()
+}
+
+/// How this service refuses a `PoolName` a request ADDRESSES a pool of the account by —
+/// the read of one, its delete, the write of its scaling attributes — and `None` for a name
+/// SES would resolve.
+///
+/// A reserved name describes a pool of SES's own rather than one of the account's, so a
+/// call addressing it is refused the input error before the store is read, rather than
+/// answered the 404 a name the account simply holds no pool under gets
+/// ([`dedicated_ip_pool_not_found`]).
+pub fn addressed_pool_name_refusal(pool_name: &str) -> Option<String> {
+    pool_name_is_reserved(pool_name).then(reserved_pool_name)
+}
+
+/// How this service refuses a `PoolName` a request asks it to CREATE a pool under, and
+/// `None` for a name a pool may be created with.
+///
+/// Both halves of the rule, in the order a caller can act on: a name outside the character
+/// set or past the length ceiling is not a pool name at all ([`invalid_pool_name`]), and a
+/// well-formed name SES keeps for one of its own pools is refused as the reserved name it is
+/// ([`addressed_pool_name_refusal`]).
+pub fn created_pool_name_refusal(pool_name: &str) -> Option<String> {
+    if !is_pool_name_text(pool_name) || pool_name.chars().count() > MAX_POOL_NAME_LEN {
+        return Some(invalid_pool_name());
+    }
+    addressed_pool_name_refusal(pool_name)
+}
+
 /// How this service words `NotFoundException` for a dedicated IP pool it does not hold.
 ///
 /// One wording for every operation that ADDRESSES a pool — the read of one, its delete, the

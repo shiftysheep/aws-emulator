@@ -60,13 +60,43 @@ use super::*;
 /// resource under it. A replacement CloudFormation names itself never does: the rename pass
 /// gives it a generated name of its own ([`crate::state::replacing_update`]), and one whose
 /// identity its owning service mints is answered a fresh identifier by the create.
+///
+/// A replacement the declaration being deployed RETAINS is NOT in that position
+/// ([`replacement_retains_what_it_supersedes`]): nothing is asked of the owning service about
+/// a resource that attribute keeps, so the identifier the replacement carries cannot address
+/// the wrong resource — there is no call to mis-address — and what became of the resource the
+/// record names is still the deployment's to report. Such a record goes to the cleanup phase
+/// like every other create-before-delete replacement's, which records its deletion SKIPPED
+/// ([`Policies::Replaced`]) and names no instance on that event, the identifier being the one
+/// the stack now records ([`name_no_instance_where_the_identifier_was_kept`]).
 pub(super) fn replacement_keeps_the_physical_resource(
     existing: &StoredResource,
     recorded: &[StoredResource],
 ) -> bool {
-    recorded
-        .iter()
-        .any(|recorded| replacement_keeps_the_identifier(existing, recorded))
+    recorded.iter().any(|recorded| {
+        replacement_keeps_the_identifier(existing, recorded)
+            && !replacement_retains_what_it_supersedes(recorded)
+    })
+}
+
+/// Whether the declaration this deployment applies KEEPS the physical resource the
+/// replacement it declares supersedes: its `UpdateReplacePolicy` states `Retain`, the value
+/// that asks the owning service for NOTHING.
+///
+/// What that decides is the PHASE the replacement is carried out in. A replacement whose old
+/// physical resource has to be taken down before the new one can be created is announced
+/// before the create and deletes first ([`take_down_replaced_resource`]); under `Retain`
+/// there is nothing to take down at all, so the replacement is create-before-delete like
+/// every other — CloudFormation creates the new physical resource, completes the logical
+/// resource's update on it and reports what became of the resource it superseded in the
+/// update's CLEANUP phase, where a retained resource's deletion is recorded SKIPPED.
+///
+/// The attribute read is the one the declaration being DEPLOYED carries, which is the one
+/// that governs the resource this deployment replaces
+/// ([`replacement_policies_as_declared`] is the same reading, on the record being taken
+/// down): a resource attribute takes effect with the template that states it.
+pub(super) fn replacement_retains_what_it_supersedes(replacement: &StoredResource) -> bool {
+    replacement.update_replace_policy.as_deref() == Some(crate::state::deletion_policy::RETAIN)
 }
 
 /// Whether `replacement` would be created under the very identifier `existing` holds, so a
@@ -259,6 +289,10 @@ impl super::super::StoredStack {
 /// while the disposal of the record is reported as every other one is: CloudFormation's events
 /// report what became of the LOGICAL resource, which was superseded either way.
 ///
+/// A resource the deployed declaration RETAINS never reaches this function: there is nothing to
+/// take down for it, so its replacement is create-before-delete and the cleanup phase is what
+/// reports it ([`replacement_retains_what_it_supersedes`]).
+///
 /// `Err` is the owning service's own refusal of the removal, worded as a handler's failure:
 /// nothing was taken down, so the replacement cannot be created and the caller fails the
 /// resource with it.
@@ -269,23 +303,6 @@ pub(super) async fn take_down_replaced_resource(
     released: bool,
     outcome: &mut Materialised,
 ) -> Result<(), String> {
-    // A RELEASED physical resource is not deleted at all, so what the stack reports for it is
-    // what became of it — which is the disposal every replaced resource's is read off: a
-    // declaration that asks for the resource to be KEPT (`UpdateReplacePolicy: Retain`) has its
-    // deletion reported SKIPPED, exactly as the cleanup walk reports a retained one
-    // ([`Policies::Replaced`]), and the record stops carrying `materialised` because the stack
-    // has released the resource.
-    if released
-        && policy_of(replaced, Policies::Replaced) == crate::state::deletion_policy::RETAIN
-    {
-        replaced.materialised = false;
-        outcome.transitions.push(ResourceTransition::finished(
-            replaced,
-            crate::state::resource_status::DELETE_SKIPPED,
-            None,
-        ));
-        return Ok(());
-    }
     outcome.transitions.push(
         ResourceTransition::starting(
             replaced,

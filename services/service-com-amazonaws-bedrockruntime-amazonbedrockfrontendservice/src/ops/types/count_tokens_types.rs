@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockruntime-amazonbedrockfrontendservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockruntime#CountTokensRequest")]
+// `modelId` is the identifier this operation READS itself
+// (`crate::state::reads_as_foundation_model_identifier`), so its modelled
+// constraints are not checked at the request boundary: AWS refuses a value outside
+// the member's form with the service's fixed identifier sentence, which names
+// neither the submitted value nor the requirement it broke, where a boundary refusal
+// renders the per-member constraint envelope that names both. `skip_validation`
+// drops only this member's constraint traits; the member is still required and still
+// bound to the URI label.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockruntime#CountTokensRequest",
+    skip_validation = ["modelId"]
+)]
 #[derive(Debug, Clone)]
 pub struct CountTokensInput {
     pub model_id: String,

@@ -204,19 +204,16 @@ fn rows() -> Vec<Row> {
             configured: Some(vec![Rule::by_default(kms).blocking(&[unblocked])]),
         },
         Row {
-            case: "a rule that names every published encryption type",
+            case: "a rule that blocks the customer-key type beside a KMS key",
             bucket: "members-blocking-both",
-            configured: Some(vec![
-                Rule::by_default(sse_s3).blocking(&ENCRYPTION_TYPE_VALUES)
-            ]),
+            configured: Some(vec![Rule::by_default(kms)
+                .with_key(KEY_ARN)
+                .blocking(&[customer_key])]),
         },
         Row {
-            case: "two rules, only the second of which blocks",
+            case: "a rule naming only the Bucket Key beside a blocked set",
             bucket: "members-two-rules",
-            configured: Some(vec![
-                Rule::by_default(kms).with_key(KEY_ARN),
-                Rule::bucket_key_only(true).blocking(&[customer_key]),
-            ]),
+            configured: Some(vec![Rule::bucket_key_only(true).blocking(&[customer_key])]),
         },
     ]
 }

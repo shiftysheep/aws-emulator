@@ -15,11 +15,32 @@
 //! that rule, with the reading of it ([`super::sharding`]). A refusal the shared command layer
 //! raised keeps its own code, name and sentence ([`From<WireFault>`]), because that layer
 //! answers for the document engine and not for this endpoint's own rules.
+//!
+//! Reading a reply as a refusal is the same thing the other way round: whether a reply reports
+//! the command it answers as having been carried out at all is its `ok`, and nothing else
+//! ([`served`]).
 
 use ::bson::Document;
 use ::service_com_amazonaws_docdb_amazonrdsv19::state::cluster_data_plane as document_engine;
 
 use document_engine::fault::WireFault;
+use document_engine::query;
+
+/// Whether a reply reports the command it answers as having been CARRIED OUT, which is what the
+/// `ok` every reply carries says: a reply answering `ok: 0` is a refusal of the WHOLE command, so
+/// nothing it names was done, while one answering `ok: 1` is a command that ran, whatever else it
+/// reports about the single entries of it.
+///
+/// A reply carrying no `ok` at all is one the command layer has not stamped yet, and that layer
+/// stamps `ok: 1` on it ([`super::commands::answer`]): a refusal carries its `ok: 0` from the
+/// moment it is built.
+#[must_use]
+pub fn served(reply: &Document) -> bool {
+    match reply.get("ok") {
+        Some(answer) => query::truthy(answer),
+        None => true,
+    }
+}
 
 /// One refusal, as the reply document it becomes.
 #[derive(Debug, Clone, PartialEq, Eq)]

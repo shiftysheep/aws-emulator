@@ -80,6 +80,32 @@ use ::smithy_server_runtime::{
 const SHAPES_DECLARING_A_LIST_MEMBER: &[&::aws_smithy_schema::Schema] =
     &[&crate::ops::types::ResourceRequestStatusFilter::SCHEMA];
 
+/// The member whose declared FORM this service states no clause about: the role a resource
+/// operation is carried out under, as a violation path spells it (the member name in
+/// lowerCamel).
+///
+/// The value is a role for this service to perform authorization on rather than a datum the
+/// request describes a resource with, so a value outside the form the member publishes — its
+/// `@pattern`, and the `@length` MINIMUM that form implies — is refused by THAT step and in its
+/// own sentence ([`crate::state::failed_authorization`]), never by the aggregate constraint
+/// report, which would point a caller at reformatting the ARN instead of at the role it handed
+/// over.
+///
+/// RECORDED behaviour: the one requirement of this member the door DOES apply is its `@length`
+/// MAXIMUM — the ceiling on how much input this service reads for it — which is refused with
+/// that one clause like any other member's. So a value past the ceiling is a constraint report
+/// and a value inside it reaches the role-authorization step, whatever its form.
+///
+/// One name covers every operation of this service that declares the member, because a
+/// violation names the member rather than the operation.
+const ROLE_MEMBER_PATH: &str = "roleArn";
+
+/// Whether `violation` is one the constraint report states nothing about: a requirement of the
+/// role member other than the ceiling the door applies ([`ROLE_MEMBER_PATH`]).
+fn about_the_role(violation: &Violation) -> bool {
+    violation.path == ROLE_MEMBER_PATH && !matches!(violation.kind, ViolationKind::MaxLength(_))
+}
+
 /// The refusal this service states for `violations`.
 ///
 /// `lists` answers the value a clause stated at a list member quotes — the list the request
@@ -174,9 +200,28 @@ pub(super) fn stated_from_request<O: Operation>(
     .map(|(violation, _echo)| violation)
     .collect();
     let violations = stated_together(O::INPUT_SCHEMA, walked, outside);
+    // ...with no clause about the role the request hands over: that value is resolved by the
+    // role-authorization step, which states its own sentence about it ([`ROLE_MEMBER_PATH`]).
+    let violations: Vec<Violation> = violations
+        .into_iter()
+        .filter(|violation| !about_the_role(violation))
+        .collect();
     if violations.is_empty() {
         return None;
     }
     let refused = stated(&violations, &lists)?;
     Some((violations, refused))
+}
+
+/// Whether the framework's own constraint walk refuses `req` under the operation `O` and
+/// everything it found is about the role member ([`ROLE_MEMBER_PATH`]) — in which case the
+/// request is served PAST that walk, so the value reaches the role-authorization step instead
+/// of being answered by a constraint report
+/// ([`::service_common::past_the_walk`], the shared two steps for a modelled requirement a
+/// service does not apply on the wire).
+pub(super) fn only_the_role_member<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> bool {
+    ::service_common::past_the_walk::only_unapplied_requirements::<O>(protocol, req, about_the_role)
 }

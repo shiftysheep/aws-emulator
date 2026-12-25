@@ -244,9 +244,10 @@ impl Key {
 ///
 /// `variant` and `filler` pick the key's own octets, so no two rows carry the same key while
 /// every row carries an admissible one. The width is varied only where the WIDTH is what is
-/// under test ([`pem_of_modulus_octets`]). The document carries no trailing newline: the XML
-/// text of an element is read with its surrounding whitespace stripped at the request boundary,
-/// so a value is compared as the boundary hands it to a handler.
+/// under test ([`pem_of_modulus_octets`]). The envelope carries no TERMINATOR: what a stored
+/// key's material reads back as, terminator included, is
+/// [`crate::refusal_class_and_stored_value_fidelity`]'s rule, so the rows here differ in the
+/// key rather than in the bytes around it.
 pub(crate) fn pem(variant: usize, filler: char) -> String {
     pem_of_modulus_octets(PUBLIC_KEY_RSA_MODULUS_BITS / 8, variant, filler)
 }
@@ -260,7 +261,7 @@ pub(crate) fn pem_of_modulus_octets(octets: usize, variant: usize, filler: char)
             public_key_info(octets, variant, filler),
         ),
         // The line ending a client's own PEM file carries, which is also the one the XML text
-        // of the element is read back as.
+        // of the element carries it back in.
         ::pem::EncodeConfig::new().set_line_ending(::pem::LineEnding::LF),
     )
     .trim_end()

@@ -213,6 +213,48 @@ async fn create_out_of_band(router: &MultiServiceRouter, row: &Row) -> String {
     }
 }
 
+/// Poll Amazon DynamoDB until it reports the tag `inventory-unmanaged-table`'s own create
+/// asked for.
+///
+/// A tag write becomes visible to that service's tag reader a propagation span after the
+/// write, and a read's `TagKey`/`TagValue` filters select on the tags the OWNING service
+/// holds — so a scan read filtered by one of them is answered about the table only once that
+/// service answers for the tag. The wait is a bounded poll for that condition rather than a
+/// span of this suite's choosing.
+async fn wait_for_the_tables_tag(router: &MultiServiceRouter, name: &str) {
+    let (_, described) = aws_json(
+        router,
+        "dynamodb",
+        &format!("{DYNAMODB_TARGET_PREFIX}.DescribeTable"),
+        &json!({"TableName": name}),
+    )
+    .await;
+    let arn = described["Table"]["TableArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected the table's ARN, got {described}"))
+        .to_string();
+    let started = std::time::Instant::now();
+    let mut last = Value::Null;
+    while started.elapsed() < std::time::Duration::from_secs(30) {
+        let (_, listed) = aws_json(
+            router,
+            "dynamodb",
+            &format!("{DYNAMODB_TARGET_PREFIX}.ListTagsOfResource"),
+            &json!({"ResourceArn": &arn}),
+        )
+        .await;
+        if listed["Tags"]
+            .as_array()
+            .is_some_and(|tags| tags.iter().any(|tag| tag["Key"] == json!(TAG.0)))
+        {
+            return;
+        }
+        last = listed;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the table {name} never reported the tag its create asked for, last {last}")
+}
+
 /// One row as `ListResourceScanResources` reports it: the resource type, the key and value of
 /// the primary identifier it is addressed by, and what it says about being managed by a stack
 /// — the tuple the shared reader answers ([`reported_rows`]).
@@ -427,7 +469,9 @@ async fn the_filters_narrow_the_accounts_own_resources_too() {
     );
 
     // And a read's own filters select over the same rows: the tags they select on are the
-    // ones the OWNING service holds for the resource, there being no stack to propagate any.
+    // ones the OWNING service holds for the resource, there being no stack to propagate any —
+    // so the read is made once that service answers for the tag the table's create asked for.
+    wait_for_the_tables_tag(&router, "inventory-unmanaged-table").await;
     let resource_scan_id = start_scan(&router, &[]).await;
     let mut all: Vec<ReportedRow> = ROWS
         .iter()

@@ -43,8 +43,8 @@ struct Reply {
 }
 
 impl Reply {
-    /// The error SHAPE the response names: the text before the locator this service's wire
-    /// qualifies the `x-amzn-errortype` value with.
+    /// The error SHAPE the response names in `x-amzn-errortype`, or in the body's `__type`
+    /// when the response carries no header.
     fn code(&self) -> &str {
         self.error_code
             .as_deref()

@@ -235,6 +235,10 @@ pub struct NamespaceObject {
     /// [`MAX_CONFIG_MAPS_PER_NAMESPACE`]; the objects and the answers
     /// about them live in [`super::kubernetes_config_maps`].
     pub config_maps: BTreeMap<String, ConfigMapObject>,
+    /// The Secrets of this namespace, by name. Bounded by
+    /// [`super::kubernetes_secrets::MAX_SECRETS_PER_NAMESPACE`]; the objects and the
+    /// answers about them live in [`super::kubernetes_secrets`].
+    pub secrets: BTreeMap<String, super::kubernetes_secrets::SecretObject>,
     /// The Services of this namespace, by name — each with the address the
     /// cluster allocated it out of its own service CIDR
     /// ([`super::kubernetes_services`]). Bounded by
@@ -325,6 +329,7 @@ impl NamespaceObject {
             .collect(),
             pods: BTreeMap::new(),
             config_maps: BTreeMap::new(),
+            secrets: BTreeMap::new(),
             services: BTreeMap::new(),
             endpoints: BTreeMap::new(),
             endpoint_slices: BTreeMap::new(),

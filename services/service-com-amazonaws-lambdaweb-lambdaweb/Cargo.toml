@@ -86,6 +86,10 @@ base64 = "0.22"
 # SigV4 writes it in, so the validity window such a URL carries is decided by a calendar
 # rather than by hand (`src/state/endpoint_plane.rs`).
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# ULIDs: the 26-character uppercase base32 id every answer a published endpoint address
+# serves names itself by (`src/state/endpoint_plane.rs`), minted by the maintained
+# implementation of that encoding rather than by a hand-rolled one.
+ulid = "1"
 # A revision's `kmsKeyArn` names a key of the emulator's own KMS, and what that key IS —
 # its key spec, its key usage and the key state it is in — is that service's answer, as is
 # the material a revision's code is sealed under and opened again with
@@ -128,6 +132,12 @@ aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio",
 # Renders this crate's own traces into a buffer, so the audit-record suite reads back what
 # a state change recorded rather than asserting on the handler's source.
 tracing-subscriber = { workspace = true }
+# Amazon CloudWatch Logs, mounted beside this service in the log-group harness: a web
+# function "sends logs to" a log group (`LoggingConfig$logGroup`), so that a run's records
+# arrive there can only be driven end to end with the service that HOLDS log groups on the
+# same engine.
+# DEV-ONLY: this crate depends on no other service's crate outside its tests.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 
 [lints]
 workspace = true

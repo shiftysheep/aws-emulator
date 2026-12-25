@@ -135,6 +135,17 @@ pub fn decode_page_token(token: &str) -> Option<String> {
     String::from_utf8(::hex::decode(token).ok()?).ok()
 }
 
+/// The `BadRequestException` message every paginated operation of this service refuses a
+/// `nextToken` it never issued with.
+///
+/// `BadRequestException` is documented as "the message identifies the field or value that
+/// failed validation" (`smithy_query(query="shape", shape="BadRequestException")`), and a
+/// pagination token is opaque, so the only requirement the sentence can state is where a
+/// valid one comes from. One sentence for every listing: the member is the same member,
+/// so two listings must not word the same refusal differently.
+pub const NEXT_TOKEN_NOT_ISSUED_MESSAGE: &str =
+    "The value of nextToken is not valid: it is not a token this service issued.";
+
 /// Per-service state for com-amazonaws-apiportal-apiportalcontrolservice. A handler reaches it through [`service_state`].
 ///
 /// The store holds the resources of exactly one account — the emulator's single
@@ -216,23 +227,23 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
 
     /// `display_order` as the service persists it: every section keeps only the
     /// `productApiPageArns` entries that resolve to a product API page this store
-    /// holds, and a section left with none carries no `productApiPageArns` at all.
+    /// holds, and a section left with none keeps the member, holding nothing.
     ///
     /// A navigation entry is a REFERENCE to a page resource, so the service keeps only
     /// the references it can dereference; one that names no page is not part of the
-    /// product's order.
+    /// product's order. Dropping an entry never drops the MEMBER that listed it:
+    /// `ProductApiPageArnList` admits `@length(min: 0)`, so a section that lists nothing
+    /// holds the empty list.
     pub fn resolved_display_order(&self, display_order: DisplayOrder) -> DisplayOrder {
         let contents = display_order.contents.map(|contents| {
             contents
                 .into_iter()
                 .map(|section| Section {
                     section_name: section.section_name,
-                    product_api_page_arns: section.product_api_page_arns.and_then(|arns| {
-                        let resolved: Vec<String> = arns
-                            .into_iter()
+                    product_api_page_arns: section.product_api_page_arns.map(|arns| {
+                        arns.into_iter()
                             .filter(|arn| self.holds_product_api_page(arn))
-                            .collect();
-                        (!resolved.is_empty()).then_some(resolved)
+                            .collect()
                     }),
                 })
                 .collect()
@@ -248,10 +259,14 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     /// The only write a reporting operation makes: a product whose rule evaluation
     /// came due is `ACTIVE` from that instant onward whether or not anybody called, so
     /// its `updatedAt` is the instant the transition fell due, not the instant it was
-    /// observed.
+    /// observed. A started discovery source whose provisioning came due is `RUNNING`
+    /// from that instant for the same reason.
     pub fn settle(&mut self, now_millis: i64) {
         for product in self.products.values_mut() {
             product.settle(now_millis);
+        }
+        if let Some(configuration) = self.discovery_configuration.as_mut() {
+            configuration.settle(now_millis);
         }
     }
 
@@ -264,6 +279,22 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     pub fn remove_product(&mut self, product_id: &str) -> bool {
         self.products.remove(product_id).is_some()
     }
+}
+
+/// Whether every `productApiPageArns` entry of `display_order` is a ProductApiPage ARN
+/// at all.
+///
+/// A navigation entry is a REFERENCE to a page resource, so a value that is not an ARN
+/// of that resource ([`is_well_formed_product_api_page_arn`]) names nothing the service
+/// could ever dereference — it is a malformed value rather than a reference to a page
+/// the product does not carry, which is what separates the two answers a write earns.
+pub fn every_product_api_page_reference_is_well_formed(display_order: &DisplayOrder) -> bool {
+    display_order
+        .contents
+        .iter()
+        .flatten()
+        .flat_map(|section| section.product_api_page_arns.iter().flatten())
+        .all(|arn| is_well_formed_product_api_page_arn(arn))
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

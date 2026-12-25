@@ -42,9 +42,9 @@ use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
+use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_deleted};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE,
+    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED,
     ENTITY_SET_INACTIVE, TRUSTED_ENTITY_SET_ID_MEMBER,
 };
 
@@ -171,21 +171,31 @@ async fn read_until_status(
 }
 
 /// Assert `id` names a set this detector no longer HOLDS, and that the answer does not
-/// move between reads: the delete took its record away, so every read is the family's
-/// absence refusal.
+/// move between reads: the delete was accepted, so the read reports the deletion
+/// through to its terminal status and every later read agrees on it.
 ///
-/// The read is polled until it stops resolving — the wait ends on that
+/// The read is polled until that status — the wait ends on that
 /// CONDITION, never on a fixed pause — so a never-ending wait is reported as the defect
-/// it is; an id the detector holds no record for is refused by the first call.
+/// it is; once the retained record has been evicted the read is refused instead, which
+/// ends the wait too.
 async fn assert_no_longer_held(router: &Router, detector_id: &str, id: &str, case: &str) {
-    read_entity_set_until_absent(router, detector_id, COLLECTION, id, case).await;
+    read_entity_set_until_deleted(router, detector_id, COLLECTION, id, case).await;
     for attempt in 1..=REPEATED_READS {
         let (status, body) = get_set(router, detector_id, id).await;
-        assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, id);
-        assert!(
-            body.get("status").is_none(),
-            "case {case:?}: read {attempt} must report no entity set, got {body:?}"
-        );
+        let row = format!("{case}: read {attempt}");
+        if status == 200 {
+            assert_eq!(
+                body["status"].as_str().unwrap_or_default(),
+                ENTITY_SET_DELETED,
+                "case {row:?}: the terminal status of a deletion is terminal, got {body:?}"
+            );
+        } else {
+            assert_entity_set_absent(&row, status, &body, id);
+            assert!(
+                body.get("status").is_none(),
+                "case {row:?}: a refused read must report no entity set, got {body:?}"
+            );
+        }
     }
 }
 

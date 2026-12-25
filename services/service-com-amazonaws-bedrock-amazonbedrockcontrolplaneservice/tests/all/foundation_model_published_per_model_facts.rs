@@ -317,72 +317,64 @@ async fn prompt_optimization_answers_what_the_catalogue_publishes_for_the_model(
 }
 
 // ---------------------------------------------------------------------------------------
-// 3. Batch inference is published per region scope.
+// 3. Batch inference is published per region scope, and each scope is stated once.
 // ---------------------------------------------------------------------------------------
 
-/// One row of the batch table: a published model, the two scopes the batch-inference FEATURE
-/// publishes it in, and the two scopes a model-invocation JOB accepts it in — four published
-/// facts, not two reported twice.
+/// One row of the batch table: a published model and the two scopes batch inference is
+/// published for it in — TWO published facts, each of which a summary reports twice.
 struct BatchCase {
     model_id: &'static str,
     note: &'static str,
-    /// `featuresSupported.batchInference.inRegion` / `.crossRegion`: whether each region
-    /// scope's own feature table lists the model.
-    feature_in_region: bool,
-    feature_cross_region: bool,
-    /// `batchSupported.baseModelSupported` / `.crossRegionSupported`: whether a job accepts
-    /// the model in that scope, which the feature's table is no statement about.
-    job_in_region: bool,
-    job_cross_region: bool,
+    /// `featuresSupported.batchInference.inRegion` / `.crossRegion`, and with them
+    /// `batchSupported.baseModelSupported` / `.crossRegionSupported`: whether that region
+    /// scope's own published list carries the model. Whether a job accepts the model in a
+    /// scope and whether the feature is offered for it in that scope are ONE fact, so the two
+    /// members report the same answer.
+    in_region: bool,
+    cross_region: bool,
 }
 
-/// The table spans the combinations the published tables produce — both scopes, the region
-/// the model is offered in alone, and neither — over a conversational model, a vision model
-/// and two embedding models, since `batchSupported` is reported for a model that answers a
-/// turn and `featuresSupported.batchInference` for every offered model. The first row is a
-/// model whose feature scopes and job scopes DIFFER, which is what keeps either from being
-/// read off the other.
+/// The table spans the combinations the published lists produce — both scopes, the region
+/// the model is offered in alone, the cross-region scope alone, and neither — over a
+/// conversational model, a vision model and two embedding models, since `batchSupported` is
+/// reported for a model that answers a turn and `featuresSupported.batchInference` for every
+/// offered model.
 const BATCH_CASES: &[BatchCase] = &[
     BatchCase {
         model_id: "meta.llama3-3-70b-instruct-v1:0",
-        note: "a conversational model a job accepts in both scopes, which the feature's \
-               cross-region table lists and its in-region table does not",
-        feature_in_region: false,
-        feature_cross_region: true,
-        job_in_region: true,
-        job_cross_region: true,
+        note: "a conversational model only the cross-region scope's list carries",
+        in_region: false,
+        cross_region: true,
+    },
+    BatchCase {
+        model_id: "deepseek.v3-v1:0",
+        note: "a conversational model only the in-region scope's list carries",
+        in_region: true,
+        cross_region: false,
     },
     BatchCase {
         model_id: "nvidia.nemotron-nano-12b-v2",
-        note: "a model only the in-region tables list",
-        feature_in_region: true,
-        feature_cross_region: false,
-        job_in_region: true,
-        job_cross_region: false,
+        note: "a model only the in-region scope's list carries",
+        in_region: true,
+        cross_region: false,
     },
     BatchCase {
         model_id: "amazon.titan-embed-text-v2:0",
-        note: "an embedding model only the in-region tables list",
-        feature_in_region: true,
-        feature_cross_region: false,
-        job_in_region: true,
-        job_cross_region: false,
+        note: "an embedding model only the in-region scope's list carries",
+        in_region: true,
+        cross_region: false,
     },
     BatchCase {
         model_id: "amazon.titan-embed-text-v1",
-        note: "an embedding model no table lists",
-        feature_in_region: false,
-        feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
+        note: "an embedding model neither list carries",
+        in_region: false,
+        cross_region: false,
     },
     BatchCase {
         model_id: "openai.gpt-6-astra",
-        note: "a conversational model no table lists",
-        feature_in_region: false,
-        feature_cross_region: false,
-        job_in_region: false,
-        job_cross_region: false,
+        note: "a conversational model neither list carries",
+        in_region: false,
+        cross_region: false,
     },
 ];
 
@@ -399,8 +391,8 @@ async fn batch_inference_answers_per_region_scope_out_of_each_scopes_own_table()
         let features = summary.get("featuresSupported").unwrap_or(&Value::Null);
         let batch_inference = features.get("batchInference").unwrap_or(&Value::Null);
         for (scope, published) in [
-            ("inRegion", case.feature_in_region),
-            ("crossRegion", case.feature_cross_region),
+            ("inRegion", case.in_region),
+            ("crossRegion", case.cross_region),
         ] {
             assert_eq!(
                 batch_inference.get(scope).and_then(Value::as_bool),
@@ -410,8 +402,9 @@ async fn batch_inference_answers_per_region_scope_out_of_each_scopes_own_table()
             );
         }
 
-        // `batchSupported` answers out of the models a JOB accepts, which the feature's own
-        // tables are no statement about; it is reported for a model that answers a turn of a
+        // `batchSupported` reports the SAME two published facts — whether a job submitted in a
+        // scope may run the model — so it answers out of those scopes' own lists and cannot
+        // disagree with the record above. It is reported for a model that answers a turn of a
         // conversation, which the suite owning that rule asserts.
         if let Some(batch) = summary.get("batchSupported") {
             assert_eq!(
@@ -419,13 +412,13 @@ async fn batch_inference_answers_per_region_scope_out_of_each_scopes_own_table()
                     batch.get("baseModelSupported").and_then(Value::as_bool),
                     batch.get("crossRegionSupported").and_then(Value::as_bool),
                 ),
-                (Some(case.job_in_region), Some(case.job_cross_region)),
-                "case {name:?} ({note}): batchSupported answers out of the models a job \
-                 accepts, so expected {:?} and {:?}, got {batch:?}",
-                case.job_in_region,
-                case.job_cross_region
+                (Some(case.in_region), Some(case.cross_region)),
+                "case {name:?} ({note}): batchSupported reports the published per-scope lists \
+                 the feature record reports, so expected {:?} and {:?}, got {batch:?}",
+                case.in_region,
+                case.cross_region
             );
-            let customizable = case.job_in_region && !model.customizations_supported.is_empty();
+            let customizable = case.in_region && !model.customizations_supported.is_empty();
             assert_eq!(
                 batch.get("customModelSupported").and_then(Value::as_bool),
                 Some(customizable),

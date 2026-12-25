@@ -1341,3 +1341,308 @@ async fn a_replayed_deployment_client_token_returns_the_first_deployment() {
         "same deployment token"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The configuration merge a deployment carries for a component
+// ---------------------------------------------------------------------------
+
+/// One configuration merge, as the request writes it and as the service stores it.
+///
+/// The rows differ along what the rule generalises over: the JSON value class the document
+/// is (object, array, number, string, boolean, null), how deeply it nests, and how much
+/// insignificant whitespace the client wrote around and inside it.
+struct MergeCase {
+    label: &'static str,
+    submitted: &'static str,
+    stored: &'static str,
+}
+
+/// Every accepted merge this rule is pinned over. `merge` is "a serialized JSON string that
+/// contains the configuration object to merge to target devices"
+/// (`smithy_query(query="doc",shape="ComponentConfigurationUpdate",member="merge")`), so any
+/// JSON value is one.
+const ACCEPTED_MERGES: &[MergeCase] = &[
+    MergeCase {
+        label: "an object written with padding after its colon",
+        submitted: r#"{"mode":  "POLL"}"#,
+        stored: r#"{"mode":"POLL"}"#,
+    },
+    MergeCase {
+        label: "an array of mixed values, spaced throughout",
+        submitted: r#" [ "x" , 2 , { "k" : true } ] "#,
+        stored: r#"["x",2,{"k":true}]"#,
+    },
+    MergeCase {
+        label: "a number",
+        submitted: " 42 ",
+        stored: "42",
+    },
+    MergeCase {
+        label: "a string",
+        submitted: "  \"text\"  ",
+        stored: "\"text\"",
+    },
+    MergeCase {
+        label: "a boolean",
+        submitted: " false ",
+        stored: "false",
+    },
+    MergeCase {
+        label: "the null document",
+        submitted: "\nnull\n",
+        stored: "null",
+    },
+    MergeCase {
+        label: "a nested object, pretty-printed over several lines",
+        submitted: "{\n  \"z\": {\n    \"b\": [ 1, 2 ],\n    \"a\": null\n  },\n  \"m\": \"last\"\n}",
+        stored: r#"{"z":{"b":[1,2],"a":null},"m":"last"}"#,
+    },
+];
+
+/// `CreateDeployment` for `target`, deploying `component` at 1.0.0 with `merge` as its
+/// configuration merge.
+async fn deploy_with_merge(
+    router: &MultiServiceRouter,
+    target: &str,
+    component: &str,
+    merge: &str,
+) -> (u16, Value) {
+    post(
+        router,
+        "/greengrass/v2/deployments",
+        &json!({
+            "targetArn": target,
+            "components": {
+                component: {
+                    "componentVersion": "1.0.0",
+                    "configurationUpdate": { "merge": merge },
+                }
+            }
+        }),
+    )
+    .await
+}
+
+/// The `configurationUpdate.merge` `GetDeployment` reports for `component`.
+async fn stored_merge(router: &MultiServiceRouter, deployment_id: &str, component: &str) -> Value {
+    let (status, body) = get(router, &format!("/greengrass/v2/deployments/{deployment_id}")).await;
+    assert_eq!(
+        status, 200,
+        "GetDeployment must answer 200 for {deployment_id}, got {status} {body}"
+    );
+    body["components"][component]["configurationUpdate"]["merge"].clone()
+}
+
+/// RULE: an accepted `components[*].configurationUpdate.merge` is stored as the service's own
+/// compact serialization of the JSON document it parses to — no insignificant whitespace, no
+/// space after `:` or `,` — and every revision of a target's deployment keeps its own merge.
+#[tokio::test]
+async fn a_configuration_merge_reads_back_as_the_compact_json_of_its_document() {
+    let router = emulator();
+    let component = "com.example.Minimal";
+    let (status, body) = create_component(&router, RECIPES[0].recipe, &json!({})).await;
+    assert_eq!(
+        status, 201,
+        "publishing the deployed component must succeed, got {status} {body}"
+    );
+
+    // Each row is the NEXT revision of one target's deployment, so what the reads below
+    // find is each revision's own merge rather than the last one written.
+    let target = thing_target("MergeCore");
+    let mut deployments: Vec<(&MergeCase, String)> = Vec::new();
+    for case in ACCEPTED_MERGES {
+        let (status, body) = deploy_with_merge(&router, &target, component, case.submitted).await;
+        assert_eq!(
+            status, 201,
+            "case {:?}: a well-formed merge must be accepted, got {status} {body}",
+            case.label
+        );
+        deployments.push((case, text(&body, "deploymentId")));
+    }
+
+    for (case, deployment_id) in &deployments {
+        let actual = stored_merge(&router, deployment_id, component).await;
+        assert_eq!(
+            actual,
+            Value::String(case.stored.to_string()),
+            "case {:?}: expected the merge stored as {:?}, got {actual:?}",
+            case.label,
+            case.stored
+        );
+        // The stored text is the same DOCUMENT the request carried: same parsed value,
+        // different bytes.
+        let (submitted, stored): (Value, Value) = (
+            serde_json::from_str(case.submitted).expect("the submitted merge is JSON"),
+            serde_json::from_str(case.stored).expect("the stored merge is JSON"),
+        );
+        assert_eq!(
+            submitted, stored,
+            "case {:?}: the stored merge must parse to the submitted value, got {stored:?}",
+            case.label
+        );
+    }
+}
+
+/// RULE: a `components[*].configurationUpdate.merge` that is not a well-formed JSON document
+/// is refused `400 ValidationException` naming the component whose merge could not be read,
+/// and no deployment is recorded for it — the target's previous revision stays its latest.
+#[tokio::test]
+async fn a_malformed_configuration_merge_is_refused_and_records_no_deployment() {
+    let router = emulator();
+    let component = "com.example.Minimal";
+    let (status, body) = create_component(&router, RECIPES[0].recipe, &json!({})).await;
+    assert_eq!(
+        status, 201,
+        "publishing the deployed component must succeed, got {status} {body}"
+    );
+
+    let target = thing_target("MalformedMergeCore");
+    let (status, control) = deploy_with_merge(&router, &target, component, r#"{"interval": "30"}"#)
+        .await;
+    assert_eq!(
+        status, 201,
+        "the control deployment must be accepted, got {status} {control}"
+    );
+    let control_id = text(&control, "deploymentId");
+
+    // Each row is a document a JSON parser cannot read: a truncated one, a fragment, and the
+    // forms a laxer document language would admit.
+    let malformed: [(&str, &str); 7] = [
+        (
+            "an object missing its closing brace",
+            r#"{"interval": "15", "verbose": true"#,
+        ),
+        ("an array missing its closing bracket", "[1, 2"),
+        ("a trailing comma", r#"{"a": 1,}"#),
+        ("single-quoted text", "{'a': 1}"),
+        ("an unquoted member name", "{a: 1}"),
+        ("a bare word", "POLL"),
+        ("two documents in one string", "{} {}"),
+    ];
+    for (case, merge) in malformed {
+        let (status, body) = deploy_with_merge(&router, &target, component, merge).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a merge that is not JSON must be refused, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
+        );
+        let expected = format!("Error at components/{component}");
+        let actual = text(&body, "message");
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // Nothing was recorded for any of them: the control deployment is still the only one the
+    // target has, and still its latest.
+    let (status, listed) = get(
+        &router,
+        &format!(
+            "/greengrass/v2/deployments?historyFilter=ALL&targetArn={}",
+            encoded_label(&target)
+        ),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "ListDeployments must answer 200, got {status} {listed}"
+    );
+    let ids: Vec<String> = listed["deployments"]
+        .as_array()
+        .expect("a deployments list")
+        .iter()
+        .map(|deployment| text(deployment, "deploymentId"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![control_id.clone()],
+        "case {:?}: a refused merge must record no deployment, got {listed}",
+        "after the refused merges"
+    );
+    assert_eq!(
+        listed["deployments"][0]
+            .get("isLatestForTarget")
+            .and_then(Value::as_bool),
+        Some(true),
+        "case {:?}: the control deployment stays the target's latest, got {listed}",
+        "after the refused merges"
+    );
+
+    // The same document with its closing brace added is accepted, and reads back compacted.
+    let (status, repaired) = deploy_with_merge(
+        &router,
+        &target,
+        component,
+        r#"{"interval": "15", "verbose": true}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {:?}: the repaired document must be accepted, got {status} {repaired}",
+        "the repaired merge"
+    );
+    let actual = stored_merge(&router, &text(&repaired, "deploymentId"), component).await;
+    assert_eq!(
+        actual,
+        Value::String(r#"{"interval":"15","verbose":true}"#.to_string()),
+        "case {:?}: expected the repaired merge stored compactly, got {actual:?}",
+        "the repaired merge"
+    );
+}
+
+/// RULE: an idempotent retry replays the FIRST call's response rather than re-deriving one
+/// from the resource's current state, so a member the first response derived from the clock
+/// — a component version's `status.componentState` — is replayed as that response carried it
+/// even once the version has advanced.
+#[tokio::test]
+async fn a_replayed_component_version_client_token_replays_the_first_response() {
+    let router = emulator();
+    let recipe = r#"{"RecipeFormatVersion":"2020-01-25","ComponentName":"com.example.Replayed","ComponentVersion":"2.1.0"}"#;
+    let token = json!({ "clientToken": "replay-token-1" });
+
+    let (status, first) = create_component(&router, recipe, &token).await;
+    assert_eq!(status, 201, "the first publish must succeed, got {status} {first}");
+    assert_eq!(
+        text(&first["status"], "componentState"),
+        "REQUESTED",
+        "case {:?}: the create reports the state at acceptance, got {first}",
+        "the first call"
+    );
+
+    // The version is validated by the time that response was written, so the component's
+    // CURRENT state is the terminal one: a replay that re-read the component would report it.
+    let arn = version_arn("com.example.Replayed", "2.1.0");
+    let (status, described) = get(
+        &router,
+        &format!("/greengrass/v2/components/{arn}/metadata"),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "DescribeComponent must answer 200, got {status} {described}"
+    );
+    assert_eq!(
+        text(&described["status"], "componentState"),
+        "DEPLOYABLE",
+        "case {:?}: the published version must have advanced, got {described}",
+        "the component's current state"
+    );
+
+    let (status, replay) = create_component(&router, recipe, &token).await;
+    assert_eq!(
+        status, 201,
+        "case {:?}: a replayed clientToken must not conflict, got {status} {replay}",
+        "the retry"
+    );
+    assert_eq!(
+        replay, first,
+        "case {:?}: the retry must answer the first response, got {replay} for {first}",
+        "the retry"
+    );
+}
+

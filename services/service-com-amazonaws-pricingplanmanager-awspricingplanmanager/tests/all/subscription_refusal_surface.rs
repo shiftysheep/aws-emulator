@@ -17,12 +17,11 @@
 //!    ARN (`resourceId` is `@required` on the shape:
 //!    `smithy_query(query="shape", shape="ResourceNotFoundException")`) — the same sentence
 //!    on the reporting path and on the mutating path.
-//! 3. An `If-Match` that is not the subscription's current entity tag is the conflict the
-//!    model documents that exact trigger for: HTTP 409 `ConflictException` with `The ETag
-//!    value in the If-Match header does not match the current version of the subscription.
-//!    Retrieve the latest version and retry.`, naming the subscription to re-read in its
-//!    `@required` `resourceId` — and the refusal is inert, so the record keeps its status,
-//!    its pending change and its tag.
+//! 3. An `If-Match` that is not the subscription's current entity tag is a value the caller
+//!    has to correct in its own request: HTTP 400 `ValidationException` with `Invalid or
+//!    outdated ETag '<the rejected tag>': retrieve current ETag and retry.`, naming the
+//!    subscription to re-read in `resourceId` — and the refusal is inert, so the record keeps
+//!    its status, its pending change and its tag.
 //! 4. A `nextToken` this service did not issue is HTTP 400 `ValidationException` with
 //!    `The nextToken provided is invalid.` — a sentence naming no value from the request,
 //!    because the token is opaque — while a token a page did issue is still accepted.
@@ -53,7 +52,7 @@ use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::state::{
     ROUTE_53_PLAN_CODE,
 };
 
-use super::precondition_failure_is_one_mapping::ETAG_MISMATCH_MESSAGE;
+use super::precondition_failure_is_one_mapping::etag_mismatch_message;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, key_value_store, web_acl,
 };
@@ -357,13 +356,13 @@ async fn the_arns_the_service_mints_pass_the_syntax_gate() {
     }
 }
 
-/// Rule 3: an `If-Match` that is not the record's current tag is a 409 `ConflictException`
-/// naming the subscription to re-read, and changes nothing.
+/// Rule 3: an `If-Match` that is not the record's current tag is a 400 `ValidationException`
+/// quoting the rejected tag and naming the subscription to re-read, and changes nothing.
 ///
 /// The rows differ along the operation and along the rejected value: empty, a smaller
 /// revision, a larger one, a non-numeric token and a long one.
 #[tokio::test]
-async fn a_stale_if_match_is_a_conflict_that_names_the_subscription() {
+async fn a_stale_if_match_is_refused_with_the_tag_it_rejected() {
     // Every one of these is a value this service never issued for a fresh record, whose
     // tag is a small decimal revision.
     let long_tag = "e".repeat(64);
@@ -391,26 +390,26 @@ async fn a_stale_if_match_is_a_conflict_that_names_the_subscription() {
             body["arn"] = json!(arn.clone());
             let refused = call(&router, operation.name, body.clone(), Some(stale)).await;
             assert_eq!(
-                refused.status, 409,
-                "case {case}: a stale If-Match must be refused 409, got {} {:?}",
+                refused.status, 400,
+                "case {case}: a stale If-Match must be refused 400, got {} {:?}",
                 refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some(CONFLICT_EXCEPTION),
+                Some(VALIDATION_EXCEPTION),
                 "case {case}: unexpected error code for {:?}",
                 refused.body
             );
             assert_eq!(
                 refused.message(&case),
-                ETAG_MISMATCH_MESSAGE,
+                etag_mismatch_message(stale),
                 "case {case}: unexpected message for {:?}",
                 refused.body
             );
             assert_eq!(
                 refused.opt_string("resourceId").as_deref(),
                 Some(arn.as_str()),
-                "case {case}: the conflict must name the subscription to re-read, got {:?}",
+                "case {case}: the refusal must name the subscription to re-read, got {:?}",
                 refused.body
             );
 

@@ -13,9 +13,9 @@
 //!   configuration — and the values the member takes, and nothing of the request;
 //! * a cache configured with a type outside `CacheType` is refused with CodeBuild's one cache
 //!   sentence, wherever the cache arrives;
-//! * the compute a start OVERRIDES for one run, outside `ComputeType`, is refused with
-//!   CodeBuild's one compute sentence, while the compute a PROJECT is stored with keeps the
-//!   shared constraint envelope;
+//! * the compute a build runs on, outside `ComputeType`, is refused with CodeBuild's one
+//!   compute sentence wherever a request asks for one — the override a start carries for one
+//!   run, and the environment a project is stored with;
 //! * the wait a BATCH build gives each of its builds is held to the window CodeBuild enforces
 //!   for it, and a value outside it is refused with that envelope — the member, the value the
 //!   request sent and the bound it broke.
@@ -243,14 +243,14 @@ async fn a_cache_type_outside_the_enum_is_refused_in_codebuilds_own_words() {
     }
 }
 
-/// RULE: the compute a start OVERRIDES for one run, outside `ComputeType`, is refused with
-/// CodeBuild's one compute sentence — the kind of value it could not read, with nothing of the
-/// request — while the compute a PROJECT is stored with keeps the shared constraint envelope
-/// naming the member, quoting the value and listing the set the model declares.
+/// RULE: the compute a build runs on, outside `ComputeType`, is refused with CodeBuild's one
+/// compute sentence — the kind of value it could not read, with nothing of the request — and
+/// that holds wherever a request asks for a compute: the override a start carries for one run,
+/// and the environment a project is created with.
 ///
 /// The rows differ along what the rule generalises over: the FORM the rejected value takes (a
 /// plausible but undeclared size, a declared value in the wrong case, one with a trailing space,
-/// the empty string) and WHICH operation overrides it.
+/// the empty string) and WHICH member carries it.
 #[tokio::test]
 async fn a_compute_type_override_outside_the_enum_is_refused_in_codebuilds_own_words() {
     let router = emulator_with_project().await;
@@ -282,8 +282,8 @@ async fn a_compute_type_override_outside_the_enum_is_refused_in_codebuilds_own_w
             }
         }
 
-        // The control: the same value set under the member a PROJECT carries it on keeps the
-        // shared envelope, which is what tells the two members apart.
+        // The same value set under the member a PROJECT carries it on: one compute, one
+        // sentence, whichever member asked for it.
         let case = format!("{rejected:?} on a project's own environment");
         let stated = invalid_input(
             &router,
@@ -299,9 +299,9 @@ async fn a_compute_type_override_outside_the_enum_is_refused_in_codebuilds_own_w
             ),
         )
         .await;
-        assert!(
-            stated.starts_with("1 validation error detected: "),
-            "case {case:?}: expected the shared constraint envelope, got {stated:?}"
+        assert_eq!(
+            stated, "Invalid compute type provided",
+            "case {case:?}: expected CodeBuild's compute sentence, got {stated:?}"
         );
     }
 

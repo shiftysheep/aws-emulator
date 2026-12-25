@@ -71,6 +71,25 @@ pub const REPLICATION_SERVICE_PRINCIPAL: &str = "replication.s3tables.amazonaws.
 pub const REPLICA_NAME_TAKEN_MESSAGE: &str =
     "The destination holds a table of this name that replication does not manage.";
 
+impl Table {
+    /// The source table this one is a REPLICA of, and `None` for every table that
+    /// is not a replica now.
+    ///
+    /// A table is a replica while BOTH hold: it was created as a copy of another
+    /// table ([`Table::replicated_from_table_arn`]) and replication still manages
+    /// it ([`REPLICATION_SERVICE_PRINCIPAL`]) — so a table a caller created, a
+    /// table another service provisioned for itself, and a table an earlier call
+    /// disassociated are each a replica of nothing. The one place that question is
+    /// answered, so the read that reports a replica's source and the call that
+    /// refuses to disassociate a non-replica agree.
+    pub fn replication_source_table_arn(&self) -> Option<&str> {
+        if self.managed_by_service.as_deref() != Some(REPLICATION_SERVICE_PRINCIPAL) {
+            return None;
+        }
+        self.replicated_from_table_arn.as_deref()
+    }
+}
+
 /// `ReplicationStatus` — the state of replication to ONE destination. Values
 /// from `com.amazonaws.s3tables#ReplicationStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +315,9 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
                 super::ServiceManagedTableProvenance {
                     table_id: None,
                     table_type: source_table_type,
+                    // The table this replica is a copy of, which is what a read
+                    // of the replica reports its replication information from.
+                    replicated_from_table_arn: Some(source_table_arn),
                 },
                 now,
             ) {

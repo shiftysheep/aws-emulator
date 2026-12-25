@@ -330,8 +330,68 @@ pub fn id_of(body: &Value) -> String {
         .to_string()
 }
 
+/// The dotted paths of every capability the release of `extension` declares as MANDATORY
+/// ("Whether this capability is mandatory for the extension to function"), read from the
+/// published `GetExtension` configuration rather than listed here, so no suite restates the
+/// catalog.
+///
+/// A capability declared inside a group setting is named by its dotted path, the same path
+/// `approve` names it by.
+pub async fn required_capability_paths(
+    router: &MultiServiceRouter,
+    extension: &str,
+) -> Vec<String> {
+    let (status, read) = call(
+        router,
+        "GET",
+        &format!("/extensions/{}", uri_label(extension)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {extension:?}: read the published extension, got {status} {read}"
+    );
+    fn mandatory(configuration: &Value, prefix: &str, paths: &mut Vec<String>) {
+        let path = |id: &str| match prefix.is_empty() {
+            true => id.to_string(),
+            false => format!("{prefix}.{id}"),
+        };
+        for capability in configuration["capabilities"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if capability["required"].as_bool().unwrap_or(false) {
+                if let Some(id) = capability["id"].as_str() {
+                    paths.push(path(id));
+                }
+            }
+        }
+        for setting in configuration["settings"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if let (Some(group), Some(id)) =
+                (setting["definition"].get("group"), setting["id"].as_str())
+            {
+                mandatory(group, &path(id), paths);
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    mandatory(&read["configuration"], "", &mut paths);
+    paths
+}
+
 /// Create an entry for `extension` in the profile `profile` with the request members
 /// `request` carries beside `extensionIdentifier`, and answer its status and body.
+///
+/// A request that states NO `approve` member approves the extension's mandatory capabilities
+/// ([`required_capability_paths`]), because a binding that leaves one of them unapproved is
+/// refused: a suite that is not about the approval gate still has to pass it. A request that
+/// states `approve` — including an empty list — is sent exactly as the case wrote it.
 pub async fn create_entry(
     router: &MultiServiceRouter,
     profile: &str,
@@ -340,6 +400,9 @@ pub async fn create_entry(
 ) -> (u16, Value) {
     let mut body = request;
     body["extensionIdentifier"] = json!(extension);
+    if body.get("approve").is_none() {
+        body["approve"] = json!(required_capability_paths(router, extension).await);
+    }
     call(
         router,
         "POST",

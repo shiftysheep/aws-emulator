@@ -309,10 +309,15 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                  {descriptor}"
             );
         }
-        // Of those four, the ADDRESS the user is sent to is the one that leg cannot be made
-        // without, so it is required beside the condition naming the grant; the code, the
-        // scopes and the prompt are stated within the exchange rather than of every create.
-        for key in ["AuthorizationCode", "Scope", "Prompt"] {
+        // All four are stated within the authorization exchange rather than of every create,
+        // so none of them is published as required: what a create that states the
+        // authorization-code grant has to supply is the condition each of them names.
+        for key in [
+            "AuthorizationCodeUrl",
+            "AuthorizationCode",
+            "Scope",
+            "Prompt",
+        ] {
             let descriptor = &oauth2[key];
             assert_eq!(
                 descriptor.get("Required").and_then(Value::as_bool),
@@ -321,13 +326,6 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                  {descriptor}"
             );
         }
-        let endpoint = &oauth2["AuthorizationCodeUrl"];
-        assert_eq!(
-            endpoint.get("Required").and_then(Value::as_bool),
-            Some(true),
-            "case {case:?}: the address the user is sent to is due of every create that makes \
-             that exchange, got {endpoint}"
-        );
 
         // A property every create of the type states carries no condition at all.
         let grant = &oauth2["OAuth2GrantType"];

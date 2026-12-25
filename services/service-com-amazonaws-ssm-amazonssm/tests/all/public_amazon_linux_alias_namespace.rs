@@ -124,22 +124,16 @@ const AMAZON_LINUX_2023: Family = Family {
     ],
 };
 
-/// The `al2027-preview-ami-*` leaves: the newest family the catalog publishes, named the same
-/// way Amazon Linux 2023 is.
+/// The `al2027-preview-ami-*` leaves: the newest family the catalog publishes, which Amazon
+/// publishes under its version-independent `kernel-default` name ALONE — a preview family
+/// publishes no kernel-pinned alias of its own, so it declares no default kernel to pair one
+/// with.
 const AMAZON_LINUX_2027_PREVIEW: Family = Family {
     label: "Amazon Linux 2027 Preview",
-    default_kernel: Some("7.2"),
+    default_kernel: None,
     leaves: &[
-        "al2027-preview-ami-kernel-7.1-x86_64",
-        "al2027-preview-ami-kernel-7.1-arm64",
-        "al2027-preview-ami-kernel-7.2-x86_64",
-        "al2027-preview-ami-kernel-7.2-arm64",
         "al2027-preview-ami-kernel-default-x86_64",
         "al2027-preview-ami-kernel-default-arm64",
-        "al2027-preview-ami-minimal-kernel-7.1-x86_64",
-        "al2027-preview-ami-minimal-kernel-7.1-arm64",
-        "al2027-preview-ami-minimal-kernel-7.2-x86_64",
-        "al2027-preview-ami-minimal-kernel-7.2-arm64",
         "al2027-preview-ami-minimal-kernel-default-x86_64",
         "al2027-preview-ami-minimal-kernel-default-arm64",
     ],

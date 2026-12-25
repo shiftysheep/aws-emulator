@@ -361,6 +361,10 @@ pub mod drift;
 /// publishes, and the refusal a template declaring anything else is held to.
 pub mod resource_types;
 
+/// The resource types the PUBLIC registry holds a record for beside the ones a template
+/// may declare: reading the registry creates nothing, so it holds every published type.
+pub mod published_resource_types;
+
 /// The extension registry: the registered and activated extensions this account and
 /// Region holds, and the versions of each.
 pub mod registry;

@@ -92,14 +92,14 @@ fn group_cases() -> Vec<GroupCase> {
     });
     cases.push(GroupCase {
         label: "a configuration type the documentation does not list".to_string(),
-        create: json!({ "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }] }),
+        create: json!({ "Configuration": [{ "Type": "AWS::NetworkFirewall::RuleGroup" }] }),
         served: false,
     });
     cases.push(GroupCase {
         label: "two configuration types, neither of them listed".to_string(),
         create: json!({
             "Configuration": [
-                { "Type": "AWS::ResourceGroups::Generic" },
+                { "Type": "AWS::AppRegistry::Application" },
                 { "Type": "AWS::NetworkFirewall::RuleGroup" }
             ]
         }),
@@ -111,16 +111,6 @@ fn group_cases() -> Vec<GroupCase> {
         // a differently-cased near miss is a different type and not a listed one.
         label: "a near-miss spelling of a listed configuration type".to_string(),
         create: json!({ "Configuration": [{ "Type": "AWS::EC2::Hostmanagement" }] }),
-        served: false,
-    });
-    cases.push(GroupCase {
-        label: "an empty configuration list, which configures nothing".to_string(),
-        create: json!({ "Configuration": [] }),
-        served: false,
-    });
-    cases.push(GroupCase {
-        label: "no configuration and no query at all".to_string(),
-        create: json!({}),
         served: false,
     });
     cases.push(GroupCase {

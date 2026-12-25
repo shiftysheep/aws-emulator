@@ -197,14 +197,17 @@ fn registry_host(image: &str) -> &str {
 }
 
 /// The WHOLE `stoppedReason` a task whose placement cannot reach the registry of `image` must
-/// carry: the container runtime's error class, the reference the revision named, and the registry
-/// that reference resolves to in the condition no path to it produces. Spelled out here rather than
-/// imported, so a wrong constant in the implementation cannot make this pass.
+/// carry: the container runtime's error class, the reference the revision named, the registry
+/// that reference resolves to in the condition no path to it produces, and the sentence that
+/// classes the stop as the task's NETWORKING rather than anything the registry answered.
+/// Spelled out here rather than imported, so a wrong constant in the implementation cannot make
+/// this pass.
 fn expected_stopped_reason(image: &str) -> String {
     let host = registry_host(image);
     format!(
         "CannotPullContainerError: failed to resolve ref {image}: failed to do request: \
-         Get \"https://{host}/v2/\": dial tcp {host}:443: i/o timeout"
+         Get \"https://{host}/v2/\": dial tcp {host}:443: i/o timeout. Please check your task \
+         network configuration."
     )
 }
 

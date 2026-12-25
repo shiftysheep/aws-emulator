@@ -881,3 +881,293 @@ fn read_token(
 fn retention_millis() -> i64 {
     i64::try_from(EVENT_RETENTION.as_millis()).unwrap_or(i64::MAX)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AWS's invalid-pagination-token sentence, written here as its own text rather than by
+    /// reading the constant under test, so a change to the constant's wording — or to the
+    /// whitespace its line continuations leave behind — is caught.
+    const AWS_INVALID_TOKEN_SENTENCE: &str = concat!(
+        "The pagination token included in this request is invalid. ",
+        "This can occur if you are reusing a pagination token (also known as a NextToken) ",
+        "from a different request. ",
+        "Try running the request again to get a new pagination token.",
+    );
+
+    /// The category a request asks for, derived the way a request states it: `EventCategory`
+    /// absent asks for the management records, `insight` for the Insights records.
+    fn category_requested_as(requested: Option<&str>) -> &'static str {
+        let Ok(category) = wanted_category(requested) else {
+            panic!("case {requested:?}: the modelled category must map to a record source");
+        };
+        category
+    }
+
+    /// One lookup attribute, as a request states it.
+    fn attribute(key: &str, value: &str) -> LookupAttribute {
+        LookupAttribute {
+            attribute_key: key.to_string(),
+            attribute_value: value.to_string(),
+        }
+    }
+
+    /// The two record sources a lookup reads, each as the seal a marker of it carries.
+    fn sealed_categories() -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "management",
+                category_seal(category_requested_as(None)),
+            ),
+            (
+                "insight",
+                category_seal(category_requested_as(Some(INSIGHT_EVENT_CATEGORY))),
+            ),
+        ]
+    }
+
+    /// Filters a lookup can state, each as the fingerprint a marker of it carries: they
+    /// differ along everything the filter is made of — the Region, the attribute key, the
+    /// attribute value, how many attributes there are, their order, and each window bound.
+    fn fingerprints() -> Vec<(&'static str, String)> {
+        let region = "us-east-1";
+        let other_region = "eu-west-1";
+        vec![
+            (
+                "an unfiltered lookup",
+                filter_fingerprint(region, &[], None, None),
+            ),
+            (
+                "an unfiltered lookup of another Region",
+                filter_fingerprint(other_region, &[], None, None),
+            ),
+            (
+                "an EventName lookup",
+                filter_fingerprint(region, &[attribute("EventName", "CreateTrail")], None, None),
+            ),
+            (
+                "an EventName lookup of another value",
+                filter_fingerprint(
+                    region,
+                    &[attribute("EventName", "GetTrailStatus")],
+                    None,
+                    None,
+                ),
+            ),
+            (
+                "a ReadOnly lookup",
+                filter_fingerprint(region, &[attribute("ReadOnly", "true")], None, None),
+            ),
+            (
+                "a two-attribute lookup",
+                filter_fingerprint(
+                    region,
+                    &[
+                        attribute("EventName", "CreateTrail"),
+                        attribute("ReadOnly", "true"),
+                    ],
+                    None,
+                    None,
+                ),
+            ),
+            (
+                "the same two attributes reordered",
+                filter_fingerprint(
+                    region,
+                    &[
+                        attribute("ReadOnly", "true"),
+                        attribute("EventName", "CreateTrail"),
+                    ],
+                    None,
+                    None,
+                ),
+            ),
+            (
+                "an unfiltered lookup from a start time",
+                filter_fingerprint(region, &[], Some(1_700_000_000_000), None),
+            ),
+            (
+                "an unfiltered lookup over a closed window",
+                filter_fingerprint(
+                    region,
+                    &[],
+                    Some(1_700_000_000_000),
+                    Some(1_700_000_600_000),
+                ),
+            ),
+        ]
+    }
+
+    /// RULE: a marker continues exactly the lookup that minted it — read back under the
+    /// record source and the filter it was sealed over, it yields the page boundary it
+    /// carries, whatever that boundary is.
+    #[test]
+    fn a_marker_read_back_under_its_own_seal_yields_its_boundary() {
+        for (category_case, sealed_category) in sealed_categories() {
+            for (filter_case, fingerprint) in fingerprints() {
+                for cursor in [
+                    (0_i64, 0_u64),
+                    (1, 7),
+                    (-1, 3),
+                    (1_700_000_000_000, 42),
+                    (i64::MAX, u64::MAX),
+                ] {
+                    let case =
+                        format!("a {category_case} marker of {filter_case} at {cursor:?}");
+                    let token = mint_token(&sealed_category, &fingerprint, cursor);
+                    let read = read_token(&token, &sealed_category, &fingerprint);
+                    assert_eq!(
+                        read,
+                        Ok(cursor),
+                        "case {case}: expected the sealed boundary, got {read:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: a readable marker that does not continue the lookup it is sent with is refused
+    /// by WHICH seal the replay broke — a marker of another record source is refused with
+    /// AWS's invalid-pagination-token sentence (in BOTH directions, management marker into
+    /// the Insights category and the reverse), while a marker of the same source sent with
+    /// another filter is refused with the token/request-mismatch sentence.
+    #[test]
+    fn which_seal_a_replay_breaks_decides_the_sentence_it_is_refused_with() {
+        let categories = sealed_categories();
+        let filters = fingerprints();
+        let cursor = (1_700_000_000_000_i64, 9_u64);
+
+        for (mint_category_case, mint_category) in &categories {
+            for (mint_filter_case, mint_filter) in &filters {
+                let token = mint_token(mint_category, mint_filter, cursor);
+                for (replay_category_case, replay_category) in &categories {
+                    for (replay_filter_case, replay_filter) in &filters {
+                        let expected = match (
+                            mint_category == replay_category,
+                            mint_filter == replay_filter,
+                        ) {
+                            (false, _) => Err(NextTokenRejection::OtherCategory),
+                            (true, false) => Err(NextTokenRejection::OtherRequest),
+                            (true, true) => Ok(cursor),
+                        };
+                        let read = read_token(&token, replay_category, replay_filter);
+                        let case = format!(
+                            "a {mint_category_case} marker of {mint_filter_case} replayed \
+                             as {replay_category_case} / {replay_filter_case}"
+                        );
+                        assert_eq!(
+                            read, expected,
+                            "case {case}: expected {expected:?}, got {read:?}"
+                        );
+                        let sentence = read.err().map(NextTokenRejection::message);
+                        let expected_sentence = match expected {
+                            Err(NextTokenRejection::OtherCategory) => {
+                                Some(AWS_INVALID_TOKEN_SENTENCE)
+                            }
+                            Err(NextTokenRejection::OtherRequest) => {
+                                Some(MISMATCHED_NEXT_TOKEN_MESSAGE)
+                            }
+                            _ => None,
+                        };
+                        assert_eq!(
+                            sentence, expected_sentence,
+                            "case {case}: expected {expected_sentence:?}, got {sentence:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// RULE: a value that is no marker of this service is refused as an unreadable marker
+    /// however it fails to be one, and whatever record source or filter it is sent with —
+    /// the structure is read before either seal, so such a value is never reported as a
+    /// marker of another category or of another request.
+    #[test]
+    fn a_value_that_is_no_marker_keeps_the_unreadable_marker_sentence() {
+        let sealed = category_seal(category_requested_as(None));
+        let fingerprint = filter_fingerprint("us-east-1", &[], None, None);
+        let marker = mint_token(&sealed, &fingerprint, (1_700_000_000_000, 2));
+
+        let malformed: Vec<(&str, String)> = vec![
+            ("the empty value", String::new()),
+            ("a value that is not hex", "not-a-marker".to_string()),
+            (
+                "a marker truncated to half its length",
+                marker[..marker.len() / 2].to_string(),
+            ),
+            (
+                "a marker of another encoding version",
+                ::hex::encode(format!("v0:{sealed}:{fingerprint}:1700000000000:2")),
+            ),
+            (
+                "a marker missing its boundary",
+                ::hex::encode(format!("{TOKEN_VERSION}:{sealed}:{fingerprint}:1700000000000")),
+            ),
+            (
+                "a marker carrying a field too many",
+                ::hex::encode(format!(
+                    "{TOKEN_VERSION}:{sealed}:{fingerprint}:1700000000000:2:extra"
+                )),
+            ),
+            (
+                "a marker whose boundary is not a number",
+                ::hex::encode(format!("{TOKEN_VERSION}:{sealed}:{fingerprint}:when:2")),
+            ),
+        ];
+
+        for (case, value) in &malformed {
+            // Sent with the seals that minted the real marker, and with the other record
+            // source: an unreadable value is refused the same way either way.
+            for (category_case, category) in sealed_categories() {
+                let read = read_token(value, &category, &fingerprint);
+                assert_eq!(
+                    read,
+                    Err(NextTokenRejection::Unreadable),
+                    "case {case:?} sent as {category_case}: expected the unreadable-marker \
+                     rejection, got {read:?}"
+                );
+            }
+        }
+        assert_eq!(
+            NextTokenRejection::Unreadable.message(),
+            UNREADABLE_NEXT_TOKEN_MESSAGE,
+            "the unreadable-marker rejection carries the unreadable-marker sentence, got {:?}",
+            NextTokenRejection::Unreadable.message()
+        );
+    }
+
+    /// RULE: each refusal class carries ONE fixed sentence, and the invalid-pagination-token
+    /// sentence is AWS's full text — a single line with no part of the request in it, and
+    /// distinct from the other two, which is what lets a client classify the refusal by it.
+    #[test]
+    fn the_three_next_token_sentences_are_fixed_distinct_texts() {
+        assert_eq!(
+            INVALID_NEXT_TOKEN_MESSAGE, AWS_INVALID_TOKEN_SENTENCE,
+            "the invalid-pagination-token sentence must read as AWS words it, got {INVALID_NEXT_TOKEN_MESSAGE:?}"
+        );
+        for (case, sentence) in [
+            ("the unreadable-marker sentence", UNREADABLE_NEXT_TOKEN_MESSAGE),
+            ("the token/request-mismatch sentence", MISMATCHED_NEXT_TOKEN_MESSAGE),
+            ("the invalid-pagination-token sentence", INVALID_NEXT_TOKEN_MESSAGE),
+        ] {
+            assert!(
+                !sentence.contains('\n') && !sentence.contains("  "),
+                "case {case}: a fixed sentence is one line of single-spaced text, got {sentence:?}"
+            );
+        }
+        let distinct = [
+            UNREADABLE_NEXT_TOKEN_MESSAGE,
+            MISMATCHED_NEXT_TOKEN_MESSAGE,
+            INVALID_NEXT_TOKEN_MESSAGE,
+        ];
+        for (left, right) in [(0, 1), (0, 2), (1, 2)] {
+            assert_ne!(
+                distinct[left], distinct[right],
+                "the three classes must read differently, got {:?} twice",
+                distinct[left]
+            );
+        }
+    }
+}

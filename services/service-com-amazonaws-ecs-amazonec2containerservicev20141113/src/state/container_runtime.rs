@@ -40,7 +40,10 @@
 //! applied, and then the values the agent fetched for it — a container definition's
 //! `secrets` ([`super::container_secrets`]), read before the program starts, as the task's
 //! execution role. A container whose secrets cannot be read starts no program at all, so it
-//! reports no exit code: nothing ran to produce one.
+//! reports no exit code: nothing ran to produce one — and the task it belongs to is STOPPED
+//! as one whose containers Amazon ECS could not create
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::stop_task_whose_containers_could_not_start`]),
+//! because a task no container of which was ever created is not a task that is running.
 //!
 //! What the program may CALL is the account's services as the TASK ROLE: its credentials are
 //! vended for the task before any container of it starts
@@ -1035,6 +1038,39 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             run.handle = None;
         }
     }
+
+    /// Stop the task `task_arn` because Amazon ECS could not CREATE its containers, as of
+    /// `at`, with `reason` as the `stoppedReason` of the stop
+    /// ([`TaskRecord::fail_launch`], [`STOP_CODE_TASK_FAILED_TO_START`]).
+    ///
+    /// The step this serves is the one that happens where a container is created: the values
+    /// its definition's `secrets` name are read again there, and a value that is gone by then
+    /// ([`super::container_secrets::fetched_environment`]) leaves the agent with nothing to
+    /// create the container with. A task placed to run is a task Amazon ECS either runs or
+    /// stops — "stopped tasks appear in the returned results" is the end of every task's
+    /// lifecycle — so the one state it may not be left in is one no container of it is behind:
+    /// a client waiting for the task it placed to settle would wait for ever, and nothing
+    /// would ever be delivered to the group its log configuration names. The stop a task whose
+    /// containers were never created takes is the one every other unmade launch takes, with
+    /// the agent's own account of the resource it could not retrieve.
+    ///
+    /// Only a task that is still COMING UP or RUNNING and still wanted running takes it — the
+    /// same set of tasks whose containers this runtime starts at all
+    /// ([`TaskRecord::is_up`], so a task whose task-level work is still outstanding and reports
+    /// `ACTIVATING` takes it too): one that is already on its way out is being stopped for the
+    /// reason that put it there, and nothing here overwrites that.
+    pub(super) fn stop_task_whose_containers_could_not_start(
+        &mut self,
+        task_arn: &str,
+        reason: &str,
+        at: SystemTime,
+    ) {
+        if let Some(task) = self.tasks.get_mut(task_arn) {
+            if task.is_up() && task.desired_status == STATUS_RUNNING {
+                task.fail_launch(reason, at);
+            }
+        }
+    }
 }
 
 /// The variable the container runtime puts a container's own HOSTNAME in, which is what a
@@ -1388,19 +1424,33 @@ async fn run_container<Eng: Send + Sync + 'static>(
     // The values the agent fetches for the container, before anything of it runs: a secret
     // it could not retrieve starts NO program, so the container reports no exit code —
     // nothing ran to produce one ([`super::container_secrets::fetched_environment`]).
-    let Some(environment) =
-        fetched_environment(&callback, &launch.environment, &launch.secrets).await
-    else {
-        // What kept the program from starting is the retrieval itself, which the step that
-        // made it words on the task and its container ([`super::container_secrets`]), so
-        // nothing is added here.
-        state.lock().record_container_outcome(
-            &launch.container_arn,
-            ContainerOutcome::Abandoned,
-            None,
-        );
-        super::publish_data_plane_task_state_changes(&callback, &engine, &launch.region);
-        return;
+    let environment = match fetched_environment(&callback, &launch.environment, &launch.secrets)
+        .await
+    {
+        Ok(environment) => environment,
+        Err(reason) => {
+            // What kept the program from starting is the retrieval itself, and the account of
+            // it is the agent's own — the same words the launch step that retrieves a task's
+            // resources records, carried out of the read that made it. No container of the
+            // task was created, so the task is STOPPED as one whose containers Amazon ECS
+            // could not create ([`stop_task_whose_containers_could_not_start`]) rather than
+            // left reporting a status no container of it is behind.
+            {
+                let mut guard = state.lock();
+                guard.record_container_outcome(
+                    &launch.container_arn,
+                    ContainerOutcome::Abandoned,
+                    None,
+                );
+                guard.stop_task_whose_containers_could_not_start(
+                    &launch.task_arn,
+                    &reason,
+                    SystemTime::now(),
+                );
+            }
+            super::publish_data_plane_task_state_changes(&callback, &engine, &launch.region);
+            return;
+        }
     };
     let output = Arc::new(ContainerOutput::new(
         &callback,

@@ -229,6 +229,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let key = store.lookup(&region, identifier).ok_or_else(not_found)?;
         let record = store.groups.get_mut(&key).ok_or_else(not_found)?;
+        // A service configuration ASSOCIATES the group with a service, and the
+        // association belongs to the group, so an update that replaces the whole
+        // document still has to carry the items the group is associated through: one
+        // that drops them is incomplete ([`crate::state::check_configuration_update`])
+        // and is refused before the stored configuration is touched. Judged against
+        // the configuration in effect at this instant, so an update the clock has
+        // already made due is what the next one has to keep.
+        crate::state::check_configuration_update(
+            record.configuration_at(now),
+            input.configuration.as_deref().unwrap_or_default(),
+        )
+        .map_err(bad_request)?;
         // Modelled on `PutGroupConfigurationInput$Configuration`: "A resource group can
         // contain either a Configuration or a ResourceQuery, but not both" — so a group
         // that is queried takes no configuration and is a target this operation does

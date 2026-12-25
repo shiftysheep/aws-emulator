@@ -511,13 +511,13 @@ fn projected(
         crate::state::EVENT_ACTIVITY_TIMED_OUT => {
             event.activity_timed_out_event_details = Some(ActivityTimedOutEventDetails {
                 error: reported_error(&stored.details),
-                cause: stored.details.cause.clone(),
+                cause: reported_cause(&stored.details),
             });
         }
         crate::state::EVENT_ACTIVITY_FAILED => {
             event.activity_failed_event_details = Some(ActivityFailedEventDetails {
                 error: reported_error(&stored.details),
-                cause: stored.details.cause.clone(),
+                cause: reported_cause(&stored.details),
             });
         }
         crate::state::EVENT_EXECUTION_STARTED => {
@@ -547,19 +547,19 @@ fn projected(
         crate::state::EVENT_EXECUTION_FAILED => {
             event.execution_failed_event_details = Some(ExecutionFailedEventDetails {
                 error: reported_error(&stored.details),
-                cause: stored.details.cause.clone(),
+                cause: reported_cause(&stored.details),
             });
         }
         EVENT_EXECUTION_ABORTED => {
             event.execution_aborted_event_details = Some(ExecutionAbortedEventDetails {
                 error: reported_error(&stored.details),
-                cause: stored.details.cause.clone(),
+                cause: reported_cause(&stored.details),
             });
         }
         EVENT_EXECUTION_TIMED_OUT => {
             event.execution_timed_out_event_details = Some(ExecutionTimedOutEventDetails {
                 error: reported_error(&stored.details),
-                cause: stored.details.cause.clone(),
+                cause: reported_cause(&stored.details),
             });
         }
         crate::state::EVENT_EXECUTION_REDRIVEN => {
@@ -636,7 +636,7 @@ fn projected(
                     resource_type,
                     resource,
                     error: reported_error(&stored.details),
-                    cause: stored.details.cause.clone(),
+                    cause: reported_cause(&stored.details),
                 });
             }
         }
@@ -646,7 +646,7 @@ fn projected(
                     resource_type,
                     resource,
                     error: reported_error(&stored.details),
-                    cause: stored.details.cause.clone(),
+                    cause: reported_cause(&stored.details),
                 });
             }
         }
@@ -656,7 +656,7 @@ fn projected(
                     resource_type,
                     resource,
                     error: reported_error(&stored.details),
-                    cause: stored.details.cause.clone(),
+                    cause: reported_cause(&stored.details),
                 });
             }
         }
@@ -690,14 +690,14 @@ fn projected(
         crate::state::EVENT_LAMBDA_FUNCTION_FAILED => {
             event.lambda_function_failed_event_details = Some(LambdaFunctionFailedEventDetails {
                 error: reported_error(&stored.details),
-                cause: stored.details.cause.clone(),
+                cause: reported_cause(&stored.details),
             });
         }
         crate::state::EVENT_LAMBDA_FUNCTION_TIMED_OUT => {
             event.lambda_function_timed_out_event_details =
                 Some(LambdaFunctionTimedOutEventDetails {
                     error: reported_error(&stored.details),
-                    cause: stored.details.cause.clone(),
+                    cause: reported_cause(&stored.details),
                 });
         }
         // "The size of the array for Map state iterations", which the state knew when
@@ -735,7 +735,7 @@ fn projected(
         crate::state::EVENT_MAP_RUN_FAILED => {
             event.map_run_failed_event_details = Some(MapRunFailedEventDetails {
                 error: reported_error(&stored.details),
-                cause: stored.details.cause.clone(),
+                cause: reported_cause(&stored.details),
             });
         }
         // An expression of a state that could not be evaluated: "the name of the
@@ -746,7 +746,7 @@ fn projected(
             if let Some(state) = stored.state_name.clone() {
                 event.evaluation_failed_event_details = Some(EvaluationFailedEventDetails {
                     error: reported_error(&stored.details),
-                    cause: stored.details.cause.clone(),
+                    cause: reported_cause(&stored.details),
                     location: stored.details.location.clone(),
                     state,
                 });
@@ -771,6 +771,22 @@ fn reported_error(stored: &crate::state::EventDetails) -> Option<String> {
         .error
         .as_deref()
         .map(crate::state::asl::trimmed_error)
+}
+
+/// The cause an event reports, held to the bytes the modelled `SensitiveCause` (0..32768)
+/// the history carries it through takes.
+///
+/// A cause is the text the work that failed answered — a function's own error document, a
+/// client's exception message, a `Fail` state's own `Cause` — so it is not bounded by the
+/// definition: one past that maximum is CUT to the bytes the member carries
+/// (`crate::state::asl::clip_cause`), exactly as `DescribeExecution` reports it, so the two
+/// readings of one failed execution say the same thing. The whole cause stays on the
+/// record, which is what a synchronous response and an execution's log carry.
+fn reported_cause(stored: &crate::state::EventDetails) -> Option<String> {
+    stored
+        .cause
+        .clone()
+        .map(crate::state::asl::clip_cause)
 }
 
 /// The work a `Task` state's event names: "the service name of the resource in a task

@@ -19,33 +19,29 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_route53recoverycluster_togglecustomerapi::ops::types::ROUTING_CONTROL_STATE_VALUES;
+use service_com_amazonaws_route53recoverycluster_togglecustomerapi::state;
 use service_com_amazonaws_route53recoverycluster_togglecustomerapi::state::MAX_UPDATE_ROUTING_CONTROL_STATE_ENTRIES;
 
 use super::common::{
-    call, create_assertion_rule, delete_routing_control, emulator, error_code, fleet, get_state,
-    list_all_pages, listed_arns, unknown_arn_like, Fleet, RuleConfigSpec,
-    RESOURCE_NOT_FOUND_STATUS,
+    call, create_assertion_rule, delete_routing_control, emulator, emulator_with_engine,
+    error_code, fleet, get_state, list_all_pages, listed_arns, unknown_arn_like, Fleet,
+    RuleConfigSpec, RESOURCE_NOT_FOUND_STATUS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The version tag the cursors `ListRoutingControls` issues carry, so the tokens this
-/// suite hands back are in the form this build issues.
-const CURSOR_VERSION: &str = "v2";
-
-/// The cursor field a call that named no cluster writes for the LISTING's cluster scope:
-/// every call of this suite reaches this emulator's own address, which names none.
-const CURSOR_SCOPE_NONE: &str = "";
-
-/// The cursor field a listing carrying no `ControlPanelArn` writes for its filter.
-const CURSOR_FILTER_NONE: &str = "";
-
-/// A cursor in the encoding `ListRoutingControls` issues (an unfiltered listing at the
-/// address naming no cluster, resuming at `arn`), so a token naming a routing control that
-/// is not in the set can be handed back.
-fn cursor_for(arn: &str) -> String {
-    hex::encode(format!(
-        "{CURSOR_VERSION}|{CURSOR_SCOPE_NONE}|{CURSOR_FILTER_NONE}|{arn}"
-    ))
+/// A genuine `NextToken` of the listing every call of this suite asks for (unfiltered, at
+/// the address naming no cluster) resuming at `arn`, minted under the very key the store
+/// this emulator serves from authenticates its tokens with — so a token naming a routing
+/// control that is not in the set can be handed back.
+///
+/// A `NextToken` is opaque and authenticated ([`state::listing_page_token`]), so the only
+/// way to present one for a chosen position is to have the issuing store mint it; a value
+/// assembled beside the store is no token of this call, which
+/// `a_next_token_is_only_valid_for_the_call_that_issued_it` is the table for.
+fn cursor_for(engine: &engine::InMemoryEngine, arn: &str) -> String {
+    let stores = state::stores(engine).expect("the mounted emulator has both stores");
+    let key = stores.lock().page_token_key();
+    state::listing_page_token(&key, None, None, arn)
 }
 
 
@@ -395,15 +391,17 @@ async fn max_results_outside_the_modelled_range_is_refused() {
 
 /// RULE: a `NextToken` is only valid for the call that issued it — it carries the
 /// filter it was issued for and the routing control it resumes at, and a token this
-/// service did not issue (one it cannot decode, or one bound to another
+/// service did not issue (one it cannot read back, or one bound to another
 /// `ControlPanelArn`) is refused with HTTP 400 `ValidationException`.
 ///
 /// Every row here is sent to this emulator's own address, which names no cluster; a token
 /// replayed at another cluster ENDPOINT — the other determinant of which routing controls
 /// are listed — is refused the same way, which `page_token_listing_binding` is the suite
-/// for, both planes being mounted there at a dialable base.
+/// for, both planes being mounted there at a dialable base. A value a caller ASSEMBLED,
+/// however exactly it has the shape of an issued token, is refused the same way too, which
+/// `page_token_authenticity` is the table for.
 ///
-/// A token this service CAN decode names a position in the listing instead, and is
+/// A token this service CAN read back names a position in the listing instead, and is
 /// served from it whether or not the registry still holds that routing control —
 /// `a_page_resumes_at_the_position_a_decodable_token_names` and
 /// `a_deleted_resume_control_does_not_end_the_pagination_walk` are the rows for that.
@@ -419,9 +417,15 @@ async fn a_next_token_is_only_valid_for_the_call_that_issued_it() {
         .and_then(Value::as_str)
         .expect("a set larger than one page issues a NextToken")
         .to_string();
+    // The same token with extra bytes appended, still rendered the way an issued token is:
+    // a value built out of one this call issued, which is not one this call issued.
+    let mut extended =
+        ::aws_smithy_types::base64::decode(&token).expect("an issued token is base64");
+    extended.extend_from_slice(b"|extra");
+    let extended = ::aws_smithy_types::base64::encode(&extended);
 
-    // Rows: the unfiltered token replayed under a filter, under another filter,
-    // and a token this service never issued at all.
+    // Rows: the unfiltered token replayed under a filter, under another filter, and three
+    // values this service never issued at all.
     let cases: Vec<(String, Value)> = vec![
         (
             "a token issued unfiltered, replayed with a filter".to_string(),
@@ -438,17 +442,12 @@ async fn a_next_token_is_only_valid_for_the_call_that_issued_it() {
             json!({ "NextToken": "not-a-token" }),
         ),
         (
-            "a token in a version this build does not know".to_string(),
-            json!({ "NextToken": hex::encode(format!(
-                "v0|{CURSOR_SCOPE_NONE}|{CURSOR_FILTER_NONE}|{}", fleet.arns()[0]
-            )) }),
+            "a value in a token form this build does not issue".to_string(),
+            json!({ "NextToken": format!("v0||{}", fleet.arns()[0]) }),
         ),
         (
-            "a token carrying more fields than the encoding has".to_string(),
-            json!({ "NextToken": hex::encode(format!(
-                "{CURSOR_VERSION}|{CURSOR_SCOPE_NONE}|{CURSOR_FILTER_NONE}|{}|extra",
-                fleet.arns()[0]
-            )) }),
+            "a token of this listing carrying more than the token it was".to_string(),
+            json!({ "MaxResults": 1, "NextToken": extended }),
         ),
     ];
 
@@ -670,15 +669,13 @@ async fn a_deleted_resume_control_does_not_end_the_pagination_walk() {
 ///
 /// The rows are a position before every control, the position of a control that IS
 /// registered, a position between two controls that no control is registered at, and a
-/// position past every control; each is run unpaged and at two page sizes. Every cursor
-/// is built out of the fleet's own ARNs, so it stays inside the modelled `Arn` pattern
-/// `^[A-Za-z0-9:.\/_-]*$` (`smithy_query(query="shape",shape="Arn")`): `arn` is a prefix
-/// of every one of them, and an ARN with one more character sorts straight after the ARN
-/// it extends, which — ARNs of one resource type having equal length — is before the
-/// next one.
+/// position past every control; each is run unpaged and at two page sizes. Every position
+/// is built out of the fleet's own ARNs: `arn` is a prefix of every one of them, and an ARN
+/// with one more character sorts straight after the ARN it extends, which — ARNs of one
+/// resource type having equal length — is before the next one.
 #[tokio::test]
 async fn a_page_resumes_at_the_position_a_decodable_token_names() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let fleet = fleet(&router).await;
     let arns = fleet.arns();
     let last = arns.last().expect("the fleet has routing controls").clone();
@@ -714,7 +711,7 @@ async fn a_page_resumes_at_the_position_a_decodable_token_names() {
                 &router,
                 None,
                 max_results,
-                &cursor_for(&position),
+                &cursor_for(&engine, &position),
                 arns.len(),
                 &case,
             )

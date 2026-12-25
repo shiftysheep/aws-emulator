@@ -12,13 +12,14 @@
 //! carries, an allow from either granting it and a deny from either refusing it. A configuration
 //! nothing allows that write to could never deliver the test message: it is refused HTTP 400
 //! `InvalidParameterException` and NO filter is stored. What that refusal SAYS is the delivery this
-//! service could not make, followed by the AUTHORIZATION ANSWER the write was refused with where a
-//! document in force JUDGED it — the session the write is made as, the action the destination's
+//! service could not make, followed by the AUTHORIZATION ANSWER the write was refused with — the
+//! session the write is made as, the action the destination's
 //! service authorizes it under, the destination resource and the rule that withheld it; a role
-//! whose documents in force mention the write nowhere earns the answer of an implicit deny, while
-//! a role carrying NO permissions document at all judges the write by nothing and earns this
-//! service's own fixed text for the class instead
-//! (`logs_subscription_filter_refusal_separates_grant_from_stream.rs` is that half of the
+//! whose identity-based policies cover the write nowhere earns the answer of an implicit deny,
+//! which a role carrying NO such policy at all earns too, there being no policy of its allowing the
+//! write. This service's own fixed text for the class answers the refusals NO write was attempted
+//! for instead — a stream that takes no record, a role that cannot be assumed
+//! (`logs_subscription_probe_stream_state_sentence.rs` is that half of the
 //! rule's own suite). A
 //! configuration the write is allowed for is stored and reported back.
 //!
@@ -569,9 +570,9 @@ fn rows() -> Vec<Row> {
             governs: Governs::TheFiltersOwnRole,
             served: true,
         },
-        // A role carrying NO identity policy at all: nothing in force judged the delivery, so the
-        // refusal states the stream to check rather than an authorization answer
-        // ([`refusal_message`]).
+        // A role carrying NO identity policy at all: the write is attempted under it and refused,
+        // and what refused it is IAM's default deny — no identity-based policy allows the write,
+        // there being none ([`refusal_message`]).
         Row {
             case: "a role carrying no identity policy at all",
             name: "no-policy",
@@ -730,15 +731,15 @@ fn resolved(
     identity_policy(&written)
 }
 
-/// The whole sentence a refused row must answer. Where a document in force judged the write, that
-/// is the authorization answer of the service that owns the destination — a row whose role carries
-/// an explicit `Deny` is refused BY that deny, whatever else any document states, and a row whose
-/// documents grant the write nowhere by IAM's default deny, which names the action nothing granted.
-/// A row carrying NO permissions document at all is answered by neither: an empty policy set judges
-/// the write no more than it judges anything else, so the refusal carries this service's own fixed
-/// text for the class ([`not_deliverable_stream_state`]), the wording a client retries on
-/// ([`crate::logs_subscription_filter_refusal_separates_grant_from_stream`] is that half of the
-/// rule's own suite).
+/// The whole sentence a refused row must answer: the authorization answer of the service that owns
+/// the destination for the write it was handed and refused — a row whose role carries an explicit
+/// `Deny` is refused BY that deny, whatever else any document states, and every other refused row by
+/// IAM's default deny, which names the action nothing granted. A row carrying NO permissions
+/// document at all is answered by that same default deny: a role with no identity-based policy has
+/// none allowing the write. This service's own fixed text
+/// ([`not_deliverable_stream_state`]) belongs to the refusals NO write was attempted for — a stream
+/// that takes no record, a role that cannot be assumed — which
+/// [`crate::logs_subscription_probe_stream_state_sentence`] is the suite of.
 fn refusal_message(row: &Row, target: &str) -> String {
     let documents: Vec<&(&str, &str, Resource)> = row
         .inline
@@ -746,9 +747,6 @@ fn refusal_message(row: &Row, target: &str) -> String {
         .flatten()
         .chain(row.attached.iter().flatten())
         .collect();
-    if documents.is_empty() {
-        return not_deliverable_stream_state(row.vendor.kind());
-    }
     let reason = if documents.iter().any(|(effect, _, _)| *effect == "Deny") {
         IDENTITY_POLICY_EXPLICIT_DENY.to_string()
     } else {
@@ -763,7 +761,7 @@ fn refusal_message(row: &Row, target: &str) -> String {
     )
 }
 
-/// The sentence a refusal states where nothing answered anything about the write: the delivery that
+/// The sentence a refusal states where NO write was attempted at all: the delivery that
 /// did not go through, closed by the state of the named kind of stream to check — all of it fixed
 /// text for the class. Stated here independently of the crate under test.
 pub(crate) fn not_deliverable_stream_state(label: &str) -> String {
@@ -995,10 +993,16 @@ async fn a_refused_configuration_is_served_once_the_role_is_granted_the_write() 
         "roleArn": role_arn(role),
     });
 
-    // Nothing in force allows the write — the role carries no permissions document at all — and
-    // nothing in force judged it either, so the refusal carries this service's own fixed text and
-    // the group holds no filter.
-    let expected = not_deliverable_stream_state(Vendor::Kinesis.kind());
+    // Nothing in force allows the write — the role carries no permissions document at all — so the
+    // write the put attempts is refused by IAM's default deny, which names the action nothing
+    // granted, and the group holds no filter.
+    let expected = undeliverable(
+        Vendor::Kinesis.kind(),
+        role,
+        PUT_RECORD,
+        &arn,
+        &no_identity_policy_allows(PUT_RECORD),
+    );
     let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
     assert_eq!(
         (status, error_code(&body).as_str(), body["message"].as_str()),

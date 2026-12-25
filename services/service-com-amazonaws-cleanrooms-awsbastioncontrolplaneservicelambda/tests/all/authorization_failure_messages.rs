@@ -2,12 +2,14 @@
 
 //! How Clean Rooms WORDS an authorization failure, over every operation that answers one.
 //!
-//! The rule under test: an `AccessDeniedException` states the authorization decision in
-//! its three parts — the calling principal's ARN, the IAM action (`cleanrooms:` plus the
-//! operation name) and the ARN of the resource the operation addresses, or `*` when the
-//! operation addresses no single resource because its identifiers all travel in the body.
-//! One wording for the whole class, so a client that extracts the principal, the action
-//! and the resource from the message gets all three whichever operation refused it.
+//! The rule under test: an `AccessDeniedException` taken on the caller's IAM policy states
+//! the authorization decision in its three parts — the calling principal's ARN, the IAM action
+//! (`cleanrooms:` plus the operation name) and the ARN of the resource the operation addresses,
+//! or `*` when the operation addresses no single resource because its identifiers all travel in
+//! the body. One wording for the whole class, so a client that extracts the principal, the
+//! action and the resource from the message gets all three whichever operation refused it. A
+//! refusal taken on a MEMBER ABILITY instead is a different decision with a different remedy
+//! and so a different wording — see `super::member_ability_denials`.
 //!
 //! The table rows differ along what the rule generalises over: the operation (and so the
 //! action and the resource it names), the HTTP binding the identifier arrives in (URI
@@ -135,6 +137,15 @@ fn collaboration_calls() -> Vec<CollaborationCall> {
             operation: "GetSchema",
             method: "GET",
             path: |id| format!("/collaborations/{id}/schemas/relation_0"),
+            body: |_| None,
+            resource_scoped: true,
+        },
+        CollaborationCall {
+            // The relations of a collaboration are reportable only to its parties, so a
+            // LISTING of them is refused exactly as a read of one is.
+            operation: "ListSchemas",
+            method: "GET",
+            path: |id| format!("/collaborations/{id}/schemas"),
             body: |_| None,
             resource_scoped: true,
         },
@@ -273,13 +284,25 @@ async fn delete_collaboration_denies_a_collaboration_another_account_owns() {
     }
 }
 
+/// The wording a refusal taken on a MEMBER ABILITY carries instead of [`denial`]: the
+/// membership that was refused, the collaboration whose creator grants in it, and the ability
+/// to add. The whole table of operations gated on an ability lives in
+/// `super::member_ability_denials`; this asserts the boundary between the two classes, that a
+/// membership-scoped ability refusal is NOT worded as an IAM-policy denial.
+fn member_ability_denial(membership_id: &str, collaboration_id: &str, ability: &str, action: &str) -> String {
+    format!(
+        "Membership '{membership_id}' in collaboration '{collaboration_id}' does not have \
+         permission to {action}. Please add the {ability} member ability and try again."
+    )
+}
+
 #[tokio::test]
 async fn a_membership_scoped_denial_names_the_membership_it_was_taken_on() {
     // `StartProtectedQuery` refuses a caller that does not hold the ability the
-    // collaboration grants for it; the operation binds the membership as its URI label,
-    // so that membership is the resource the decision was taken on. Rows vary the
-    // abilities the caller DOES hold, so the refusal is about the missing one and not
-    // about holding none.
+    // collaboration grants for it. That decision is taken on the membership's GRANT, not on
+    // the caller's IAM policy, so it is the member-ability wording and not [`denial`]: the
+    // two have different remedies. Rows vary the abilities the caller DOES hold, so the
+    // refusal is about the missing one and not about holding none.
     for (row, abilities) in [
         vec!["CAN_RECEIVE_RESULTS"],
         vec!["CAN_RUN_JOB"],
@@ -311,7 +334,6 @@ async fn a_membership_scoped_denial_names_the_membership_it_was_taken_on() {
         );
         let membership = joined["membership"].clone();
         let membership_id = membership["id"].as_str().unwrap().to_string();
-        let membership_arn = membership["arn"].as_str().unwrap().to_string();
 
         let (status, body) = emulator
             .call(
@@ -334,8 +356,20 @@ async fn a_membership_scoped_denial_names_the_membership_it_was_taken_on() {
         );
         assert_eq!(
             error_message(&body),
-            denial("StartProtectedQuery", &membership_arn),
-            "case {label:?}: the denial must name the membership it was taken on, got {:?}",
+            member_ability_denial(
+                &membership_id,
+                &collaboration_id,
+                "CAN_QUERY",
+                "run queries"
+            ),
+            "case {label:?}: the denial must name the membership, its collaboration and the \
+             ability to add, got {:?}",
+            error_message(&body)
+        );
+        assert!(
+            !error_message(&body).contains("is not authorized to perform"),
+            "case {label:?}: a member-ability denial must not carry the IAM-policy wording, \
+             got {:?}",
             error_message(&body)
         );
     }

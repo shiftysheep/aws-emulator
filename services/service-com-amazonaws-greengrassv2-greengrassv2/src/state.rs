@@ -33,7 +33,11 @@ pub mod paging;
 pub mod connectivity_info;
 /// The refusals the legacy Greengrass surface answers in the elder envelope.
 pub mod legacy_refusals;
+/// The JSON configuration merge a deployment carries for a component: parsed when the
+/// deployment is created, stored as the service's own serialization of it.
+pub mod configuration_merge;
 pub use component_arns::*;
+pub use configuration_merge::*;
 pub use artifact_validation::*;
 pub use component_artifacts::*;
 pub use connectivity_info::*;
@@ -419,6 +423,26 @@ pub struct TargetDeployments {
     pub revisions: u64,
 }
 
+/// What one accepted request answered, cached against the `@idempotencyToken` it carried
+/// so a repeat of that request replays it.
+///
+/// Idempotency means a retry cannot be told from the original, so the retry answers what
+/// the FIRST call answered rather than what the resource looks like now: the resource that
+/// call created, and the instant it was accepted at — which is the instant the members a
+/// response derives from the clock are derived at
+/// ([`ComponentVersionEntry::status_at`]). `expires_at` is when the entry stops being
+/// replayed ([`IDEMPOTENCY_CACHE_TTL`]).
+#[derive(Debug, Clone)]
+pub struct CachedResult {
+    /// The resource the first request created, as the operation addresses one (a
+    /// deployment id, a component-version ARN).
+    pub resource: String,
+    /// The instant that request was accepted at, which the replayed response is derived at.
+    pub answered_at: SystemTime,
+    /// When this entry stops being replayed.
+    pub expires_at: SystemTime,
+}
+
 /// The Greengrass service role association this account holds: the role's ARN and the
 /// instant it was associated at.
 ///
@@ -460,11 +484,10 @@ pub struct ComAmazonawsGreengrassv2Greengrassv2State {
     /// The deployment that is latest for each `targetArn`, so `isLatestForTarget`
     /// and `historyFilter=LATEST_ONLY` are answered from state.
     pub latest_deployment_by_target: BTreeMap<String, String>,
-    /// A replayed `@idempotencyToken` maps back to the resource the first request
-    /// created, so the replay returns that result instead of creating a duplicate.
-    /// Keys are namespaced by operation (`"<Operation>:<clientToken>"`), and each
-    /// entry carries the instant it stops being replayed.
-    pub idempotency_tokens: BTreeMap<String, (String, SystemTime)>,
+    /// A replayed `@idempotencyToken` maps back to the result the first request
+    /// answered with, so the replay returns that result instead of creating a duplicate.
+    /// Keys are namespaced by operation (`"<Operation>:<clientToken>"`).
+    pub idempotency_tokens: BTreeMap<String, CachedResult>,
     /// The cached tokens in expiry order, so expiring them costs only the entries
     /// that actually expired.
     pub idempotency_expiry: VecDeque<(SystemTime, String)>,
@@ -622,7 +645,14 @@ impl ComAmazonawsGreengrassv2Greengrassv2State {
             let expires_at = now + IDEMPOTENCY_CACHE_TTL;
             if self
                 .idempotency_tokens
-                .insert(key.clone(), (resource.to_string(), expires_at))
+                .insert(
+                    key.clone(),
+                    CachedResult {
+                        resource: resource.to_string(),
+                        answered_at: now,
+                        expires_at,
+                    },
+                )
                 .is_some()
             {
                 // The key was already cached, so its earlier queue entry is stale:
@@ -639,17 +669,17 @@ impl ComAmazonawsGreengrassv2Greengrassv2State {
         }
     }
 
-    /// The resource a replayed idempotency token already created, if its replay
+    /// The result a replayed idempotency token already answered with, if its replay
     /// window has not passed.
     pub fn recall_token(
         &self,
         operation: &str,
         token: Option<&str>,
         now: SystemTime,
-    ) -> Option<String> {
+    ) -> Option<CachedResult> {
         let token = token?;
-        let (resource, expires_at) = self.idempotency_tokens.get(&format!("{operation}:{token}"))?;
-        (*expires_at > now).then(|| resource.clone())
+        let cached = self.idempotency_tokens.get(&format!("{operation}:{token}"))?;
+        (cached.expires_at > now).then(|| cached.clone())
     }
 
     /// Record a deployment as the newest revision for its target.

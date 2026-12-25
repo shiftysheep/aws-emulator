@@ -246,14 +246,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !can_export {
             return Err(StartAnalysisLogExportErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    // Worded as every authorization failure of this service is worded
-                    // (`st::authorization_denied_message`): the principal, the action and
-                    // the resource. This operation binds the membership identifier as its
-                    // URI label, so the membership is the resource the decision was taken
-                    // on — the same refusal `StartProtectedQuery`, `StartProtectedJob` and
-                    // `CreateIntermediateTable` answer a membership that was not granted
-                    // the ability they need.
-                    message: Some(st::authorization_denied_message(Self::NAME, &membership.arn)),
+                    // The decision was taken on the membership's GRANT, not on the caller's IAM
+                    // policy, so it is worded as every member-ability refusal of this service is
+                    // (`st::member_ability_denied_message`): the membership that was refused, the
+                    // collaboration whose creator grants in it, and the ability to add. The IAM
+                    // wording would send the reader to edit a policy that decided nothing here.
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_EXPORT_QUERY_ANALYSIS_LOG,
+                    )),
                     reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )

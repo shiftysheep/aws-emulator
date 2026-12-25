@@ -28,7 +28,9 @@
 //! caller that resolves AWS's own hosts ([`served_endpoint_authority`]) — and, for a request
 //! that reached this process through a front end rather than from the client directly, the
 //! address that front end states the client dialled ([`forwarded_emulator_endpoint`],
-//! [`forwarded_scheme`]), which is the only statement of it that survives the hop.
+//! [`forwarded_scheme`]), which is the only statement of it that survives the hop, and for a
+//! client that resolves one of AWS's own hostnames onto this deployment, the PORT of this
+//! emulator's front door it dialled that host at ([`dialled_emulator_port`]).
 //!
 //! Services still carrying their own copy of these: this module postdates them, and
 //! `grep -rln 'EMULATOR_PATH_NAMESPACE' services/*/src` lists them (today the API Gateway,
@@ -456,6 +458,41 @@ pub fn emulator_endpoint_authority(
 /// The zone a service names an endpoint of its own in when the address this emulator is
 /// reached at names no zone ([`announced_zone_of_authority`]).
 pub const LOOPBACK_ZONE: &str = "localhost";
+
+/// The address every plane this emulator opens is SERVED at: this machine's loopback, which is
+/// where the core binds its listeners unless the operator names another address.
+///
+/// THE address half of [`names_the_loopback_interface`], whose predicate half says which hosts
+/// name that interface: a host naming it resolves here, and what a control plane publishes for
+/// a resource of its own is an authority of this interface. Held once so the name service of an
+/// execution environment and the resolvers of a VPC cannot disagree about which address that is
+/// ([`loopback_address_of`], the one reading of what such a host resolves to).
+pub const SERVED_LOOPBACK_ADDRESS: ::std::net::Ipv4Addr = ::std::net::Ipv4Addr::LOCALHOST;
+
+/// The address a host naming this machine's loopback interface resolves to, and `None` for
+/// every other host.
+///
+/// Which hosts those are is [`names_the_loopback_interface`]'s reading. What each resolves to
+/// is this one: a host that IS an IPv4 address of that interface resolves to the address it
+/// names — resolving an address literal is a conversion rather than a lookup — and every other
+/// spelling of the interface to the address this emulator serves on
+/// ([`SERVED_LOOPBACK_ADDRESS`]).
+///
+/// THE reading for a resolver of this emulator, so a client that resolves an endpoint's host
+/// through its language's own calls and one that asks the resolver of its VPC for it are
+/// answered the same address.
+#[must_use]
+pub fn loopback_address_of(host: &str) -> Option<::std::net::Ipv4Addr> {
+    if !names_the_loopback_interface(host) {
+        return None;
+    }
+    let named = host_only(host.trim()).trim_end_matches('.');
+    Some(
+        named
+            .parse::<::std::net::Ipv4Addr>()
+            .unwrap_or(SERVED_LOOPBACK_ADDRESS),
+    )
+}
 
 /// The most octets ONE DNS label may hold (RFC 1035).
 pub const MAX_DNS_LABEL_LENGTH: usize = 63;
@@ -1141,7 +1178,9 @@ pub fn carries_a_dot_segment(request_path: &str) -> bool {
 ///
 /// Composed from the two readings above, so no service writes a third rule for which address
 /// is this emulator's own: the endpoint a request ADDRESSED when the caller resolves nothing
-/// else ([`reached_emulator_endpoint_of_parts`]), else the one this process is SERVED at
+/// else ([`reached_emulator_endpoint_of_parts`]), else this process's own host carrying the port
+/// the request was dialled at on one of AWS's own endpoint hosts ([`dialled_emulator_port`]),
+/// else the one this process is SERVED at
 /// ([`served_endpoint_authority`], the base `OperationContext::endpoint` reports). `None` for
 /// an emulator served on no port that no request addressed directly — an in-process call with
 /// no socket behind it, where there is no address of this process to publish.
@@ -1154,6 +1193,7 @@ pub fn reached_emulator_host_and_port(
     served_base: &str,
 ) -> Option<(String, u16)> {
     let authority = reached_emulator_endpoint_of_parts(parts)
+        .or_else(|| served_at_dialled_port(parts, served_base))
         .or_else(|| served_endpoint_authority(served_base))?;
     let host = host_only(&authority).to_string();
     if host.is_empty() {
@@ -1169,6 +1209,64 @@ pub fn reached_emulator_host_and_port(
 /// 443 — what [`reached_emulator_host_and_port`] reports for such an address.
 pub const IMPLICIT_HTTPS_PORT: u16 = 443;
 
+/// The PORT of THIS emulator a request was dialled at, read off an address it states whose HOST
+/// is one AWS publishes its own endpoints at ([`addresses_an_aws_endpoint`]).
+///
+/// AWS serves every endpoint of its own at the DEFAULT port of the scheme it is dialled over
+/// ([`default_port_of_scheme`]), so such a host carrying ANY OTHER port names no endpoint of
+/// AWS's: the client's own resolution maps that name onto this deployment — an entry in its hosts
+/// file, a front end answering for those names, a published port forwarded to this process — and
+/// the port it dialled is the port of this emulator's front door it reached. It is the one half of
+/// that address an announcement may carry: the HOST is not, because a client that resolves it
+/// anywhere else leaves the emulated environment, so an announcement spells the port with a host
+/// this process answers on.
+///
+/// Read from the places a request carries the address it was dialled at, in the order
+/// [`reached_emulator_endpoint_of_parts`] reads them: what a forwarding front end states the
+/// client dialled IT at ([`forwarded_authority`]), then the `Host` header and an absolute-form
+/// request target.
+///
+/// `None` for every other request — one that states an address of this emulator (whose whole
+/// authority that reading takes), one that names an endpoint of AWS's at its scheme's own port,
+/// and one that states no port at all, which says nothing about this process's front door.
+#[must_use]
+pub fn dialled_emulator_port(parts: &::http::request::Parts) -> Option<u16> {
+    let host_header = parts
+        .headers
+        .get(::http::header::HOST)
+        .and_then(|value| value.to_str().ok());
+    [
+        forwarded_authority(&parts.headers),
+        addressed_host(&parts.uri.to_string(), host_header),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|authority| is_host_shaped(authority) && addresses_an_aws_endpoint(authority))
+    .find_map(|authority| dialled_port_of(&authority))
+}
+
+/// The port `authority` names where it is not one the scheme an HTTP endpoint is named with
+/// serves on by default ([`default_port_of_scheme`]) — the reading behind
+/// [`dialled_emulator_port`], for an authority already known to name an endpoint host of AWS's.
+fn dialled_port_of(authority: &str) -> Option<u16> {
+    let port = u16::try_from(addressed_port(Some(authority))?).ok()?;
+    let names_a_default = [IMPLICIT_HTTPS_PORT, IMPLICIT_HTTP_PORT].contains(&port);
+    (port != 0 && !names_a_default).then_some(port)
+}
+
+/// The address this process is SERVED at carrying the PORT a request was dialled at on one of
+/// AWS's own endpoint hosts ([`dialled_emulator_port`]): the front door that caller reached,
+/// spelled with a host this emulator answers on.
+///
+/// `None` where the request states no such port, and where this process is served at no address
+/// at all — an emulator served on no port has no front door to spell.
+fn served_at_dialled_port(parts: &::http::request::Parts, served_base: &str) -> Option<String> {
+    let port = dialled_emulator_port(parts)?;
+    let served = served_endpoint_authority(served_base)?;
+    let host = host_only(&served);
+    (!host.is_empty()).then(|| host_port_authority(host, port))
+}
+
 /// The `host[:port]` this emulator ANNOUNCES an address of its own at, for the request
 /// `parts` on a process served at `served_base` — the whole of the reading a plane served at
 /// this emulator's FRONT DOOR announces an address by, so no service writes the chain out a
@@ -1177,9 +1275,15 @@ pub const IMPLICIT_HTTPS_PORT: u16 = 443;
 /// * the EMULATOR'S OWN endpoint this request addressed, port included
 ///   ([`reached_emulator_endpoint_of_parts`]) — a client configured with one local endpoint
 ///   resolves nothing else, so it is handed back the very address it is already talking to;
+/// * else this process's own host carrying the PORT the request was dialled at on one of AWS's
+///   own endpoint hosts ([`dialled_emulator_port`]) — AWS answers those hosts at the default
+///   port of the scheme they are dialled over, so any other port is the front door of THIS
+///   emulator the client reached through its own resolution of that name, and the announcement
+///   is rooted there rather than at the port this process reports for itself;
 /// * else the address this process is SERVED at ([`served_endpoint_authority`]) for a request
-///   that addressed one of AWS's own hosts instead, an in-process call of another service
-///   included, so that caller is announced the one address this process answers on;
+///   that addressed one of AWS's own hosts and stated no port of this emulator's, an in-process
+///   call of another service included, so that caller is announced the one address this process
+///   answers on;
 /// * else the base an emulator served on no port at all reports
 ///   ([`emulator_endpoint_authority`]'s reading of it, applied to `served_base`) — a host
 ///   nothing resolves, which is the truth about such a deployment rather than a name of
@@ -1203,7 +1307,7 @@ pub fn announced_emulator_authority(
     parts: &::http::request::Parts,
     served_base: &str,
 ) -> String {
-    announced_authority_over(reached_emulator_endpoint_of_parts(parts), served_base)
+    announced_authority_over(reached_emulator_endpoint_of_parts(parts), parts, served_base)
 }
 
 /// [`announced_emulator_authority`] for an address that is PERSISTED and handed to LATER
@@ -1235,6 +1339,7 @@ pub fn announced_bound_emulator_authority(
     announced_authority_over(
         reached_emulator_endpoint_of_parts(parts)
             .filter(|authority| host_names_the_bound_interface(authority)),
+        parts,
         served_base,
     )
 }
@@ -1242,8 +1347,18 @@ pub fn announced_bound_emulator_authority(
 /// The two readings above over the endpoint this request reached, so the composition behind both
 /// is stated once: `reached` is that endpoint where the reading takes it, and `served_base` the
 /// base this process reports for itself.
-fn announced_authority_over(reached: Option<String>, served_base: &str) -> String {
+///
+/// Behind that endpoint stands the one other thing a request can state about where it arrived —
+/// the PORT of this emulator's front door, stated on a host of AWS's own
+/// ([`served_at_dialled_port`]) — and behind both the address this process is served at, for a
+/// caller that stated nothing about where it dialled.
+fn announced_authority_over(
+    reached: Option<String>,
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> String {
     reached
+        .or_else(|| served_at_dialled_port(parts, served_base))
         .or_else(|| served_endpoint_authority(served_base))
         .unwrap_or_else(|| url_authority(served_base).trim_end_matches('/').to_string())
 }
@@ -1560,8 +1675,10 @@ mod tests {
         // The rows span what the composition generalises over: the address a client reached
         // this emulator at (an IPv4 literal with a port, a loopback name, a bracketed IPv6
         // literal), what a forwarding front end states about that address, a caller that
-        // addressed one of AWS's own hosts on a served emulator and on an unserved one, and
-        // a caller that named no host at all in either case.
+        // addressed one of AWS's own hosts on a served emulator and on an unserved one, the
+        // PORT such a caller dialled that host at (which is this emulator's front door, and
+        // is nothing of the sort when it is the port that host's scheme serves), and a caller
+        // that named no host at all in either case.
         type Row = (
             &'static str,
             &'static str,
@@ -1609,6 +1726,27 @@ mod tests {
                 "127.0.0.1:40305",
             ),
             (
+                "a caller that dialled one of AWS's own hosts at this emulator's front door",
+                "https://127.0.0.1:40305",
+                Some("s3.us-west-2.amazonaws.com:43379"),
+                &[],
+                "127.0.0.1:43379",
+            ),
+            (
+                "a front end that states the client dialled one of AWS's own hosts at a port",
+                "https://emulator.test:8443",
+                Some("polly.eu-west-1.amazonaws.com"),
+                &[("x-forwarded-host", "polly.eu-west-1.amazonaws.com:33385")],
+                "emulator.test:33385",
+            ),
+            (
+                "a caller that dialled one of AWS's own hosts at the port its scheme serves",
+                "https://127.0.0.1:40305",
+                Some("s3.us-west-2.amazonaws.com:443"),
+                &[],
+                "127.0.0.1:40305",
+            ),
+            (
                 "a caller naming no host, on an emulator served at a name",
                 "https://emulator.test:8443",
                 None,
@@ -1619,6 +1757,13 @@ mod tests {
                 "a caller that resolves AWS's own hosts, on an unserved emulator",
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
                 Some("s3.us-west-2.amazonaws.com"),
+                &[],
+                "emulator.invalid",
+            ),
+            (
+                "a port dialled on one of AWS's own hosts, on an unserved emulator",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                Some("s3.us-west-2.amazonaws.com:43379"),
                 &[],
                 "emulator.invalid",
             ),
@@ -2079,6 +2224,42 @@ mod tests {
         }
     }
 
+    /// RULE: a host naming this machine's loopback interface resolves to the address it names
+    /// where it IS one of that interface's addresses, and to the address this emulator serves
+    /// on for every other spelling of it; every other host resolves to nothing here.
+    ///
+    /// The rows span what the rule generalises over: the served address itself, another
+    /// address of the interface, a literal carrying a port and a rooted one, the reserved name
+    /// and names under its zone, and the hosts outside the class — a routable address and a
+    /// name of another zone.
+    #[test]
+    fn a_host_of_the_loopback_interface_resolves_to_the_address_it_stands_for() {
+        // (the host, the address it resolves to)
+        let cases: &[(&str, Option<::std::net::Ipv4Addr>)] = &[
+            ("127.0.0.1", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("127.0.0.2", Some(::std::net::Ipv4Addr::new(127, 0, 0, 2))),
+            (
+                "127.0.0.53:9297",
+                Some(::std::net::Ipv4Addr::new(127, 0, 0, 53)),
+            ),
+            ("127.0.0.9.", Some(::std::net::Ipv4Addr::new(127, 0, 0, 9))),
+            ("localhost", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("LOCALHOST:8443", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("db.localhost", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("::1", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("10.0.0.1", None),
+            ("rds.us-west-2.amazonaws.com", None),
+            ("", None),
+        ];
+        for (host, expected) in cases {
+            let answered = loopback_address_of(host);
+            assert_eq!(
+                answered, *expected,
+                "case {host:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_host_names_this_machines_loopback_interface_when_it_is_a_spelling_of_it() {
         // The rows span what the reading generalises over: the loopback literals and the
@@ -2308,7 +2489,9 @@ mod tests {
         // The rows span what the reading generalises over: the loopback literal with and
         // without a port, the loopback NAME, a bracketed IPv6 literal (whose own colons live
         // inside its brackets), and a request that addressed one of AWS's own hosts — the
-        // caller that resolves them, so the SERVED base answers instead, or nothing does.
+        // caller that resolves them, so the SERVED base answers instead, or nothing does, and
+        // the one that dialled such a host at this emulator's own front door, whose PORT is
+        // what it reached and is reported with the host this process is served at.
         let cases: &[OwnAddressRow] = &[
             ("127.0.0.1:9297", UNSERVED, Some(("127.0.0.1", 9297))),
             ("127.0.0.1", UNSERVED, Some(("127.0.0.1", IMPLICIT_HTTPS_PORT))),
@@ -2319,7 +2502,13 @@ mod tests {
                 "https://127.0.0.1:35117",
                 Some(("127.0.0.1", 35117)),
             ),
+            (
+                "rds.us-east-1.amazonaws.com:43379",
+                "https://127.0.0.1:35117",
+                Some(("127.0.0.1", 43379)),
+            ),
             ("rds.us-east-1.amazonaws.com", UNSERVED, None),
+            ("rds.us-east-1.amazonaws.com:43379", UNSERVED, None),
         ];
 
         for (host, served_base, expected) in cases {
@@ -2507,7 +2696,8 @@ mod tests {
 
         // The rows differ along what the composition generalises over: what the request states
         // about where it arrived (nothing, the served socket, another port, one of AWS's own
-        // hosts), what a front end states ahead of it, and which scheme that front end states
+        // hosts, one of AWS's own hosts dialled at a port of this emulator), what a front end
+        // states ahead of it, and which scheme that front end states
         // (none, each of the two an address of this emulator is dialled over in either case, and
         // one no address of it is dialled over).
         /// One row of the announced-base table: what the row is about, the headers the request
@@ -2520,6 +2710,11 @@ mod tests {
                 "a caller that addressed one of AWS's own hosts",
                 &[("host", "s3.us-east-1.amazonaws.com")],
                 SERVED,
+            ),
+            (
+                "one of AWS's own hosts, dialled at the front door of this emulator",
+                &[("host", "s3.us-east-1.amazonaws.com:37623")],
+                "https://127.0.0.1:37623",
             ),
             (
                 "the emulator's own endpoint, as the client dialled it",
@@ -2605,7 +2800,8 @@ mod tests {
         // The rows differ along what the request states about where it arrived: nothing, the
         // loopback interface this process is bound on (as a literal, as the name RFC 6761
         // reserves for it, bracketed IPv6, and stated by a forwarding front end), one of AWS's
-        // own hosts, another service's host, an address of a host this process does not answer
+        // own hosts (and one of them dialled at a port of this emulator's front door), another
+        // service's host, an address of a host this process does not answer
         // on, and a value that is no host — crossed with a process served at no address at all.
         /// One row: what it is about, the headers the request carries, whether the row's process
         /// is served at [`SERVED`], and the authority a stored address carries.
@@ -2653,6 +2849,12 @@ mod tests {
                 &[("host", "s3.us-east-1.amazonaws.com")],
                 true,
                 "127.0.0.1:46365",
+            ),
+            (
+                "one of AWS's own hosts, dialled at the front door of this emulator",
+                &[("host", "bedrock-agentcore.us-west-2.amazonaws.com:37623")],
+                true,
+                "127.0.0.1:37623",
             ),
             (
                 // The address a caller would have a later reader of the stored resource dial:

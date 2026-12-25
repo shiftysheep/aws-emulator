@@ -199,6 +199,22 @@ fn principal_is_withdrawn(harness: &Harness, access_key_id: &str) -> bool {
     sts_store::credential_principal_is_withdrawn(&*harness.engine, access_key_id)
 }
 
+/// Move this emulator's own clock PAST the span a delete takes to reach a credential already
+/// issued for the identity it took away
+/// (`iam::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS`): the account stops holding the role
+/// at the instant of the delete, while the credentials it issued keep resolving for that span, so
+/// a case that reads the far side of the boundary crosses it on the clock rather than by waiting.
+fn past_the_withdrawal_propagation(harness: &Harness) {
+    let span = ::std::time::Duration::from_secs(
+        u64::try_from(
+            ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS,
+        )
+        .expect("the propagation span is a count of seconds"),
+    );
+    ::service_common::clock::advance(&*harness.engine, span)
+        .expect("the shared in-memory engine holds a clock store");
+}
+
 /// THE RULE: the session a vend recorded names the association's role, and carries the id the
 /// account's IAM holds that role under — nothing for a role it holds no record of — and every
 /// credential vended resolves to a principal rather than to nobody.
@@ -236,8 +252,10 @@ async fn a_vended_session_records_the_role_id_the_account_holds() {
 }
 
 /// THE BOUNDARY the recorded id is carried for: deleting the role a session was minted from
-/// withdraws it, and creating a role again under the same name — a new id behind the same ARN —
-/// leaves it withdrawn, while a session minted from that role AFTER the recreation resolves.
+/// withdraws it — once that going has reached the services that resolve a credential, a
+/// propagation span after the delete — and creating a role again under the same name, a new id
+/// behind the same ARN, leaves it withdrawn, while a session minted from that role AFTER the
+/// recreation resolves.
 #[tokio::test]
 async fn deleting_or_replacing_the_recorded_role_withdraws_the_session() {
     let harness = harness_with_iam();
@@ -252,6 +270,14 @@ async fn deleting_or_replacing_the_recorded_role_withdraws_the_session() {
         );
 
         delete_role(&harness, row.role_name).await;
+        // The going of the role reaches a credential already issued for it one propagation span
+        // later, which this case crosses on the emulator's own clock.
+        assert!(
+            !principal_is_withdrawn(&harness, &access_key_id),
+            "case {:?}: the credential must still resolve on the call right after the delete",
+            row.case
+        );
+        past_the_withdrawal_propagation(&harness);
         assert!(
             principal_is_withdrawn(&harness, &access_key_id),
             "case {:?}: deleting the role the session was minted from must withdraw it",

@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteNotebook
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteNotebook`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteNotebook::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes a stored notebook from its domain in [`crate::state`], so the next `GetNotebook`
+//! answers `ResourceNotFoundException` and `ListNotebooks` no longer reports it.
+//!
+//! The operation is `@idempotent` and models NO `ResourceNotFoundException` (smithy_query
+//! operation="DeleteNotebook"), alone among this service's deletes, so the END STATE the
+//! caller asked for — this domain holds no notebook under this identifier — is what the call
+//! answers for: a repeat of the delete, and a delete naming a notebook nothing created,
+//! answer the same 200 the delete that removed one does, because the modelled error channel
+//! has no way to report a miss and a refusal the model does not declare is not one this
+//! service may invent.
+//!
+//! Authorization is still decided first, the way every domain-scoped handler decides it: a
+//! DataZone permission is held ON a domain, so an identifier this account holds no domain
+//! under is refused as a permission the caller does not hold
+//! ([`crate::state::not_permitted_message`]) rather than answered.
+//!
+//! The notebook is taken from the LIVE domain's own map, the same liveness rule `GetNotebook`
+//! resolves one by, so this call removes exactly the notebook that read reports; a domain
+//! whose delete is under way already reports none of its notebooks, so the end state holds
+//! there without this call writing anything.
+//!
+//! Nothing stored in this service holds work on a notebook that the removal could conflict
+//! with — the operations that would start some (`StartNotebookSync`, `StartNotebookRun`) are
+//! scaffolds with issues of their own — so the modelled `ConflictException` has no state to
+//! report here. The output shape carries no members and no status, so there is no
+//! in-progress state to report and nothing for the clock to settle: the removal is complete
+//! when the call returns.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +163,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteNotebook` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteNotebookErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        use crate::state::{not_permitted_message, now_ms};
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteNotebookErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, as it does for every domain-scoped call: a permission
+        // is held ON a domain, so a caller holds none on an identifier this account holds
+        // no domain under, and the request is denied before any resource is resolved
+        // rather than answered.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DeleteNotebookErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The removal, from the LIVE domain's own notebook map — the same rule
+        // `GetNotebook` resolves one by, so this call takes exactly the notebook that read
+        // reports. A domain whose delete is under way holds no notebook a caller still
+        // reaches, so the end state already holds for it and nothing is written.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteNotebook"))
+        // An identifier this domain holds no notebook under leaves the map as it is: the
+        // operation is `@idempotent` and models no miss, so the answer is the same 200 the
+        // delete that removed one gets. A `clientToken` a `CreateNotebook` recorded for a
+        // notebook this call takes resolves to nothing afterwards — the record is read back
+        // through the domain's own notebook map — and the next call to settle the clock
+        // releases it, so no replay of that token answers with a notebook the store no
+        // longer holds.
+        if let Some(domain) = store.live_domain_mut(&input.domain_identifier) {
+            domain.notebooks.remove(&input.identifier);
+        }
+        Ok(DeleteNotebookOutput {})
     }
 }

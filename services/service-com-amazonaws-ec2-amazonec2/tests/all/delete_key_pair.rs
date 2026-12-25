@@ -429,11 +429,7 @@ async fn delete_key_pair_refuses_a_request_it_cannot_read() {
             "a name one character past the published maximum",
             vec![param("KeyName", &"n".repeat(256))],
             "InvalidParameterValue",
-            format!(
-                "Value ({}) for parameter keyName is invalid. \
-                 A key pair name accepts at most 255 characters",
-                "n".repeat(256)
-            ),
+            "Value for parameter KeyName is invalid. Length exceeds maximum of 255.".to_string(),
         ),
         (
             "a name outside ASCII",

@@ -312,6 +312,10 @@ pub fn apply_device_update(
     }
     record.last_updated_at = now;
     record.version_number += 1;
+    // The device reported it, so the job's own counters account for the status from this
+    // instant rather than after a fan-out
+    // (`JobExecutionRecord::progress_counted_at`).
+    record.count_progress_at(now);
     Ok(())
 }
 

@@ -165,7 +165,7 @@ pub fn resolution_of(
                 addresses: published,
             };
         }
-        if served.is_some_and(|served| served.published_name_authority(&named).is_some()) {
+        if published_nowhere(served, &named) {
             return Resolution::default();
         }
         return itself(named, IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -176,7 +176,17 @@ pub fn resolution_of(
     // answers a connection opened there). A RESOURCE's own host is not one of them: what a
     // control plane publishes for a resource is the address of the listener the core opened
     // for it, which resolves through the register of those planes instead.
-    if super::guest_service_endpoint::names_a_service_endpoint(&named) {
+    //
+    // UNLESS the service that OWNS the resource the name would address publishes NOTHING under
+    // it: that service holds the authority for the name
+    // (`service_common::published_resource_names`), exactly as it does for a name in the zone
+    // this emulator announces its own names in above, so a name it states does not exist is not
+    // answered with the endpoint address. Such a name is left to the resolver of the VPC the
+    // function is attached to, below — the one place a name AWS publishes nowhere publicly is
+    // published at all.
+    if super::guest_service_endpoint::names_a_service_endpoint(&named)
+        && !published_nowhere(served, &named)
+    {
         return itself(
             named,
             IpAddr::V4(super::guest_service_endpoint::ENDPOINT_ADDRESS),
@@ -217,6 +227,21 @@ fn itself(named: String, address: IpAddr) -> Resolution {
         aliases: Vec::new(),
         addresses: vec![address],
     }
+}
+
+/// Whether the service that holds the AUTHORITY for `name` publishes NOTHING under it — the
+/// name that does not exist its own zone says it is
+/// (`service_common::published_resource_names`, read through the same handle the published
+/// addresses are).
+///
+/// `false` for a name that resolves and for one no service of this emulator covers: neither is a
+/// name any zone here establishes the absence of, so each is left to the readings that follow.
+///
+/// Read by the socket seam as well ([`super::guest_socket`]): a name no resolver of this
+/// environment answers is not reached by name either, so the two cannot disagree about which
+/// names this environment can reach at all.
+pub(crate) fn published_nowhere(served: Option<&AuthoritativeDnsPlane>, name: &str) -> bool {
+    served.is_some_and(|served| served.published_name_authority(name).is_some())
 }
 
 /// What this environment's resolver answers ONE question about `name` with: the names it

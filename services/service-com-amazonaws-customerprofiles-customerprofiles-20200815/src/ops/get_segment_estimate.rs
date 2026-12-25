@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSegmentEstimate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSegmentEstimate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSegmentEstimate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Gets the result of a segment estimate query: the record the create stored under the
+//! `EstimateId` is reported as the clock has it at this instant — `RUNNING` until the query's
+//! answer falls due, then the count it came to ([`crate::state::segment_estimates`]). A
+//! reporting operation: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +153,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSegmentEstimate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSegmentEstimateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSegmentEstimate"))
+        // A domain is a regional resource, so the estimates under it are read only through
+        // the Region it was created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // "Gets the result of a segment estimate query": a reporting operation, so this
+        // answers from the stored record and the clock alone and writes nothing. The answer
+        // the query is owed is resolved on every read
+        // ([`crate::state::StoredSegmentEstimate::reported`]), so two reads at one instant
+        // agree and nothing moves because a caller polled.
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+        let domain = store
+            .domain(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        // "The query Id passed by a previous CreateSegmentEstimate operation": an id no
+        // create of this domain minted names no query, so there is no result to report.
+        let estimate = domain
+            .segment_estimates
+            .get(&input.estimate_id)
+            .ok_or_else(|| {
+                not_found(crate::state::segment_estimate_not_found(&input.estimate_id))
+            })?;
+        let reported = estimate.reported(now);
+
+        Ok(GetSegmentEstimateOutput {
+            // Both identifiers are echoed as the request addressed them — `EstimateId` is
+            // "[t]he QueryId which is the same as the value passed in QueryId" — so a caller
+            // polling several queries tells the answers apart by the response alone.
+            domain_name: Some(input.domain_name),
+            estimate_id: Some(estimate.estimate_id.clone()),
+            status: Some(reported.status),
+            estimate: reported.estimate,
+            message: reported.message,
+            // `StatusCode` is this response's `@httpResponseCode`, so it carries the status
+            // this operation succeeds with rather than a status of its own: the status of the
+            // QUERY is `Status`.
+            status_code: i32::from(Self::SUCCESS_STATUS),
+        })
     }
+}
+
+/// A resource the request addressed — the domain, or the estimate query in it — is not
+/// stored.
+fn not_found(message: String) -> GetSegmentEstimateError {
+    GetSegmentEstimateErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> GetSegmentEstimateError {
+    GetSegmentEstimateErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

@@ -33,7 +33,7 @@
 use bytes::Bytes;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness};
-use crate::get_media::split_payload;
+use crate::get_media::{assert_same_media_apart_from_credentials, split_payload};
 use crate::refusal_message_fidelity::message;
 
 /// The media every stream in this suite is seeded with: three chunks of different lengths
@@ -246,10 +246,13 @@ async fn a_companion_member_the_selector_type_does_not_read_is_ignored() {
                 expected_numbers,
                 "case {case:?}: expected fragments {expected_numbers:?}"
             );
-            assert_eq!(
-                response.body(),
+            // The payload the baseline answers, chunk for chunk, each read's own resumption
+            // credential aside ([`assert_same_media_apart_from_credentials`]).
+            assert_same_media_apart_from_credentials(
+                &format!("{case}: the payload {base_case:?} answers"),
                 base_response.body(),
-                "case {case:?}: the payload must be the one {base_case:?} answers"
+                response.body(),
+                &expected_media,
             );
         }
     }

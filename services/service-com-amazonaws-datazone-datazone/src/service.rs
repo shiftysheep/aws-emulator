@@ -26,8 +26,8 @@
 //!   policies do not allow the action is refused before any handler reads or writes anything,
 //!   and the request is then served by the very operation the generated routing table holds —
 //!   or, for the few operations this service serves through a front of its own, by that front
-//!   behind the same decision: the one constraint clause whose wording depends on the BINDING
-//!   that carried the value it refused, which the refusal seam below cannot see (see
+//!   behind the same decision: the one constraint clause whose wording depends on the
+//!   OPERATION that was named, which the refusal seam below cannot see (see
 //!   [`ranged_body_members`]), the traversal depth the graph query's own maximum does not
 //!   bound (see [`unenforced_traversal_depth`]), and the media type a modelled blob
 //!   `@httpPayload` is announced under (see [`payload_media_type`]).
@@ -93,8 +93,8 @@ pub mod validation_message;
 /// publishes on its own endpoint.
 pub mod data_portal;
 
-/// The one constraint clause whose wording depends on where the request carried the value it
-/// refused: a `@range` broken by a member the BODY carried.
+/// The one constraint clause whose wording depends on which operation the request named: a
+/// `@range` broken by a member the request body carried.
 mod ranged_body_members;
 
 /// Whether IAM lets a request perform the action it asks for: the decision AWS takes in front
@@ -113,6 +113,10 @@ mod payload_media_type;
 /// a graph query asks to be traversed.
 mod unenforced_traversal_depth;
 
+/// Which error class a refusal of the resource-tagging plane names in `x-amzn-errortype`: the
+/// shared tagging layer's own, rather than a shape this model declares.
+pub(crate) mod error_type_locator;
+
 /// The `com-amazonaws-datazone-datazone` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -128,8 +132,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     data_portal: data_portal::DataPortalRoute<Eng>,
     /// Every modelled operation of this service behind the authorization decision AWS takes
     /// in front of a handler ([`authorization`]), holding the fronts this service serves some
-    /// of those operations through — the front that states the value a `@range` clause refused
-    /// when the BODY carried it, one per operation whose model can carry such a member (see
+    /// of those operations through — the front that states the value a `@range` clause
+    /// refused, one per operation that states it (see
     /// [`ranged_body_members`]), the one that serves a graph traversal deeper than the model's
     /// own maximum (see [`unenforced_traversal_depth`]), and the one that announces the media
     /// type a modelled blob `@httpPayload` is served under (see [`payload_media_type`]) — so
@@ -166,28 +170,25 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             protocol: rest_json_error_body::DataZoneRestJson::new(),
             data_portal: data_portal::DataPortalRoute::new(Arc::clone(&engine)),
-            // Every operation whose model can carry a `@range` member in the REQUEST BODY:
-            // the five searches, which take `maxResults` there, and the graph query, whose
-            // `match` clauses carry `relationPattern.maxPathLength`. Which binding carried a
-            // refused value is read off the operation's own input schema
-            // (`ranged_body_members::carried_in_the_body`), so this list decides only which
-            // operations are served through the front, never how a clause is worded. The
-            // fronts sit BEHIND the authorization gate, which decides every modelled operation
-            // of this service.
+            // The operations whose `@range` clause STATES the value it refused: the searches
+            // over a domain's user and group profiles, the one plane of this service the live
+            // wire is recorded stating it for (see [`ranged_body_members`]). Every other
+            // operation — the searches over the catalog, the listings that bind `maxResults`
+            // to the query string, the graph query — names the member alone, which is what the
+            // generated walk and the refusal seam below already word, so none of them is
+            // served through this front. The fronts sit BEHIND the authorization gate, which
+            // decides every modelled operation of this service.
             authorized: authorization::Gated::new(engine, {
                 let mut fronts = ranged_body_front![
-                    crate::ops::search::Search<Eng>,
                     crate::ops::search_group_profiles::SearchGroupProfiles<Eng>,
-                    crate::ops::search_listings::SearchListings<Eng>,
-                    crate::ops::search_types::SearchTypes<Eng>,
                     crate::ops::search_user_profiles::SearchUserProfiles<Eng>,
                 ];
-                // The graph query reaches that front THROUGH the one that serves a traversal
-                // deeper than the model's own maximum, which this service does not apply to
-                // the value a request states (see [`unenforced_traversal_depth`]): the depth
-                // is put at the deepest walk the service runs before anything validates it,
-                // and every other bound of this operation's body is then stated exactly as
-                // every other operation above states one.
+                // The graph query is served through the front that takes a traversal deeper
+                // than the model's own maximum, which this service does not apply to the value
+                // a request states (see [`unenforced_traversal_depth`]): the depth is put at
+                // the deepest walk the service runs before anything validates it, and every
+                // other bound of this operation's body is then refused exactly as the
+                // generated walk refuses one.
                 fronts.insert(
                     <crate::ops::query_graph::QueryGraph<Eng> as smithy_server_runtime::Operation>::NAME,
                     Box::new(unenforced_traversal_depth::ServedAtTheDeepestWalk::<
@@ -223,7 +224,27 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
+/// Serve `req` through the GENERATED walk of the operation `O`: deserialize -> validate ->
+/// `handle` -> serialize, as the generated routing table holds it.
+///
+/// What a front of this service hands a request on to once it has decided it has nothing of
+/// its own to state about it. Reached through the routing table rather than through
+/// [`Service::override_operation`], which would route straight back to the front, and keyed by
+/// the operation's own `Operation::NAME`, so a front cannot serve a different operation than
+/// the walk behind it.
+pub(crate) async fn served_by_the_generated_walk<'r, O: smithy_server_runtime::Operation>(
+    svc: &'r dyn Service,
+    req: &'r aws_smithy_runtime_api::http::Request,
+    ctx: &'r smithy_server_runtime::OperationContext<'r>,
+) -> aws_smithy_runtime_api::http::Response {
+    match svc.definition().routing_table().get(O::NAME) {
+        Some(operation) => operation.run(svc, req, ctx).await,
+        None => svc.definition().routing_error_response(req),
+    }
+}
+
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.
@@ -278,13 +299,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the operation it names is the one served — the gate hands the request to the
         // instance that table holds, or to the front this service serves that operation
         // through. Those fronts are the one constraint clause whose wording depends on the
-        // binding that carried the value it refused — an operation that can carry a `@range`
-        // member in the body is served through its [`ranged_body_members`] front, so such a
-        // value outside its range is refused with the value stated, which the refusal seam
-        // below — handed the violations and no request — cannot tell from a query parameter's
-        // refusal — the traversal depth the graph query's own maximum does not bound (see
-        // [`unenforced_traversal_depth`]), and the media type a blob `@httpPayload` response
-        // is announced under (see [`payload_media_type`]).
+        // OPERATION that was named — an operation whose `@range` clause states the value it
+        // refused is served through its [`ranged_body_members`] front, which the refusal seam
+        // below, handed the violations and no request, cannot tell from the operations that
+        // name the member alone — the traversal depth the graph query's own maximum does not
+        // bound (see [`unenforced_traversal_depth`]), and the media type a blob `@httpPayload`
+        // response is announced under (see [`payload_media_type`]).
         if self.routing_key(req).is_some() {
             return Some(&self.authorized);
         }
@@ -311,9 +331,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // which is what `None` asks for.
         //
         // This seam is handed the violations and no request, so the one clause whose
-        // wording depends on the binding that carried the value — a `@range` broken by a
-        // body member — is worded ahead of it by [`ranged_body_members`], where the
-        // operation is known.
+        // wording depends on the operation that was named — the `@range` a profile search
+        // refuses — is worded ahead of it by [`ranged_body_members`], where the operation is
+        // known.
         validation_message::reworded(refusal)
     }
 

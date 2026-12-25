@@ -187,15 +187,21 @@ async fn the_same_create_without_them_succeeds_and_reports_none_of_them() {
     }
 }
 
-/// The refusal is about the KIND of group: a create carrying no resource query
-/// takes the same members and reports every one of them back, so the rule narrows
-/// nothing else.
+/// The refusal is about the KIND of group: the create that DOES make one an
+/// application group takes the same members and reports every one of them back, so
+/// the rule narrows nothing else.
 #[tokio::test]
-async fn a_group_with_no_query_still_takes_every_one_of_them() {
+async fn an_application_group_still_takes_every_one_of_them() {
     let emulator = Emulator::new();
     for (index, (label, extra)) in refused_member_sets().into_iter().enumerate() {
-        let name = format!("no-query-{index}");
-        let mut body = json!({ "Name": name, "Description": "intake services" });
+        let name = format!("application-{index}");
+        // A create DEFINES the group's membership, and the one definition that makes
+        // the group an application group is the configuration declaring it one.
+        let mut body = json!({
+            "Name": name,
+            "Description": "intake services",
+            "Configuration": [{ "Type": "AWS::ResourceGroups::ApplicationGroup" }]
+        });
         for (member, value) in extra.as_object().expect("the row names members") {
             body[member] = value.clone();
         }

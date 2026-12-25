@@ -289,9 +289,13 @@ impl super::ComAmazonawsResiliencehubAwsresiliencehubState {
 /// nothing the request supplied, no minting instant and no ordering a client could
 /// read another task's handle out of, and unique — 122 random bits — within a run and
 /// across a restart.
+///
+/// Spelled by [`super::mint_identifier`], the one minter every identifier this
+/// service generates comes from, so a handle is the same class of identifier as the
+/// id segment of an ARN this service mints.
 #[must_use]
 pub fn mint_grouping_id() -> String {
-    ::uuid::Uuid::new_v4().hyphenated().to_string()
+    super::mint_identifier()
 }
 
 /// The `ResourceNotFoundException` message for a `groupingId` this service never

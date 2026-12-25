@@ -183,15 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // permission on an identifier whether it exists. A value that is no identifier of
         // this API at all is a bad REQUEST instead, decided on the input.
         let name = match store.resolve_image_access(&region, &input.image_identifier) {
-            crate::state::ImageAccess::Granted(name) => name,
+            crate::state::ImageAccess::Granted(name) => Some(name),
             // An identifier of this account's own namespace naming no image record here
             // is this DELETE's bad REQUEST, not a resource absence: the IMAGE half of the
             // address failing is classified apart from the VERSION half, whose own
             // absence is the modelled 404 below, so a client's bad-request branch can
             // tell the two apart.
-            crate::state::ImageAccess::Absent => {
-                return Err(image_not_found());
-            }
+            crate::state::ImageAccess::Absent => None,
             crate::state::ImageAccess::Denied => {
                 return Err(
                     DeleteMicrovmImageVersionErrorModeled::AccessDeniedException(
@@ -219,6 +217,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The VERSION half of the address is judged as a GENERATION before anything is
+        // looked up or removed (`crate::state::is_holdable_image_version`, the one test every
+        // call addressed at a version takes): a label naming a generation number past the
+        // count this service holds addresses nothing it can ever hold, so it is refused as a
+        // bad REQUEST and no record is touched for it.
+        if !crate::state::is_holdable_image_version(&input.image_version) {
+            return Err(invalid_image_version(&input.image_version));
+        }
+
+        let Some(name) = name else {
+            return Err(image_not_found());
+        };
         let Some(image) = store.image_named_mut(&region, &name) else {
             // Unreachable while the verdict above resolved a name under this one lock; the
             // honest answer for an address naming no image is the same 400 as above.
@@ -326,6 +336,16 @@ fn not_found(message: String) -> DeleteMicrovmImageVersionError {
 fn image_not_found() -> DeleteMicrovmImageVersionError {
     DeleteMicrovmImageVersionErrorModeled::ValidationException(ValidationException {
         message: Some(crate::state::VERSION_DELETE_IMAGE_NOT_FOUND_REFUSAL.to_string()),
+    })
+    .into()
+}
+
+/// 400: the `imageVersion` path label names no generation this service can hold, so it
+/// addresses nothing this call can look up or remove
+/// ([`crate::state::is_holdable_image_version`]).
+fn invalid_image_version(image_version: &str) -> DeleteMicrovmImageVersionError {
+    DeleteMicrovmImageVersionErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::invalid_image_version_message(image_version)),
     })
     .into()
 }

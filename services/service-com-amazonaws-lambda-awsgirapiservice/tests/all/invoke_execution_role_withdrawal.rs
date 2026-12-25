@@ -114,8 +114,9 @@ def lambda_handler(event, context):
 
 /// AWS Lambda over the SAME engine as the bucket its handlers write to, the IAM store its
 /// execution roles live in and the token service their sessions are minted by — what
-/// `core/router` assembles.
-fn router_with_identity() -> MultiServiceRouter {
+/// `core/router` assembles. The engine is answered beside the router, so a case can move this
+/// emulator's own clock ([`past_the_withdrawal_propagation`]).
+fn router_with_identity() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = router_on(&engine);
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
@@ -127,9 +128,29 @@ fn router_with_identity() -> MultiServiceRouter {
         )),
     );
     router.register_service(
-        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(engine),
+        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
-    router
+    (router, engine)
+}
+
+/// Move this emulator's own clock PAST the span a delete takes to reach a temporary credential
+/// already issued for the identity it took away
+/// (`iam::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS`).
+///
+/// The account stops holding the role at the instant of the delete, while the credentials it had
+/// issued keep resolving for that span, so a case that reads the far side of that boundary
+/// crosses it on the clock the going was stamped from rather than by waiting for real time.
+fn past_the_withdrawal_propagation(engine: &engine::InMemoryEngine) {
+    let span = ::std::time::Duration::from_secs(
+        u64::try_from(
+            ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::CREDENTIAL_WITHDRAWAL_PROPAGATION_SECONDS,
+        )
+        .expect("the propagation span is a count of seconds"),
+    );
+    ::service_common::clock::advance(engine, span)
+        .expect("the shared in-memory engine holds a clock store");
 }
 
 /// One Amazon S3 request, path style, as the account's own credential — what a client makes.
@@ -410,8 +431,7 @@ async fn assert_ran(
 async fn deleting_the_execution_role_stops_the_next_invocation_and_its_side_effect() {
     let _stream = one_invocation_stream_at_a_time().await;
     let setup = "setup";
-    let router = router_with_identity();
-
+    let (router, engine) = router_with_identity();
     // One bucket, one role and one function per row, so what a row reads back is its own
     // invocation's write and nothing left over. They are created FIRST, so the windows their
     // creates opened run down together rather than one after another.
@@ -452,8 +472,12 @@ async fn deleting_the_execution_role_stops_the_next_invocation_and_its_side_effe
             .await;
         }
 
-        // The role is taken away, with nothing else about the function touched.
+        // The role is taken away, with nothing else about the function touched. The going of
+        // the role reaches the credentials it had issued one propagation span later, which this
+        // case crosses on the emulator's own clock so the invocation below reads the far side
+        // of that boundary.
         delete_role(&router, case, row.role).await;
+        past_the_withdrawal_propagation(&engine);
         let stopped = invoke(&router, row.function, "after-delete").await;
         if row.invoked_while_held {
             // The execution environment holds the credential it was vended, which the delete

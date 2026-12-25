@@ -231,13 +231,17 @@ impl Emulator {
 
 /// A certificate authority a case signs a leaf with, so a case's material can carry a CHAIN as
 /// well as a leaf.
-struct Authority {
+///
+/// `pub(crate)` with [`authority`], [`Minted`] and [`mint`]: a sibling suite that brings real
+/// certificate material into one of the services that HOLD certificates mints it the same way
+/// rather than growing a copy of this.
+pub(crate) struct Authority {
     certificate: rcgen::Certificate,
     key: rcgen::KeyPair,
 }
 
 /// A real CA certificate, generated here.
-fn authority() -> Authority {
+pub(crate) fn authority() -> Authority {
     let key = rcgen::KeyPair::generate().expect("a key pair");
     let mut params =
         rcgen::CertificateParams::new(vec!["viewer-certificate-ca.example.com".to_string()])
@@ -254,15 +258,15 @@ fn authority() -> Authority {
 
 /// The material one case uploads: the leaf, the key that matches it and the chain, which is
 /// `None` for a certificate that signed itself.
-struct Minted {
-    certificate_pem: String,
-    private_key_pem: String,
-    chain_pem: Option<String>,
+pub(crate) struct Minted {
+    pub(crate) certificate_pem: String,
+    pub(crate) private_key_pem: String,
+    pub(crate) chain_pem: Option<String>,
 }
 
 /// A real leaf covering `names`, signed by `signer` when there is one and self-signed
 /// otherwise.
-fn mint(names: &[String], signer: Option<&Authority>) -> Minted {
+pub(crate) fn mint(names: &[String], signer: Option<&Authority>) -> Minted {
     let key = rcgen::KeyPair::generate().expect("a key pair");
     let mut params =
         rcgen::CertificateParams::new(names.to_vec()).expect("certificate parameters");

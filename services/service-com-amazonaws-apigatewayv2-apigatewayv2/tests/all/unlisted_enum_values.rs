@@ -27,7 +27,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call, carries_nothing, emulator, error_code, REGION};
+use crate::api_lifecycle::{
+    as_str, call, carries_nothing, emulator, error_code, routes_for_staged_route_settings, REGION,
+};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::ops::types::{
     AUTHORIZATION_TYPE_VALUES, CONNECTION_TYPE_VALUES, IP_ADDRESS_TYPE_VALUES,
     LOGGING_LEVEL_VALUES, PASSTHROUGH_BEHAVIOR_VALUES,
@@ -533,23 +535,21 @@ async fn an_unlisted_logging_level_leaves_a_stage_on_the_supplied_level() {
 
     for (index, (case, unlisted)) in UNLISTED_FORMS.iter().enumerate() {
         let stage_name = format!("unlisted{index}");
-        let (status, created) = call(
-            &emulator,
-            "POST",
-            &collection,
-            Some(json!({
-                "stageName": stage_name,
-                "defaultRouteSettings": {
-                    "loggingLevel": unlisted,
-                    "detailedMetricsEnabled": false,
-                    "dataTraceEnabled": false
-                },
-                "routeSettings": {
-                    "$default": { "loggingLevel": unlisted, "throttlingBurstLimit": 7 }
-                }
-            })),
-        )
-        .await;
+        let stage = json!({
+            "stageName": stage_name,
+            "defaultRouteSettings": {
+                "loggingLevel": unlisted,
+                "detailedMetricsEnabled": false,
+                "dataTraceEnabled": false
+            },
+            "routeSettings": {
+                "$default": { "loggingLevel": unlisted, "throttlingBurstLimit": 7 }
+            }
+        });
+        // Every key of a stage's route settings names a route of the api being staged, so the
+        // api holds the route this map names ([`routes_for_staged_route_settings`]).
+        routes_for_staged_route_settings(&emulator, case, &api_id, &stage).await;
+        let (status, created) = call(&emulator, "POST", &collection, Some(stage)).await;
         assert_eq!(
             status, 201,
             "case {case:?}: expected 201 from CreateStage for {unlisted:?}, got {status} {created}"

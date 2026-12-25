@@ -62,6 +62,20 @@ pub fn data_file_key(data_file_id: &str) -> String {
     format!("data/00000-{data_file_id}.parquet")
 }
 
+/// The key the data object a MIGRATION moved for the source object `source_key`
+/// stands at: under the same `data/` directory, at the source object's own key.
+///
+/// Named for the SOURCE object rather than from a minted id, so the data file a
+/// migration writes for one source object is one data file of the table however
+/// often the source is migrated: a sync migrates "the source objects ... including
+/// objects that earlier migrations migrated" (`MigrationStats`), and each of them
+/// then replaces the object the earlier run wrote for it instead of standing
+/// beside it as a second copy of the same rows.
+#[must_use]
+pub fn migrated_data_file_key(source_key: &str) -> String {
+    format!("data/{}", source_key.trim_start_matches('/'))
+}
+
 /// The key the MANIFEST of one commit stands at: under the table's own
 /// `metadata/` prefix, named for the commit that wrote it, as the Iceberg
 /// writers name one.

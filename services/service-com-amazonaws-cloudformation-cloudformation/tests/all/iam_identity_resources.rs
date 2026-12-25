@@ -60,7 +60,7 @@ async fn create_failure(router: &MultiServiceRouter, stack: &str, logical_id: &s
 }
 
 /// A trust policy a role declaration carries inline, as a template object.
-fn trust_policy() -> Value {
+pub(crate) fn trust_policy() -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -72,7 +72,7 @@ fn trust_policy() -> Value {
 }
 
 /// A policy document granting one action, as a template object.
-fn policy_document(action: &str) -> Value {
+pub(crate) fn policy_document(action: &str) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{"Effect": "Allow", "Action": action, "Resource": "*"}]
@@ -122,7 +122,15 @@ async fn settled_status(
 }
 
 /// The physical resource id the stack reports for one logical id.
-async fn physical_id(router: &MultiServiceRouter, stack: &str, logical_id: &str) -> String {
+///
+/// Visible to the sibling suites of this target: whether an update REPLACED a resource or
+/// changed the one that was there is read off this id
+/// (`iam_identity_immutable_properties.rs`), so both suites ask for it the same way.
+pub(crate) async fn physical_id(
+    router: &MultiServiceRouter,
+    stack: &str,
+    logical_id: &str,
+) -> String {
     let (status, body) = call(
         router,
         "DescribeStackResources",

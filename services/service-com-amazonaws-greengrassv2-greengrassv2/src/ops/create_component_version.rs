@@ -359,11 +359,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.expire_tokens(now);
 
-        // A replayed client token returns the result the first request produced
-        // instead of creating a second version.
-        if let Some(arn) = store.recall_token(Self::NAME, input.client_token.as_deref(), now) {
-            if let Some(existing) = store.component_version(&arn) {
-                return Ok(output_for(existing, now));
+        // A replayed client token returns the result the first request answered with
+        // instead of creating a second version: the retry does not re-read the component,
+        // so a version that has since become DEPLOYABLE still replays the state that first
+        // response reported ([`st::CachedResult`]).
+        if let Some(cached) = store.recall_token(Self::NAME, input.client_token.as_deref(), now) {
+            if let Some(existing) = store.component_version(&cached.resource) {
+                return Ok(output_for(existing, cached.answered_at));
             }
         }
 
@@ -502,8 +504,12 @@ enum RecipeSource<'a> {
     LambdaFunction(&'a LambdaFunctionRecipeSource),
 }
 
-/// The response for a stored component version — computed from what is persisted,
-/// so a create and a replayed create answer identically.
+/// The response for a stored component version — computed from what is persisted, so a
+/// create and a replayed create answer identically.
+///
+/// `now` is the instant the response is derived at: the instant the request was accepted
+/// for a create, and the instant the FIRST request was accepted for a replay, so the
+/// members derived from the clock are the ones that first response carried.
 fn output_for(
     entry: &crate::state::ComponentVersionEntry,
     now: ::std::time::SystemTime,

@@ -228,6 +228,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.api_id,
             crate::service::graphql_api::caller::IAM_AUTH_TYPE,
         );
+        // An Event API holds a data source only of a type its channel namespaces' handlers
+        // could invoke, which the update is held to as the create is
+        // (`crate::state::event_api_data_source_refusal`): the refusal comes before the
+        // stored record is replaced, so the data source is left as it was.
+        if guard.event_apis.get(&input.api_id).is_some() {
+            if let Some(message) = crate::state::event_api_data_source_refusal(&input.r#type) {
+                return Err(UpdateDataSourceErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(message),
+                    ..Default::default()
+                })
+                .into());
+            }
+        }
         let Some(data_sources) = guard.data_sources_of_mut(&input.api_id) else {
             return Err(UpdateDataSourceErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::API_NOT_FOUND_MESSAGE.to_string()),

@@ -53,7 +53,9 @@ impl ComAmazonawsEc2Amazonec2State {
             capacity_reservation_arn: Some(::engine::emulator_arn(
                 "ec2",
                 &spec.region,
-                &format!("capacity-reservation/{capacity_reservation_id}"),
+                &format!(
+                    "{CAPACITY_RESERVATION_ARN_RESOURCE_TYPE}/{capacity_reservation_id}"
+                ),
             )),
             availability_zone_id: Some(spec.availability_zone_id),
             instance_type: Some(spec.instance_type),
@@ -213,6 +215,96 @@ impl ComAmazonawsEc2Amazonec2State {
                     && record.launchable_instance_count_at(now) > 0
             })
             .map(|(capacity_reservation_id, _)| capacity_reservation_id.clone())
+    }
+
+    /// The Capacity Reservations of this store that `member_arns` names, in reservation-id
+    /// order and once each.
+    ///
+    /// `member_arns` is the membership of a Capacity Reservation POOL group, as the service
+    /// that owns groups reported it
+    /// ([`super::capacity_reservation_pool_members`]), so an entry may name any resource at
+    /// all: only one whose ARN names a Capacity Reservation of THIS store is a reservation a
+    /// launch could be placed in, and an entry naming anything else — another resource type, a
+    /// reservation the account no longer holds — names none. Sorted, so the choice a launch
+    /// makes over a pool does not depend on the order the group happened to page its members
+    /// in.
+    pub fn capacity_reservations_named_by(&self, member_arns: &[String]) -> Vec<String> {
+        let mut ids: Vec<String> = member_arns
+            .iter()
+            .filter_map(|member_arn| super::arn_resource(member_arn))
+            .filter(|(resource_type, _)| *resource_type == CAPACITY_RESERVATION_ARN_RESOURCE_TYPE)
+            .map(|(_, capacity_reservation_id)| capacity_reservation_id.to_string())
+            .filter(|capacity_reservation_id| {
+                self.capacity_reservations.contains_key(capacity_reservation_id)
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// The Capacity Reservation of the POOL group whose members are `member_arns` that holds a
+    /// launch of `wanted` instances with these attributes at `now`, or `None` when no member of
+    /// the pool does.
+    ///
+    /// A launch may "explicitly target a specific Capacity Reservation or a Capacity
+    /// Reservation group" (`CapacityReservationSpecification`), and a reservation serves an
+    /// instance only when it "has matching attributes (instance type, platform, Availability
+    /// Zone, and tenancy)" (`CapacityReservationPreference`) — so the member chosen out of the
+    /// pool is one reserving capacity for exactly this instance, with room for the whole
+    /// launch and still holding the capacity it reserved
+    /// ([`CapacityReservationRecord::launchable_instance_count_at`]).
+    ///
+    /// Unlike [`Self::open_capacity_reservation_for_launch`], a `targeted` member is eligible:
+    /// such a reservation "only accepts instances that … explicitly target the Capacity
+    /// Reservation" (`CapacityReservation$InstanceMatchCriteria`), and a launch naming the
+    /// group its reservations were put in has targeted them. The choice is the first match in
+    /// reservation-id order, so two launches of one account cannot be handed the same seat.
+    ///
+    /// One pass over a membership [`super::MAX_RESOURCE_GROUP_MEMBERS_READ`] bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn capacity_reservation_in_pool_for_launch(
+        &self,
+        member_arns: &[String],
+        instance_type: &str,
+        availability_zone: &str,
+        tenancy: &str,
+        platform: &str,
+        wanted: i32,
+        now: SystemTime,
+    ) -> Option<String> {
+        self.capacity_reservations_named_by(member_arns)
+            .into_iter()
+            .find(|capacity_reservation_id| {
+                let Some(record) = self.capacity_reservations.get(capacity_reservation_id) else {
+                    return false;
+                };
+                let view = &record.view;
+                view.instance_type.as_deref() == Some(instance_type)
+                    && view.availability_zone.as_deref() == Some(availability_zone)
+                    && view.tenancy.as_deref() == Some(tenancy)
+                    && view.instance_platform.as_deref() == Some(platform)
+                    && record.holds_capacity_at(now)
+                    && record.launchable_instance_count_at(now) >= wanted
+            })
+    }
+
+    /// The Availability Zone the POOL group whose members are `member_arns` reserves capacity
+    /// in, or `None` when no member of it names one.
+    ///
+    /// A Capacity Reservation reserves capacity in ONE Availability Zone
+    /// (`CapacityReservation$AvailabilityZone`), so a launch that targeted a pool and named no
+    /// zone of its own runs in the zone its members reserve — the same reading a launch that
+    /// targeted a single reservation by id takes. The first member in reservation-id order
+    /// answers it, the order every choice over a pool is made in.
+    pub fn capacity_reservation_pool_zone(&self, member_arns: &[String]) -> Option<String> {
+        self.capacity_reservations_named_by(member_arns)
+            .into_iter()
+            .find_map(|capacity_reservation_id| {
+                self.capacity_reservations
+                    .get(&capacity_reservation_id)
+                    .and_then(|record| record.view.availability_zone.clone())
+            })
     }
 
     /// The `Image$PlatformDetails` an instance launched from `image_id` runs under — "the
@@ -745,6 +837,16 @@ pub fn require_well_formed_capacity_reservation_id<E>(
     ))
 }
 
+/// The resource TYPE a Capacity Reservation's own ARN names it under.
+///
+/// "`arn:<partition>:<service>:<region>:<account-id>:<resource-id>`" (AWS General Reference,
+/// "Amazon Resource Names") with the resource written `<type>/<id>`, so this is the one
+/// spelling the ARN a reservation reports is MINTED with
+/// (`CapacityReservation$CapacityReservationArn`) and the one a membership naming a
+/// reservation is READ by ([`ComAmazonawsEc2Amazonec2State::capacity_reservations_named_by`]) —
+/// the two cannot then disagree about which ARNs name a reservation of this store.
+pub const CAPACITY_RESERVATION_ARN_RESOURCE_TYPE: &str = "capacity-reservation";
+
 /// EC2's error code for a request a Capacity Reservation has no capacity for
 /// (`ReservationCapacityExceeded`): the reservation resolved and its attributes match, but
 /// what it holds cannot cover the request.
@@ -773,6 +875,26 @@ pub fn reservation_capacity_exceeded<E>(
              '{capacity_reservation_id}' for this request"
         ),
     )
+}
+
+/// Refuse a request whose Capacity Reservation target names an ARN that is no Capacity
+/// Reservation resource group: HTTP 400 `InvalidParameterValue`.
+///
+/// "The ARN of the Capacity Reservation resource group in which to run the instance"
+/// (`CapacityReservationTarget$CapacityReservationResourceGroupArn`) names a group of Capacity
+/// Reservations, which is a group Resource Groups holds the Amazon EC2 Capacity Reservation
+/// pool configuration on ([`super::CAPACITY_RESERVATION_POOL_CONFIGURATION_TYPE`]). An ARN that
+/// names no group of the account, and one naming a group defined by a resource query instead —
+/// a grouping of whatever that query matches, which reserves no capacity — are the same cause:
+/// there is no such reservation group. The ARN is echoed EXACTLY as the request supplied it,
+/// bounded by the one echo every refusal of this crate quotes a request value through.
+pub fn invalid_capacity_reservation_group_arn<E>(
+    group_arn: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The given resource group arn {} does not exist.",
+        echoed_resource_id(group_arn)
+    ))
 }
 
 /// Refuse a request that targets a Capacity Reservation whose attributes are not the ones it

@@ -60,16 +60,21 @@ const EXPECTED_LICENCES: &[(&str, Licence)] = &[
     ("windows_server_2016", Licence::Document),
     ("windows_server_2022_sql_2022_express", Licence::ListingUsageTerms),
     ("windows_server_2022_sql_2019_express", Licence::Document),
+    // An application stack whose own listing a recorded answer names — published
+    // at the listing's product CODE rather than at a `prodview-` product view —
+    // with its terms on that listing's usage section.
+    ("wordpress", Licence::ListingUsageTerms),
 ];
 
 /// Images whose published page this catalog does not hold, so there is no listing of theirs to
 /// read terms off and no agreement document named for them: both optional members are reported
 /// ABSENT.
 ///
-/// SOURCE: a recorded answer reports the application stacks on Marketplace listings published at a
-/// product CODE, which this catalog does not hold. The rows span the application block — a Bitnami
-/// stack and a hosting panel.
-const UNPUBLISHED_PAGE_IMAGES: &[&str] = &["wordpress", "plesk_ubuntu_18_0_35"];
+/// SOURCE: a recorded answer names a Marketplace listing for some application
+/// stacks and none for the rest, whose listings this catalog does not hold. The
+/// rows are stacks no recording names a listing for — a Bitnami stack and a
+/// hosting panel.
+const UNPUBLISHED_PAGE_IMAGES: &[&str] = &["lamp_8_bitnami", "plesk_ubuntu_18_0_35"];
 
 /// The form of the licence `entry` reports, or `None` where it reports no `licenseUrl` at all —
 /// an image this catalog can name no agreement for — or where the value is neither published form

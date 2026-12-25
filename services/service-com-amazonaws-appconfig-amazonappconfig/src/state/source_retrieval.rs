@@ -101,7 +101,11 @@ const GET_BUCKET_LOCATION_OPERATION: &str = "GetBucketLocation";
 /// one of those calls is the session, not the role
 /// ([`::service_common::iam_role::assumed_role_session_arn`], which each service of this tree
 /// states its own session name for).
-const RETRIEVAL_SESSION_NAME: &str = "AppConfigRetrieval";
+///
+/// Fixed text: the name is the service's own, not the caller's and not a per-call value, so every
+/// call AppConfig makes under any retrieval role is made as a session of that one name and every
+/// refusal relayed about such a call names it.
+const RETRIEVAL_SESSION_NAME: &str = "AwsAppConfig-ConfigurationRetriever";
 
 /// What a configuration profile on an Amazon S3 object AppConfig can name no version of is
 /// refused with.
@@ -474,6 +478,98 @@ mod tests {
             assert_eq!(
                 actual_object, expected_object,
                 "case {case:?}: expected {expected_object:?}, got {actual_object:?}"
+            );
+        }
+    }
+
+    /// RULE: every call AppConfig makes under a retrieval role is made as a session AppConfig
+    /// itself names, so the principal a relayed refusal of such a call names is
+    /// `arn:<partition>:sts::<account>:assumed-role/<role name>/AwsAppConfig-ConfigurationRetriever`
+    /// — partition, account and role name taken from the request's own `RetrievalRoleArn`, and the
+    /// session segment the service's own fixed name, the same for every role and every source.
+    ///
+    /// The rows differ along the shape of the role the request names: a plain role of this
+    /// account, one held under a path (only the last segment names the role), one of another
+    /// partition, and one of another account.
+    #[test]
+    fn a_call_under_a_retrieval_role_is_made_as_appconfigs_own_session_of_it() {
+        /// The session name AppConfig opens on a retrieval role, spelled out here rather than read
+        /// off the constant so this states the name instead of agreeing with it.
+        const EXPECTED_SESSION: &str = "AwsAppConfig-ConfigurationRetriever";
+
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a plain role of this account",
+                "arn:aws:iam::000000000000:role/retrieval",
+                "arn:aws:sts::000000000000:assumed-role/retrieval/AwsAppConfig-ConfigurationRetriever",
+            ),
+            (
+                "a role held under a path",
+                "arn:aws:iam::000000000000:role/service-role/appconfig/retrieval",
+                "arn:aws:sts::000000000000:assumed-role/retrieval/AwsAppConfig-ConfigurationRetriever",
+            ),
+            (
+                "a role of another partition",
+                "arn:aws-cn:iam::123456789012:role/fleet-retrieval",
+                "arn:aws-cn:sts::123456789012:assumed-role/fleet-retrieval/AwsAppConfig-ConfigurationRetriever",
+            ),
+            (
+                "a role of another account",
+                "arn:aws:iam::210987654321:role/cross-account-retrieval",
+                "arn:aws:sts::210987654321:assumed-role/cross-account-retrieval/AwsAppConfig-ConfigurationRetriever",
+            ),
+        ];
+        for (case, role_arn, expected) in rows {
+            let actual = retrieval_session_arn(role_arn);
+            assert_eq!(
+                &actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            assert!(
+                actual.ends_with(&format!("/{EXPECTED_SESSION}")),
+                "case {case:?}: expected the session segment {EXPECTED_SESSION:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the sentence AppConfig relays for a withheld bucket read names that session as the
+    /// principal the object store denied, whichever role the request named.
+    ///
+    /// The rows differ along the role the request named and the bucket the location pointed at.
+    #[test]
+    fn a_relayed_bucket_read_denial_names_the_session_as_the_denied_principal() {
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a plain role of this account",
+                "arn:aws:iam::000000000000:role/retrieval",
+                "fleet-config",
+            ),
+            (
+                "a role held under a path",
+                "arn:aws:iam::000000000000:role/service-role/retrieval",
+                "my-app-config",
+            ),
+        ];
+        for (case, role_arn, bucket) in rows {
+            let bucket_arn = bucket_arn(bucket);
+            let relayed = s3_call_access_denied(
+                GET_BUCKET_LOCATION_OPERATION,
+                &s3_object_authorization::withheld_call_denial(
+                    &retrieval_session_arn(role_arn),
+                    GET_BUCKET_LOCATION_ACTION,
+                    &bucket_arn,
+                    Some(Decision::NotStated),
+                    Decision::NotStated,
+                ),
+            );
+            let session_arn = retrieval_session_arn(role_arn);
+            assert!(
+                relayed.contains(&format!("User: {session_arn} is not authorized to perform: ")),
+                "case {case:?}: expected the denied principal {session_arn:?}, got {relayed:?}"
+            );
+            assert!(
+                relayed.contains(&format!("{GET_BUCKET_LOCATION_ACTION} on resource: \"{bucket_arn}\"")),
+                "case {case:?}: expected the withheld call on {bucket_arn:?}, got {relayed:?}"
             );
         }
     }

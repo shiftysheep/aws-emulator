@@ -295,6 +295,9 @@ impl Emulator {
             // VPC-confined one.
             vpc_id: None,
             policy: None,
+            // These rows are about the policy decision; the scope a directory-bucket access
+            // point may carry is driven by the suites that pin that rule.
+            scope: None,
         };
         let state = service_com_amazonaws_s3_amazons3::state::service_state(&*self.engine)
             .expect("the object store must be reachable");

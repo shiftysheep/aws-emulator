@@ -1240,3 +1240,307 @@ async fn a_destination_the_object_store_does_not_hold_is_refused() {
         "case {case:?}: the message must name the member at fault, got {body}"
     );
 }
+
+/// The three-letter English abbreviations a calendar stamp's day of the week and month are
+/// written as (`java.util.Date.toString`'s `dow` and `mon` fields), written out here rather
+/// than produced by a formatter so a wrong rendering is caught.
+const DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTH_NAMES: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// One entry of a `ListObjectsV2` listing, as the destination bucket reports it.
+#[derive(Debug, Clone)]
+struct ListedObject {
+    key: String,
+    checksum_algorithm: Option<String>,
+    checksum_type: Option<String>,
+}
+
+/// Every object Amazon S3 lists under `prefix` of `bucket`, read through that service's own
+/// wire — `GET /<bucket>?list-type=2&prefix=<prefix>`.
+async fn listed_objects(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+    prefix: &str,
+) -> Vec<ListedObject> {
+    let (status, body) = s3(router, "GET", &format!("/{bucket}?list-type=2&prefix={prefix}")).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListObjectsV2 of {bucket} must succeed, got {status} with {body}"
+    );
+    body.split("<Contents>")
+        .skip(1)
+        .map(|entry| ListedObject {
+            key: element(entry, "Key").unwrap_or_else(|| {
+                panic!("case {case:?}: every listed object carries a key, got {entry}")
+            }),
+            checksum_algorithm: element(entry, "ChecksumAlgorithm"),
+            checksum_type: element(entry, "ChecksumType"),
+        })
+        .collect()
+}
+
+/// Hold `stamp` to the calendar form a delivered template's name carries, field by field.
+fn assert_calendar_stamp(case: &str, stamp: &str) {
+    let fields: Vec<&str> = stamp.split(' ').collect();
+    assert_eq!(
+        fields.len(),
+        6,
+        "case {case:?}: expected six space-separated fields in {stamp:?}"
+    );
+    assert!(
+        DAY_NAMES.contains(&fields[0]),
+        "case {case:?}: expected a day-of-week abbreviation, got {:?} in {stamp:?}",
+        fields[0]
+    );
+    assert!(
+        MONTH_NAMES.contains(&fields[1]),
+        "case {case:?}: expected a month abbreviation, got {:?} in {stamp:?}",
+        fields[1]
+    );
+    assert!(
+        fields[2].len() == 2 && fields[2].bytes().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: expected a two-digit day of the month, got {:?} in {stamp:?}",
+        fields[2]
+    );
+    let time: Vec<&str> = fields[3].split(':').collect();
+    assert!(
+        time.len() == 3
+            && time
+                .iter()
+                .all(|part| part.len() == 2 && part.bytes().all(|digit| digit.is_ascii_digit())),
+        "case {case:?}: expected hh:mm:ss, got {:?} in {stamp:?}",
+        fields[3]
+    );
+    assert_eq!(
+        fields[4], "UTC",
+        "case {case:?}: expected the zone UTC in {stamp:?}"
+    );
+    assert!(
+        fields[5].len() == 4 && fields[5].bytes().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: expected a four-digit year, got {:?} in {stamp:?}",
+        fields[5]
+    );
+}
+
+/// RULE: Amazon S3 reports a listed object under the checksum algorithm the WRITE that stored it
+/// declared — a delivery this service makes declares CRC32, the checksum an SDK computes for
+/// every upload — and under the key it was stored at, which for a generated template is the
+/// template's name, the flow log's id and the generation instant in calendar form.
+///
+/// So the two surfaces cannot disagree: the entry the destination bucket lists is the object the
+/// call's own answer addresses.
+///
+/// The rows differ in the location the destination ARN names, which is the prefix the listing is
+/// taken under: the bucket alone and a prefix beneath it.
+#[tokio::test]
+async fn the_destinations_listing_reports_the_delivered_object_and_its_checksum() {
+    let (router, _engine) = emulator().await;
+    let vpc_id = create_vpc(&router, "10.251.0.0/16").await;
+    let flow_log_id =
+        create_s3_flow_log(&router, "the listed template", &vpc_id, None, false).await;
+
+    // (case, the destination ARN, the key prefix the delivered object sits under)
+    let rows: [(&str, String, &str); 2] = [
+        ("the bucket alone", CONFIG_BUCKET_ARN.to_string(), ""),
+        (
+            "a prefix under the bucket",
+            format!("{CONFIG_BUCKET_ARN}/vpc/templates"),
+            "vpc/templates/",
+        ),
+    ];
+
+    for (case, destination, prefix) in rows {
+        let mut params = vec![
+            param("FlowLogId", &flow_log_id),
+            param("ConfigDeliveryS3DestinationArn", &destination),
+        ];
+        params.extend(integration_params(1, RESULTS_BUCKET_ARN, "none", None, None));
+        let address = template_address(&router, case, &params).await;
+        let addressed = delivered_object_key(case, CONFIG_BUCKET, &address);
+
+        let listed = listed_objects(&router, case, CONFIG_BUCKET, prefix).await;
+        let name_prefix = format!("{prefix}{TEMPLATE_OBJECT_NAME}_{flow_log_id}_");
+        let entry = listed
+            .iter()
+            .find(|object| object.key.starts_with(&name_prefix))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the listing under {prefix:?} must report the delivered \
+                     template, got {listed:?}"
+                )
+            });
+
+        // The key the listing reports IS the one the answer addresses: the address carries it as
+        // the URL path it is, so the space and the colon of the calendar stamp stand there as
+        // their escapes.
+        let encoded = entry.key.replace(' ', "%20").replace(':', "%3A");
+        assert_eq!(
+            encoded, addressed,
+            "case {case:?}: the listed key must be the one the answer addresses, got \
+             {key:?} against {addressed:?}",
+            key = entry.key
+        );
+
+        let stamp = entry
+            .key
+            .strip_prefix(&name_prefix)
+            .and_then(|name| name.strip_suffix(TEMPLATE_OBJECT_EXTENSION))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the generation instant between the flow log's id \
+                     and {TEMPLATE_OBJECT_EXTENSION}, got {key:?}",
+                    key = entry.key
+                )
+            });
+        assert_calendar_stamp(case, stamp);
+
+        assert_eq!(
+            entry.checksum_algorithm.as_deref(),
+            Some("CRC32"),
+            "case {case:?}: the listing must report the algorithm the delivery declared, got \
+             {entry:?}"
+        );
+        assert_eq!(
+            entry.checksum_type.as_deref(),
+            Some("FULL_OBJECT"),
+            "case {case:?}: a one-shot write stores a whole-object checksum, got {entry:?}"
+        );
+    }
+}
+
+/// Every stored object's `ChecksumAlgorithm` is the one its own write declared, so the generated
+/// template and an object a CLIENT uploads beside it are reported under different algorithms:
+/// the client's is whatever that upload asked for, and an upload that asks for none is reported
+/// under the object store's own default.
+#[tokio::test]
+async fn an_objects_reported_algorithm_is_the_one_its_own_write_declared() {
+    let (router, _engine) = emulator().await;
+    let vpc_id = create_vpc(&router, "10.252.0.0/16").await;
+    let flow_log_id = create_s3_flow_log(&router, "beside an upload", &vpc_id, None, false).await;
+
+    // Each row is one client upload beside the delivered template; the last declares nothing, so
+    // Amazon S3 adds its own default checksum.
+    let uploads = [
+        Upload {
+            case: "an upload declaring SHA256",
+            key: "client/sha256",
+            declared: Some(("SHA256", uploaded_document_digest())),
+            reported: "SHA256",
+        },
+        Upload {
+            case: "an upload declaring nothing",
+            key: "client/default",
+            declared: None,
+            reported: "CRC64NVME",
+        },
+    ];
+    for upload in &uploads {
+        let Upload { case, key, .. } = upload;
+        let (status, body) = s3_write(
+            &router,
+            &format!("/{CONFIG_BUCKET}/{key}"),
+            upload.declared.clone(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the upload must be stored, got {status} with {body}"
+        );
+    }
+
+    let mut params = vec![
+        param("FlowLogId", &flow_log_id),
+        param("ConfigDeliveryS3DestinationArn", CONFIG_BUCKET_ARN),
+    ];
+    params.extend(integration_params(1, RESULTS_BUCKET_ARN, "none", None, None));
+    let case = "the delivered template";
+    let address = template_address(&router, case, &params).await;
+    let addressed = delivered_object_key(case, CONFIG_BUCKET, &address);
+
+    let listed = listed_objects(&router, "the whole bucket", CONFIG_BUCKET, "").await;
+    for upload in &uploads {
+        let Upload {
+            case, key, reported, ..
+        } = upload;
+        let entry = listed
+            .iter()
+            .find(|object| &object.key == key)
+            .unwrap_or_else(|| panic!("case {case:?}: {key} must be listed, got {listed:?}"));
+        assert_eq!(
+            entry.checksum_algorithm.as_deref(),
+            Some(*reported),
+            "case {case:?}: expected {reported}, got {entry:?}"
+        );
+    }
+    let template_key = addressed.replace("%20", " ").replace("%3A", ":");
+    let entry = listed
+        .iter()
+        .find(|object| object.key == template_key)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {template_key} must be listed, got {listed:?}")
+        });
+    assert_eq!(
+        entry.checksum_algorithm.as_deref(),
+        Some("CRC32"),
+        "case {case:?}: expected the algorithm the delivery declared, got {entry:?}"
+    );
+}
+
+/// One object a CLIENT uploads beside the delivered template.
+struct Upload {
+    /// What this row is.
+    case: &'static str,
+    /// The key it is stored under.
+    key: &'static str,
+    /// The checksum its upload declares — the algorithm and the Base64 value under it — or none
+    /// at all, which is the upload Amazon S3 adds its own default checksum to.
+    declared: Option<(&'static str, String)>,
+    /// The algorithm a listing then reports for the stored object.
+    reported: &'static str,
+}
+
+/// The bytes every upload below stores, and their SHA-256 digest as a checksum header carries it
+/// — computed here from the standard digest rather than taken from the code under test.
+const UPLOADED_DOCUMENT: &[u8] = b"a stored document";
+
+fn uploaded_document_digest() -> String {
+    use ::sha2::Digest as _;
+    ::aws_smithy_types::base64::encode(::sha2::Sha256::digest(UPLOADED_DOCUMENT))
+}
+
+/// One Amazon S3 `PutObject` of [`UPLOADED_DOCUMENT`], declaring the checksum the case asks for
+/// — the algorithm's own `x-amz-checksum-*` header beside the `x-amz-sdk-checksum-algorithm`
+/// that names it, which is how a client states what its upload is protected by: the status and
+/// the body.
+async fn s3_write(
+    router: &MultiServiceRouter,
+    path: &str,
+    checksum: Option<(&str, String)>,
+) -> (u16, String) {
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDTESTEC2/20260101/{REGION}/s3/aws4_request, \
+         SignedHeaders=host;x-amz-date, Signature=00"
+    );
+    let mut request = http::Request::builder()
+        .method("PUT")
+        .uri(path)
+        .header("host", format!("s3.{REGION}.amazonaws.com"))
+        .header("authorization", authorization);
+    if let Some((algorithm, value)) = checksum {
+        request = request
+            .header("x-amz-sdk-checksum-algorithm", algorithm)
+            .header(
+                format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase()),
+                value,
+            );
+    }
+    let request = request
+        .body(Bytes::from_static(UPLOADED_DOCUMENT))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, String::from_utf8_lossy(response.body()).to_string())
+}

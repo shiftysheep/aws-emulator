@@ -867,11 +867,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lifecycle configuration applied to THIS version, matched against the tag set and
         // size it carries right now — and, for a bucket class that dates no expiry at all, the
         // token that class reports the member by
-        // ([`crate::state::Bucket::read_object_expiration_header`] holds the rule every READ of an
-        // object answers this member with).
+        // ([`crate::state::Bucket::object_expiration_header`] holds the rule every operation
+        // reporting this member answers it with).
         let expiration = store
             .bucket(&input.bucket)
-            .and_then(|bucket| bucket.read_object_expiration_header(&input.key, object));
+            .and_then(|bucket| bucket.object_expiration_header(&input.key, object));
         let object = object.clone();
         drop(store);
 
@@ -976,7 +976,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The Object Lock state this read reports, rendered once off the version's own
         // record — see the three members below.
-        let lock = object.reported_object_lock();
+        let lock = object.reported_object_lock(::std::time::SystemTime::now());
 
         // The SSE-KMS encryption context this object's data key is bound to, reported on
         // `x-amz-server-side-encryption-context` the way a HEAD of the same object reports

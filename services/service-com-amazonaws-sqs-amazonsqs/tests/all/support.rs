@@ -879,3 +879,37 @@ pub async fn send_all(router: &MultiServiceRouter, url: &str, bodies: &[String])
     }
     ids
 }
+
+/// The transport-type byte the attribute digest encoding gives a `StringValue`.
+pub const STRING_TRANSPORT: u8 = 1;
+
+/// The transport-type byte it gives a `BinaryValue`.
+pub const BINARY_TRANSPORT: u8 = 2;
+
+/// The Amazon SQS digest encoding of ONE attribute, written out by hand from the Developer
+/// Guide ("Calculating the MD5 message digest for message attributes"): the name, the
+/// `DataType` and the value each prefixed with a 4-byte big-endian length, with the
+/// transport-type byte before the value.
+///
+/// It lives here rather than in each suite so the suites that hold `MD5OfMessageAttributes`
+/// and `MD5OfMessageSystemAttributes` to the published encoding cannot write two different
+/// readings of it. `value` is bytes, so a `BinaryValue` is encoded over the bytes the service
+/// stores rather than over the base64 the request wrote them as.
+pub fn attribute_digest_encoding(
+    name: &str,
+    data_type: &str,
+    transport: u8,
+    value: &[u8],
+) -> Vec<u8> {
+    let length_prefixed = |bytes: &[u8]| {
+        let length = u32::try_from(bytes.len()).expect("a test value shorter than 4 GiB");
+        [&length.to_be_bytes()[..], bytes].concat()
+    };
+    [
+        length_prefixed(name.as_bytes()),
+        length_prefixed(data_type.as_bytes()),
+        vec![transport],
+        length_prefixed(value),
+    ]
+    .concat()
+}

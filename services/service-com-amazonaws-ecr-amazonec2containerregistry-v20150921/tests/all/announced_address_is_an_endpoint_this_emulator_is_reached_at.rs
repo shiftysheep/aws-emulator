@@ -14,8 +14,8 @@
 //!   is composed on top of either.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is split on the first `/` and the authority
-//!   ahead of it DIALLED, so it is the address serving that repository's own registry — that
-//!   registry's own NAME over the `host:port` of the socket answering for it — with the
+//!   ahead of it DIALLED, so it is the address serving that repository's own registry — the
+//!   `host:port` of the socket answering for it — with the
 //!   repository's own name as the path.
 //!
 //! What neither may take anything from is the host the caller addressed. A caller that arrives

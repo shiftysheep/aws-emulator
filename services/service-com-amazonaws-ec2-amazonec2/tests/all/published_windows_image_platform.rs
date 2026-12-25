@@ -51,6 +51,11 @@ const MODELLED_WINDOWS: &str = "Windows";
 /// without the leading separator the parameter's own name carries.
 const WINDOWS_NAMESPACE: &str = "aws/service/ami-windows-latest";
 
+/// The leaf a build published under a metadata DOCUMENT reports its id under, which the
+/// family's own name bears (Amazon ECS Developer Guide, "Retrieve Windows ECS-optimized AMI
+/// metadata": the document is read at the family's name and the id at `<family>/image_id`).
+const IMAGE_ID_LEAF_SUFFIX: &str = "/image_id";
+
 /// One image row of a `DescribeImages` response: the members this suite reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Image {
@@ -296,7 +301,10 @@ async fn every_windows_family_publishes_the_parameter_its_build_is_named_under()
             )
         });
         // The family is the build's own name with the build date dropped out of it, which is
-        // what makes the alias resolve to the newest build of that family.
+        // what makes the alias resolve to the newest build of that family. A build a service
+        // recommends publishes a metadata DOCUMENT at the family's own name, so its parameter
+        // is the `image_id` leaf under it; the family is that name with the leaf dropped.
+        let leaf = leaf.strip_suffix(IMAGE_ID_LEAF_SUFFIX).unwrap_or(leaf);
         assert!(
             image.name.starts_with(leaf),
             "case {case:?}: expected the name to open with the family {leaf:?}, got {:?}",

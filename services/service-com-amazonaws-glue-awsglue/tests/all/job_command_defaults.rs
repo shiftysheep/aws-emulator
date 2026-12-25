@@ -15,7 +15,9 @@
 //! ITSELF STATED calls for — 3 where that version runs no Python 2 — and with the historical
 //! default of 2 where the write stated no Glue version at all, whatever version the service
 //! then fills in for the definition; either way it is written inside the structure the caller
-//! sent, and a command that named a version keeps it.
+//! sent, and a command that named a version keeps it — except on a Python shell command, which
+//! runs under ONE concrete interpreter release, so the generic major version such a command
+//! named reads back as that release.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: the job
 //! command, the Python version the request named (each value the member's `@pattern`
@@ -26,7 +28,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     DEFAULT_GLUE_VERSION, DEFAULT_JOB_MODE, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_PYTHON_VERSION,
-    DEFAULT_TIMEOUT_MINUTES_THROUGH_GLUE_4, PYTHON_VERSION_3,
+    DEFAULT_TIMEOUT_MINUTES_THROUGH_GLUE_4, PYTHON_SHELL_PYTHON_RELEASE, PYTHON_VERSION_3,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -78,20 +80,33 @@ async fn a_command_that_named_no_python_version_is_stored_with_the_services_own(
     for command_name in ["glueetl", "gluestreaming", "pythonshell"] {
         // (the Glue version the create states, the version that calls for). The published
         // versions either run Python 2 (0.9, 1.0) or run Python 3 alone (2.0 and later),
-        // and a create that states none keeps the historical default.
+        // and a create that states none keeps the historical default. A PYTHON SHELL job
+        // runs under one concrete interpreter release, so where that resolution is Python 3
+        // its command reads back naming that release.
+        let python_3 = if command_name == "pythonshell" {
+            PYTHON_SHELL_PYTHON_RELEASE
+        } else {
+            PYTHON_VERSION_3
+        };
         let versions: [(Option<&str>, &str); 8] = [
             // A create that states no version of its own keeps the historical default,
             // however modern the version the service then stores the definition on.
             (None, DEFAULT_PYTHON_VERSION),
-            (Some("auto"), PYTHON_VERSION_3),
+            (Some("auto"), python_3),
             (Some("0.9"), DEFAULT_PYTHON_VERSION),
             (Some("1.0"), DEFAULT_PYTHON_VERSION),
-            (Some("2.0"), PYTHON_VERSION_3),
-            (Some("5.0"), PYTHON_VERSION_3),
-            (Some("5.1"), PYTHON_VERSION_3),
-            (Some(DEFAULT_GLUE_VERSION), PYTHON_VERSION_3),
+            (Some("2.0"), python_3),
+            (Some("5.0"), python_3),
+            (Some("5.1"), python_3),
+            (Some(DEFAULT_GLUE_VERSION), python_3),
         ];
         for (index, (glue_version, expected)) in versions.into_iter().enumerate() {
+            // The automatic release channel serves only a Spark ETL job that can be retried
+            // (`Job$GlueVersion`, "before you start"), so the row that states it is a row of
+            // that command alone and states the retry budget the channel needs.
+            if glue_version == Some("auto") && command_name != "glueetl" {
+                continue;
+            }
             let job = format!("defaults-{command_name}-{index}");
             let mut request = json!({
                 "Name": job,
@@ -100,6 +115,9 @@ async fn a_command_that_named_no_python_version_is_stored_with_the_services_own(
             });
             if let Some(glue_version) = glue_version {
                 request["GlueVersion"] = json!(glue_version);
+            }
+            if glue_version == Some("auto") {
+                request["MaxRetries"] = json!(1);
             }
             ok(&router, "CreateJob", &request).await;
 
@@ -141,17 +159,28 @@ async fn a_command_that_named_no_python_version_is_stored_with_the_services_own(
     }
 }
 
-/// A create whose `Command` DID name a `PythonVersion` keeps the one it named, whichever
-/// value it is.
+/// A create whose `Command` DID name a `PythonVersion` keeps the one it named — except on a
+/// PYTHON SHELL command, which runs under one concrete interpreter release, so the generic
+/// major version it named is stored as that release.
 ///
 /// The rows are the values `JobCommand$PythonVersion`'s `@pattern ^([2-3]|3[.]9)$` admits —
-/// `2`, `3` and `3.9` — the first and the last of which no recorded create sent.
+/// `2`, `3` and `3.9` — against the Python shell command and against a Spark one, whose
+/// runtime the member names a major version of rather than a release.
 #[tokio::test]
 async fn a_command_that_named_a_python_version_keeps_it() {
     let router = emulator();
 
-    for python_version in ["2", "3", "3.9"] {
-        let job = format!("declared-python-{python_version}");
+    // (the command the definition runs, the version it named, the version it reads back with)
+    let rows: [(&str, &str, &str); 6] = [
+        ("pythonshell", "2", "2"),
+        ("pythonshell", "3", PYTHON_SHELL_PYTHON_RELEASE),
+        ("pythonshell", "3.9", "3.9"),
+        ("glueetl", "2", "2"),
+        ("glueetl", "3", "3"),
+        ("glueetl", "3.9", "3.9"),
+    ];
+    for (command_name, python_version, stored) in rows {
+        let job = format!("declared-python-{command_name}-{python_version}");
         ok(
             &router,
             "CreateJob",
@@ -159,7 +188,7 @@ async fn a_command_that_named_a_python_version_keeps_it() {
                 "Name": job,
                 "Role": ROLE_ARN,
                 "Command": {
-                    "Name": "pythonshell",
+                    "Name": command_name,
                     "ScriptLocation": SCRIPT_LOCATION,
                     "PythonVersion": python_version,
                 },
@@ -170,9 +199,9 @@ async fn a_command_that_named_a_python_version_keeps_it() {
         let command = command_of(&router, &job).await;
         assert_eq!(
             command.get("PythonVersion").and_then(Value::as_str),
-            Some(python_version),
-            "case {python_version}: a command that named a PythonVersion must keep it, got \
-             {command}"
+            Some(stored),
+            "case {command_name} naming {python_version}: expected the stored PythonVersion \
+             {stored:?}, got {command}"
         );
     }
 }
@@ -212,8 +241,9 @@ async fn a_ray_command_is_stored_with_its_runtime_and_no_python_version() {
     );
 
     // The write that OVERWRITES the definition fills none in either, whichever Glue version
-    // it states beside the command.
-    for stated in [None, Some("auto"), Some("4.0")] {
+    // it states beside the command. The automatic release channel is not among them: it serves
+    // only a Spark ETL job that can be retried, which a Ray job is not.
+    for stated in [None, Some("5.0"), Some("4.0")] {
         let case = format!("an update stating GlueVersion {stated:?}");
         let mut update = json!({ "Role": ROLE_ARN, "Command": ray_command.clone() });
         if let Some(stated) = stated {

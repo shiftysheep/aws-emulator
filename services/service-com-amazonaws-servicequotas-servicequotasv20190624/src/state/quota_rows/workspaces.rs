@@ -54,8 +54,14 @@ use super::*;
 /// metered by that
 /// plane's resource count and described by that plane's own sentence — except the
 /// per-directory plane, which is counted on one directory rather than on the account and
-/// is therefore metered by no account-level series and published over no window. The
-/// connection-alias
+/// is therefore metered by no account-level series and published over no window. It states
+/// three further bindings: the account's WorkSpaces POOLS are the quota published under
+/// `L-D6CFBE96`, the Graphics.g4dn 4XLARGE streaming instances of those pools the quota
+/// published under `L-0B7D5CA2` and the `Graphics.g6f.large` bundle plane the quota published
+/// under `L-18F1706C` — each a counted plane of the account, so each is metered by that
+/// plane's own resource count over the window those counts are published over rather than by
+/// the call count of an API, and the figure of none of the three is among the data available
+/// here. The connection-alias
 /// association count, the `DescribeAccount` and `CreateTags` rates, the per-directory
 /// certificate count, the `StartWorkspaces`, `AssociateIpGroups`, `RebootWorkspaces`,
 /// `StopWorkspaces`, `CreateWorkspaces` and `DeleteTags`
@@ -89,7 +95,10 @@ use super::*;
 /// that carries BOTH a window and a usage metric under it, so of the planes the bindings above
 /// displaced the code carries the RATE — the `RebuildWorkspaces` rate the `L-34D55C89` binding
 /// displaced — rather than one of the displaced counted planes, at this code's own recorded
-/// adjustability. Neither row is a claim that AWS
+/// adjustability. `L-18CE281C` is a third: the recording reports a counted plane of the
+/// account under it, so the code carries the `Graphics.g4dn` bundle plane the `L-D6CFBE96`
+/// binding displaced — a counted plane rather than a rate — at this code's own recorded
+/// adjustability and the limit recorded for that code. No such row is a claim that AWS
 /// publishes that quota under that code.
 ///
 /// WHAT IS STILL UNBOUND. The recorded listing shows that the quota published under each of
@@ -100,9 +109,12 @@ use super::*;
 /// this rule exists to prevent. The account's WorkSpaces IMAGES and the TAGS of one resource,
 /// which this catalog used to key on `L-07C6D3A5` and `L-5782CB4D`, the `DescribeTags` rate,
 /// which it used to key on `L-C266A5F4`, and the account's CONNECTION ALIASES, which it used
-/// to key on `L-3AC69A9E`, are left with no code of
+/// to key on `L-3AC69A9E`, the `DescribeWorkspaces` rate, which it used to key on
+/// `L-D6CFBE96`, and the account's custom WorkSpaces Personal BUNDLES, which it used to key
+/// on `L-18F1706C`, are left with no code of
 /// their own — the bindings above take those codes to the quotas AWS publishes under them,
-/// and vacate one, which the displaced RATE takes — and are therefore published under no row.
+/// and vacate two, which the displaced RATE and the displaced BUNDLE plane take — and are
+/// therefore published under no row.
 pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
     let rate = |code: &str, api: &str, per_second: f64| {
         request_rate(code, WORKSPACES_USAGE_SERVICE, api, per_second)
@@ -144,13 +156,21 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "GeneralPurposePowerStreamingInstancesForWorkSpacesPool",
             "General Purpose Power streaming instances that can be used for WorkSpaces Pools",
         ),
+        // The Graphics.g4dn 4XLARGE STREAMING INSTANCES of the account's WorkSpaces Pools,
+        // which the recorded listing publishes under this code: a counted plane of the account,
+        // so it is metered by that plane's own resource count over the window those counts are
+        // published over, and the sentence the service describes it with names the instances as
+        // ones that CAN BE USED FOR its pools, like its sourced sibling planes. Its published
+        // figure is not among the data available here, so the row keeps the limit recorded for
+        // THIS code. The `Graphics.g4dn` bundle plane this code had carried is published under
+        // `L-18CE281C` below, the code the `L-D6CFBE96` binding vacated.
         resource_count_plane(
             "L-0B7D5CA2",
-            "Graphics.g4dn WorkSpaces",
+            "Graphics.g4dn 4xlarge streaming instances for WorkSpaces Pools",
             0.0,
             WORKSPACES_USAGE_SERVICE,
-            "GraphicsG4dnWorkSpace",
-            "Graphics.g4dn WorkSpaces",
+            "GraphicsG4dn4xlargeStreamingInstancesForWorkSpacesPool",
+            "Graphics.g4dn 4xlarge streaming instances that can be used for WorkSpaces Pools",
         ),
         resource_count_plane(
             "L-0E312A12",
@@ -168,20 +188,31 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
         // sentence, the one-second window and the `DeleteIpGroup` call count (see the
         // header). That is not a claim that AWS publishes that rate under this code.
         rate("L-158CE743", "DeleteIpGroup", SOURCED_L158CE743_LIMIT),
+        // A code whose own published quota no source available here states, carrying the plane
+        // the `L-D6CFBE96` binding displaced — the `Graphics.g4dn` bundle plane, a counted plane
+        // of the account like the other bundle rows — at this code's own recorded adjustability
+        // and the limit recorded for THIS code (see the header). The account's WorkSpaces POOLS
+        // this code had carried are published under `L-D6CFBE96` below, the code the recorded
+        // listing binds them to.
         resource_count_plane(
             "L-18CE281C",
-            "WorkSpaces Pools",
+            "Graphics.g4dn WorkSpaces",
             0.0,
             WORKSPACES_USAGE_SERVICE,
-            "WorkSpacesPool",
-            "WorkSpaces pools",
+            "GraphicsG4dnWorkSpace",
+            "Graphics.g4dn WorkSpaces",
         ),
-        quota("WorkSpaces Personal bundles", 25.0)
-            .code("L-18F1706C")
-            .describe(
-                "The maximum number of custom WorkSpaces Personal bundles in this account \
-                 in the current Region.",
-            ),
+        // The `Graphics.g6f.large` bundle plane, which the recorded listing publishes under
+        // this code like the other bundle rows: a counted plane of the account, metered by that
+        // plane's own resource count over the window those counts are published over, never a
+        // bare count with no window at all. The account's custom WorkSpaces Personal BUNDLES
+        // this code had carried are left with no code of their own and are therefore published
+        // under no row (see the header).
+        graphics_bundle(
+            "L-18F1706C",
+            "Graphics.g6f.large",
+            "GraphicsG6fLargeWorkSpace",
+        ),
         // The `GraphicsPro` bundle plane, which the recorded listing publishes under this code
         // like the other bundle rows: a counted plane of the account, metered by that plane's
         // own resource count over the window those counts are published over. The account's
@@ -357,7 +388,21 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
         ),
         rate("L-C76331EA", "DescribeWorkspaceBundles", 10.0),
         rate("L-D34D6523", "DescribeWorkspaceDirectories", 10.0),
-        rate("L-D6CFBE96", "DescribeWorkspaces", 10.0),
+        // The account's WorkSpaces POOLS, which the recorded listing publishes under this
+        // code: a counted plane of the account, so it is metered by that plane's own
+        // `AWS/Usage` RESOURCE count over the window those counts are published over, never as
+        // a per-second call count of an API. Its published figure is not among the data
+        // available here, so the row keeps the limit recorded for THIS code. The
+        // `DescribeWorkspaces` rate this code had carried is left with no code of its own and
+        // is therefore published under no row (see the header).
+        resource_count_plane(
+            "L-D6CFBE96",
+            "WorkSpaces Pools",
+            10.0,
+            WORKSPACES_USAGE_SERVICE,
+            "WorkSpacesPool",
+            "WorkSpaces Pools",
+        ),
         rate("L-E2CD2905", "DescribeWorkspacesConnectionStatus", 10.0),
         rate("L-EEB759DE", "ModifyWorkspaceProperties", 5.0).fixed(),
         // The Graphics.gr6.4xlarge bundle plane, which the recorded listing publishes

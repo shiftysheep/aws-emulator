@@ -429,3 +429,243 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One row: what the environment publishes, what one waiting job reserves, how many jobs
+    /// are waiting on it, how many of them that maximum holds, and the instant the capacity
+    /// was published at.
+    struct Row {
+        case: &'static str,
+        /// `ComputeResource$maxvCpus`, the maximum the environment publishes.
+        max_vcpus: i32,
+        /// The `VCPU` value each waiting job's container reserves, as the member carries it.
+        vcpus: &'static str,
+        /// How many jobs are resting in `RUNNABLE` when the capacity is published.
+        waiting: usize,
+        /// How many of them that maximum holds at once: the maximum over the reservation.
+        held: usize,
+        /// The instant a job holding capacity gave it back.
+        published_at: i64,
+    }
+
+    /// The rows differ along what the rule generalises over: the fraction each job reserves
+    /// (a quarter of a vCPU, a half and a whole), the maximum the environment publishes (one
+    /// and four vCPUs), how many jobs are waiting behind the capacity (a handful up to the
+    /// width a sharded array job fans out to) and the instant the capacity was given back at
+    /// (an instant near the epoch and one of this decade), because what the rule says is that
+    /// the release costs no span of this service's clock whichever of those it is.
+    const ROWS: &[Row] = &[
+        Row {
+            case: "a quarter of a vCPU each against one published vCPU",
+            max_vcpus: 1,
+            vcpus: "0.25",
+            waiting: 6,
+            held: 4,
+            published_at: 1_000,
+        },
+        Row {
+            case: "half a vCPU each against one published vCPU",
+            max_vcpus: 1,
+            vcpus: "0.5",
+            waiting: 5,
+            held: 2,
+            published_at: 1_700_000_000_000,
+        },
+        Row {
+            // The width a fan-out workload shards its work across, against a maximum that
+            // holds a wave of four of them: the shape whose waves a client polling the parent
+            // pays for one by one.
+            case: "a whole vCPU each against four published vCPUs",
+            max_vcpus: 4,
+            vcpus: "1",
+            waiting: 24,
+            held: 4,
+            published_at: 9_000,
+        },
+        Row {
+            case: "a whole vCPU each against one published vCPU",
+            max_vcpus: 1,
+            vcpus: "1",
+            waiting: 3,
+            held: 1,
+            published_at: 42,
+        },
+    ];
+
+    /// The compute environment the rows' jobs rest on: `MANAGED` and `ENABLED` Fargate
+    /// capacity publishing `max_vcpus`, which is capacity the scheduler places onto without
+    /// provisioning an instance for it first.
+    fn environment(max_vcpus: i32) -> ComputeEnvironment {
+        ComputeEnvironment {
+            name: "ce".to_string(),
+            arn: "arn:aws:batch:us-east-1:000000000000:compute-environment/ce".to_string(),
+            ce_type: CE_TYPE_MANAGED.to_string(),
+            state: STATE_ENABLED.to_string(),
+            status: STATUS_VALID.to_string(),
+            status_reason: None,
+            status_due_at: None,
+            capacity_ready_at: None,
+            capacity_release_due_at: None,
+            uuid: "ce-uuid".to_string(),
+            ecs_cluster_name: None,
+            ecs_cluster_arn: None,
+            unmanagedv_cpus: None,
+            compute_resources: Some(ComputeResource {
+                r#type: FARGATE_COMPUTE_TYPES[0].to_string(),
+                maxv_cpus: max_vcpus,
+                ..ComputeResource::default()
+            }),
+            update_policy: None,
+            service_role: None,
+            eks_configuration: None,
+            eks_authentication_mode: None,
+            eks_access_entry_status: None,
+            ecs_settings: None,
+            context: None,
+            tags: None,
+            managed_instances: Vec::new(),
+            managed_instances_requested: 0,
+            refused_instance_launches: 0,
+        }
+    }
+
+    /// The queue those jobs were submitted to, over that one environment.
+    fn queue(environment_name: &str) -> JobQueue {
+        JobQueue {
+            name: "queue".to_string(),
+            arn: "arn:aws:batch:us-east-1:000000000000:job-queue/queue".to_string(),
+            state: STATE_ENABLED.to_string(),
+            status: STATUS_VALID.to_string(),
+            status_reason: None,
+            status_due_at: None,
+            priority: 1,
+            scheduling_policy_arn: None,
+            compute_environment_order: vec![ComputeEnvironmentOrder {
+                order: 1,
+                compute_environment: environment_name.to_string(),
+            }],
+            service_environment_order: None,
+            job_queue_type: None,
+            tags: None,
+            job_state_time_limit_actions: None,
+        }
+    }
+
+    /// One job of that queue, resting in `RUNNABLE` with nothing owed, reserving `vcpus`.
+    ///
+    /// It names no image, so nothing is waiting on a registry's answer for it
+    /// ([`super::image_pull`]), and the environment holds no Amazon ECS cluster, so the
+    /// placement is the one a job on capacity that can take no task gets.
+    fn resting_job(index: usize, queue_arn: &str, vcpus: &str, at: i64) -> Job {
+        let id = format!("job-{index:04}");
+        Job {
+            job_arn: ::engine::emulator_arn(ARN_SERVICE, DEFAULT_REGION, &format!("job/{id}")),
+            job_name: format!("a-job-{index}"),
+            job_queue_arn: queue_arn.to_string(),
+            job_definition_arn: "arn:aws:batch:us-east-1:000000000000:job-definition/jd:1"
+                .to_string(),
+            status: JOB_RUNNABLE.to_string(),
+            status_since: at,
+            created_at: at,
+            submission_sequence: index as u64,
+            at_position_since: Some(at),
+            container: Some(ContainerDetail {
+                resource_requirements: Some(vec![ResourceRequirement {
+                    r#type: RESOURCE_TYPE_VCPU.to_string(),
+                    value: vcpus.to_string(),
+                }]),
+                ..ContainerDetail::default()
+            }),
+            job_id: id,
+            ..Job::default()
+        }
+    }
+
+    /// RULE: a job RESTING in `RUNNABLE` because its queue's compute capacity could not hold
+    /// it is owed its placement at the INSTANT that capacity was published — the instant a job
+    /// holding it reached a terminal status — and no span of this service's clock stands
+    /// between those two facts, so the capacity cap costs a client one placement per WAVE of
+    /// the jobs it serialises rather than one span of this service's own waiting per wave.
+    #[test]
+    fn a_job_resting_on_capacity_is_placed_at_the_instant_it_was_published() {
+        for row in ROWS {
+            let case = row.case;
+            let mut store = ComAmazonawsBatchAwsbatchv20160810State::default();
+            let environment = environment(row.max_vcpus);
+            store
+                .compute_environments_by_arn
+                .insert(environment.arn.clone(), environment.name.clone());
+            store
+                .compute_environments
+                .insert(environment.name.clone(), environment.clone());
+            let queue = queue(&environment.name);
+            store
+                .job_queues_by_arn
+                .insert(queue.arn.clone(), queue.name.clone());
+            store.job_queues.insert(queue.name.clone(), queue.clone());
+
+            // The jobs the capacity could not hold: resting where a job waits to be placed,
+            // with nothing owed to them at all.
+            let created_at = row.published_at.saturating_sub(60_000);
+            for index in 0..row.waiting {
+                store
+                    .insert_job(resting_job(index, &queue.arn, row.vcpus, created_at))
+                    .unwrap_or_else(|message| panic!("case {case:?}: {message}"));
+            }
+
+            // The capacity is published: a job that was holding it has ended, and this is the
+            // instant it did.
+            store.rearm_resting_jobs(row.published_at);
+            for index in 0..row.waiting {
+                let id = format!("job-{index:04}");
+                let job = store
+                    .jobs
+                    .get(&id)
+                    .unwrap_or_else(|| panic!("case {case:?}: the store holds {id}"));
+                assert_eq!(
+                    job.next_phase_due_at,
+                    Some(row.published_at),
+                    "case {case:?}: {id} is owed its placement at {}, the instant the capacity \
+                     was published, got {job:?}",
+                    row.published_at
+                );
+            }
+
+            // And that placement is MADE at that instant, for as many of them as the published
+            // maximum holds: the rest are passed over and rest again, which is the next wave.
+            store.materialize_due(row.published_at);
+            let placed: Vec<String> = (0..row.waiting)
+                .map(|index| format!("job-{index:04}"))
+                .filter(|id| {
+                    store
+                        .jobs
+                        .get(id)
+                        .is_some_and(|job| job.status == JOB_STARTING)
+                })
+                .collect();
+            assert_eq!(
+                placed.len(),
+                row.held,
+                "case {case:?}: {} published vCPUs hold {} jobs reserving {} each, got {placed:?}",
+                row.max_vcpus,
+                row.held,
+                row.vcpus
+            );
+            for id in &placed {
+                let job = store
+                    .jobs
+                    .get(id)
+                    .unwrap_or_else(|| panic!("case {case:?}: the store holds {id}"));
+                assert_eq!(
+                    job.status_since, row.published_at,
+                    "case {case:?}: {id} was placed at the instant the capacity was published, \
+                     {}, got {job:?}",
+                    row.published_at
+                );
+            }
+        }
+    }
+}

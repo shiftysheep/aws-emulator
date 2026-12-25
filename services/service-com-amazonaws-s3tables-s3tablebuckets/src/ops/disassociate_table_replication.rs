@@ -127,10 +127,12 @@ fn table_not_found() -> DisassociateTableReplicationError {
     .into()
 }
 
-/// `ConflictException` (HTTP 409) — the refusal this operation models for a table
-/// that is not a replica, which is the only table it can act on.
+/// `BadRequestException` (HTTP 400) — the refusal this operation models for a
+/// table that is not a replica, which is the only table it can act on: not being
+/// a replica is a property of the table the request names, not a write conflict
+/// a caller could retry.
 fn not_a_replica() -> DisassociateTableReplicationError {
-    DisassociateTableReplicationErrorModeled::ConflictException(ConflictException {
+    DisassociateTableReplicationErrorModeled::BadRequestException(BadRequestException {
         message: Some(crate::state::TABLE_IS_NOT_A_REPLICA_MESSAGE.to_string()),
     })
     .into()
@@ -189,24 +191,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can only disassociate a replica table. If you call this operation
         // on a table that isn't a replica table, including a table that you have
         // already disassociated, the request fails." A replica is the table
-        // replication created at a destination, which is the one this store holds
-        // under the replication principal — a table a caller created, a table
-        // another service manages, and a table an earlier call already
-        // disassociated are each refused, and NONE of them is changed.
-        if table.managed_by_service.as_deref()
-            != Some(crate::state::REPLICATION_SERVICE_PRINCIPAL)
-        {
+        // replication created at a destination as a copy of a source table, which
+        // is the one this store holds under the replication principal with the
+        // source it was copied from — a table a caller created, a table another
+        // service manages, and a table an earlier call already disassociated are
+        // each refused, and NONE of them is changed.
+        if table.replication_source_table_arn().is_none() {
             return Err(not_a_replica());
         }
         // Disassociating is "permanent and can't be reversed": the table stops
         // being the replica replication maintains, so "GetTable no longer returns
         // managedByService and managedTableInformation for the table, and
         // ListTables no longer returns managedByService for it" — both are read
-        // off this one fact. Everything else about the table, its maintenance
-        // configuration included ("Disassociating a table from replication
-        // doesn't change its maintenance configuration"), is left exactly as it
-        // is.
+        // off the two facts cleared here, the managing service and the source
+        // table this record was a copy of. Everything else about the table, its
+        // maintenance configuration included ("Disassociating a table from
+        // replication doesn't change its maintenance configuration"), is left
+        // exactly as it is.
         table.managed_by_service = None;
+        table.replicated_from_table_arn = None;
         table.record_modification(account, now);
         let table_id = table
             .table_arn

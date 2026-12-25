@@ -403,7 +403,7 @@ pub fn collapse_shared_start_timestamps<'a>(
         let at = epoch_millis(origin.of(fragment));
         match held_at.get(&at).copied() {
             Some(index) => {
-                if numeric_order(&fragment.fragment_number, &kept[index].fragment_number)
+                if fragment_number_order(&fragment.fragment_number, &kept[index].fragment_number)
                     == std::cmp::Ordering::Less
                 {
                     kept[index] = fragment;
@@ -526,16 +526,15 @@ impl ResolvedStream<'_> {
     /// PERIOD reaches at `now`, read on `origin`.
     ///
     /// A stream retains "the data in the stream" for its
-    /// `DataRetentionInHours`, so the period reaches exactly that far back from
-    /// the present instant — the span is the whole of what the retention states,
-    /// and the stream's own creation does not shorten it. A stretch of that span
-    /// the stream did not exist over simply had nothing stamped into it, which is
-    /// the ABSENCE each read reports over an empty window rather than a stretch
-    /// the stream may not be asked about: a window inside the period is answered
-    /// from the archive whether or not the stream was there for all of it.
+    /// `DataRetentionInHours`, so the period reaches that far back from the
+    /// present instant — and no further back than the stream ITSELF reaches,
+    /// because a stream retains only data it could have been sent, and nothing
+    /// could be sent to it before the control plane created it. The period
+    /// therefore begins at the LATER of the two: the retention span's own start
+    /// and the stream's creation, whichever is nearer the present.
     ///
-    /// The media the archive still HOLDS is inside the period whatever the span
-    /// says, because media a read can still serve is media the stream still
+    /// The media the archive still HOLDS is inside the period whatever those two
+    /// say, because media a read can still serve is media the stream still
     /// retains.
     #[must_use]
     pub fn retention_period_start_millis(&self, origin: TimestampOrigin, now: SystemTime) -> i64 {
@@ -543,7 +542,8 @@ impl ResolvedStream<'_> {
             .data_retention_in_hours
             .max(0)
             .saturating_mul(MILLIS_PER_HOUR);
-        let start = epoch_millis(now).saturating_sub(retained_for_millis);
+        let span_start = epoch_millis(now).saturating_sub(retained_for_millis);
+        let start = span_start.max(self.creation_time_millis);
         self.fragments
             .iter()
             .map(|fragment| epoch_millis(origin.of(fragment)))
@@ -570,9 +570,6 @@ impl ResolvedStream<'_> {
     /// the clock either, but a window reaching there is a window the archive
     /// holds no fragment in, which each operation reports as the absence its
     /// `ResourceNotFoundException` documents rather than as an argument error.
-    /// For the same reason a window the period admits that reaches behind the
-    /// stream's own creation is that absence too: the period is the retention
-    /// span, not the stream's lifetime.
     #[must_use]
     pub fn out_of_retention_refusal(
         &self,
@@ -580,9 +577,9 @@ impl ResolvedStream<'_> {
         end_millis: i64,
         now: SystemTime,
     ) -> Option<String> {
-        let before_the_period = origin == TimestampOrigin::Server
+        let outside_the_period = origin == TimestampOrigin::Server
             && end_millis < self.retention_period_start_millis(origin, now);
-        before_the_period.then(|| out_of_retention_end_message(end_millis))
+        outside_the_period.then(|| out_of_retention_end_message(end_millis))
     }
 
     /// The fragment with this fragment number, if the archive holds it.
@@ -1582,8 +1579,9 @@ pub fn range_within_max_span(start_millis: i64, end_millis: i64) -> bool {
 /// retention period holds carries, worded with that end in epoch milliseconds.
 ///
 /// The retention period of a stream starts its `DataRetentionInHours` before the
-/// present instant, so a range ending before it asks for a stretch of the
-/// stream's timeline no retention period covers
+/// present instant, and no earlier than the stream's own creation, so a range
+/// ending before it asks for a stretch of the stream's timeline no retention
+/// period covers
 /// ([`ResolvedStream::out_of_retention_refusal`], the one caller). The
 /// end the request stated is the one variable part of the sentence; the rest is
 /// fixed text, and neither the stream nor the period's own bound is named.
@@ -1890,7 +1888,7 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
         let at = stream
             .fragments
             .binary_search_by(|held| {
-                numeric_order(&held.fragment_number, &fragment.fragment_number)
+                fragment_number_order(&held.fragment_number, &fragment.fragment_number)
             })
             .unwrap_or_else(|insertion_point| insertion_point);
         stream.fragments.insert(at, fragment);
@@ -2136,19 +2134,30 @@ fn same_token(held: &str, presented: &str) -> bool {
         ))
 }
 
-/// Order two fragment numbers the way ingestion order does: numerically when
-/// both are decimal (the model's `^[0-9]+$`), lexicographically otherwise, so a
-/// non-decimal number still sorts deterministically instead of panicking.
+/// Order two fragment numbers as a stream's numbering orders them: by the VALUE
+/// of the decimal number each spells.
 ///
-/// The stream's LIVE read plane orders the same numbers the same way, where it
-/// answers a session's chunks in the order `GetMedia` documents for them
-/// (`service_com_amazonaws_kinesisvideomedia_awsacuityinletservice`'s
-/// `fragment_number_order`): one stream's numbering is one order, so if either of
-/// the two is ever changed the other has to change with it.
-fn numeric_order(a: &str, b: &str) -> std::cmp::Ordering {
-    match (a.parse::<u128>(), b.parse::<u128>()) {
-        (Ok(a), Ok(b)) => a.cmp(&b),
-        _ => a.cmp(b),
+/// The ONE statement of that order, for every plane that reads a stream: one
+/// ingest records one fragment on both read planes of a stream, so the archive's
+/// ingestion order (where it holds its fragments) and the live plane's documented
+/// chunk order are the same numbering read the same way, stated here once and
+/// called from the live plane rather than compared a second time there.
+///
+/// A fragment number is a decimal string of up to 128 digits (the modelled
+/// `FragmentNumberString`, `^[0-9]+$`), which is wider than any integer type this
+/// platform has, so the spellings are compared by how many significant digits each
+/// carries and then byte by byte — which for decimal text is numeric order, at the
+/// whole modelled width. Any other text is compared as it stands, so the result is
+/// a total order over whatever is held rather than a panic.
+#[must_use]
+pub fn fragment_number_order(left: &str, right: &str) -> std::cmp::Ordering {
+    fn digits(number: &str) -> Option<&str> {
+        (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| number.trim_start_matches('0'))
+    }
+    match (digits(left), digits(right)) {
+        (Some(left), Some(right)) => left.len().cmp(&right.len()).then_with(|| left.cmp(right)),
+        _ => left.cmp(right),
     }
 }
 
@@ -2233,8 +2242,184 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{epoch_millis, from_epoch_millis};
-    use std::time::UNIX_EPOCH;
+    use super::{
+        epoch_millis, fragment_number_order, from_epoch_millis, out_of_retention_end_message,
+        ResolvedStream, StoredFragment, TimestampOrigin, MILLIS_PER_HOUR,
+    };
+    use std::cmp::Ordering;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// One stream the retention rows below read: `retention_hours` of retention,
+    /// created `created_ago_millis` before `now`, holding one fragment per entry
+    /// of `held_ago_millis` (stamped there on BOTH clocks).
+    fn resolved(
+        retention_hours: i64,
+        created_ago_millis: i64,
+        now: SystemTime,
+        fragments: &[StoredFragment],
+    ) -> ResolvedStream<'_> {
+        ResolvedStream {
+            name: "retention-rule-stream".to_string(),
+            arn: "arn:aws:kinesisvideo:us-east-1:000000000000:stream/retention-rule-stream/1"
+                .to_string(),
+            data_retention_in_hours: retention_hours,
+            archive_content_type: "video/x-matroska".to_string(),
+            creation_time_millis: epoch_millis(now) - created_ago_millis,
+            fragments,
+        }
+    }
+
+    /// A fragment stamped `ago_millis` before `now` on both of its clocks.
+    fn held(ago_millis: i64, now: SystemTime) -> StoredFragment {
+        let at = from_epoch_millis(epoch_millis(now) - ago_millis);
+        StoredFragment::new("9134385233318143200", at, at, 2_000, Vec::new())
+    }
+
+    /// RULE: the period a server-stamped range END must fall inside starts at the
+    /// LATER of the stream's `DataRetentionInHours` before the present instant
+    /// and the stream's own creation — a stream retains nothing from before it
+    /// existed — and reaches back over media the archive still holds; an end
+    /// before that start is the argument refusal naming it, while an end the
+    /// period admits (an end ahead of the clock included, since the period is
+    /// bounded at its start alone) is admitted for the archive to answer.
+    ///
+    /// The rows differ along what the rule generalises over: which of the two
+    /// bounds decides the start (a young stream with long retention, an old
+    /// stream with short retention), how far the end lies from it (a
+    /// millisecond, minutes, days, before and after), whether the end lies ahead
+    /// of the clock, and whether the archive still holds media reaching behind
+    /// that start.
+    #[test]
+    fn a_server_stamped_end_is_bounded_by_the_later_of_the_retention_span_and_the_creation() {
+        /// One end asked of one stream, placed relative to the present instant.
+        struct Row {
+            case: &'static str,
+            /// The `DataRetentionInHours` the addressed stream carries.
+            retention_hours: i64,
+            /// How long before the present instant the stream was created.
+            created_ago_millis: i64,
+            /// How long before the present instant each held fragment is stamped.
+            held_ago_millis: &'static [i64],
+            /// How long before the present instant the requested end lies; a
+            /// negative value places it ahead of the clock.
+            end_ago_millis: i64,
+            /// Whether the period refuses that end.
+            refused: bool,
+        }
+
+        let now = from_epoch_millis(1_798_000_000_000);
+        const MINUTE: i64 = 60_000;
+        const DAY: i64 = 24 * MILLIS_PER_HOUR;
+        let rows: &[Row] = &[
+            Row {
+                case: "a window ending minutes before a stream created moments ago",
+                retention_hours: 2,
+                created_ago_millis: 2_059,
+                held_ago_millis: &[],
+                end_ago_millis: 302_496,
+                refused: true,
+            },
+            Row {
+                case: "a window ahead of the clock on that same stream",
+                retention_hours: 2,
+                created_ago_millis: 2_059,
+                held_ago_millis: &[],
+                end_ago_millis: -357_500,
+                refused: false,
+            },
+            Row {
+                case: "one millisecond before a stream created a minute ago",
+                retention_hours: 1,
+                created_ago_millis: MINUTE,
+                held_ago_millis: &[],
+                end_ago_millis: MINUTE + 1,
+                refused: true,
+            },
+            Row {
+                case: "at the very instant that stream was created",
+                retention_hours: 1,
+                created_ago_millis: MINUTE,
+                held_ago_millis: &[],
+                end_ago_millis: MINUTE,
+                refused: false,
+            },
+            Row {
+                case: "a millisecond after that stream was created",
+                retention_hours: 1,
+                created_ago_millis: MINUTE,
+                held_ago_millis: &[],
+                end_ago_millis: MINUTE - 1,
+                refused: false,
+            },
+            Row {
+                case: "a hundred days behind a year-long retention's own stream",
+                retention_hours: 8_760,
+                created_ago_millis: MINUTE,
+                held_ago_millis: &[],
+                end_ago_millis: 100 * DAY,
+                refused: true,
+            },
+            Row {
+                case: "inside the span of a stream older than its retention",
+                retention_hours: 1,
+                created_ago_millis: 48 * MILLIS_PER_HOUR,
+                held_ago_millis: &[],
+                end_ago_millis: 30 * MINUTE,
+                refused: false,
+            },
+            Row {
+                case: "a minute before the span of a stream older than its retention",
+                retention_hours: 1,
+                created_ago_millis: 48 * MILLIS_PER_HOUR,
+                held_ago_millis: &[],
+                end_ago_millis: MILLIS_PER_HOUR + MINUTE,
+                refused: true,
+            },
+            Row {
+                case: "over media the archive still holds, days behind both bounds",
+                retention_hours: 1,
+                created_ago_millis: MINUTE,
+                held_ago_millis: &[3 * DAY],
+                end_ago_millis: 3 * DAY,
+                refused: false,
+            },
+            Row {
+                case: "a second before the oldest media the archive holds",
+                retention_hours: 1,
+                created_ago_millis: MINUTE,
+                held_ago_millis: &[3 * DAY],
+                end_ago_millis: 3 * DAY + 1_000,
+                refused: true,
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let refused = row.refused;
+            let fragments: Vec<StoredFragment> = row
+                .held_ago_millis
+                .iter()
+                .map(|ago| held(*ago, now))
+                .collect();
+            let stream = resolved(row.retention_hours, row.created_ago_millis, now, &fragments);
+            let end_millis = epoch_millis(now) - row.end_ago_millis;
+            let actual = stream.out_of_retention_refusal(TimestampOrigin::Server, end_millis, now);
+            let expected = refused.then(|| out_of_retention_end_message(end_millis));
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // The same end read on PRODUCER timestamps is never bounded by this
+            // period: the service stamps none of those instants.
+            let producer =
+                stream.out_of_retention_refusal(TimestampOrigin::Producer, end_millis, now);
+            assert_eq!(
+                producer, None,
+                "case {case:?}: a producer-stamped end carries no retention refusal, got \
+                 {producer:?}"
+            );
+        }
+    }
 
     /// RULE: the epoch-millisecond conversion is TOTAL over the whole `i64`
     /// range — every offset the platform's clock can represent round-trips, and
@@ -2282,6 +2467,116 @@ mod tests {
                 "case {case:?}: expected {millis} ms from the epoch or the epoch itself, got \
                  {actual}"
             );
+        }
+    }
+
+    /// A decimal number of `digits` digits whose leading digit is `leading`: the rest
+    /// are zeros, so its VALUE is decided by its width and that digit alone.
+    fn wide(leading: char, digits: usize) -> String {
+        format!("{leading}{}", "0".repeat(digits - 1))
+    }
+
+    /// RULE: two fragment numbers are ordered by the VALUE of the decimal number each
+    /// spells, over the whole modelled width — `FragmentNumberString` is 1 to 128 digits
+    /// matching `^[0-9]+$` (`smithy_query(query="shape",
+    /// shape="FragmentNumberString")`), which no integer type on this platform holds — and
+    /// any other text is ordered as it stands, so the comparison is total.
+    ///
+    /// The rows span what the order generalises over: the widths (one digit, the width a
+    /// minted number reaches, the widest value a 128-bit integer holds, past it, the
+    /// modelled maximum), a pair that crosses a digit boundary, leading zeros, equality,
+    /// and text the pattern does not admit.
+    #[test]
+    fn fragment_numbers_are_ordered_by_the_value_they_spell_at_the_modelled_width() {
+        // (case, the smaller value, the larger value, how they compare)
+        let rows: Vec<(String, String, String, Ordering)> = vec![
+            (
+                "two single digits".to_string(),
+                "7".to_string(),
+                "8".to_string(),
+                Ordering::Less,
+            ),
+            (
+                "across a digit boundary, where spelling order is not value order".to_string(),
+                "9".to_string(),
+                "10".to_string(),
+                Ordering::Less,
+            ),
+            (
+                "the same value spelled with leading zeros".to_string(),
+                "0007".to_string(),
+                "7".to_string(),
+                Ordering::Equal,
+            ),
+            (
+                "zero spelled two ways".to_string(),
+                "0".to_string(),
+                "000".to_string(),
+                Ordering::Equal,
+            ),
+            (
+                "two numbers of the width an ingest mints".to_string(),
+                "9134385233318143200".to_string(),
+                "9134385233318143201".to_string(),
+                Ordering::Less,
+            ),
+            (
+                "a 39-digit number against a 40-digit one, past a 128-bit integer".to_string(),
+                wide('9', 39),
+                wide('1', 40),
+                Ordering::Less,
+            ),
+            (
+                "a 40-digit number against a wider one whose leading digit is smaller"
+                    .to_string(),
+                wide('9', 40),
+                wide('1', 41),
+                Ordering::Less,
+            ),
+            (
+                "the modelled maximum width against one digit fewer".to_string(),
+                wide('9', 127),
+                wide('1', 128),
+                Ordering::Less,
+            ),
+            (
+                "two numbers at the modelled maximum width".to_string(),
+                format!("{}1", wide('1', 127)),
+                format!("{}2", wide('1', 127)),
+                Ordering::Less,
+            ),
+            (
+                "text the pattern does not admit, ordered as it stands".to_string(),
+                "fragment-a".to_string(),
+                "fragment-b".to_string(),
+                Ordering::Less,
+            ),
+        ];
+        for (case, smaller, larger, expected) in rows {
+            let actual = fragment_number_order(&smaller, &larger);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: {smaller:?} against {larger:?} expected {expected:?}, got \
+                 {actual:?}"
+            );
+            // The order is antisymmetric, so the same pair read the other way round is the
+            // reverse comparison.
+            let reversed = fragment_number_order(&larger, &smaller);
+            assert_eq!(
+                reversed,
+                expected.reverse(),
+                "case {case:?}: {larger:?} against {smaller:?} expected {:?}, got {reversed:?}",
+                expected.reverse()
+            );
+            // And reflexive: a number is equal to itself whatever its width.
+            for number in [&smaller, &larger] {
+                let same = fragment_number_order(number, number);
+                assert_eq!(
+                    same,
+                    Ordering::Equal,
+                    "case {case:?}: {number:?} against itself expected Equal, got {same:?}"
+                );
+            }
         }
     }
 }

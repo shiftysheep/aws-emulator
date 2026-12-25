@@ -66,6 +66,15 @@ const ATTACHMENT_MEMBERS: &[&str] = &[
 /// The schema an entry that documents NO provider-specific request field states.
 const NO_REQUEST_FIELD: &str = "{}";
 
+/// The field set the Anthropic Claude line publishes for every model it serves, bounded by the
+/// 64,000-token ceiling that line publishes: a model of the line reports it whether or not its
+/// own entry departs from the line.
+const CLAUDE_LINE_FIELDS: &str = concat!(
+    r#"{"top_k":{"type":"number","default":250,"minimum":0,"maximum":500},"#,
+    r#""reasoningConfig":{"enabled":{"type":"boolean","default":false},"#,
+    r#""budgetTokens":{"type":"integer","default":2048,"minimum":1024,"maximum":63999}}}"#
+);
+
 /// One row of the table: a published model, and what its entry states about a request.
 struct EntryCase {
     /// The `modelId` the listing carries the summary under.
@@ -118,15 +127,16 @@ const ENTRY_CASES: &[EntryCase] = &[
     },
     EntryCase {
         model_id: "anthropic.claude-opus-4-6-v1",
-        note: "an entry that states a halt set and NO schema, the other way round",
-        schema: None,
+        note: "a model whose entry states a halt set and reads its LINE's field set, the other \
+               way round",
+        schema: Some(CLAUDE_LINE_FIELDS),
         states_a_halt_set: true,
     },
     EntryCase {
         model_id: "anthropic.claude-haiku-5-5",
-        note: "a freshly offered model of that same provider whose entry states neither, \
-               published with document input",
-        schema: None,
+        note: "a freshly offered model of that same line whose entry states no halt set, and \
+               which reads the same field set off the line, published with document input",
+        schema: Some(CLAUDE_LINE_FIELDS),
         states_a_halt_set: false,
     },
     EntryCase {

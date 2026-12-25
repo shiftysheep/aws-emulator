@@ -32,6 +32,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
     conformance_pack_rule_name, CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
+    CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
     CONFORMANCE_PACK_STATE_CREATE_FAILED,
 };
 
@@ -330,7 +331,7 @@ async fn a_pack_declaring_a_rule_config_would_not_create_settles_in_the_failed_s
                 let redeployed = settled(row.case, &emulator, pack).await;
                 assert_eq!(
                     redeployed["ConformancePackState"].as_str(),
-                    Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
+                    Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
                     "case {:?}: the repaired redeploy completes, got {redeployed}",
                     row.case
                 );

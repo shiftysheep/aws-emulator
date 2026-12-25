@@ -1240,6 +1240,15 @@ pub struct Table {
     /// a caller created through `CreateTable` is managed by no service, so it stays `None`
     /// for the life of the record.
     pub managed_by_service: Option<String>,
+    /// The table this record is a COPY of: the source table replication copied to
+    /// create the replica it maintains here
+    /// ([`REPLICATION_SERVICE_PRINCIPAL`]), and `None` on every
+    /// table that was not created as a copy of another. It is the one fact a read
+    /// reports a replica's replication information from
+    /// ([`Table::replication_source_table_arn`]), and the call that disassociates a
+    /// replica from replication clears it along with the managing service, because
+    /// a standalone table is a copy of nothing.
+    pub replicated_from_table_arn: Option<String>,
     pub namespace: Vec<String>,
     pub namespace_id: String,
     pub table_bucket_id: String,

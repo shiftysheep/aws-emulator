@@ -35,12 +35,21 @@ const EVERY_EVENT: &[&str] = &["all", "updateReference", "createReference", "del
 const ALL_COMBINED_MESSAGE: &str =
     "Repository trigger events cannot contain 'all' and additional event types simultaneously";
 
-/// The sentence the same code carries for an event name the service does not
-/// recognise: the other reason a list is refused, worded for the NAME rather than for
-/// the combination.
-const UNRECOGNISED_EVENT_MESSAGE: &str =
+/// The sentence the same code carries for a list that names one event TWICE: the other
+/// reason a list is refused for the list itself rather than for a value the service does
+/// not recognise.
+const REPEATED_EVENT_MESSAGE: &str =
     "One or more events specified for the trigger is not valid. Check to make sure that all \
      events specified match the requirements for allowed events.";
+
+/// The sentence the same code carries for an event value the service does not recognise:
+/// fixed text preceded by the rejected value exactly as the request supplied it, which is
+/// the only thing that says WHICH entry of which trigger was rejected. Spelled out here
+/// rather than imported from the service crate, so a wrong sentence in the implementation
+/// cannot make this suite pass.
+fn not_an_allowed_event_message(event: &str) -> String {
+    format!("{event} is not an allowed repository trigger event type")
+}
 
 /// The ARN of an Amazon SNS topic in `region` — a destination a repository trigger
 /// may target.
@@ -280,19 +289,20 @@ async fn every_modelled_event_is_accepted_and_all_stands_alone() {
     );
 }
 
-/// The two reasons an `events` list is refused carry the SAME modelled code and
-/// DIFFERENT sentences, so a caller can tell an illegal combination from an event
-/// name the service does not recognise.
+/// The three reasons an `events` list is refused carry the SAME modelled code and
+/// DIFFERENT sentences, so a caller can tell an illegal combination from an event value
+/// the service does not recognise from a value named twice — and the one that reports an
+/// unrecognised value NAMES it, which is what locates the bad entry when a configuration
+/// carries several triggers and each several events.
 ///
-/// The rows below span what that rule generalises over: where `all` sits in the list
-/// and how many other events stand beside it (before, after, among two others, among
-/// every other value) for the combination sentence, and why a name is not an event
-/// (a value outside the enum, one differing only in case, one differing only in
-/// spacing, and the same value named twice) for the generic one. The accepted rows
-/// are `all` alone and each other value alone, which is what makes these refusals
-/// about the list rather than about the trigger.
+/// The rows below span what that rule generalises over: where `all` sits in the list and
+/// how many other events stand beside it (before, after, among two others, among every
+/// other value) for the combination sentence; why a value is not an event (one outside the
+/// enum, one differing from a modelled value only in case, one differing only in spacing,
+/// one standing beside a recognised value and two standing together) for the sentence that
+/// names it; and the recognised value named twice for the sentence about the list.
 #[tokio::test]
-async fn the_two_reasons_an_events_list_is_refused_are_worded_apart() {
+async fn the_reasons_an_events_list_is_refused_are_worded_apart() {
     let router = emulator();
     seed(&router, "trigger-event-wording").await;
     // The configuration a refusal must leave in place.
@@ -303,82 +313,100 @@ async fn the_two_reasons_an_events_list_is_refused_are_worded_apart() {
     )]);
     put(&router, "trigger-event-wording", &stored).await;
 
-    let combination: Vec<(&str, Vec<&str>)> = vec![
-        ("all before another event", vec!["all", "updateReference"]),
-        ("all after another event", vec!["createReference", "all"]),
+    // (case, the events sent, the sentence the refusal must carry)
+    let mut rows: Vec<(&str, Vec<&str>, String)> = vec![
+        (
+            "all before another event",
+            vec!["all", "updateReference"],
+            ALL_COMBINED_MESSAGE.to_string(),
+        ),
+        (
+            "all after another event",
+            vec!["createReference", "all"],
+            ALL_COMBINED_MESSAGE.to_string(),
+        ),
         (
             "all among two other events",
             vec!["createReference", "all", "deleteReference"],
-        ),
-        ("all among every other event", EVERY_EVENT.to_vec()),
-    ];
-    let unrecognised: Vec<(&str, Vec<&str>)> = vec![
-        ("an event outside the enum", vec!["pushReference"]),
-        (
-            "an event differing only in case",
-            vec!["UpdateReference"],
+            ALL_COMBINED_MESSAGE.to_string(),
         ),
         (
-            "an event differing only in spacing",
-            vec![" updateReference"],
+            "all among every other event",
+            EVERY_EVENT.to_vec(),
+            ALL_COMBINED_MESSAGE.to_string(),
         ),
         (
             "a recognised event named twice",
             vec!["createReference", "createReference"],
+            REPEATED_EVENT_MESSAGE.to_string(),
+        ),
+        (
+            "all beside the same event twice: a list naming one event twice names\
+             nothing new, which is refused for the list rather than for the\
+             combination",
+            vec!["all", "updateReference", "updateReference"],
+            REPEATED_EVENT_MESSAGE.to_string(),
+        ),
+    ];
+    // Every value a list carries that is not one of the modelled events is refused
+    // naming THAT value: the first one the list carries, since a configuration is judged
+    // entry by entry and the first problem found is the one answered.
+    for (case, events, rejected) in [
+        (
+            "an event outside the enum",
+            vec!["pushReference"],
+            "pushReference",
+        ),
+        (
+            "an event differing from a modelled value only in case",
+            vec!["UpdateReference"],
+            "UpdateReference",
+        ),
+        (
+            "an event differing from a modelled value only in spacing",
+            vec![" updateReference"],
+            " updateReference",
         ),
         (
             "an unrecognised event beside a recognised one",
             vec!["createReference", "pushReference"],
+            "pushReference",
         ),
         (
-            "all beside the same event twice: a list naming one event twice names\
-             nothing new, which is refused for the name rather than for the\
-             combination",
-            vec!["all", "updateReference", "updateReference"],
+            "two unrecognised events, the first of which is named",
+            vec!["pushBranch", "pushReference"],
+            "pushBranch",
         ),
-    ];
-
-    for (rows, expected, label) in [
-        (combination, ALL_COMBINED_MESSAGE, "the combination"),
-        (unrecognised, UNRECOGNISED_EVENT_MESSAGE, "the event name"),
     ] {
-        for (case, events) in rows {
-            let (code, message) = error_with_message(
-                &router,
-                "PutRepositoryTriggers",
-                &json!({
-                    "repositoryName": "trigger-event-wording",
-                    "triggers": [trigger("bad-trigger", &topic_arn(REGION, "events"), &events)],
-                }),
-                400,
-            )
-            .await;
-            assert_eq!(
-                code, "InvalidRepositoryTriggerEventsException",
-                "case {case:?}: expected the modelled events error, got {code}: {message}"
+        rows.push((case, events, not_an_allowed_event_message(rejected)));
+    }
+
+    for (case, events, expected) in rows {
+        let (code, message) = error_with_message(
+            &router,
+            "PutRepositoryTriggers",
+            &json!({
+                "repositoryName": "trigger-event-wording",
+                "triggers": [trigger("bad-trigger", &topic_arn(REGION, "events"), &events)],
+            }),
+            400,
+        )
+        .await;
+        assert_eq!(
+            code, "InvalidRepositoryTriggerEventsException",
+            "case {case:?}: expected the modelled events error, got {code}: {message}"
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // Nothing but the rejected event value is interpolated: not the trigger, not
+        // the repository.
+        for named in ["bad-trigger", "trigger-event-wording"] {
+            assert!(
+                !message.contains(named),
+                "case {case:?}: the message must not carry {named:?}, got {message:?}"
             );
-            assert_eq!(
-                message, expected,
-                "case {case:?}: expected the sentence for {label}, got {message:?}"
-            );
-            // Neither sentence interpolates anything: not the trigger, not the
-            // repository, not the offending value.
-            for named in events
-                .iter()
-                .copied()
-                .chain(["bad-trigger", "trigger-event-wording"])
-            {
-                let named = named.trim();
-                if named == "all" {
-                    // The combination sentence names the one value that cannot be
-                    // combined, which is part of its fixed text.
-                    continue;
-                }
-                assert!(
-                    !message.contains(named),
-                    "case {case:?}: the message must not carry {named:?}, got {message:?}"
-                );
-            }
         }
     }
 

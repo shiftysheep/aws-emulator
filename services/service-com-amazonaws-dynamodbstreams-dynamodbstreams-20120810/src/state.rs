@@ -22,6 +22,14 @@ use sha2::{Digest, Sha256};
 
 use crate::ops::types::{AttributeValue, KeySchemaElement};
 
+/// Whether the policies in force let a read of this service act on the stream it
+/// addresses — the authorization gate every operation takes before it answers.
+pub mod authorization;
+/// The resource-based policy a stream carries, as DynamoDB's control plane published it.
+mod resource_policies;
+
+pub use resource_policies::StreamResourcePolicy;
+
 /// A DynamoDB item image or key map, as the modelled `AttributeMap` shape.
 pub type AttributeMap = HashMap<String, AttributeValue>;
 
@@ -512,6 +520,15 @@ pub struct StoredStream {
     /// what [`MAX_RETAINED_STREAM_BYTES`] is measured against, so the retention a
     /// stream enforces costs a comparison instead of a walk over what it holds.
     pub retained_bytes: i64,
+    /// The resource-based policy attached to this stream, or `None` while it carries
+    /// none.
+    ///
+    /// A stream's policy is attached through DynamoDB's `PutResourcePolicy`, whose
+    /// resource "can be a table or stream", and published here by that control plane
+    /// ([`ComAmazonawsDynamodbstreamsDynamodbstreams20120810State::publish_stream_resource_policy`]):
+    /// the actions it may name are this service's own, so the requests it decides are
+    /// the ones this service serves ([`authorization::stream_denial`]).
+    pub resource_policy: Option<StreamResourcePolicy>,
 }
 
 impl StoredStream {
@@ -857,6 +874,9 @@ impl ComAmazonawsDynamodbstreamsDynamodbstreams20120810State {
                     key_schema: registration.key_schema.clone(),
                     shards: vec![shard],
                     retained_bytes: 0,
+                    // A newly registered stream carries no resource-based policy: one
+                    // arrives only when the control plane attaches it.
+                    resource_policy: None,
                 },
             );
             return Ok(stream_arn);

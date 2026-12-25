@@ -10,6 +10,14 @@
 //! those, so the launch envelope carries the reservation the request TARGETED and no
 //! `Instance$CapacityReservationId`, which the describes that read the instance back report.
 //!
+//! A launch may target that reservation by id or by naming a Capacity Reservation POOL GROUP it
+//! belongs to. A group is not this service's resource, so the ARN is resolved by ASKING the
+//! service that owns groups ([`crate::state::capacity_reservation_pool_members`]): an ARN that
+//! names no such pool names no reservation group at all and refuses the launch before anything is
+//! created, and one that does places the instance in the member reserving capacity for exactly it
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::capacity_reservation_in_pool_for_launch`]) —
+//! with the GROUP, not that member, reported as what the launch targeted.
+//!
 //! A launch that names an `IamInstanceProfile` gives every instance it mints that
 //! profile: an association is recorded over each one through the store's single writer
 //! seam ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_iam_instance_profile_association`]),
@@ -707,10 +715,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .len();
             if asked > crate::state::MAX_TAGS_PER_RESOURCE {
-                return Err(Scaffolded::tag_limit_exceeded(format!(
-                    "The request carries {asked} tags, above the maximum of {max} per resource",
-                    max = crate::state::MAX_TAGS_PER_RESOURCE,
-                )));
+                return Err(Scaffolded::tag_limit_exceeded(
+                    crate::state::tag_limit_exceeded_message(),
+                ));
             }
         }
         // Each member below is CLONED into every instance the request mints, so a
@@ -1131,6 +1138,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "The ARN of the Capacity Reservation resource group in which to run the instance"
+        // (`CapacityReservationTarget$CapacityReservationResourceGroupArn`): a launch may target
+        // a GROUP of Capacity Reservations rather than one reservation, and such a group is a
+        // resource of the service that OWNS groups — so the ARN is resolved by ASKING that
+        // service, BEFORE this store's guard is taken, the way every other cross-service read
+        // this launch makes is. What comes back is the group's own membership for a group
+        // Resource Groups holds the Capacity Reservation pool configuration on, and NOTHING for
+        // any other ARN: a group defined by a resource query is a grouping of whatever that
+        // query matches and reserves no capacity at all, so there is no such reservation group.
+        //
+        // The ask is READ ONLY, and its answer is acted on below where the target is resolved —
+        // after the parameter combination this specification is held to — so a request whose
+        // members cannot be served together is still refused for that rather than for the group
+        // it also carried.
+        let targeted_capacity_reservation_group = input
+            .capacity_reservation_specification
+            .as_ref()
+            .and_then(|specification| specification.capacity_reservation_target.as_ref())
+            // A target names ONE place to run the instance, so one that names a reservation by
+            // id names THAT reservation and the group is read only where no id was named.
+            .filter(|target| {
+                target
+                    .capacity_reservation_id
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+            })
+            .and_then(|target| target.capacity_reservation_resource_group_arn.as_deref())
+            .filter(|group_arn| !group_arn.is_empty())
+            .map(str::to_string);
+        // The membership of that group, or `None` for an ARN that names no Capacity Reservation
+        // pool at all — the refusal below is worded from that distinction.
+        let capacity_reservation_pool = match targeted_capacity_reservation_group.as_deref() {
+            None => None,
+            Some(group_arn) => {
+                crate::state::capacity_reservation_pool_members(ctx, &region, group_arn).await
+            }
+        };
+
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
         store.materialize_due_transitions();
@@ -1262,7 +1307,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|capacity_reservation_id| {
                 store.capacity_reservations.get(capacity_reservation_id)
             })
-            .and_then(|record| record.view.availability_zone.clone());
+            .and_then(|record| record.view.availability_zone.clone())
+            // A launch that targeted a GROUP of reservations takes the zone its members
+            // reserve capacity in, on the same terms and through the one reading of that
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::capacity_reservation_pool_zone`]).
+            .or_else(|| {
+                capacity_reservation_pool
+                    .as_deref()
+                    .and_then(|members| store.capacity_reservation_pool_zone(members))
+            });
         // A launch that named its zone — by NAME or by ID, the two spellings of the one
         // member — keeps it; one that named neither takes the zone of the subnet it is placed
         // in, or of the reservation it targets.
@@ -1478,6 +1531,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 }
                 Some(capacity_reservation_id.to_string())
+            }
+        };
+        // The GROUP a launch may target INSTEAD of a single reservation, resolved in the same
+        // place and on the same terms: "use the `CapacityReservationTarget` parameter to
+        // explicitly target a specific Capacity Reservation or a Capacity Reservation group"
+        // (`CapacityReservationSpecification`). The ARN has to name a Capacity Reservation pool
+        // at all — asked of the service that owns groups above — and the pool's member
+        // reserving capacity for exactly this instance is then the reservation the instance
+        // RUNS IN ([`crate::state::ComAmazonawsEc2Amazonec2State::capacity_reservation_in_pool_for_launch`]).
+        // A target that named a reservation by id named no group, so nothing is resolved here
+        // for it.
+        let targeted_capacity_reservation = match (
+            targeted_capacity_reservation,
+            targeted_capacity_reservation_group.as_deref(),
+        ) {
+            (chosen, None) => chosen,
+            // Unreachable while a target naming a reservation by id leaves no group to resolve
+            // (the group is read above only where no id was named), and stated here so the id
+            // a target names keeps naming the reservation whatever else it carries.
+            (Some(chosen), Some(_)) => Some(chosen),
+            (None, Some(group_arn)) => {
+                let Some(members) = capacity_reservation_pool.as_deref() else {
+                    return Err(crate::state::invalid_capacity_reservation_group_arn(
+                        group_arn,
+                    ));
+                };
+                // The attributes the member has to reserve capacity for are the instance's own:
+                // its type, the zone it is placed in, the tenancy its placement asks for — read
+                // against that member's catalog here exactly as the instance's own detail reads
+                // it below, so one launch cannot be matched under two tenancies — and the
+                // platform its AMI bills under, through the one reading of that fact
+                // ([`crate::state::ComAmazonawsEc2Amazonec2State::instance_platform_details`]).
+                let tenancy = crate::state::requested_word(
+                    "Tenancy",
+                    input
+                        .placement
+                        .as_ref()
+                        .and_then(|placement| placement.tenancy.as_deref()),
+                    TENANCY_VALUES,
+                )?
+                .unwrap_or(crate::state::TENANCY_DEFAULT);
+                let platform = store.instance_platform_details(Some(&image_id));
+                // A pool holding no member that can take this launch places it in no
+                // reservation at all: the launch still ESTABLISHES the group as its target, and
+                // the instance runs as On-Demand capacity until a member can hold it — the same
+                // outcome a launch that found no matching `open` reservation gets. Nothing is
+                // refused for it, because the group the request named does exist.
+                store.capacity_reservation_in_pool_for_launch(
+                    members,
+                    &instance_type,
+                    &availability_zone,
+                    tenancy,
+                    &platform,
+                    input.max_count.max(0),
+                    ::std::time::SystemTime::now(),
+                )
             }
         };
         // "Set to true to enable your instance for hibernation"
@@ -1701,6 +1810,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(|specification| specification.capacity_reservation_preference.as_deref()),
             capacity_reservation_id: targeted_capacity_reservation.as_deref(),
+            capacity_reservation_resource_group_arn: targeted_capacity_reservation_group
+                .as_deref(),
             maintenance_options: input.maintenance_options.as_ref(),
             network_performance_options: input.network_performance_options.as_ref(),
             private_dns_name_options: input.private_dns_name_options.as_ref(),

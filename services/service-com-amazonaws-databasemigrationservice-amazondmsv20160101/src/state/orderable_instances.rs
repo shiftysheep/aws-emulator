@@ -84,12 +84,34 @@ pub const MIN_ORDERABLE_STORAGE: i32 = 5;
 pub const MAX_ORDERABLE_STORAGE: i32 = 6144;
 
 /// The storage an order that asks for none is given, and the storage included with the
-/// instance, in gigabytes (`DefaultAllocatedStorage` and `IncludedAllocatedStorage`).
+/// instance, in gigabytes (`DefaultAllocatedStorage` and `IncludedAllocatedStorage`), for a
+/// class of a compute- or memory-optimized family.
 ///
 /// Recorded behaviour for the figure: an offered class carries the same allowance as its
-/// default, 100 GB, whichever family it belongs to — DMS no longer publishes the smaller
-/// allowance it offered previous-generation classes with.
+/// default, and an optimized class is offered 100 GB.
 pub const DEFAULT_ORDERABLE_STORAGE: i32 = 100;
+
+/// The same two figures for a class of a BURSTABLE family, in gigabytes: DMS includes less
+/// storage with a burstable replication instance than with an optimized one, and gives an
+/// order that asks for no storage that smaller allowance
+/// ([`super::BURSTABLE_CLASS_FAMILIES`]).
+pub const BURSTABLE_ORDERABLE_STORAGE: i32 = 50;
+
+/// The storage allowance `class` is offered with, in gigabytes — its
+/// `DefaultAllocatedStorage` and its `IncludedAllocatedStorage`, which are one figure.
+///
+/// The allowance follows the class's FAMILY, as the capacity of a class does: a burstable
+/// family carries [`BURSTABLE_ORDERABLE_STORAGE`] and every other family
+/// [`DEFAULT_ORDERABLE_STORAGE`]. A value that does not name a class at all is offered the
+/// optimized allowance, which is what the report publishes for every class it lists.
+pub fn orderable_storage_allowance(class: &str) -> i32 {
+    match super::replication_instance_class_family(class) {
+        Some(family) if super::BURSTABLE_CLASS_FAMILIES.contains(&family) => {
+            BURSTABLE_ORDERABLE_STORAGE
+        }
+        _ => DEFAULT_ORDERABLE_STORAGE,
+    }
+}
 
 /// One replication instance a caller can order: an engine version on an instance class with
 /// a storage type, and the storage that offer carries.
@@ -144,13 +166,17 @@ impl OrderableInstanceRecord {
 ///
 /// A class of a previous generation stays in [`super::replication_instance_classes`], the
 /// catalog a create is resolved against, because DMS still accepts it for an instance; it is
-/// simply not one a new instance is offered on any more.
+/// simply not one a new instance is offered on any more. The same holds for a class of a
+/// current family DMS has stopped offering ([`super::UNOFFERED_CURRENT_CLASSES`]): being
+/// accepted and being offered are two different things, and this report publishes the
+/// offered ones.
 pub fn orderable_replication_instance_classes() -> Vec<String> {
     let mut classes: Vec<String> = super::replication_instance_classes()
         .into_iter()
         .filter(|class| {
             super::replication_instance_class_family(class)
                 .is_some_and(|family| super::CURRENT_CLASS_FAMILIES.contains(&family))
+                && !super::UNOFFERED_CURRENT_CLASSES.contains(&class.as_str())
         })
         .collect();
     classes.sort();
@@ -175,11 +201,11 @@ pub fn orderable_replication_instances() -> Vec<OrderableInstanceRecord> {
                     storage_type: (*storage_type).to_string(),
                     min_allocated_storage: MIN_ORDERABLE_STORAGE,
                     max_allocated_storage: MAX_ORDERABLE_STORAGE,
-                    // The one value a create that names no `AllocatedStorage` allocates, so
-                    // the catalog and the create cannot disagree about what ordering an
-                    // instance without asking for storage gives.
-                    default_allocated_storage: super::DEFAULT_ALLOCATED_STORAGE,
-                    included_allocated_storage: DEFAULT_ORDERABLE_STORAGE,
+                    // The value a create of this class that names no `AllocatedStorage`
+                    // allocates, so the catalog and the create cannot disagree about what
+                    // ordering an instance without asking for storage gives.
+                    default_allocated_storage: orderable_storage_allowance(&class),
+                    included_allocated_storage: orderable_storage_allowance(&class),
                     release_status: engine_version.release_status,
                     replication_instance_class: class.clone(),
                 });
@@ -290,6 +316,16 @@ mod tests {
                 true,
             ),
             ("a current memory-optimized class", "dms.r5.24xlarge", true),
+            (
+                "the newest current memory-optimized class",
+                "dms.r7i.48xlarge",
+                true,
+            ),
+            (
+                "a class of a current family no longer offered",
+                "dms.t3.micro",
+                false,
+            ),
             ("a previous generation burstable class", "dms.t2.micro", false),
             (
                 "a previous generation compute-optimized class",

@@ -10,7 +10,8 @@
 //!    client resolved, so each read reports the project's effective configuration: the
 //!    cache (no cache at all is the explicit `NO_CACHE` cache), the managed S3 key for an
 //!    absent `encryptionKey`, the queue and build timeouts, the environment's
-//!    `privilegedMode`, `imagePullCredentialsType` and `environmentVariables`, and every
+//!    `privilegedMode`, `imagePullCredentialsType` and `environmentVariables` — each variable
+//!    under the type it is read as — and every
 //!    stored source's `insecureSsl`. A setting the request DID carry is stored as sent,
 //!    and an update that replaces a setting resolves the replacement the same way the
 //!    create resolved the setting it replaces.
@@ -174,13 +175,44 @@ async fn a_stored_project_states_the_configuration_the_service_resolved() {
             vec![
                 ("environment.privilegedMode", json!(true)),
                 ("environment.imagePullCredentialsType", json!("SERVICE_ROLE")),
+                // A variable stating no type is read as one carrying its value in plain
+                // text, which `EnvironmentVariable$type` documents as "the default value",
+                // so the stored record states that type.
                 (
                     "environment.environmentVariables",
-                    json!([{"name": "FOO", "value": "bar"}]),
+                    json!([{"name": "FOO", "value": "bar", "type": "PLAINTEXT"}]),
                 ),
                 ("cache", json!({"type": "NO_CACHE"})),
                 ("encryptionKey", json!(managed_s3_key())),
             ],
+        ),
+        (
+            // The other side of that one: a variable that STATES its type keeps it, whichever
+            // of the model's types it names (`EnvironmentVariableType`: PARAMETER_STORE |
+            // PLAINTEXT | SECRETS_MANAGER), and an untyped variable beside them is resolved.
+            "variables of every type the model declares, beside an untyped one",
+            json!({
+                "environment": {
+                    "type": "LINUX_CONTAINER",
+                    "image": "aws/codebuild/standard:7.0",
+                    "computeType": "BUILD_GENERAL1_SMALL",
+                    "environmentVariables": [
+                        {"name": "PLAIN", "value": "here", "type": "PLAINTEXT"},
+                        {"name": "PARAM", "value": "/a/parameter", "type": "PARAMETER_STORE"},
+                        {"name": "SECRET", "value": "a-secret", "type": "SECRETS_MANAGER"},
+                        {"name": "UNTYPED", "value": "here too"},
+                    ],
+                },
+            }),
+            vec![(
+                "environment.environmentVariables",
+                json!([
+                    {"name": "PLAIN", "value": "here", "type": "PLAINTEXT"},
+                    {"name": "PARAM", "value": "/a/parameter", "type": "PARAMETER_STORE"},
+                    {"name": "SECRET", "value": "a-secret", "type": "SECRETS_MANAGER"},
+                    {"name": "UNTYPED", "value": "here too", "type": "PLAINTEXT"},
+                ]),
+            )],
         ),
         (
             "a source that ignores SSL warnings, plus a secondary source that does not",

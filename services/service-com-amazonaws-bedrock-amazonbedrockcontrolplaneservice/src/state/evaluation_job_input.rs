@@ -27,14 +27,14 @@
 //! Both are stated over the same structured [`Violation`] the framework's own boundary walk
 //! produces, so an input rule this operation enforces itself is worded exactly as one the model
 //! carries rather than in a second wording kept here. WHICH renderer states the clause follows
-//! what each refusal is recorded stating about the value the member held: the task type, read
-//! out of the request body, is stated by its position alone, which is this service's own clause
-//! rule over every constrained member of every operation
-//! ([`crate::service::validation::envelope`]); the encryption key is QUOTED, which is the
-//! framework's own clause for a `@pattern` violation ([`Violation::message`]) — and the
-//! expression it states is the one THIS OPERATION enforces rather than a shape of the model, so
-//! it is not a shape this service's clause catalogue can be keyed by. Both carry the same
-//! envelope over the one clause they state ([`ONE_VALIDATION_ERROR`]).
+//! what each refusal is recorded stating about the value the member held: the task type goes
+//! through this service's own clause rule over every constrained member of every operation
+//! ([`crate::service::validation::envelope`]), which QUOTES the value for an operation whose
+//! refusals this service is recorded quoting, this one among them; the encryption key is
+//! QUOTED by the framework's own clause for a `@pattern` violation ([`Violation::message`]) —
+//! and the expression it states is the one THIS OPERATION enforces rather than a shape of the
+//! model, so it is not a shape this service's clause catalogue can be keyed by. Both carry the
+//! same envelope over the one clause they state ([`ONE_VALIDATION_ERROR`]).
 //!
 //!
 //! Both are asked BEFORE anything is minted, because both are about the request rather than
@@ -175,7 +175,12 @@ pub fn task_type_violation(
 /// `None` only when that formatter has nothing to state, which it never has for a violation
 /// handed to it; the caller then refuses nothing, which is the fail-safe direction.
 fn refusal(violation: Violation, operation: &str) -> Option<String> {
-    crate::service::validation::envelope(&[violation], &HashMap::new(), Some(operation))
+    crate::service::validation::envelope(
+        &[violation],
+        &HashMap::new(),
+        &HashMap::new(),
+        Some(operation),
+    )
 }
 
 #[cfg(test)]
@@ -367,9 +372,17 @@ mod tests {
                     "case {case:?}: expected nothing stated, got {refused:?}"
                 ),
                 Some(path) => {
+                    // The value the request carried is QUOTED: this operation's refusals are
+                    // recorded stating it for every member of its input and every constraint
+                    // class (`crate::service::validation`), and the offending task type is
+                    // the first entry's.
+                    let offending = task_types
+                        .iter()
+                        .find(|task_type| !MODEL_EVALUATION_TASK_TYPES.contains(task_type))
+                        .expect("a row that states a path carries an offending task type");
                     let expected = format!(
-                        "1 validation error detected: Value at '{path}' failed to satisfy \
-                         constraint: Member must satisfy enum value set: [Summarization, \
+                        "1 validation error detected: Value '{offending}' at '{path}' failed to \
+                         satisfy constraint: Member must satisfy enum value set: [Summarization, \
                          Classification, QuestionAndAnswer, Generation, Custom]"
                     );
                     assert_eq!(

@@ -351,11 +351,17 @@ const TLS13_FROM_1_2: &[&str] = &["TLSv1.2", "TLSv1.3"];
 /// …TLS 1.3 only.
 const TLS13_ONLY: &[&str] = &["TLSv1.3"];
 
-/// Every predefined policy in this catalogue can be set on an HTTPS listener of an
-/// Application Load Balancer and on a TLS listener of a Network Load Balancer. No
-/// policy names `gateway`: a Gateway Load Balancer has no TLS listener to set one on,
-/// which is why `LoadBalancerType=gateway` reports an empty catalogue.
+/// A policy that can be set both on an HTTPS listener of an Application Load Balancer and
+/// on a TLS listener of a Network Load Balancer. No policy names `gateway`: a Gateway Load
+/// Balancer has no TLS listener to set one on, which is why `LoadBalancerType=gateway`
+/// reports an empty catalogue.
 const APPLICATION_AND_NETWORK: &[&str] = &["application", "network"];
+
+/// A policy published for an HTTPS listener of an Application Load Balancer only, so a TLS
+/// listener of a Network Load Balancer cannot be set to it — which is what
+/// `SupportedLoadBalancerTypes` states, and what makes `LoadBalancerType=network` report a
+/// catalogue narrower than `LoadBalancerType=application`.
+const APPLICATION_ONLY: &[&str] = &["application"];
 
 /// The 18 ciphers of the default predefined policy, in priority order.
 const DEFAULT_CIPHERS: &[&str] = &[
@@ -777,6 +783,32 @@ const RFC9151_INTEROP4_CIPHERS: &[&str] = &[
     "AES128-SHA",
 ];
 
+// ---------------------------------------------------------------------------
+// The CNSA 2.0 cipher lists
+//
+// The CNSA 2.0 suite admits AES-256-GCM only, so a policy of this family offers the same
+// AES-256-GCM suites the RFC 9151 profile leaves — the TLS 1.3 suite first, then the
+// ephemeral-ECDH TLS 1.2 ones — and its interoperability variants are numbered the way
+// that family's are: the higher the number, the wider the list. The two families are
+// published independently, so each list below is spelled out as what CNSA 2.0 publishes
+// and is to be re-checked against its own published list rather than assumed to follow a
+// correction to the RFC 9151 ones.
+// ---------------------------------------------------------------------------
+
+/// The TLS 1.2 and TLS 1.3 suites of the second interoperability step of a CNSA 2.0
+/// policy: the AES-256-GCM suites that suite admits, the TLS 1.3 one first. Spelled out
+/// here rather than shared with the RFC 9151 list it currently coincides with, because the
+/// two families are published independently.
+const CNSA2_INTEROP2_CIPHERS: &[&str] = &[
+    "TLS_AES_256_GCM_SHA384",
+    "ECDHE-ECDSA-AES256-GCM-SHA384",
+    "ECDHE-RSA-AES256-GCM-SHA384",
+];
+
+/// The suites of the first interoperability step of a CNSA 2.0 policy that negotiates
+/// TLS 1.3 only: the one AES-256-GCM TLS 1.3 suite.
+const CNSA2_INTEROP1_TLS13_CIPHERS: &[&str] = &["TLS_AES_256_GCM_SHA384"];
+
 /// The predefined security policies this service publishes, in the order a page walks
 /// them (the order of this table, which is stable across calls — pagination resumes by
 /// position).
@@ -798,7 +830,10 @@ const RFC9151_INTEROP4_CIPHERS: &[&str] = &[
 /// RFC 9151 profile's suites only, a post-quantum hybrid key agreement. So a family's
 /// entry reports the suites of the shape it mirrors, less the ones its constraint
 /// excludes; only the key agreement is invisible here, because the reported shape carries
-/// no member for it.
+/// no member for it. The listener types a policy may be set on are the entry's own, which
+/// is what `SupportedLoadBalancerTypes` reports and what the `LoadBalancerType` filter
+/// selects on: most are published for both TLS listener types, the newest family for an
+/// Application Load Balancer only.
 const POLICY_CATALOGUE: &[PolicyEntry] = &[
     // The default policy for a new HTTPS or TLS listener.
     PolicyEntry {
@@ -1082,5 +1117,21 @@ const POLICY_CATALOGUE: &[PolicyEntry] = &[
         ssl_protocols: TLS13_ONLY,
         ciphers: TLS13_FIPS_SUITES,
         load_balancer_types: APPLICATION_AND_NETWORK,
+    },
+    // The CNSA 2.0 family: FIPS-validated primitives narrowed to the AES-256-GCM suites
+    // that suite admits, negotiated under a post-quantum hybrid key agreement. These are
+    // published for an Application Load Balancer only, so a Network Load Balancer's TLS
+    // listener cannot be set to one.
+    PolicyEntry {
+        name: "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
+        ssl_protocols: TLS13_FROM_1_2,
+        ciphers: CNSA2_INTEROP2_CIPHERS,
+        load_balancer_types: APPLICATION_ONLY,
+    },
+    PolicyEntry {
+        name: "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
+        ssl_protocols: TLS13_ONLY,
+        ciphers: CNSA2_INTEROP1_TLS13_CIPHERS,
+        load_balancer_types: APPLICATION_ONLY,
     },
 ];

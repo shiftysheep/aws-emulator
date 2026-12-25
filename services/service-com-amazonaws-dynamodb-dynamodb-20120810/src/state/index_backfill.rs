@@ -46,12 +46,13 @@ use super::STATUS_TRANSITION;
 /// backfilling, you can use UpdateTable to perform other operations" — the `UpdateTable`
 /// doc, a phase that exists only because the index outlasts the table's own update), and the
 /// per-table limit on how many of a table's indexes may be built at once stays in force for
-/// that whole span. A client meets that phase only AFTER its own wait for the table, which
-/// costs it a poll interval of its own, so the span is generous rather than tight: twice the
-/// span the table's own update takes. Nothing sleeps for it — the instant is stored and
-/// materialised when a later request reads it.
-pub const INDEX_BACKFILL_SPAN: Duration =
-    Duration::from_secs(STATUS_TRANSITION.as_secs().saturating_mul(2));
+/// that whole span. Building the index DEPENDS on the table's own update having settled, so
+/// it is the next level of one piece of work and takes the same span every clock-owed step
+/// of this service takes ([`STATUS_TRANSITION`]): an index added online is `ACTIVE` two
+/// spans after the call, one for the table and one for the index, and the table and the
+/// index settle by one convergence model rather than two. Nothing sleeps for it — the
+/// instant is stored and materialised when a later request reads it.
+pub const INDEX_BACKFILL_SPAN: Duration = STATUS_TRANSITION;
 
 /// The backfill one stored index has to do, as its description's `Backfilling` reports it.
 ///

@@ -55,7 +55,7 @@ fn out_of_range_message() -> String {
 }
 
 /// The `VoiceConnectorItems` body for `priorities`, taking the connectors in order.
-fn items(connectors: &[String], priorities: &[i64]) -> Value {
+pub(crate) fn items(connectors: &[String], priorities: &[i64]) -> Value {
     Value::Array(
         priorities
             .iter()

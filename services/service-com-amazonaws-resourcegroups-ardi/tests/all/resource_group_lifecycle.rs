@@ -247,6 +247,33 @@ pub(crate) fn application_group(name: &str) -> Value {
     })
 }
 
+/// A `CreateGroup` request for `name` with the smallest membership definition a
+/// create has to carry: a tag-filter resource query that limits the group to no
+/// resource type and filters on no tag.
+///
+/// A create defines the group's membership with a resource query or with a service
+/// configuration and is refused when it supplies neither, so a suite whose subject
+/// is anything BUT the group's form creates its group this way: the group holds no
+/// service configuration, which is what a group created with a name alone used to
+/// hold, so every assertion about a configuration this group does not have reads
+/// the same.
+pub(crate) fn queried_group(name: &str) -> Value {
+    json!({ "Name": name, "ResourceQuery": TAG_QUERY_OVER_EVERY_TYPE.clone() })
+}
+
+/// The resource query [`queried_group`] defines its group by: a `TAG_FILTERS_1_0`
+/// query over every supported resource type carrying no tag filter.
+///
+/// `AWS::AllSupported` is the `ResourceTypeFilters` value the model documents as
+/// making the query "match resources of any resource type"
+/// (`smithy_query(query="doc",shape="ResourceQuery",member="Query")`).
+static TAG_QUERY_OVER_EVERY_TYPE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!({
+        "Type": "TAG_FILTERS_1_0",
+        "Query": "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":[]}"
+    })
+});
+
 /// The error code (`__type`) a failure response carries.
 pub(crate) fn error_code(body: &Value) -> &str {
     body.get("__type").and_then(Value::as_str).unwrap_or("<none>")
@@ -295,23 +322,15 @@ struct GroupCase {
 fn round_trip_cases() -> Vec<GroupCase> {
     vec![
         GroupCase {
-            label: "only the required Name",
+            label: "the required Name and the smallest membership definition",
             name: "minimal-group",
-            request: json!({ "Name": "minimal-group" }),
+            request: queried_group("minimal-group"),
         },
         GroupCase {
-            label: "every optional member, most critical rank",
-            name: "full.group_1",
-            request: json!({
-                "Name": "full.group_1",
-                "Description": "demo group with every member set",
-                "Criticality": 1,
-                "Owner": "owner@example.com",
-                "DisplayName": "Full Group",
-                "Tags": { "Stage": "Test", "Team": "Platform" }
-            }),
-        },
-        GroupCase {
+            // The application-group attributes (`Criticality`, `Owner`, `DisplayName`)
+            // are not part of this table: a group that is not an application group
+            // carries none of them, which the sibling
+            // `group_definition_and_application_attributes` suite is the rule for.
             label: "a tag-filter query and tags",
             name: "query.group_1",
             request: json!({
@@ -338,16 +357,17 @@ fn round_trip_cases() -> Vec<GroupCase> {
         GroupCase {
             label: "empty tag map and an empty description",
             name: "edge-case-group",
-            request: json!({
-                "Name": "edge-case-group",
-                "Description": "",
-                "Tags": {}
-            }),
+            request: {
+                let mut request = queried_group("edge-case-group");
+                request["Description"] = json!("");
+                request["Tags"] = json!({});
+                request
+            },
         },
         GroupCase {
             label: "name at the one-character minimum",
             name: "g",
-            request: json!({ "Name": "g", "Owner": "sre", "DisplayName": "G" }),
+            request: queried_group("g"),
         },
     ]
 }
@@ -488,7 +508,7 @@ async fn a_group_arn_carries_the_scope_region_and_the_emulator_account() {
     for (scope_region, expected_region) in cases {
         let emulator = Emulator::new();
         let (status, created) = emulator
-            .call_in(scope_region, "/groups", &json!({ "Name": "arn-group" }))
+            .call_in(scope_region, "/groups", &queried_group("arn-group"))
             .await;
         assert_eq!(
             status, 200,
@@ -522,7 +542,7 @@ async fn a_group_arn_carries_the_scope_region_and_the_emulator_account() {
 #[tokio::test]
 async fn names_are_unique_and_the_reserved_prefix_is_refused() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "taken" })).await;
+    emulator.ok("/groups", &queried_group("taken")).await;
 
     // (label, name, expected status)
     let cases = [
@@ -536,7 +556,7 @@ async fn names_are_unique_and_the_reserved_prefix_is_refused() {
         ("a name containing aws later on", "my-aws-group", 200),
     ];
     for (label, name, expected) in cases {
-        let (status, body) = emulator.call("/groups", &json!({ "Name": name })).await;
+        let (status, body) = emulator.call("/groups", &queried_group(name)).await;
         assert_eq!(
             status, expected,
             "case {label:?} ({name}): expected {expected}, got {status} {body}",
@@ -564,7 +584,7 @@ async fn names_are_unique_and_the_reserved_prefix_is_refused() {
 #[tokio::test]
 async fn an_identifier_that_names_no_stored_group_is_not_found() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "present" })).await;
+    emulator.ok("/groups", &queried_group("present")).await;
     let member = json!(["arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0"]);
 
     // (label, identifier) — each is substituted into every reader below. Every one of them
@@ -663,7 +683,7 @@ async fn a_request_that_names_no_group_is_a_bad_request() {
 #[tokio::test]
 async fn modelled_constraint_violations_are_refused_as_bad_request() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "constraints" })).await;
+    emulator.ok("/groups", &queried_group("constraints")).await;
     let member = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
     let eleven: Vec<String> = (0..11).map(|i| format!("{member}{i}")).collect();
     let too_long = "n".repeat(301);
@@ -1062,19 +1082,15 @@ async fn a_list_groups_filter_selects_the_groups_whose_attribute_it_names() {
         ("beta", 5, "sre@example.com", "Beta"),
         ("gamma", 5, "dba@example.com", "Gamma"),
     ] {
-        emulator
-            .ok(
-                "/groups",
-                &json!({
-                    "Name": name,
-                    "Criticality": criticality,
-                    "Owner": owner,
-                    "DisplayName": display
-                }),
-            )
-            .await;
+        // The three attributes a filter selects on here describe the APPLICATION
+        // group alone, so the groups carrying them are application groups.
+        let mut request = application_group(name);
+        request["Criticality"] = json!(criticality);
+        request["Owner"] = json!(owner);
+        request["DisplayName"] = json!(display);
+        emulator.ok("/groups", &request).await;
     }
-    emulator.ok("/groups", &json!({ "Name": "plain" })).await;
+    emulator.ok("/groups", &queried_group("plain")).await;
 
     // (filter name, values, the groups the filter must select)
     let cases: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
@@ -1125,7 +1141,7 @@ async fn paging_walks_every_group_exactly_once_for_every_page_size() {
     let emulator = Emulator::new();
     let names: Vec<String> = (1..=7).map(|i| format!("group-{i}")).collect();
     for name in &names {
-        emulator.ok("/groups", &json!({ "Name": name })).await;
+        emulator.ok("/groups", &queried_group(name)).await;
     }
 
     for page_size in [1usize, 2, 3, 6, 7, 50] {
@@ -1361,7 +1377,7 @@ async fn an_absent_max_results_pages_at_the_modelled_maximum() {
     let mut names: Vec<String> = (1..=52).map(|i| format!("default-{i:03}")).collect();
     names.sort();
     for name in &names {
-        emulator.ok("/groups", &json!({ "Name": name })).await;
+        emulator.ok("/groups", &queried_group(name)).await;
     }
 
     let first = emulator.ok("/groups-list", &json!({})).await;

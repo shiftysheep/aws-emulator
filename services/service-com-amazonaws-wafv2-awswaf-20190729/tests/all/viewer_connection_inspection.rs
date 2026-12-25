@@ -55,11 +55,12 @@ fn viewer_request(headers: &[(&str, &str)]) -> InspectedRequest {
     )
 }
 
-/// The connection such a request arrived on: the scheme the viewer dialled, the
-/// distribution that took it and the TLS fingerprint the serving plane read off the
-/// handshake, where it read one.
+/// The connection such a request arrived on: the id the serving plane gave the request, the
+/// scheme the viewer dialled, the distribution that took it and the TLS fingerprint that
+/// plane read off the handshake, where it read one.
 fn connection(ja3: Option<&str>) -> ViewerContext {
     ViewerContext {
+        request_id: Some("EXAMPLEEDGEREQUESTID".to_string()),
         source_id: Some("E1EXAMPLEDIST".to_string()),
         scheme: Some("https".to_string()),
         ja3_fingerprint: ja3.map(str::to_string),

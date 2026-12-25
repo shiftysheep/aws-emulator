@@ -518,15 +518,18 @@ pub fn remote_source_action_invocation_in_progress(
 ///
 /// The kind is spelled by the connector concern's own
 /// [`CONNECTOR_RESOURCE_TYPE`](super::CONNECTOR_RESOURCE_TYPE), so every refusal about a
-/// connector names it the same way.
+/// connector names it the same way, and the connector is named by the `connectorID` its
+/// ARN carries, so it reads the same as a refusal of that id submitted on its own
+/// ([`resource_not_found_by_arn`]).
 pub fn connector_arn_not_found(arn: &str) -> ResourceNotFoundException {
-    resource_not_found(CONNECTOR_RESOURCE_TYPE, arn)
+    resource_not_found_by_arn(CONNECTOR_RESOURCE_TYPE, arn)
 }
 
 /// The modelled refusal for a source server ARN that addresses no source server of the
-/// account.
+/// account, naming the server by the `sourceServerID` its ARN carries — the same value
+/// [`source_server_not_found`] reports for that id submitted on its own.
 pub fn source_server_arn_not_found(arn: &str) -> ResourceNotFoundException {
-    resource_not_found(SOURCE_SERVER_RESOURCE_TYPE, arn)
+    resource_not_found_by_arn(SOURCE_SERVER_RESOURCE_TYPE, arn)
 }
 
 /// The modelled refusal for a `sourceServerID` the account holds no record of.

@@ -284,6 +284,12 @@ async fn not_found_messages_are_built_from_the_request() {
             request: json!({"FleetId": &fleet, "MaximumPlayerSessionCount": 2}),
             expected: format!("Cannot find fleet with ID {fleet}"),
         });
+        cases.push(Case {
+            label: format!("UpdateFleetAttributes on {fleet}"),
+            operation: "UpdateFleetAttributes",
+            request: json!({"FleetId": &fleet, "Name": "renamed"}),
+            expected: format!("Fleet {fleet} does not exist"),
+        });
     }
     // Game session identifiers in both documented ARN forms (home Region and remote
     // location), on a stored fleet and on an absent one.

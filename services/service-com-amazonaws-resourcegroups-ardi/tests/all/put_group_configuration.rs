@@ -196,20 +196,25 @@ fn every_configuration_status_this_service_writes_is_a_modelled_enum_member() {
     }
 }
 
-/// One row of the put table: the `Configuration` a put carries.
+/// One row of the put table: the `Configuration` the group is created with and the
+/// one a put carries.
 struct PutCase {
     label: &'static str,
-    /// The `Configuration` member of the request, or `None` for a request that omits
-    /// it altogether.
-    configuration: Option<Value>,
-    /// Whether the configuration the row carries leaves the group configured at all.
-    configures: bool,
+    /// The `Configuration` the group is created with, which associates it with the
+    /// service every later configuration of it has to keep.
+    created: Value,
+    /// The `Configuration` member of the put request.
+    configuration: Value,
 }
 
 /// Every configuration form the rules are asserted over. The rows differ along the
-/// NUMBER of items (none, one, the modelled maximum of two), whether an item carries
+/// NUMBER of items (one, the modelled maximum of two), whether an item carries
 /// parameters, and which configuration type the items declare — including the one
 /// that gives a group an application identity.
+///
+/// Each row's put keeps the service item its create associated the group with: a
+/// configuration associates the group with a service, and an update that dropped that
+/// item would leave it associated with none (the `refused_puts` table is that rule).
 ///
 /// The configuration item types and parameter names are AWS service-configuration
 /// vocabulary from the "Service configurations for resource groups" reference, which
@@ -220,42 +225,38 @@ fn put_cases() -> Vec<PutCase> {
     vec![
         PutCase {
             label: "one configuration item carrying no parameters",
-            configuration: Some(json!([{ "Type": "AWS::ResourceGroups::Generic" }])),
-            configures: true,
+            created: json!([{ "Type": "AWS::EC2::HostManagement" }]),
+            configuration: json!([{ "Type": "AWS::EC2::HostManagement" }]),
         },
         PutCase {
             label: "one configuration item carrying two parameters",
-            configuration: Some(json!([{
+            created: json!([{ "Type": "AWS::EC2::HostManagement" }]),
+            configuration: json!([{
                 "Type": "AWS::EC2::HostManagement",
                 "Parameters": [
                     { "Name": "allowed-host-families", "Values": ["c5", "m5"] },
                     { "Name": "auto-allocate-host", "Values": ["true"] }
                 ]
-            }])),
-            configures: true,
+            }]),
         },
         PutCase {
             label: "two configuration items, the modelled maximum",
-            configuration: Some(json!([
+            created: json!([{ "Type": "AWS::EC2::CapacityReservationPool" }]),
+            configuration: json!([
                 { "Type": "AWS::EC2::CapacityReservationPool" },
                 { "Type": "AWS::ResourceGroups::Generic" }
-            ])),
-            configures: true,
+            ]),
         },
         PutCase {
             label: "the configuration type that declares an application group",
-            configuration: Some(json!([{ "Type": "AWS::ResourceGroups::ApplicationGroup" }])),
-            configures: true,
-        },
-        PutCase {
-            label: "an empty configuration list, which configures nothing",
-            configuration: Some(json!([])),
-            configures: false,
-        },
-        PutCase {
-            label: "no Configuration member at all, which configures nothing",
-            configuration: None,
-            configures: false,
+            created: json!([{ "Type": "AWS::ResourceGroups::ApplicationGroup" }]),
+            configuration: json!([
+                { "Type": "AWS::ResourceGroups::ApplicationGroup" },
+                {
+                    "Type": "AWS::ResourceGroups::Generic",
+                    "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
+                }
+            ]),
         },
     ]
 }
@@ -269,21 +270,29 @@ async fn a_put_configuration_is_proposed_and_then_in_effect() {
         let label = case.label;
         let name = "put-probe";
         let emulator = Emulator::new();
-        // A group created with neither a configuration nor a query: it has none to
-        // report until this row's put attaches one.
-        emulator.ok("/groups", &json!({ "Name": name })).await;
-        let (status, body) = configuration_of(&emulator, name).await;
+        // The group the put updates, created with the configuration that associates
+        // it with a service: that document is the one in effect until this row's put
+        // falls due.
+        emulator
+            .ok(
+                "/groups",
+                &json!({ "Name": name, "Configuration": case.created.clone() }),
+            )
+            .await;
+        let created_report = reported(&emulator, label, name).await;
         assert_eq!(
-            (status, error_code(&body)),
-            (400, "BadRequestException"),
-            "case {label:?}: a group that holds no configuration has none to get, \
-             got {status} {body}",
+            members_of(&created_report),
+            (
+                case.created.clone(),
+                json!([]),
+                CONFIGURATION_IN_EFFECT.to_string()
+            ),
+            "case {label:?}: expected the created configuration in effect, got \
+             {created_report}",
         );
 
         let mut request = json!({ "Group": name });
-        if let Some(configuration) = case.configuration.clone() {
-            request["Configuration"] = configuration;
-        }
+        request["Configuration"] = case.configuration.clone();
         accepted(&emulator, label, &request).await;
 
         // The update is owed at a stored instant that is still in the future when the
@@ -297,48 +306,47 @@ async fn a_put_configuration_is_proposed_and_then_in_effect() {
         );
 
         // While it is in flight it is the PROPOSED configuration, under the UPDATING
-        // status; this group had none in effect, so none is reported in effect.
-        let proposed = case.configuration.clone().unwrap_or_else(|| json!([]));
+        // status, beside the one the create put in effect.
+        let proposed = case.configuration.clone();
         let in_flight_report = reported(&emulator, label, name).await;
         assert_eq!(
             members_of(&in_flight_report),
-            (json!([]), proposed.clone(), CONFIGURATION_UPDATING.to_string()),
+            (
+                case.created.clone(),
+                proposed.clone(),
+                CONFIGURATION_UPDATING.to_string()
+            ),
             "case {label:?}: expected {proposed} proposed under {CONFIGURATION_UPDATING} \
-             with nothing in effect, got {in_flight_report}",
+             beside the created configuration, got {in_flight_report}",
         );
-        // An update in flight is not an application group yet, whatever it proposes.
+        // An update in flight does not change the group's form: the membership tag an
+        // application group reports follows the configuration IN EFFECT, which is
+        // still the one the create stored.
+        let created_application = case.created.to_string().contains("ApplicationGroup");
         let read = emulator.ok("/get-group", &json!({ "Group": name })).await;
-        assert!(
-            read["Group"].get("ApplicationTag").is_none(),
-            "case {label:?}: a group whose configuration is not in effect yet reports no \
-             ApplicationTag, got {read}",
+        assert_eq!(
+            read["Group"].get("ApplicationTag").is_some(),
+            created_application,
+            "case {label:?}: expected an ApplicationTag only while the configuration in \
+             effect declares an application group, got {read}",
         );
+        let identity = read["Group"]["GroupArn"].clone();
 
         // Once the clock owes the update, the configuration it carried is the one in
         // effect — and stays so for every later read.
         make_update_due(&emulator, name);
         for read in 0..2 {
-            if case.configures {
-                let settled = reported(&emulator, label, name).await;
-                assert_eq!(
-                    members_of(&settled),
-                    (
-                        proposed.clone(),
-                        json!([]),
-                        CONFIGURATION_IN_EFFECT.to_string()
-                    ),
-                    "case {label:?} (read {read}): expected {proposed} in effect under \
-                     {CONFIGURATION_IN_EFFECT} with nothing proposed, got {settled}",
-                );
-            } else {
-                let (status, body) = configuration_of(&emulator, name).await;
-                assert_eq!(
-                    (status, error_code(&body)),
-                    (400, "BadRequestException"),
-                    "case {label:?} (read {read}): a put that carries no configuration item \
-                     leaves the group with none, got {status} {body}",
-                );
-            }
+            let settled = reported(&emulator, label, name).await;
+            assert_eq!(
+                members_of(&settled),
+                (
+                    proposed.clone(),
+                    json!([]),
+                    CONFIGURATION_IN_EFFECT.to_string()
+                ),
+                "case {label:?} (read {read}): expected {proposed} in effect under \
+                 {CONFIGURATION_IN_EFFECT} with nothing proposed, got {settled}",
+            );
         }
         assert!(
             !in_flight(&emulator, name),
@@ -347,8 +355,7 @@ async fn a_put_configuration_is_proposed_and_then_in_effect() {
         // The group itself is untouched by the configuration it was given.
         let read = emulator.ok("/get-group", &json!({ "Group": name })).await;
         assert_eq!(
-            read["Group"]["GroupArn"].as_str(),
-            Some(format!("arn:aws:resource-groups:{HOME}:{ACCOUNT}:group/{name}").as_str()),
+            read["Group"]["GroupArn"], identity,
             "case {label:?}: a put must not change the group's own identity, got {read}",
         );
         // Only the configuration type that declares an application group gives the
@@ -382,15 +389,30 @@ async fn a_put_configuration_is_proposed_and_then_in_effect() {
 async fn the_last_accepted_put_replaces_the_whole_configuration() {
     let name = "superseded";
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": name })).await;
+    let created = json!([{ "Type": "AWS::EC2::HostManagement" }]);
+    emulator
+        .ok(
+            "/groups",
+            &json!({ "Name": name, "Configuration": created.clone() }),
+        )
+        .await;
 
-    let first = json!([{ "Type": "AWS::EC2::HostManagement" }]);
-    let second = json!([{
-        "Type": "AWS::ResourceGroups::Generic",
-        "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
+    // Every document below keeps the service item the group is associated through and
+    // differs in everything else: the parameters on that item, and the group's own
+    // generic item beside it.
+    let first = json!([{
+        "Type": "AWS::EC2::HostManagement",
+        "Parameters": [{ "Name": "auto-allocate-host", "Values": ["true"] }]
     }]);
+    let second = json!([
+        { "Type": "AWS::EC2::HostManagement" },
+        {
+            "Type": "AWS::ResourceGroups::Generic",
+            "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
+        }
+    ]);
     let third = json!([
-        { "Type": "AWS::EC2::CapacityReservationPool" },
+        { "Type": "AWS::EC2::HostManagement" },
         { "Type": "AWS::ResourceGroups::Generic" }
     ]);
 
@@ -450,20 +472,23 @@ async fn the_last_accepted_put_replaces_the_whole_configuration() {
         "case {case:?}: expected {third} in effect",
     );
 
-    // And a put that carries no configuration item leaves the group with none.
+    // And a put that carries no configuration item would leave the group associated
+    // with no service at all, so it is refused and the configuration stands.
     let case = "a put that attaches nothing";
-    accepted(
-        &emulator,
-        case,
-        &json!({ "Group": name, "Configuration": [] }),
-    )
-    .await;
-    make_update_due(&emulator, name);
-    let (status, body) = configuration_of(&emulator, name).await;
+    let (status, body) = put(&emulator, &json!({ "Group": name, "Configuration": [] })).await;
     assert_eq!(
         (status, error_code(&body)),
         (400, "BadRequestException"),
-        "case {case:?}: expected the group to hold no configuration, got {status} {body}",
+        "case {case:?}: expected 400 BadRequestException, got {status} {body}",
+    );
+    assert_eq!(
+        members_of(&reported(&emulator, case, name).await),
+        (
+            third.clone(),
+            json!([]),
+            CONFIGURATION_IN_EFFECT.to_string()
+        ),
+        "case {case:?}: expected the refused put to leave {third} in effect",
     );
 }
 
@@ -476,7 +501,7 @@ fn refused_puts() -> Vec<(&'static str, Value, (u16, &'static str))> {
             "a group that does not exist",
             json!({
                 "Group": "no-such-group",
-                "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }]
+                "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
             }),
             (404, "NotFoundException"),
         ),
@@ -484,13 +509,41 @@ fn refused_puts() -> Vec<(&'static str, Value, (u16, &'static str))> {
             "an ARN for another account",
             json!({
                 "Group": format!("arn:aws:resource-groups:{HOME}:111122223333:group/configured"),
-                "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }]
+                "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
             }),
             (404, "NotFoundException"),
         ),
         (
             "no group at all",
-            json!({ "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }] }),
+            json!({ "Configuration": [{ "Type": "AWS::EC2::HostManagement" }] }),
+            (400, "BadRequestException"),
+        ),
+        (
+            // The group is associated with a service through its stored item, and this
+            // document carries the group's own parameters alone.
+            "a document that drops the group's service configuration",
+            json!({
+                "Group": "configured",
+                "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }]
+            }),
+            (400, "BadRequestException"),
+        ),
+        (
+            "a document that replaces one service configuration with another",
+            json!({
+                "Group": "configured",
+                "Configuration": [{ "Type": "AWS::EC2::CapacityReservationPool" }]
+            }),
+            (400, "BadRequestException"),
+        ),
+        (
+            "an empty document, which associates the group with nothing",
+            json!({ "Group": "configured", "Configuration": [] }),
+            (400, "BadRequestException"),
+        ),
+        (
+            "no Configuration member at all",
+            json!({ "Group": "configured" }),
             (400, "BadRequestException"),
         ),
         (
@@ -498,8 +551,8 @@ fn refused_puts() -> Vec<(&'static str, Value, (u16, &'static str))> {
             json!({
                 "Group": "configured",
                 "Configuration": [
-                    { "Type": "AWS::ResourceGroups::Generic" },
-                    { "Type": "AWS::ResourceGroups::Generic" }
+                    { "Type": "AWS::EC2::HostManagement" },
+                    { "Type": "AWS::EC2::HostManagement" }
                 ]
             }),
             (400, "BadRequestException"),
@@ -541,7 +594,10 @@ async fn a_refused_put_changes_nothing() {
             &json!({ "Name": name, "Configuration": settled }),
         )
         .await;
-    let in_flight_configuration = json!([{ "Type": "AWS::ResourceGroups::Generic" }]);
+    let in_flight_configuration = json!([
+        { "Type": "AWS::EC2::HostManagement" },
+        { "Type": "AWS::ResourceGroups::Generic" }
+    ]);
     accepted(
         &emulator,
         "the update every row is refused beside",
@@ -578,7 +634,7 @@ async fn a_refused_put_changes_nothing() {
     let (status, body) = put_in(
         &emulator,
         "eu-west-1",
-        &json!({ "Group": name, "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }] }),
+        &json!({ "Group": name, "Configuration": [{ "Type": "AWS::EC2::HostManagement" }] }),
     )
     .await;
     assert_eq!(
@@ -670,11 +726,22 @@ async fn a_configuration_and_a_resource_query_exclude_each_other() {
     ] {
         let emulator = Emulator::new();
         let name = "configurable";
-        emulator.ok("/groups", &json!({ "Name": name })).await;
+        emulator
+            .ok(
+                "/groups",
+                &json!({ "Name": name, "Configuration": configuration.clone() }),
+            )
+            .await;
         accepted(
             &emulator,
             case,
-            &json!({ "Group": name, "Configuration": configuration.clone() }),
+            &json!({
+                "Group": name,
+                "Configuration": [
+                    { "Type": "AWS::EC2::HostManagement" },
+                    { "Type": "AWS::ResourceGroups::Generic" }
+                ]
+            }),
         )
         .await;
         if settle {
@@ -709,11 +776,22 @@ async fn the_configuration_a_put_puts_in_effect_governs_the_operations_that_read
     let emulator = Emulator::new();
     let name = "governed";
     let member = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
-    emulator.ok("/groups", &json!({ "Name": name })).await;
+    // A group associated with a service whose configuration does not serve static
+    // membership: every configuration this group is given keeps that item.
+    emulator
+        .ok(
+            "/groups",
+            &json!({
+                "Name": name,
+                "Configuration": [{ "Type": "AWS::CloudFormation::Stack" }]
+            }),
+        )
+        .await;
     let group_resources = json!({ "Group": name, "ResourceArns": [member] });
 
-    // A group that holds no configuration takes no static membership.
-    let case = "no configuration at all";
+    // A configuration that is not one of the documented static-membership types takes
+    // no static membership.
+    let case = "a configuration that serves no static membership";
     let (status, body) = emulator.call("/group-resources", &group_resources).await;
     assert_eq!(
         (status, error_code(&body)),
@@ -728,7 +806,10 @@ async fn the_configuration_a_put_puts_in_effect_governs_the_operations_that_read
         case,
         &json!({
             "Group": name,
-            "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
+            "Configuration": [
+                { "Type": "AWS::CloudFormation::Stack" },
+                { "Type": "AWS::EC2::HostManagement" }
+            ]
         }),
     )
     .await;
@@ -758,10 +839,13 @@ async fn the_configuration_a_put_puts_in_effect_governs_the_operations_that_read
         case,
         &json!({
             "Group": name,
-            "Configuration": [{
-                "Type": "AWS::EC2::HostManagement",
-                "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
-            }]
+            "Configuration": [
+                { "Type": "AWS::CloudFormation::Stack" },
+                {
+                    "Type": "AWS::EC2::HostManagement",
+                    "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
+                }
+            ]
         }),
     )
     .await;
@@ -777,13 +861,16 @@ async fn the_configuration_a_put_puts_in_effect_governs_the_operations_that_read
 
     // And a put that replaces that configuration takes the protection away with it,
     // while the memberships the group already holds stay where they are.
-    let case = "a configuration that neither protects nor serves static membership";
+    let case = "a configuration that no longer protects the group";
     accepted(
         &emulator,
         case,
         &json!({
             "Group": name,
-            "Configuration": [{ "Type": "AWS::ResourceGroups::Generic" }]
+            "Configuration": [
+                { "Type": "AWS::CloudFormation::Stack" },
+                { "Type": "AWS::EC2::HostManagement" }
+            ]
         }),
     )
     .await;
@@ -795,12 +882,6 @@ async fn the_configuration_a_put_puts_in_effect_governs_the_operations_that_read
         listed["ResourceIdentifiers"][0]["ResourceArn"].as_str(),
         Some(member),
         "case {case:?}: expected the recorded membership to survive a put, got {listed}",
-    );
-    let (status, body) = emulator.call("/group-resources", &group_resources).await;
-    assert_eq!(
-        (status, error_code(&body)),
-        (400, "BadRequestException"),
-        "case {case:?}: expected GroupResources to be refused again, got {status} {body}",
     );
     let deleted = emulator
         .ok("/delete-group", &json!({ "Group": name }))

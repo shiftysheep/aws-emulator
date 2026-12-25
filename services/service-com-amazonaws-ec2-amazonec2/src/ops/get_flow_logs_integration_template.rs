@@ -351,13 +351,16 @@ const TEMPLATE_OBJECT_NAME: &str = "VPCFlowLogsIntegrationTemplate";
 const TEMPLATE_OBJECT_NAME_EXTENSION: &str = ".yml";
 
 /// How the instant the template was generated is written into that object's name: the UTC
-/// calendar time in the basic ISO 8601 form, the same stamp a flow log's own delivered objects
-/// carry (`<account-id>_vpcflowlogs_<region>_<flow log id>_<YYYYMMDDTHHmmZ>_<unique>.log.gz`,
-/// Amazon VPC User Guide, "Flow log files").
+/// calendar time as a Java `Date` prints itself — `dow mon dd hh:mm:ss zzz yyyy`, the day of the
+/// week and the month in their three-letter English abbreviations, the day of the month as two
+/// decimal digits, the zone as its abbreviation and the year in four (`java.util.Date.toString`,
+/// whose field order and widths this restates).
 ///
 /// Recorded behaviour: the delivered object's name carries the generation instant after the
-/// flow log's own id. The instant itself is a fact of the call rather than of the request.
-const TEMPLATE_OBJECT_NAME_TIMESTAMP: &str = "%Y%m%dT%H%M%SZ";
+/// flow log's own id, written in exactly that calendar form rather than a compact one. The
+/// instant itself is a fact of the call rather than of the request; its RENDERING is the
+/// service's.
+const TEMPLATE_OBJECT_NAME_TIMESTAMP: &str = "%a %b %d %H:%M:%S UTC %Y";
 
 /// The key the template for `flow_log_id`, generated at `generated_at_secs`, is delivered
 /// under: `<the destination's own key prefix/>VPCFlowLogsIntegrationTemplate_<flow log
@@ -389,9 +392,26 @@ fn delivered_template_key(
 /// The address the delivered object is read at: the Amazon S3 REST address of `object_key` in
 /// `bucket`, in the Region the call was made in — the form `Result` carries, which a caller
 /// hands to CloudFormation as a template URL.
+///
+/// The key is the URL's PATH, so it is written there percent-encoded: every character outside
+/// the unreserved set of RFC 3986 stands for itself as an escape, and the `/` that separates the
+/// key's own segments stays a separator. A key carrying a space or a colon — as the generated
+/// template's name does ([`TEMPLATE_OBJECT_NAME_TIMESTAMP`]) — therefore yields an address a
+/// client can fetch, rather than a string that is not a URL at all.
 fn delivered_template_url(region: &str, bucket: &str, object_key: &str) -> String {
-    format!("https://{bucket}.s3.{region}.amazonaws.com/{object_key}")
+    let path = ::percent_encoding::utf8_percent_encode(object_key, KEY_PATH_ESCAPES);
+    format!("https://{bucket}.s3.{region}.amazonaws.com/{path}")
 }
+
+/// Which characters of an object key are escaped when it is written into a URL path: everything
+/// but the unreserved characters RFC 3986 defines (letters, digits, `-`, `.`, `_` and `~`) and
+/// the `/` that separates the key's segments.
+const KEY_PATH_ESCAPES: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'/');
 
 /// Write `template` into the destination the request named, at `object_key`.
 ///
@@ -402,6 +422,11 @@ fn delivered_template_url(region: &str, bucket: &str, object_key: &str) -> Strin
 /// process, and the only caller-supplied value that reaches the client's addressing is the
 /// Region, which [`crate::state::request_region`] has already narrowed to the Region grammar
 /// this service admits.
+///
+/// The write DECLARES the checksum the object is stored under
+/// ([`crate::state::DELIVERED_OBJECT_CHECKSUM_ALGORITHM`]), which is what every later read of it
+/// — `GetObject`'s checksum header and the `ChecksumAlgorithm` a listing of the destination
+/// reports — then tells a client the template is protected by.
 ///
 /// Only the object store's own ANSWER decides the call: a refusal — the destination bucket is
 /// not there, or the write is not permitted — is reported to the caller as the destination
@@ -422,6 +447,7 @@ async fn deliver_template<E>(
         .put_object()
         .bucket(&destination.bucket)
         .key(object_key)
+        .checksum_algorithm(crate::state::DELIVERED_OBJECT_CHECKSUM_ALGORITHM)
         .body(::aws_sdk_s3::primitives::ByteStream::from(
             template.into_bytes(),
         ))
@@ -1466,4 +1492,100 @@ fn render_template<E>(plan: &TemplatePlan<'_>) -> Result<String, Scaffolded<E>> 
     ::serde_json::to_string_pretty(&template).map_err(|error| {
         Scaffolded::internal_error(format!("the integration template could not be written: {error}"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The destination of every row below: the bucket with one prefix under it, which is where
+    /// the key's own fixed text ends and the generated name begins.
+    fn destination(prefix: &str) -> S3Location {
+        S3Location {
+            partition: "aws".to_string(),
+            bucket: "a-bucket".to_string(),
+            prefix: prefix.to_string(),
+        }
+    }
+
+    /// RULE: the generation instant is written into the delivered object's name as the UTC
+    /// calendar time a Java `Date` prints — `dow mon dd hh:mm:ss zzz yyyy`, the day of the week
+    /// and the month as their three-letter English abbreviations, the day of the month as two
+    /// decimal digits, the zone as `UTC` and the year as four digits — between the flow log's id
+    /// and the `.yml` extension.
+    ///
+    /// The rows differ in the instant, which is what the rendering is over: the start of the
+    /// epoch, a single-digit day of the month, a two-digit one, a leap day, the last second of a
+    /// year, and midday in a month whose abbreviation is its whole name. Each expected name is
+    /// written out here rather than produced by the formatter under test.
+    #[test]
+    fn the_delivered_objects_name_carries_the_generation_instant_in_calendar_form() {
+        // (case, the generation instant in epoch seconds, the stamp its name carries)
+        let rows: [(&str, i64, &str); 6] = [
+            ("the start of the epoch", 0, "Thu Jan 01 00:00:00 UTC 1970"),
+            (
+                "a single-digit day of the month",
+                1_762_303_887,
+                "Wed Nov 05 00:51:27 UTC 2025",
+            ),
+            (
+                "a two-digit day of the month",
+                1_796_074_287,
+                "Mon Nov 30 21:31:27 UTC 2026",
+            ),
+            ("a leap day", 1_709_164_800, "Thu Feb 29 00:00:00 UTC 2024"),
+            (
+                "the last second of a year",
+                1_767_225_599,
+                "Wed Dec 31 23:59:59 UTC 2025",
+            ),
+            ("midday in May", 1_747_310_400, "Thu May 15 12:00:00 UTC 2025"),
+        ];
+
+        for (case, generated_at_secs, stamp) in rows {
+            let key = delivered_template_key(&destination("templates"), "fl-0123", generated_at_secs);
+            let expected = format!("templates/{TEMPLATE_OBJECT_NAME}_fl-0123_{stamp}.yml");
+            assert_eq!(
+                key, expected,
+                "case {case:?}: expected the object key {expected:?}, got {key:?}"
+            );
+        }
+    }
+
+    /// RULE: the key is the PATH of the address the call answers with, so every character
+    /// outside RFC 3986's unreserved set stands there as its percent escape while the `/`
+    /// between the key's own segments stays a separator.
+    ///
+    /// The rows differ in the characters the key carries: the space and colon of the calendar
+    /// stamp, a key at the bucket's root, and a nested prefix.
+    #[test]
+    fn the_answered_address_percent_encodes_the_objects_key() {
+        // (case, the key the object was delivered under, the path of its address)
+        let rows: [(&str, &str, &str); 3] = [
+            (
+                "the calendar stamp's space and colon",
+                "templates/VPCFlowLogsIntegrationTemplate_fl-0123_Mon Nov 30 21:31:27 UTC 2026.yml",
+                "templates/VPCFlowLogsIntegrationTemplate_fl-0123_Mon%20Nov%2030%2021%3A31%3A27%20UTC%202026.yml",
+            ),
+            (
+                "an object at the bucket's root",
+                "VPCFlowLogsIntegrationTemplate_fl-0123_Thu Jan 01 00:00:00 UTC 1970.yml",
+                "VPCFlowLogsIntegrationTemplate_fl-0123_Thu%20Jan%2001%2000%3A00%3A00%20UTC%201970.yml",
+            ),
+            (
+                "a nested prefix",
+                "vpc/flow-logs/templates/a b.yml",
+                "vpc/flow-logs/templates/a%20b.yml",
+            ),
+        ];
+
+        for (case, key, path) in rows {
+            let url = delivered_template_url("us-east-1", "a-bucket", key);
+            let expected = format!("https://a-bucket.s3.us-east-1.amazonaws.com/{path}");
+            assert_eq!(
+                url, expected,
+                "case {case:?}: expected the address {expected:?}, got {url:?}"
+            );
+        }
+    }
 }

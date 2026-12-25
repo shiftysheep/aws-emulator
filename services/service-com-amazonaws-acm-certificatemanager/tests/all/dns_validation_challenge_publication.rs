@@ -4,11 +4,12 @@
 //! each report the CNAME a DNS-validated name is proved by, end to end over the wire
 //! (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: the CNAME a DNS-validated name is proved by is reported by BOTH
-//! surfaces that describe that name and is one record — the certificate's own detail, at
-//! `DomainValidationOptions[*].ResourceRecord`, and the `DNS` arm of its validation
-//! configuration, `DnsValidationChallenge$ResourceRecord` — from the first read after the
-//! call that minted the validation and while the validation goes on standing at
+//! RULE under test: the CNAME a DNS-validated name is proved by is ONE record reported by
+//! both surfaces that describe that name — the certificate's own detail, at
+//! `DomainValidationOptions[*].ResourceRecord`, from the first read after the call that
+//! minted the validation, and the `DNS` arm of the validation configuration currently IN
+//! EFFECT, `DnsValidationChallenge$ResourceRecord`, from the instant the configuration the
+//! request asked for becomes it — while the validation goes on standing at
 //! `PENDING_VALIDATION`. So a client reading either surface is handed the same CNAME, and
 //! the two cannot disagree about it.
 //!
@@ -32,10 +33,12 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_domain_validations::{
-    assert_resource_record, described_validations, summaries, PRIVATE_CA_ARN,
+    assert_resource_record, described_validations, summaries, ACTIVE_CONFIGURATION_MEMBER,
+    CONFIGURATION_MEMBER, PRIVATE_CA_ARN,
 };
 use crate::certificate_lifecycle::{
-    call, hold_pending_validations, request_certificate, router_with_engine, validation_zone,
+    call, hold_pending_validations, put_validation_configurations_in_effect_now,
+    request_certificate, router_with_engine, validation_zone,
 };
 use crate::certificate_validation_state_machine::make_validation_due_now;
 use crate::dns_validation_record_sharing::distinct_validation_records;
@@ -48,9 +51,8 @@ const PENDING_VALIDATION: &str = "PENDING_VALIDATION";
 /// covers.
 type PublicationCase<'a> = (&'a str, Value, &'a [&'a str]);
 
-/// The `RequestedValidationConfiguration` of the summary `domain` falls on, from a whole
-/// list.
-fn configuration(case: &str, list: &[Value], domain: &str) -> Value {
+/// The `member` configuration of the summary `domain` falls on, from a whole list.
+fn configuration(case: &str, list: &[Value], domain: &str, member: &str) -> Value {
     let summary = list
         .iter()
         .find(|summary| {
@@ -59,12 +61,23 @@ fn configuration(case: &str, list: &[Value], domain: &str) -> Value {
                 .is_some_and(|name| name.eq_ignore_ascii_case(domain))
         })
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"));
-    summary["RequestedValidationConfiguration"].clone()
+    summary[member].clone()
 }
 
-/// The `DnsValidationChallenge` of the summary `domain` falls on, from a whole list.
+/// The `DnsValidationChallenge` the configuration IN EFFECT publishes for `domain`, from a
+/// whole list — asserting on the way that the configuration merely REQUESTED names the same
+/// arm and publishes no record through it.
 fn dns_challenge(case: &str, list: &[Value], domain: &str) -> Value {
-    configuration(case, list, domain)["ValidationChallenge"]["DnsValidationChallenge"].clone()
+    let requested = configuration(case, list, domain, CONFIGURATION_MEMBER);
+    let withheld = &requested["ValidationChallenge"]["DnsValidationChallenge"];
+    assert!(
+        withheld.is_object() && withheld["ResourceRecord"].is_null(),
+        "case {case}: the requested configuration names the DNS arm and publishes no record, \
+         got {requested}"
+    );
+    configuration(case, list, domain, ACTIVE_CONFIGURATION_MEMBER)["ValidationChallenge"]
+        ["DnsValidationChallenge"]
+        .clone()
 }
 
 /// Every summary of one certificate, walked one page at a time, so a challenge that is
@@ -180,9 +193,10 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
 }
 
 /// RULE: a DNS-validated name's summary carries the DNS arm on every page, with the
-/// validation still standing at `PENDING_VALIDATION`, and the CNAME ACM created with the
-/// challenge is reported by that arm and by the certificate's own detail from the FIRST
-/// read after the call that minted the validation.
+/// validation still standing at `PENDING_VALIDATION`; the certificate's own detail publishes
+/// the CNAME ACM created with the challenge from the FIRST read after the call that minted
+/// the validation, and the configuration in effect publishes that same record from the
+/// instant it is in effect.
 #[tokio::test]
 async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
     for (case, body, names) in publication_cases() {
@@ -193,11 +207,21 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
         // the clock owes the request is held out rather than raced.
         hold_pending_validations(&engine);
 
-        // The first read already carries every name's record, whole and one summary per
-        // page alike.
+        // The certificate's own detail carries every name's record on the FIRST read,
+        // before any configuration is in effect.
+        let described = described_validations(&router, &arn).await;
+        for name in names {
+            let entry = described.get(*name).unwrap_or_else(|| {
+                panic!("case {case}/{name}: {name} is not a described validation")
+            });
+            assert_resource_record(&format!("{case}/{name}/first read"), &entry["ResourceRecord"], &json!(name));
+        }
+
+        // Once the requested configuration is in effect, the summary publishes that record
+        // through it — whole and one summary per page alike.
+        put_validation_configurations_in_effect_now(&engine);
         let (published, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         let paged = paged_summaries(&router, &arn, 1).await;
-        let described = described_validations(&router, &arn).await;
 
         let mut records: BTreeSet<String> = BTreeSet::new();
         for name in names {
@@ -215,7 +239,9 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
             // The record is the evidence a PENDING validation is waiting on, so the
             // configuration carrying it still stands at the pending status.
             assert_eq!(
-                configuration(&row, &published, name)["ValidationStatus"].as_str(),
+                configuration(&row, &published, name, ACTIVE_CONFIGURATION_MEMBER)
+                    ["ValidationStatus"]
+                    .as_str(),
                 Some(PENDING_VALIDATION),
                 "case {row}: the challenge is published while the validation is still \
                  pending, got {challenge}"
@@ -267,6 +293,9 @@ async fn a_migration_onto_dns_publishes_the_challenge_it_minted() {
     .await;
     make_validation_due_now(&engine);
     migrate_to(&router, case, &arn, "DNS").await;
+    // The migration re-mints each name's validation, so the configuration it stands under
+    // is one ACM has yet to put into effect.
+    put_validation_configurations_in_effect_now(&engine);
 
     // The migration minted the records, so the first read after it carries each one.
     let (published, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;

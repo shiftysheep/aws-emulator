@@ -492,7 +492,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         if let Some(message) =
-            crate::state::edge_association_role_refusal(ctx, &distribution_config).await
+            crate::state::edge_association_refusal(ctx, &distribution_config).await
         {
             return Err(create_refusal(
                 crate::state::CreateRefusal::InvalidLambdaFunctionAssociation(message),

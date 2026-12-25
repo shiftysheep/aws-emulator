@@ -41,10 +41,10 @@
 //! alone. The rejected value is NOT inlined, whatever the member and however the value was
 //! rendered, so a collection and a number are reported the same way a string is. Two clauses
 //! of this service show a value at all: a reported pattern (RULE 2), and the one
-//! [`super::ranged_body_members`] words — a `@range` clause about a member the request
-//! carried in its BODY, which [`worded`] takes as the predicate it is handed rather than
-//! deciding here, because which binding carried a value is the OPERATION's and a refusal
-//! rendered from the violations alone cannot name it.
+//! [`super::ranged_body_members`] words — the `@range` clause of an operation that states the
+//! value it refused, which [`worded`] takes as the predicate it is handed rather than deciding
+//! here, because WHICH operation was named is not something a refusal rendered from the
+//! violations alone can tell.
 //!
 //! RULE 5 — the value set an enum clause LISTS: the values in the order the service states
 //! them, which is the order the model declares its members except for the sets
@@ -351,9 +351,9 @@ pub fn reworded(refusal: &Refusal) -> Option<Refused> {
         return None;
     }
     // This seam is handed the violations and nothing else, so no clause rendered here can
-    // state which binding carried the value it refused: every one of them names the member
-    // alone (RULE 4). The clause that does state its value is worded by
-    // [`super::ranged_body_members`], ahead of this seam, where the operation is known.
+    // state which operation was named: every one of them names the member alone (RULE 4).
+    // The clause that does state its value is worded by [`super::ranged_body_members`], ahead
+    // of this seam, where the operation is known.
     worded(violations, &|_| false)
 }
 

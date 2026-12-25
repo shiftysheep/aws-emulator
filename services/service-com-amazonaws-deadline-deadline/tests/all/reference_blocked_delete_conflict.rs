@@ -15,7 +15,10 @@
 //! delete — a list on the queue's own configuration (`allowedStorageProfileIds`), and the
 //! two association resources a queue holds (queue-limit, queue-fleet) — and each row also
 //! asserts the two halves of the contract around the refusal: the resource survives the
-//! refused delete, and the identical delete succeeds once nothing references it.
+//! refused delete, and the identical delete succeeds once nothing references it. A
+//! queue-limit association holds BOTH its ends in use, so that row releases the reference
+//! the way `DeleteQueueLimitAssociation` documents before the queue itself can go
+//! (`delete_queue_in_use_by_limits` owns the queue end of that rule).
 //!
 //! The harness (`Emulator`) and the per-resource create helpers are the ones the other
 //! suites in this target drive the service with, so these tests go through routing,
@@ -24,9 +27,13 @@
 
 use serde_json::{json, Value};
 
+use crate::delete_queue_limit_association::delete_association;
 use crate::farm_queue_job::{error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
 use crate::limit::create_limit;
+// The queue end of a queue-limit association is in use too, so the queue holding one is
+// released the way `DeleteQueueLimitAssociation` documents before it can be deleted.
+use crate::update_queue_limit_association::{poll_until_status, update, STOPPED};
 
 /// Which resource a row deletes, and how a queue of its farm comes to reference it.
 #[derive(Debug, Clone, Copy)]
@@ -160,6 +167,48 @@ async fn delete_at(emulator: &Emulator, path: &str) -> (u16, Value) {
     emulator.call("DELETE", path, None, None).await
 }
 
+/// Take the queue holding the reference away, so nothing references `resource_id` any more.
+///
+/// A queue-limit association holds BOTH its ends in use, so the queue of that row cannot be
+/// deleted while it still holds one: the association is stopped and deleted first, exactly
+/// as `DeleteQueueLimitAssociation` documents. The queue's other references are reached only
+/// through the queue itself, so for them the delete of the queue is the whole release.
+async fn release_the_reference(
+    emulator: &Emulator,
+    case: &str,
+    farm_id: &str,
+    blocked: Blocked,
+    queue_id: &str,
+    resource_id: &str,
+) {
+    if matches!(blocked, Blocked::Limit) {
+        update(
+            emulator,
+            case,
+            farm_id,
+            queue_id,
+            resource_id,
+            "STOP_LIMIT_USAGE_AND_CANCEL_TASKS",
+        )
+        .await;
+        poll_until_status(emulator, case, farm_id, queue_id, resource_id, STOPPED).await;
+        let (status, body) = delete_association(emulator, farm_id, queue_id, resource_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DeleteQueueLimitAssociation expected 200, got {status} with {body}"
+        );
+    }
+    let (status, body) = delete_at(
+        emulator,
+        &format!("/2023-10-12/farms/{farm_id}/queues/{queue_id}"),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DeleteQueue expected 200, got {status} with {body}"
+    );
+}
+
 #[tokio::test]
 async fn a_delete_a_queues_reference_blocks_is_a_resource_in_use_conflict() {
     let cases: Vec<Case> = vec![
@@ -240,15 +289,15 @@ async fn a_delete_a_queues_reference_blocks_is_a_resource_in_use_conflict() {
         // The refusal follows the state, not the request: once the queue holding the
         // reference is gone, the identical delete succeeds and the resource reads back as
         // the modeled 404.
-        let (status, body) = delete_at(
+        release_the_reference(
             &emulator,
-            &format!("/2023-10-12/farms/{farm_id}/queues/{queue_id}"),
+            &format!("{name:?}"),
+            &farm_id,
+            case.blocked,
+            &queue_id,
+            &resource_id,
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {name:?}: DeleteQueue expected 200, got {status} with {body}"
-        );
         let (status, body) = delete_at(&emulator, &resource_path).await;
         assert_eq!(
             status, 200,

@@ -374,6 +374,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A UNIT resolver runs ONE query against that data source, and the query is either
+        // the `code` its runtime runs, the request mapping template it is written as in VTL,
+        // or — for a data source AppSync invokes directly — the request AppSync renders
+        // itself: a resolver with none of the three states no query at all, so nothing is
+        // attached (`crate::state::request_template_refusal`, read here because the data
+        // source is what says which of the three applies).
+        if let Some(message) = crate::state::request_template_refusal(
+            &kind,
+            input.code.as_deref(),
+            input.runtime.as_ref(),
+            input.request_mapping_template.as_deref(),
+            input
+                .data_source_name
+                .as_deref()
+                .and_then(|name| api.data_sources.get(name)),
+        ) {
+            return Err(CreateResolverErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // Conflict detection and resolution work on the item versions a data source
         // keeps, so a resolver that configures them has to resolve against a data source
         // of the one type that keeps versions, configured for them: `syncConfig` is "The

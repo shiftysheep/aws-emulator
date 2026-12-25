@@ -93,10 +93,10 @@ type UnappliedWalk = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
 /// Carried as values rather than as a type parameter, so wrapping another operation costs a
 /// name, a schema and three function pointers instead of another copy of the body that serves
 /// a request.
-struct Judged {
-    operation: &'static str,
+pub(super) struct Judged {
+    pub(super) operation: &'static str,
     input_schema: &'static ::aws_smithy_schema::Schema,
-    walk: ViolationWalk,
+    pub(super) walk: ViolationWalk,
     lists: ListWalk,
     unapplied: UnappliedWalk,
 }
@@ -138,7 +138,7 @@ macro_rules! judged_by_key {
 /// them carrying a value a member's own expression does not admit is the same refusal. The
 /// list sits beside this crate's other full statement of its operation surface
 /// (`super::unreadable_values`, which names every operation INPUT for the same reason).
-fn judged<Eng: Send + Sync + 'static>(key: &str) -> Option<Judged> {
+pub(super) fn judged<Eng: Send + Sync + 'static>(key: &str) -> Option<Judged> {
     judged_by_key!(
         key,
         associate_glossary_terms::AssociateGlossaryTerms,

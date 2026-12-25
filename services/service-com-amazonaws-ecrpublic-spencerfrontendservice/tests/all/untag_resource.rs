@@ -17,6 +17,15 @@
 //! `ListTagsForResource`, so nothing reaches into the state struct and a response that is
 //! not computed from persisted state cannot pass.
 //!
+//! The last test pins the REFUSAL CLASS a reserved key falls in, over both tagging writes at
+//! once: an ordinary caller asking the tagging API to mutate a tag in the namespace AWS keeps
+//! for its own tags is told it is an end user that may not mutate system tags, in one fixed
+//! sentence with no variable part, whether the key was written or removed, whether it stood
+//! alone or beside ordinary keys and whether the resource it named exists — while the other
+//! refusals of the same `InvalidTagParameterException` code (a create carrying a reserved key,
+//! a pair naming no category) and the tag-limit refusal each keep their own text, so the
+//! message is what tells those classes apart on the wire.
+//!
 //! The tables span the classes the rule generalises over: how many of the held keys a
 //! request names (none, one, several, all), keys it names that are not held at all, a key
 //! named twice in one request, keys sent out of key order, keys outside ASCII, the tag set
@@ -41,6 +50,19 @@ const SYSTEM_TAG_MESSAGE: &str = "Caller is an end user and not allowed to mutat
 /// The clause a tagging write answers for a `resourceArn` it cannot parse.
 const UNPARSEABLE_ARN_MESSAGE: &str =
     "Invalid parameter at 'resourceArn' failed to satisfy constraint: 'Unable to parse ARN'";
+
+/// The fixed text the repository WRITERS answer for a reserved key: a create naming one is a
+/// request carrying a tag parameter it may not carry, which is a different refusal class from
+/// asking the tagging API to MUTATE a system tag.
+const CREATE_SYSTEM_TAG_MESSAGE: &str = "Tag parameters are invalid";
+
+/// The fixed text `TooManyTagsException` carries.
+const TOO_MANY_TAGS_MESSAGE: &str = "The number of tags exceeds the limit";
+
+/// The fixed text a tagging write answers for a pair that names no category at all. `Tag$Key`
+/// is modelled OPTIONAL (`@length(1..128)` but not `@required`), so a pair sent without it
+/// reaches the handler rather than being refused by the framework.
+const KEYLESS_TAG_MESSAGE: &str = "Invalid tag: a tag must specify a Key";
 
 /// The most tags a repository may carry: the limit `TooManyTagsException` documents ("the
 /// maximum number of tags that can be applied to a repository is 50").
@@ -666,5 +688,229 @@ async fn a_tag_key_outside_the_modelled_length_is_refused_before_anything_is_rem
         actual,
         vec![("env".to_string(), "prod".to_string())],
         "case \"after the bound cases\": expected the created tag alone, got {actual:?}"
+    );
+}
+
+/// One tagging call and the refusal class it falls in: the modelled error code, and the WHOLE
+/// message that class states.
+struct ClassCase {
+    case: &'static str,
+    operation: &'static str,
+    request: Value,
+    code: &'static str,
+    message: &'static str,
+}
+
+#[tokio::test]
+async fn the_system_tag_refusal_is_a_class_of_its_own_on_both_tagging_writes() {
+    let router = service();
+    let arn = given_repository(
+        &router,
+        "classes/target",
+        &[("owner", "platform"), ("stage", "prod")],
+        "setup",
+    )
+    .await;
+
+    // A repository already carrying the most tags it may carry, so the limit class can be
+    // reached without disturbing the repository the other rows read back.
+    let full = given_repository(&router, "classes/full", &[], "setup").await;
+    let filler = filler_tags(MAX_TAGS);
+    let at_limit: Vec<(&str, &str)> = filler
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    ok(
+        &router,
+        "TagResource",
+        json!({"resourceArn": full, "tags": tags(&at_limit)}),
+        "fill to the limit",
+    )
+    .await;
+
+    // A well-formed ARN naming no repository of this registry: what a request ASKS FOR is
+    // settled before any repository is resolved, so a reserved key refuses these too.
+    let missing = format!("{ARN_PREFIX}classes/absent");
+
+    // The rows differ along the refusal class, the operation that states it, where the
+    // reserved key sits in the request, and whether the resource the call names exists: the
+    // status and the code are the same 400 `InvalidTagParameterException` for three of the
+    // four classes, so the MESSAGE is what tells a client which one it got.
+    let cases = vec![
+        ClassCase {
+            case: "a write of a key under the reserved prefix",
+            operation: "TagResource",
+            request: json!({"resourceArn": arn, "tags": tags(&[("aws:cost-center", "x")])}),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a write of the reserved prefix alone",
+            operation: "TagResource",
+            request: json!({"resourceArn": arn, "tags": tags(&[("aws:", "x")])}),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a write of a reserved key beside an ordinary one",
+            operation: "TagResource",
+            request: json!({
+                "resourceArn": arn,
+                "tags": tags(&[("team", "platform"), ("aws:origin", "x")]),
+            }),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a write under a reserved sub-namespace",
+            operation: "TagResource",
+            request: json!({
+                "resourceArn": arn,
+                "tags": tags(&[("aws:cloudformation:stack-name", "x")]),
+            }),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a removal of a key under the reserved prefix",
+            operation: "UntagResource",
+            request: json!({"resourceArn": arn, "tagKeys": ["aws:origin"]}),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a removal of a reserved key among ordinary ones",
+            operation: "UntagResource",
+            request: json!({"resourceArn": arn, "tagKeys": ["owner", "aws:origin", "stage"]}),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a write of a reserved key naming no repository",
+            operation: "TagResource",
+            request: json!({"resourceArn": missing, "tags": tags(&[("aws:origin", "x")])}),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a removal of a reserved key naming no repository",
+            operation: "UntagResource",
+            request: json!({"resourceArn": missing, "tagKeys": ["aws:stage"]}),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a create carrying a reserved key",
+            operation: "CreateRepository",
+            request: json!({
+                "repositoryName": "classes/created",
+                "tags": tags(&[("aws:origin", "x")]),
+            }),
+            code: "InvalidTagParameterException",
+            message: CREATE_SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a write of a pair that names no category",
+            operation: "TagResource",
+            request: json!({"resourceArn": arn, "tags": [{"Value": "orphan"}]}),
+            code: "InvalidTagParameterException",
+            message: KEYLESS_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a write past the tag limit",
+            operation: "TagResource",
+            request: json!({"resourceArn": full, "tags": tags(&[("one-too-many", "x")])}),
+            code: "TooManyTagsException",
+            message: TOO_MANY_TAGS_MESSAGE,
+        },
+        ClassCase {
+            case: "a removal of a reserved key against an unparseable resourceArn",
+            operation: "UntagResource",
+            request: json!({"resourceArn": "classes/target", "tagKeys": ["aws:origin"]}),
+            code: "InvalidTagParameterException",
+            message: SYSTEM_TAG_MESSAGE,
+        },
+        ClassCase {
+            case: "a removal of ordinary keys against an unparseable resourceArn",
+            operation: "UntagResource",
+            request: json!({"resourceArn": "classes/target", "tagKeys": ["owner"]}),
+            code: "InvalidParameterException",
+            message: UNPARSEABLE_ARN_MESSAGE,
+        },
+    ];
+
+    for case in cases {
+        let body = refused(
+            &router,
+            case.operation,
+            case.request.clone(),
+            case.code,
+            case.case,
+        )
+        .await;
+        let message = error_message(&body);
+        assert_eq!(
+            message, case.message,
+            "case {:?}: expected {:?} from {}, got {message:?}",
+            case.case, case.message, case.operation
+        );
+    }
+
+    // The contrast that shows the reserved-key refusal is a decision about the REQUEST: the
+    // same calls naming only ordinary keys reach the resolution step and are refused as a
+    // missing repository instead.
+    for (case, operation, request) in [
+        (
+            "an ordinary write naming no repository",
+            "TagResource",
+            json!({"resourceArn": missing, "tags": tags(&[("owner", "platform")])}),
+        ),
+        (
+            "an ordinary removal naming no repository",
+            "UntagResource",
+            json!({"resourceArn": missing, "tagKeys": ["owner"]}),
+        ),
+    ] {
+        let body = refused(
+            &router,
+            operation,
+            request,
+            "RepositoryNotFoundException",
+            case,
+        )
+        .await;
+        let message = error_message(&body);
+        assert!(
+            message.contains("does not exist in the registry"),
+            "case {case:?}: expected the missing-repository refusal, got {message:?}"
+        );
+    }
+
+    // Not one of the refusals above changed a tag: the repository still carries exactly what
+    // it was created with, and the refused create left no repository behind.
+    let actual = listed(&router, &arn, "after every refusal").await;
+    assert_eq!(
+        actual,
+        vec![
+            ("owner".to_string(), "platform".to_string()),
+            ("stage".to_string(), "prod".to_string()),
+        ],
+        "case \"after every refusal\": expected the created tags untouched, got {actual:?}"
+    );
+    refused(
+        &router,
+        "ListTagsForResource",
+        json!({"resourceArn": format!("{ARN_PREFIX}classes/created")}),
+        "RepositoryNotFoundException",
+        "after the refused create",
+    )
+    .await;
+    let still_full = listed(&router, &full, "after every refusal").await;
+    assert_eq!(
+        still_full.len(),
+        MAX_TAGS,
+        "case \"after every refusal\": expected the repository to stay at {MAX_TAGS} tags, \
+         got {}",
+        still_full.len()
     );
 }

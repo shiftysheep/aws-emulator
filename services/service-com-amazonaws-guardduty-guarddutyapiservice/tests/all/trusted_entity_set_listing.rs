@@ -38,7 +38,9 @@ use crate::client_rejections::page_token_refusal;
 use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
-use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
+use crate::set_delete_terminality::{
+    assert_entity_set_absent, read_entity_set_until_deleted, ENTITY_SET_DELETION_STATUSES,
+};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, NEXT_TOKEN_MEMBER,
@@ -354,11 +356,11 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion()
         gone.push(id);
     }
 
-    // Leaving the LIST is not leaving the reader: every id a cycle deleted is refused as
-    // absent, because its delete took the record away. Each wait ends on that CONDITION,
-    // never on a fixed pause.
+    // Leaving the LIST is not leaving the reader: every id a cycle deleted goes on
+    // reporting its own deletion, through to the terminal status the clock owes it.
+    // Each wait ends on that CONDITION, never on a fixed pause.
     for id in &gone {
-        read_entity_set_until_absent(&router, &detector, "trustedentityset", id, "deleted cycles")
+        read_entity_set_until_deleted(&router, &detector, "trustedentityset", id, "deleted cycles")
             .await;
         let (status, body) = call(
             &router,
@@ -367,7 +369,18 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion()
             None,
         )
         .await;
-        assert_entity_set_absent("deleted cycles", status, &body, id);
+        if status == 200 {
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                ENTITY_SET_DELETION_STATUSES.contains(&reported),
+                "case \"deleted cycles\": a deleted set reports its deletion, got {reported:?} \
+                 {body:?}"
+            );
+        } else {
+            // The retention is bounded, so a read stops resolving once a later delete
+            // has evicted the record — and nothing else.
+            assert_entity_set_absent("deleted cycles", status, &body, id);
+        }
     }
 }
 

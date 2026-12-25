@@ -17,8 +17,10 @@
 //!   the vCPU counts Batch itself maintains, where the Amazon ECS Managed Instances provider
 //!   owns the capacity — is refused for being named at all, and no environment is created;
 //! * an `ec2Configuration` asking for a Kubernetes version Batch does not support is refused
-//!   before the Amazon EKS cluster the request names is resolved, and no environment is
-//!   created;
+//!   before the Amazon EKS cluster the request names is resolved, in the sentence that says
+//!   HOW the version falls outside the window — one Batch has retired is upgraded, any other
+//!   one is simply not offered — and no environment is created, while a version inside the
+//!   window is accepted and settles with the selection it was created with;
 //! * every Amazon ECS task a job definition describes must declare at least one essential
 //!   container ("all jobs must have at least one essential container"), wherever in the
 //!   definition that task arrived, and a definition whose task declares none registers no
@@ -39,8 +41,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_batch_awsbatchv20160810::state;
 
 use crate::job_lifecycle::{
-    batch_service_role, compute_environment, container_properties, describe_job, error_code,
-    error_message, job_definition, job_queue, Batch,
+    batch_service_role, compute_environment, container_properties, describe_compute_environment,
+    describe_job, error_code, error_message, job_definition, job_queue, poll_interval, Batch,
 };
 use crate::refusal_contract::enveloped;
 use crate::service_job_submission::{sagemaker_queue, service_environment};
@@ -275,37 +277,138 @@ async fn a_compute_resource_member_outside_its_type_is_refused() {
     }
 }
 
-/// RULE: an `ec2Configuration` entry asking for a Kubernetes version Batch does not support
-/// is refused with the sentence naming that member, and no environment is created; a version
-/// inside the supported window — and an entry asking for none — is accepted.
+/// The sentence AWS Batch refuses a create whose `ec2Configuration` asks for a Kubernetes
+/// version it has RETIRED with, verbatim: it states what the caller has to do about it and
+/// where the versions it can move to are published, and carries no value of any one call.
 ///
-/// Rows vary along the version asked for: inside the window, each shape that is no version at
-/// all, and values outside it on both sides.
+/// Written out here rather than read from the crate, so the text itself is what this suite
+/// pins: `Ec2Configuration$imageKubernetesVersion` targets a plain string with no value list
+/// (`smithy_query(query="doc",shape="Ec2Configuration",member="imageKubernetesVersion")` —
+/// "if you don't specify a value, the latest version that Batch supports is used"), so the
+/// wording is recorded behaviour and nothing the model can state.
+const DEPRECATED_IMAGE_KUBERNETES_VERSION: &str =
+    "At least one imageKubernetesVersion specified in EC2Configuration is deprecated. Please \
+     upgrade to a supported Kubernetes version by referring to the documentation \
+     https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html";
+
+/// The OTHER half of the same check, verbatim: the sentence for a version Batch does not
+/// offer at all, which says nothing about upgrading because there is nothing to upgrade to.
+const UNSUPPORTED_IMAGE_KUBERNETES_VERSION: &str =
+    "At least one imageKubernetesVersion in EC2Configuration is not supported.";
+
+/// How many times [`until_valid`] looks before it gives up: each look waits
+/// [`crate::job_lifecycle::poll_interval`], a tenth of one clock-owed span, so this is many
+/// spans of headroom on a loaded machine.
+const VALID_POLLS: usize = 240;
+
+/// Poll `name` until `DescribeComputeEnvironments` reports it `VALID` — the status the clock
+/// owes a create — and answer that record; panic naming `case` if it never gets there.
+async fn until_valid(batch: &Batch, case: &str, name: &str) -> Value {
+    for _ in 0..VALID_POLLS {
+        let detail = describe_compute_environment(batch, name).await;
+        if detail["status"].as_str() == Some(state::STATUS_VALID) {
+            return detail;
+        }
+        tokio::time::sleep(poll_interval()).await;
+    }
+    let detail = describe_compute_environment(batch, name).await;
+    panic!(
+        "case {case}: expected the compute environment to reach {}, got {detail}",
+        state::STATUS_VALID
+    );
+}
+
+/// RULE: a Kubernetes version an `ec2Configuration` entry asks for is read against the window
+/// Batch supports, and HOW it falls outside that window decides the refusal — a version at or
+/// below the window that Amazon EKS once published is refused as DEPRECATED, pointing the
+/// caller at the published versions, while every other version outside it (ahead of the
+/// window, of another major line, or no Kubernetes version at all) is refused as one Batch
+/// does not offer — each inside Batch's frontend envelope, with `ClientException`/400 and
+/// nothing stored; a version inside the window, and an entry asking for none, is accepted and
+/// settles `VALID` reporting the selection it was created with.
+///
+/// Rows vary along the version asked for: each end of the window and one inside it, each end
+/// of the retired range, one past the window on each side, another major line, and shapes that
+/// are no version at all.
 #[tokio::test]
 async fn an_unsupported_image_kubernetes_version_is_refused() {
     let batch = Batch::new();
 
-    // (case, the version the entry asks for, or None for an entry asking for none)
-    let rows: &[(&str, Option<&str>)] = &[
-        ("no version at all", None),
-        ("a version inside the window", Some("1.34")),
-        ("a version Batch has retired", Some("1.30")),
-        ("a version far below the window", Some("1.9")),
-        ("a version far above the window", Some("1.99")),
-        ("another major line", Some("2.30")),
-        ("not a version at all", Some("latest")),
+    // (case, the version the entry asks for — None for an entry asking for none — and the
+    // sentence the create is refused with, None where it is accepted). The window the rows
+    // sit around is the one this crate records for Batch on Amazon EKS
+    // (`state::kubernetes_version_support`, whose module states where it comes from).
+    let rows: &[(&str, Option<&str>, Option<&str>)] = &[
+        ("an entry asking for no version", None, None),
+        ("the oldest version Batch supports", Some("1.32"), None),
+        ("a version inside the window", Some("1.34"), None),
+        ("the newest version Batch supports", Some("1.36"), None),
+        (
+            "one minor below the window",
+            Some("1.31"),
+            Some(DEPRECATED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "a version Batch has retired",
+            Some("1.30"),
+            Some(DEPRECATED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "a version retired long ago",
+            Some("1.20"),
+            Some(DEPRECATED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "the oldest version Amazon EKS ever published",
+            Some("1.10"),
+            Some(DEPRECATED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "a version below the oldest ever published",
+            Some("1.9"),
+            Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "one minor above the window",
+            Some("1.37"),
+            Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "a version far above the window",
+            Some("1.99"),
+            Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "another major line",
+            Some("2.30"),
+            Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "a patch version",
+            Some("1.33.4"),
+            Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
+        ),
+        (
+            "not a version at all",
+            Some("latest"),
+            Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
+        ),
     ];
 
-    for (index, (case, version)) in rows.iter().enumerate() {
+    // The accepted rows, read back once every create has been made: (case, name, version).
+    let mut accepted: Vec<(&str, String, Option<&str>)> = Vec::new();
+
+    for (index, (case, version, refusal)) in rows.iter().enumerate() {
         let name = format!("ce-kubernetes-{index}");
         let mut configuration = json!({"imageType": "EKS_AL2023"});
         if let Some(version) = version {
             configuration["imageKubernetesVersion"] = json!(version);
         }
-        let (status, answered) = batch
-            .call(
+        let (status, headers, answered) = batch
+            .send_reported(
+                "POST",
                 "/v1/createcomputeenvironment",
-                json!({
+                Some(json!({
                     "computeEnvironmentName": &name,
                     "type": "MANAGED",
                     "state": "ENABLED",
@@ -324,33 +427,62 @@ async fn an_unsupported_image_kubernetes_version_is_refused() {
                         "securityGroupIds": ["sg-kubernetes"],
                         "ec2Configuration": [configuration],
                     },
-                }),
+                })),
             )
             .await;
 
-        let supported = (*version).is_none_or(state::is_supported_image_kubernetes_version);
-        if supported {
+        let Some(expected) = refusal else {
             assert_eq!(
                 status, 200,
                 "case {case}: expected the create to get past the version check, got {status} \
                  with {answered}"
             );
+            accepted.push((case, name, *version));
             continue;
-        }
-        // The two ways a version falls outside the window read differently: one Batch has
-        // RETIRED tells the caller to upgrade, any other one is simply not offered
-        // (`state::kubernetes_version_support`).
-        let expected = match version.map(state::kubernetes_version_support) {
-            Some(state::KubernetesVersionSupport::Deprecated) => {
-                state::deprecated_image_kubernetes_version_message()
-            }
-            _ => state::UNSUPPORTED_IMAGE_KUBERNETES_VERSION.to_string(),
         };
-        assert_enveloped(case, status, &answered, &expected);
+        assert_enveloped(case, status, &answered, expected);
+        // The one variable part of the message is the id of the call it answers, which is the
+        // id that call is REPORTED with: a client correlating on the header and one reading
+        // the message must see one id for one call.
+        let (_, stated_request_id) = enveloped(case, &error_message(&answered));
+        assert_eq!(
+            headers
+                .get("x-amzn-requestid")
+                .and_then(|value| value.to_str().ok()),
+            Some(stated_request_id.as_str()),
+            "case {case}: expected the envelope to state the id the response is reported with, \
+             got {stated_request_id:?} and {headers:?}"
+        );
         assert_eq!(
             described_environments(&batch, &name).await,
             0,
             "case {case}: a refused create stores no compute environment"
+        );
+    }
+
+    // The accepted half of the same rule: a version inside the window describes an
+    // environment Batch can launch a node for, so it settles out of the status the clock owes
+    // it with the AMI selection it was created with reported back.
+    for (case, name, version) in accepted {
+        let detail = until_valid(&batch, case, &name).await;
+        let entries = detail["computeResources"]["ec2Configuration"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            entries.len(),
+            1,
+            "case {case}: expected the one ec2Configuration entry the create carried, got {detail}"
+        );
+        assert_eq!(
+            entries[0]["imageType"].as_str(),
+            Some("EKS_AL2023"),
+            "case {case}: expected the imageType the create carried, got {detail}"
+        );
+        assert_eq!(
+            entries[0]["imageKubernetesVersion"].as_str(),
+            version,
+            "case {case}: expected imageKubernetesVersion {version:?}, got {detail}"
         );
     }
 }

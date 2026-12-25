@@ -942,3 +942,362 @@ async fn a_keyed_refusal_reports_its_reasons_under_its_key() {
         );
     }
 }
+
+/// The role a SPEKE key provider names below, as an ARN the IAM-role requirement admits:
+/// only the row that is ABOUT the role names one it does not, so every other row is refused
+/// for the member it is about.
+const SPEKE_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/mediapackage-speke";
+
+/// A SPEKE key provider carrying every member the model declares `@required`
+/// (`smithy_query(query="shape",shape="com.amazonaws.mediapackage#SpekeKeyProvider")`:
+/// `resourceId`, `roleArn`, `systemIds`, `url`), optionally with the SPEKE 2.0 encryption
+/// contract `contract`.
+fn speke_key_provider(role_arn: &str, contract: Option<Value>) -> Value {
+    let mut provider = json!({
+        "resourceId": "live-resource",
+        "roleArn": role_arn,
+        "systemIds": ["81376844-f976-481e-a84e-cc25d39b0b33"],
+        "url": "https://speke.example.com/v1"
+    });
+    if let Some(contract) = contract {
+        provider["encryptionContractConfiguration"] = contract;
+    }
+    provider
+}
+
+/// A `CreateOriginEndpoint` body for `id` on `channel`, carrying the packaging block
+/// `package` the row is about.
+fn create_endpoint_body(channel: &str, id: &str, package: &Value) -> Value {
+    let mut body = json!({ "id": id, "channelId": channel });
+    for (member, value) in package.as_object().expect("a packaging object") {
+        body[member] = value.clone();
+    }
+    body
+}
+
+/// The requirement a value outside a member's enum failed: fixed text, then the accepted
+/// values single-quoted and comma-separated in the order the model declares them.
+fn enum_requirement(accepted: &[&str]) -> String {
+    let listed: Vec<String> = accepted.iter().map(|value| format!("'{value}'")).collect();
+    format!("must be in: [{}]", listed.join(", "))
+}
+
+/// One request refused because a member of the request BODY carries a value the service will
+/// not accept.
+struct MemberRefusal {
+    /// What this row is, for the assertion messages.
+    case: String,
+    method: &'static str,
+    uri: String,
+    body: Value,
+    /// The member's wire path, which the `errors` entry is keyed by.
+    member: String,
+    /// The requirement that member's value failed.
+    requirement: String,
+}
+
+/// Assert `row`'s whole envelope: the modelled 422, its code in both places, the `errors`
+/// entry as a LIST holding the requirement, and the sentence built from the same two parts.
+async fn assert_member_entry(router: &MultiServiceRouter, row: &MemberRefusal) {
+    let case = &row.case;
+    let (status, error_type, body) = call(router, row.method, &row.uri, Some(&row.body)).await;
+    assert_eq!(
+        status, 422,
+        "case {case:?}: expected HTTP 422, got {status} {body:?}"
+    );
+    assert_eq!(
+        error_type, "UnprocessableEntityException",
+        "case {case:?}: expected x-amzn-errortype UnprocessableEntityException, got \
+         {error_type:?}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "UnprocessableEntityException",
+        "case {case:?}: expected __type UnprocessableEntityException, got {body:?}"
+    );
+    // THE RULE: the entry for a refused member is a JSON ARRAY of reason strings — one
+    // element for the one requirement the value failed — never the requirement as a bare
+    // string, which a client reading the entry as a list of reasons cannot decode.
+    let expected_errors = json!({ row.member.clone(): [row.requirement.clone()] });
+    let errors = body.get("errors").unwrap_or(&Value::Null).clone();
+    assert_eq!(
+        errors, expected_errors,
+        "case {case:?}: expected errors {expected_errors}, got {body:?}"
+    );
+    let expected_message = format!("{} {}", row.member, row.requirement);
+    assert_eq!(
+        body.get("message").and_then(Value::as_str),
+        Some(expected_message.as_str()),
+        "case {case:?}: expected message {expected_message:?}, got {body:?}"
+    );
+}
+
+/// RULE 1, for every member of the request BODY: a value this service will not accept is
+/// reported under the member's own wire path as a JSON LIST holding the requirement that
+/// value failed — whichever path decided it (the model's constraint walk, an ARN a member's
+/// documentation requires, a rule the service enforces itself, or a member the service needs
+/// that the request did not supply), however deep the member sits in the request tree, and
+/// on the create and the update alike.
+///
+/// The rows span the refusing paths, the packaging blocks, the nesting depths (a member of a
+/// packaging block, and one five levels down inside its key provider) and the forms a value
+/// can be unacceptable in (outside an enum, outside an ARN requirement, forbidden beside
+/// another member, absent, empty).
+#[tokio::test]
+async fn a_refused_body_member_reports_its_requirement_as_a_list() {
+    let router = emulator();
+    seed_channel(&router, "live-channel").await;
+    seed_endpoint(&router, "live-channel", "live-endpoint").await;
+
+    // The enum-constrained members, each with its accepted values in the order the model
+    // declares them — the order the requirement lists them in. Source:
+    // `smithy_query(query="shape",shape="com.amazonaws.mediapackage#AdsOnDeliveryRestrictions,com.amazonaws.mediapackage#UtcTiming,com.amazonaws.mediapackage#PlaylistType,com.amazonaws.mediapackage#AdMarkers,com.amazonaws.mediapackage#PresetSpeke20Video,com.amazonaws.mediapackage#PresetSpeke20Audio",model_path="services/service-com-amazonaws-mediapackage-mediapackage/smithy-model/com-amazonaws-mediapackage-mediapackage.json")`.
+    // `hlsPackage.adMarkers` is in the table because the rule is the class's and not one
+    // member's: it is refused and listed exactly like the rest.
+    let enum_members: Vec<(&str, Value, Vec<&str>)> = vec![
+        (
+            "dashPackage.adsOnDeliveryRestrictions",
+            json!({ "dashPackage": { "adsOnDeliveryRestrictions": "ALL" } }),
+            vec!["NONE", "RESTRICTED", "UNRESTRICTED", "BOTH"],
+        ),
+        (
+            "dashPackage.utcTiming",
+            json!({ "dashPackage": { "utcTiming": "HTTP_HEAD" } }),
+            vec!["NONE", "HTTP-HEAD", "HTTP-ISO", "HTTP-XSDATE"],
+        ),
+        (
+            "hlsPackage.playlistType",
+            json!({ "hlsPackage": { "playlistType": "vod" } }),
+            vec!["NONE", "EVENT", "VOD"],
+        ),
+        (
+            "hlsPackage.adMarkers",
+            json!({
+                "hlsPackage": { "adMarkers": "SCTE35", "programDateTimeIntervalSeconds": 1 }
+            }),
+            vec!["NONE", "SCTE35_ENHANCED", "PASSTHROUGH", "DATERANGE"],
+        ),
+        (
+            "dashPackage.encryption.spekeKeyProvider.encryptionContractConfiguration\
+             .presetSpeke20Video",
+            json!({
+                "dashPackage": {
+                    "encryption": {
+                        "keyRotationIntervalSeconds": 0,
+                        "spekeKeyProvider": speke_key_provider(
+                            SPEKE_ROLE_ARN,
+                            Some(json!({
+                                "presetSpeke20Audio": "PRESET-AUDIO-1",
+                                "presetSpeke20Video": "PRESET-VIDEO-9"
+                            })),
+                        )
+                    }
+                }
+            }),
+            vec![
+                "PRESET-VIDEO-1",
+                "PRESET-VIDEO-2",
+                "PRESET-VIDEO-3",
+                "PRESET-VIDEO-4",
+                "PRESET-VIDEO-5",
+                "PRESET-VIDEO-6",
+                "PRESET-VIDEO-7",
+                "PRESET-VIDEO-8",
+                "SHARED",
+                "UNENCRYPTED",
+            ],
+        ),
+        (
+            "cmafPackage.encryption.spekeKeyProvider.encryptionContractConfiguration\
+             .presetSpeke20Audio",
+            json!({
+                "cmafPackage": {
+                    "hlsManifests": [{ "id": "primary" }],
+                    "encryption": {
+                        "keyRotationIntervalSeconds": 0,
+                        "spekeKeyProvider": speke_key_provider(
+                            SPEKE_ROLE_ARN,
+                            Some(json!({
+                                "presetSpeke20Audio": "PRESET-AUDIO-4",
+                                "presetSpeke20Video": "PRESET-VIDEO-1"
+                            })),
+                        )
+                    }
+                }
+            }),
+            vec![
+                "PRESET-AUDIO-1",
+                "PRESET-AUDIO-2",
+                "PRESET-AUDIO-3",
+                "SHARED",
+                "UNENCRYPTED",
+            ],
+        ),
+    ];
+
+    let mut rows: Vec<MemberRefusal> = Vec::new();
+    for (index, (member, package, accepted)) in enum_members.iter().enumerate() {
+        rows.push(MemberRefusal {
+            case: format!("{member} outside its enum"),
+            method: "POST",
+            uri: "/origin_endpoints".to_string(),
+            body: create_endpoint_body("live-channel", &format!("enum-{index}"), package),
+            member: (*member).to_string(),
+            requirement: enum_requirement(accepted),
+        });
+    }
+
+    // The members refused by a rule that is not a declared constraint: an ARN the member's
+    // documentation requires, the key rotation a SPEKE 2.0 contract forbids, and the child
+    // manifest list a CMAF package needs — absent, and sent empty.
+    let contract = json!({
+        "presetSpeke20Audio": "PRESET-AUDIO-1",
+        "presetSpeke20Video": "PRESET-VIDEO-1"
+    });
+    let service_rules: Vec<(&str, Value, String)> = vec![
+        (
+            "dashPackage.encryption.keyRotationIntervalSeconds",
+            json!({
+                "dashPackage": {
+                    "encryption": {
+                        "keyRotationIntervalSeconds": 60,
+                        "spekeKeyProvider": speke_key_provider(
+                            SPEKE_ROLE_ARN,
+                            Some(contract.clone()),
+                        )
+                    }
+                }
+            }),
+            // `EncryptionContractConfiguration` documents that key rotation must be
+            // disabled for such an endpoint by setting keyRotationIntervalSeconds to 0; the
+            // `0` is the value the rule requires, not a value from the request.
+            "must be 0 to support speke v2 encryption contracts".to_string(),
+        ),
+        (
+            "dashPackage.encryption.spekeKeyProvider.roleArn",
+            json!({
+                "dashPackage": {
+                    "encryption": {
+                        "spekeKeyProvider": speke_key_provider(
+                            "arn:aws:iam::000000000000:user/not-a-role",
+                            None,
+                        )
+                    }
+                }
+            }),
+            // `SpekeKeyProvider$RoleArn` is documented as "an ARN of an IAM role that AWS
+            // Elemental MediaPackage will assume when accessing the key provider service".
+            "must be the ARN of an IAM role".to_string(),
+        ),
+        (
+            "cmafPackage.hlsManifests",
+            json!({ "cmafPackage": { "segmentDurationSeconds": 2 } }),
+            "must be specified".to_string(),
+        ),
+        (
+            "cmafPackage.hlsManifests",
+            json!({ "cmafPackage": { "hlsManifests": [] } }),
+            "must be specified".to_string(),
+        ),
+    ];
+    for (index, (member, package, requirement)) in service_rules.iter().enumerate() {
+        rows.push(MemberRefusal {
+            case: format!("{member} against the rule the service enforces ({index})"),
+            method: "POST",
+            uri: "/origin_endpoints".to_string(),
+            body: create_endpoint_body("live-channel", &format!("rule-{index}"), package),
+            member: (*member).to_string(),
+            requirement: requirement.clone(),
+        });
+    }
+
+    // The UPDATE reports the same member the same way: the entry's shape belongs to the
+    // envelope, not to one operation.
+    rows.push(MemberRefusal {
+        case: "hlsPackage.playlistType outside its enum, on the update".to_string(),
+        method: "PUT",
+        uri: "/origin_endpoints/live-endpoint".to_string(),
+        body: json!({ "hlsPackage": { "playlistType": "vod" } }),
+        member: "hlsPackage.playlistType".to_string(),
+        requirement: enum_requirement(&["NONE", "EVENT", "VOD"]),
+    });
+    rows.push(MemberRefusal {
+        case: "cmafPackage.hlsManifests sent empty, on the update".to_string(),
+        method: "PUT",
+        uri: "/origin_endpoints/live-endpoint".to_string(),
+        body: json!({ "cmafPackage": { "hlsManifests": [] } }),
+        member: "cmafPackage.hlsManifests".to_string(),
+        requirement: "must be specified".to_string(),
+    });
+
+    for row in &rows {
+        assert_member_entry(&router, row).await;
+    }
+
+    // Nothing the refused creates named was stored: the endpoints held are the seeded one
+    // alone.
+    let (status, _, listed) = call(&router, "GET", "/origin_endpoints", None).await;
+    assert_eq!(status, 200, "listing endpoints expected 200, got {listed:?}");
+    let stored: Vec<&str> = listed
+        .get("originEndpoints")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        stored,
+        vec!["live-endpoint"],
+        "a refused create must store nothing, got {listed:?}"
+    );
+
+    // The other side of the enum rule: every value the MODEL declares is accepted and read
+    // back, so the requirement's bracketed list is the member's own catalog rather than a
+    // hand-written one. Driven for the members that need no SPEKE key provider — a provider
+    // names a role MediaPackage has to be able to assume, which is a rule of its own.
+    let accepted_catalog: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "dashPackage.adsOnDeliveryRestrictions",
+            vec!["NONE", "RESTRICTED", "UNRESTRICTED", "BOTH"],
+        ),
+        (
+            "dashPackage.utcTiming",
+            vec!["NONE", "HTTP-HEAD", "HTTP-ISO", "HTTP-XSDATE"],
+        ),
+        ("hlsPackage.playlistType", vec!["NONE", "EVENT", "VOD"]),
+        (
+            "hlsPackage.adMarkers",
+            vec!["NONE", "SCTE35_ENHANCED", "PASSTHROUGH", "DATERANGE"],
+        ),
+    ];
+    for (member, accepted) in &accepted_catalog {
+        let (block, leaf) = member.split_once('.').expect("a packaging member path");
+        for (index, value) in accepted.iter().enumerate() {
+            let mut package = json!({ block: { leaf: value } });
+            if block == "hlsPackage" {
+                // DATERANGE ad markers need the date-time interval that option requires, so
+                // every HLS row carries one and the only thing differing is the enum value.
+                package[block]["programDateTimeIntervalSeconds"] = json!(1);
+            }
+            let id = format!("{}-{index}", leaf.to_ascii_lowercase());
+            let case = format!("{member}={value}");
+            let body = create_endpoint_body("live-channel", &id, &package);
+            let (status, _, created) =
+                call(&router, "POST", "/origin_endpoints", Some(&body)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a value the model declares must be accepted, got {status} \
+                 {created:?}"
+            );
+            let pointer = format!("/{block}/{leaf}");
+            assert_eq!(
+                created.pointer(&pointer).and_then(Value::as_str),
+                Some(*value),
+                "case {case:?}: the accepted value must be stored, got {created:?}"
+            );
+        }
+    }
+}

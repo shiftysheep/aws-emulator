@@ -24,7 +24,9 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_resourcegroups_ardi::state::{check_filters, MAX_FILTERS};
 
-use super::resource_group_lifecycle::{error_code, static_group, Emulator};
+use super::resource_group_lifecycle::{
+    error_code, queried_group, static_group, Emulator,
+};
 use super::tag_sync_tasks::{group_arn, role_arn};
 
 /// The region every request of this suite is signed for, and so the region the
@@ -165,7 +167,7 @@ async fn start_task(emulator: &Emulator, group: &str, tag_key: &str) -> String {
 async fn populated() -> (Emulator, Vec<String>) {
     let emulator = Emulator::new();
     emulator.ok("/groups", &static_group(SELECTED_GROUP)).await;
-    emulator.ok("/groups", &json!({ "Name": OTHER_GROUP })).await;
+    emulator.ok("/groups", &queried_group(OTHER_GROUP)).await;
     let selected_task = start_task(&emulator, SELECTED_GROUP, "Selected").await;
     start_task(&emulator, OTHER_GROUP, "Other").await;
 

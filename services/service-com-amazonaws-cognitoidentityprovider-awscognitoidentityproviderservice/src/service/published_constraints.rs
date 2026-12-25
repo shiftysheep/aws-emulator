@@ -104,6 +104,17 @@ const ATTRIBUTE_NAME_CLASS_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 /// is among those: it refuses a client id outside the modelled class quoting `[\w+]+`.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
+/// The character class Amazon Cognito publishes, and holds a member to, in the NAME an app
+/// client is created under: the word, whitespace and punctuation characters `ClientNameType`
+/// declares (`smithy_query(query="shape",shape="ClientNameType")`) and the PARENTHESES beside
+/// them.
+///
+/// Recorded on the app-client create, whose refusal of a name outside the class quotes this
+/// expression rather than the modelled `^[\w\s+=,.@-]+$` — so a parenthesis is a character that
+/// create admits in a client's name. Every other operation carrying a `ClientName` has no row
+/// and keeps the modelled class.
+const CLIENT_NAME_CLASS_PUBLISHED: &str = r"[\w\s+=,.@()-]+";
+
 /// One member of one operation whose grammar this API publishes itself.
 #[derive(Debug)]
 struct PublishedExpression {
@@ -140,6 +151,15 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
     // user lookup.
     PublishedExpression {
         operation: "AdminDeleteUser",
+        member: "username",
+        expression: USERNAME_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    // The administrative deactivation of a user profile, recorded answering a username
+    // outside the MODELLED class with the user lookup it performs — `UserNotFoundException`
+    // and the sentence that reports no user was found — rather than refusing it for its form.
+    PublishedExpression {
+        operation: "AdminDisableUser",
         member: "username",
         expression: USERNAME_CLASS_PUBLISHED,
         value_withheld: true,
@@ -238,6 +258,15 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         expression: CLIENT_ID_CLASS_PUBLISHED,
         value_withheld: true,
     },
+    // The app-client create, whose recorded refusal of a name outside the class quotes the
+    // parenthesis-admitting one. The model leaves `ClientName` unmarked, so a clause about it
+    // states the name the request carried.
+    PublishedExpression {
+        operation: "CreateUserPoolClient",
+        member: "clientName",
+        expression: CLIENT_NAME_CLASS_PUBLISHED,
+        value_withheld: false,
+    },
 ];
 
 /// The whole-value matcher of each row's published expression, compiled once and indexed as
@@ -246,12 +275,25 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
 /// A published expression describes the WHOLE value, exactly as the modelled `@pattern` it
 /// stands in for does, so it is anchored at both ends here while the clause quotes it with no
 /// anchors at all.
+///
+/// Its SHORTHAND classes are compiled as the ASCII sets the engine Amazon Cognito validates
+/// with means by them
+/// ([`::service_common::unapplied_patterns::with_ascii_shorthand_classes`]), the same reading
+/// every DECLARED expression of this endpoint is held to: a published expression is the grammar
+/// an operation holds its member to, so a value outside the ASCII sets those escapes name is no
+/// more admissible under one than under the other. The text a clause QUOTES is the row's own,
+/// untouched.
 static ADMITTED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     PATTERN_PUBLISHED_BY_OPERATION
         .iter()
         .map(|published| {
-            Regex::new(&format!("^(?:{})$", published.expression))
-                .expect("every published expression is one this crate's regex engine compiles")
+            Regex::new(&format!(
+                "^(?:{})$",
+                ::service_common::unapplied_patterns::with_ascii_shorthand_classes(
+                    published.expression
+                )
+            ))
+            .expect("every published expression is one this crate's regex engine compiles")
         })
         .collect()
 });

@@ -2,7 +2,9 @@
 
 //! @op DescribeJob
 //!
-//! Replays the job `CreateJob` persisted.
+//! Replays the job `CreateJob` persisted, with the `Stopping` -> `Stopped` move the clock
+//! already owed a job `StopJob` asked to stop materialised first
+//! (`crate::state::Job::settle_status`).
 //!
 //! ## Shape of an operation
 //!
@@ -161,21 +163,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
-        let store = state.lock();
-        // A read, and only a read: a job this emulator accepted stays `InProgress` for as
-        // long as it is held (`crate::state::JOB_STATUS_IN_PROGRESS`), because the work
-        // that would move it is the rollouts the caller's own harness drives — so there
-        // is no transition the clock owes and nothing for this call to materialise.
+        let mut store = state.lock();
+        // The only write this reporting call makes: the `Stopping` -> `Stopped` move the
+        // clock already owed a job the caller asked to stop. It was due at the job's stored
+        // instant whether or not anybody described it, so a waiter terminates and no
+        // caller's read changes the outcome. Nothing else moves a job: its WORK is the
+        // rollouts the caller's own harness drives through the job runtime data plane, so
+        // nothing here can decide that the customization finished.
         //
         // The pair the request names must BOTH match: `JobCategory` is part of a job's
         // identity (it is the segment its ARN carries before the name), so a name held
         // under another category names no job.
-        let Some(job) = store.job(&input.job_category, &input.job_name) else {
+        let now = ::std::time::SystemTime::now();
+        let Some((job, settled)) = store.advance_job(&input.job_category, &input.job_name, now)
+        else {
             return Err(DescribeJobErrorModeled::ResourceNotFound(ResourceNotFound {
                 // Worded by the crate's one helper, so every operation that fails to
                 // resolve a reference states the same fact the same way, quoting the
@@ -188,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        Ok(DescribeJobOutput {
+        let output = DescribeJobOutput {
             job_name: job.name.clone(),
             job_arn: job.arn.clone(),
             role_arn: job.role_arn.clone(),
@@ -197,23 +203,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job_config_document: Some(job.config_document.clone()),
             creation_time: crate::state::timestamp(job.creation_time),
             last_modified_time: crate::state::timestamp(job.last_modified_time),
-            // A job that is still running has not ended, so there is no `EndTime`, and
-            // nothing has failed, so there is no `FailureReason`.
-            end_time: None,
+            // "The date and time that the job ended": only a job that has reached a
+            // terminal status has one (`crate::state::Job::end_time`).
+            end_time: job.end_time().map(crate::state::timestamp),
             job_status: job.status.clone(),
             secondary_status: job.secondary_status.clone(),
             // "Jobs progress through multiple secondary statuses during execution"
             // (`JobSecondaryStatusTransition`): the history is the statuses this job has
-            // actually been in, which is the one it was accepted in. Its transition has
-            // not ended, so it carries no `EndTime`.
-            secondary_status_transitions: vec![JobSecondaryStatusTransition {
-                status: job.secondary_status.clone(),
-                start_time: crate::state::timestamp(job.creation_time),
-                end_time: None,
-                status_message: None,
-            }],
+            // actually been in, each with the instants it entered and left that status
+            // (`crate::state::Job::secondary_status_periods`).
+            secondary_status_transitions: job
+                .secondary_status_periods()
+                .into_iter()
+                .map(|period| JobSecondaryStatusTransition {
+                    status: period.status,
+                    start_time: crate::state::timestamp(period.start_time),
+                    end_time: period.end_time.map(crate::state::timestamp),
+                    status_message: None,
+                })
+                .collect(),
+            // Nothing has FAILED: a job the caller stopped ended because it asked, which
+            // the terminal status itself states.
             failure_reason: None,
             tags: Some(job.tags.clone()),
-        })
+        };
+        let arn = job.arn.clone();
+        drop(store);
+
+        if settled {
+            // The transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(output)
     }
 }

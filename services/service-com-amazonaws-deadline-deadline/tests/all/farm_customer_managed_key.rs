@@ -24,8 +24,8 @@
 //!    service's own service principal as grantee and retiring principal (only the
 //!    `kms:ViaService` path the create's authorization is decided against carries a Region),
 //!    permitting what the farm's data needs of the key, constrained by an encryption-context
-//!    subset naming THAT farm — which `DeleteFarm` retires and which no other farm's delete
-//!    touches.
+//!    subset naming THAT farm and the account it belongs to — which `DeleteFarm` retires and
+//!    which no other farm's delete touches.
 //!
 //! The rows differ along what the rule generalises over: the key STATE (`Disabled`,
 //! `PendingDeletion`, and each restored again), the key KIND (HMAC, asymmetric
@@ -41,7 +41,13 @@ use crate::farm_queue_job::{error_code, id_of, string_at, Emulator, REGION};
 /// What a farm's grant must permit, exactly (`state::farm_key_grant::GRANT_OPERATIONS`), in the
 /// order the key service's model declares the `GrantOperation` enum's values, which is the order
 /// a grant reader reports them in.
-const GRANT_OPERATIONS: [&str; 3] = ["Decrypt", "GenerateDataKey", "DescribeKey"];
+const GRANT_OPERATIONS: [&str; 5] = [
+    "Decrypt",
+    "Encrypt",
+    "GenerateDataKey",
+    "CreateGrant",
+    "DescribeKey",
+];
 
 /// A well-formed key id (8-4-4-4-12 hexadecimal, the form KMS issues) that this endpoint holds
 /// no key under.
@@ -447,7 +453,7 @@ async fn a_key_policy_fencing_this_service_out_refuses_the_create() {
 /// Assert that `grant` is the grant the farm `farm_id` holds on the key `key_arn`: this
 /// service's own service principal as grantee and retiring principal, the account that owns the
 /// key as the issuing account, exactly [`GRANT_OPERATIONS`], and an encryption-context subset
-/// naming that farm and nothing else.
+/// naming that farm and the account it belongs to, and nothing else.
 fn assert_farm_grant(grant: &Value, key_arn: &str, farm_id: &str, case: &str) {
     let principal = service_principal();
     assert_eq!(
@@ -476,8 +482,13 @@ fn assert_farm_grant(grant: &Value, key_arn: &str, farm_id: &str, case: &str) {
     );
     assert_eq!(
         grant["Constraints"],
-        json!({ "EncryptionContextSubset": { "aws:deadline:farmId": farm_id } }),
-        "case {case:?}: the grant must be scoped to this farm, got {grant}"
+        json!({
+            "EncryptionContextSubset": {
+                "aws:deadline:farmId": farm_id,
+                "aws:deadline:accountId": account(),
+            }
+        }),
+        "case {case:?}: the grant must be scoped to this farm of this account, got {grant}"
     );
 }
 

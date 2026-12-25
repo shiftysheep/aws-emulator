@@ -2705,6 +2705,14 @@ async fn serving<Eng: Send + Sync + 'static>(
                     );
                     recorded.answered_badly(reason);
                 }
+                // And the GATEWAY RESPONSE TYPE API Gateway authored the answer through, where
+                // the answer is the gateway's OWN rather than the backend's: a fault of the
+                // call's performance is answered through a gateway response of the api like
+                // every other refusal, so the stage's record names it
+                // ([`stage_logs::Recorded::answered_through`]).
+                if let Some(response_type) = performed.authored_through {
+                    recorded.answered_through(response_type);
+                }
                 let answer = performed.answer;
                 let mapped = match integration_response::mapped(
                     integration.method.as_ref(),
@@ -4811,6 +4819,12 @@ mod integration_mapping;
 /// resolution above, as every other part of this module's own work is.
 mod http_integration;
 use http_integration::*;
+/// Whether the certificate the endpoint an integration's `uri` names PRESENTS covers that
+/// endpoint's own host, in a file of its own beside the two integration types that reach one:
+/// the one concern that is about the CONNECTION to a backend rather than about the request
+/// carried over it.
+mod backend_certificate;
+use backend_certificate::*;
 pub use integration_mapping::*;
 use authorizer_cache::authorizer_cache_key;
 

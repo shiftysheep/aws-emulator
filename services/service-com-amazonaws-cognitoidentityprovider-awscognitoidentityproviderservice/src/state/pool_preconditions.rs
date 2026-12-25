@@ -396,6 +396,123 @@ pub fn names_an_sms_delivery_path(
         })
 }
 
+/// The message a user-pool write is refused with when it names the LEGACY
+/// unused-account validity beside the password policy's own temporary-password
+/// validity ([`legacy_unused_account_validity_days`]).
+///
+/// Fixed text: it names the member that replaced the legacy one and the legacy
+/// member itself, and nothing of the pool or the numbers the request carried.
+pub const LEGACY_UNUSED_ACCOUNT_VALIDITY_MESSAGE: &str = "Please use TemporaryPasswordValidityDays \
+     in PasswordPolicy instead of UnusedAccountValidityDays";
+
+/// Whether a pool write names the legacy unused-account validity beside the
+/// member that replaced it.
+///
+/// `AdminCreateUserConfigType.UnusedAccountValidityDays` "is no longer in use"
+/// (this service's model) and its job — how long an administrator-created user's
+/// temporary password stays usable — belongs to
+/// `PasswordPolicyType.TemporaryPasswordValidityDays`, which documents the
+/// relation: "when you set `TemporaryPasswordValidityDays` for a user pool, you
+/// can no longer set a value for the legacy `UnusedAccountValidityDays`
+/// parameter in that user pool" (the same model). So a write that sets BOTH
+/// states one period twice, and is refused rather than stored with whichever
+/// member happened to win.
+///
+/// Both members are modelled with a default of `0` and carry days, so a request
+/// that names neither carries zero for both and sets nothing: the values judged
+/// are the ones the REQUEST carried, before any defaulting fills them in
+/// ([`crate::state::effective_admin_create_user_config`],
+/// [`crate::state::effective_policies`]).
+#[must_use]
+pub fn legacy_unused_account_validity_days(
+    policies: Option<&UserPoolPolicyType>,
+    admin_create_user_config: Option<&AdminCreateUserConfigType>,
+) -> bool {
+    let temporary_password_validity_days = policies
+        .and_then(|policies| policies.password_policy.as_ref())
+        .is_some_and(|policy| policy.temporary_password_validity_days != 0);
+    let unused_account_validity_days = admin_create_user_config
+        .is_some_and(|config| config.unused_account_validity_days != 0);
+    temporary_password_validity_days && unused_account_validity_days
+}
+
+/// The message a user-pool write is refused with when the sign-in methods it
+/// configures leave out the password
+/// ([`sign_in_policy_without_the_password_factor`]).
+///
+/// Fixed text: it names the factor that has to be among them and nothing of the
+/// pool or the factors the request listed.
+pub const PASSWORD_FIRST_AUTH_FACTOR_MESSAGE: &str =
+    "Password should be configured as one of the allowed first auth factors.";
+
+/// Whether the sign-in policy a write would leave the pool with allows every
+/// first factor BUT the password.
+///
+/// `SignInPolicyType.AllowedFirstAuthFactors` is "the sign-in methods that a user
+/// pool supports as the first factor. You can permit users to start
+/// authentication with a standard username and password, or with other one-time
+/// password and hardware factors" (this service's model): the password is the
+/// factor every pool signs its users in with — the pool holds one for every user,
+/// mints a temporary one for an administrator-created user and enforces a
+/// password policy over all of them — so a policy that permits the other factors
+/// INSTEAD OF it is refused rather than stored as a pool nothing could sign in to
+/// with the credential it keeps.
+///
+/// A write that configures no sign-in policy, and one whose policy lists no first
+/// factor at all, configures no such set: the pool allows the password
+/// ([`crate::state::effective_policies`] stores exactly that).
+#[must_use]
+pub fn sign_in_policy_without_the_password_factor(policies: Option<&UserPoolPolicyType>) -> bool {
+    policies
+        .and_then(|policies| policies.sign_in_policy.as_ref())
+        .and_then(|policy| policy.allowed_first_auth_factors.as_ref())
+        .is_some_and(|factors| {
+            !factors.is_empty() && !factors.iter().any(|factor| factor == PASSWORD_AUTH_FACTOR)
+        })
+}
+
+/// The message a user-pool write is refused with when it asks for verification
+/// before an attribute update without auto-verifying that attribute
+/// ([`verification_before_update_without_auto_verification`]).
+///
+/// Fixed text naming the two members, and neither the attribute the request
+/// listed nor the pool.
+pub const VERIFICATION_BEFORE_UPDATE_MESSAGE: &str = "All attributes in \
+     AttributesRequireVerificationBeforeUpdate must exist in AutoVerifiedAttributes";
+
+/// Whether the configuration a write would leave the pool with asks Amazon
+/// Cognito to verify an attribute BEFORE an update to it without that attribute
+/// being one the pool verifies at all.
+///
+/// `AttributesRequireVerificationBeforeUpdate` "requires that your user verifies
+/// their email address, phone number, or both before Amazon Cognito updates the
+/// value of that attribute" (`UserAttributeUpdateSettingsType` in this service's
+/// model), and the verification it requires is the pool's own: a code the pool
+/// sends to the new value, which it sends for the attributes
+/// `AutoVerifiedAttributes` names ("the attributes that you want your user pool
+/// to automatically verify"). So naming an attribute in the first member and not
+/// in the second asks for a verification this pool would never send, and is
+/// refused rather than stored.
+///
+/// Both arguments are the EFFECTIVE values of the request — what the pool would
+/// hold once it is written — so the configuration is judged as the caller left
+/// it, whichever operation wrote it.
+#[must_use]
+pub fn verification_before_update_without_auto_verification(
+    auto_verified_attributes: &[String],
+    settings: Option<&UserAttributeUpdateSettingsType>,
+) -> bool {
+    settings
+        .and_then(|settings| settings.attributes_require_verification_before_update.as_ref())
+        .is_some_and(|required| {
+            required.iter().any(|attribute| {
+                !auto_verified_attributes
+                    .iter()
+                    .any(|verified| verified == attribute)
+            })
+        })
+}
+
 /// What IAM answers about the Amazon SNS caller role a pool write names: whether
 /// the pool could send a text message through it at all, and if not, WHICH half of
 /// that is missing.

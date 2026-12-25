@@ -53,10 +53,9 @@ fn code() -> Vec<u8> {
 }
 
 /// The message a configuration naming a key value store this service holds no record of is
-/// refused with: the modelled prose this crate words such a refusal with, then the condition,
-/// naming the ARN the REQUEST carried.
+/// refused with: the parameter the association travels as, then the ARN the REQUEST carried.
 fn no_such_store(arn: &str) -> String {
-    format!("An argument is invalid: the key value store {arn} does not exist")
+    format!("The parameter KeyValueStoreAssociationArn is invalid; {arn} was not found.")
 }
 
 /// One `Create` for a function named `name` associating `arns`.

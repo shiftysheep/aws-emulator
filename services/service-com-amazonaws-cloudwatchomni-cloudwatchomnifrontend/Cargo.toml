@@ -94,6 +94,11 @@ aws-sdk-iam = { version = "1", default-features = false }
 # The OWNER of that role, mounted beside this service in the experiment suite: a role exists
 # only because IAM answered for it. DEV-ONLY for this crate's tests.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The OWNER of the log group an experiment's run results are written into, mounted beside this
+# service in the experiment-run suite: a record lands in a group only because CloudWatch Logs
+# holds it, so the suite reads the run's records out of that service rather than out of a copy
+# kept beside it. DEV-ONLY for this crate's tests.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 
 [lints]
 workspace = true

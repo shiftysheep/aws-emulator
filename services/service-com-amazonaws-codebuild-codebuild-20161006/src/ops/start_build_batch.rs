@@ -358,6 +358,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(message));
         }
 
+        // Each build of this batch encrypts its output artifacts under the key the batch runs
+        // with, so an override that names no key is refused here too
+        // (`crate::state::encryption_key_violation`, the rule `CreateProject` applies to the
+        // key a project stores), before anything is minted.
+        if let Some(message) = input
+            .encryption_key_override
+            .as_deref()
+            .and_then(crate::state::encryption_key_violation)
+        {
+            return Err(invalid_input(message.to_string()));
+        }
+
         // A build of this batch UPLOADS its output artifacts to the destination the batch
         // is started with, so an artifacts override has to describe one a build could
         // upload to: the same pair of rules `crate::ops::start_build` applies to its own
@@ -465,6 +477,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // environment exactly as `crate::ops::start_build` applies them to its own.
         if let Some(message) = crate::state::project_environment_violation(&environment) {
             return Err(invalid_input(message));
+        }
+
+        // Each build of this batch CHECKS OUT the secondary sources the configuration leaves in
+        // force and pins each at the version named for it, so every secondary source version has
+        // to name one of those sources — the rule
+        // `crate::state::secondary_source_versions_violation` states, applied to the RESOLVED
+        // configuration exactly as `crate::ops::start_build` applies it to its own, and before
+        // anything is minted for this batch.
+        if let Some(message) = crate::state::secondary_source_versions_violation(
+            input
+                .secondary_sources_version_override
+                .as_deref()
+                .or(project.secondary_source_versions.as_deref())
+                .unwrap_or_default(),
+            input
+                .secondary_sources_override
+                .as_deref()
+                .or(project.secondary_sources.as_deref())
+                .unwrap_or_default(),
+        ) {
+            return Err(invalid_input(message.to_string()));
+        }
+
+        // How the build statuses of this batch are REPORTED to the source provider belongs
+        // only to a source configured to report them — the rule
+        // `crate::state::batch_report_mode_violation` states, asked here about the
+        // configuration and the source this batch would RUN WITH: the request's own
+        // `buildBatchConfigOverride` where it carries one and the project's stored
+        // configuration otherwise, against the source once this request's overrides have been
+        // applied.
+        if let Some(message) = crate::state::batch_report_mode_violation(
+            input
+                .build_batch_config_override
+                .as_ref()
+                .or(project.build_batch_config.as_ref())
+                .and_then(|config| config.batch_report_mode.as_deref()),
+            &source,
+        ) {
+            return Err(invalid_input(message.to_string()));
         }
 
         // The builds this batch is made of, as the project's buildspec declares them.

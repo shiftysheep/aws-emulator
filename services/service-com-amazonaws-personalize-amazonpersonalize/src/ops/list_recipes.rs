@@ -3,10 +3,13 @@
 //! @op ListRecipes
 //!
 //! Reports the recipes Amazon Personalize publishes — "a list of available recipes" — as
-//! the `RecipeSummary` of each entry of this service's own catalog
-//! ([`crate::state::pipeline::RECIPES`]), in `recipeArn` order. A recipe is the SERVICE's
-//! resource, not an account's: no caller creates one, so the catalog is the same for every
-//! caller and this operation writes nothing at all.
+//! the `RecipeSummary` of each ENUMERATED entry of this service's own catalog
+//! ([`crate::state::pipeline::RECIPES`], less
+//! [`crate::state::pipeline::RECIPES_THE_LISTING_DOES_NOT_ENUMERATE`]), in `recipeArn`
+//! order. A recipe is the SERVICE's resource, not an account's: no caller creates one, so
+//! the catalog is the same for every caller and this operation writes nothing at all.
+//! Each summary's `creationDateTime` is its own entry's publication instant, while every
+//! entry reports the catalog's one last-revision instant.
 //!
 //! `domain` selects a subset of that one catalog — the use cases of a Domain dataset group
 //! for that domain — and no `domain` reports every recipe, so the domain listings are

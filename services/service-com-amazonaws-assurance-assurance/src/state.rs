@@ -71,6 +71,14 @@ pub const STATUS_ACTIVE: &str = "ACTIVE";
 /// frameworks."
 pub const RESERVED_FRAMEWORK_NAME_PREFIX: &str = "AWS:";
 
+/// The name of the project every governance environment manages itself.
+///
+/// AWS answers an operation that would create, update or delete a project of this name with
+/// a `ValidationException` stating that it is system-managed, and an environment's listing
+/// never carries a project a caller created under it — so the name is AWS's, not a
+/// caller's, and this store never holds one (see [`names_the_system_managed_project`]).
+pub const SYSTEM_MANAGED_PROJECT_NAME: &str = "DEFAULT";
+
 /// The scope whose evaluation covers an organization's member accounts, and the only one
 /// an environment may be scoped to organizational units under.
 ///
@@ -661,13 +669,74 @@ pub fn domain_prefix_conflict_message(domain_prefix: &str) -> String {
     format!("Environment already exists: {domain_prefix}")
 }
 
-/// How this service states that the environment already holds a project of that name.
+/// Whether `project` names the environment's own system-managed project rather than one a
+/// caller may own.
 ///
-/// The same template, with the project name the request asked for. A project is named within
-/// its environment, which the request addressed separately, so the sentence names the project
-/// alone — as [`project_not_found_message`] does.
-pub fn project_conflict_message(project: &str) -> String {
-    format!("Project already exists: {project}")
+/// The reserved name is matched without regard to case: AWS refuses a create under it in any
+/// case, so an environment's project listing carries no case variant of it either, and a
+/// caller cannot reach a writable project by re-casing the reserved name.
+pub fn names_the_system_managed_project(project: &str) -> bool {
+    project.eq_ignore_ascii_case(SYSTEM_MANAGED_PROJECT_NAME)
+}
+
+/// How this service states that the reserved project belongs to the environment itself.
+///
+/// The sentence is fixed text — it names no value from the request, because the only project
+/// it is ever worded about is the one reserved name — and it states every operation the
+/// reservation refuses, which is what tells a caller the project is not theirs to manage.
+pub fn system_managed_project_message() -> String {
+    format!(
+        "The {SYSTEM_MANAGED_PROJECT_NAME} project is system-managed and cannot be created, \
+         updated, or deleted."
+    )
+}
+
+/// The filter names a resource filter's `name:value` token may be written under.
+///
+/// `ResourceFilter` is "a resource filter that uses AWS Resource Explorer query syntax"
+/// (`smithy_query(query="shape",shape="ResourceFilter")`), whose query is whitespace-separated
+/// tokens: free-form text, or one of Resource Explorer's filter names followed by `:` and the
+/// values to match. These are those filter names, as Resource Explorer's search-query syntax
+/// documents them; a token under any other name names a property nothing can be searched by,
+/// and is refused (see [`forbidden_filter_token`]).
+pub const RESOURCE_FILTER_NAMES: [&str; 8] = [
+    "arn",
+    "id",
+    "region",
+    "resourcetype",
+    "service",
+    "tag",
+    "tag.key",
+    "tag.value",
+];
+
+/// The first token of `filters` that names a property no resource filter may be written
+/// under — `None` when every token of every filter is free-form text or one of
+/// [`RESOURCE_FILTER_NAMES`].
+///
+/// A token is a run of non-whitespace characters. One carrying a `:` is a filter term, and
+/// what precedes the first `:` is the name it filters on, with a leading `-` — Resource
+/// Explorer's exclusion operator — belonging to the operator rather than to the name. A token
+/// with no `:` is free-form text, which matches resources rather than naming a property, so
+/// there is nothing in it to refuse.
+pub fn forbidden_filter_token(filters: &[String]) -> Option<&str> {
+    filters.iter().flat_map(|filter| filter.split_whitespace()).find(|token| {
+        token.split_once(':').is_some_and(|(name, _)| {
+            let name = name.strip_prefix('-').unwrap_or(name);
+            !RESOURCE_FILTER_NAMES
+                .iter()
+                .any(|allowed| name.eq_ignore_ascii_case(allowed))
+        })
+    })
+}
+
+/// How this service states that a resource filter names a property it cannot filter on.
+///
+/// The sentence names the whole TOKEN the request carried — the name together with the values
+/// written after it — because that is the part of the filter the caller has to rewrite, and
+/// the rest is fixed text.
+pub fn forbidden_filter_prefix_message(token: &str) -> String {
+    format!("Forbidden filter prefix in token: {token}")
 }
 
 /// How this service states that this store holds as many environments as it may.

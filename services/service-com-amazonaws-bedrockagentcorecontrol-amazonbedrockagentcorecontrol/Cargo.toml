@@ -79,6 +79,16 @@ html-escape = "0.2"
 # Decodes a payment vendor's base64-encoded secret, to check it is a key in the
 # format that vendor issues (src/state/payment_credential_providers.rs).
 base64 = "0.22"
+# Decodes the PKCS#8 document inside such a base64 value when the vendor issues that
+# secret as an EC P-256 private key (a Stripe Privy `authorizationPrivateKey`): the
+# curve a key is on is read off the DECODED key, which is this crate's job for no
+# other reason — nothing here signs. The same release the emulator's own KMS already
+# resolves for its NIST-curve key pairs, so this crate pins no new component.
+p256 = { version = "0.14", default-features = false, features = [
+    "arithmetic",
+    "pkcs8",
+    "std",
+] }
 # Percent-encodes the path segments and query components of the request a gateway tool
 # call makes at an API Gateway stage (src/service/mcp/rest_api_stage.rs), and the ARN a
 # tag suite carries in an `@httpLabel`.

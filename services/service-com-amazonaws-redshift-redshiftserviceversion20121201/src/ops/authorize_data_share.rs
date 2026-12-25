@@ -169,6 +169,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// datashare with one or more consumer accounts or managing entities", so the
     /// association with that consumer is what this call writes — and what the
     /// response reports back.
+    ///
+    /// The sharing it authorizes is the sharing the producer's own DATABASE
+    /// granted (`GRANT USAGE ON DATASHARE … TO`), so a consumer that database has
+    /// not granted the share's usage to is refused the datashare's own fault
+    /// ([`crate::state::ProducerGrants`]).
     async fn handle(
         &self,
         input: Self::Input,
@@ -199,6 +204,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
         let mut store = state.lock();
+        // A datashare is created on the producer's DATABASE, so the shares those
+        // databases hold are materialised as records of this store before the
+        // ARN the request names is resolved against it — together with the
+        // consumers each producer granted the usage of its share to.
+        let grants = st::ingest_producer_data_shares(&*self.engine, &mut store);
+        // The sharing this producer can authorize is the sharing its own
+        // database granted: a consumer the producer has not granted the usage of
+        // the datashare to is no consumer of it, so there is no sharing of that
+        // datashare with that consumer for this call to authorize.
+        if !grants.allows_consumer(&input.data_share_arn, &input.consumer_identifier) {
+            return Err(AuthorizeDataShareErrorModeled::InvalidDataShareFault(
+                InvalidDataShareFault {
+                    message: Some(st::DATA_SHARE_NOT_AVAILABLE.to_string()),
+                },
+            )
+            .into());
+        }
         // "The identifier of the data consumer that is authorized to access the
         // datashare": the association this call records is with that consumer.
         let Some(held) = store.change_data_share(

@@ -354,6 +354,96 @@ fn the_vpc_resolver_answers_the_names_of_its_own_zone() {
     }
 }
 
+/// RULE: a host this emulator SERVES one of its own endpoints at is answered, by the VPC's own
+/// resolver too, with the address those endpoints are served at — never with a server failure,
+/// which is what a workload handed such an endpoint would otherwise be told about a host this
+/// process really answers at.
+///
+/// The rows differ along what is asked: the served address written as a literal, the name the
+/// standard reserves for that interface and a name under its zone, a type such a host holds no
+/// record of, and what sits outside the class — an address nothing of this process answers at,
+/// and an ordinary public name.
+#[test]
+fn the_vpc_resolver_answers_a_host_this_emulator_serves_its_endpoints_at() {
+    let engine = ::engine::InMemoryEngine::new();
+    let attachment = two_subnet_attachment(&engine);
+    let served = ::std::net::Ipv4Addr::LOCALHOST.to_string();
+    let rows: [(&str, &str, TYPE, RCODE, Option<&str>); 6] = [
+        (
+            "the served address written as a literal",
+            "127.0.0.1",
+            TYPE::A,
+            RCODE::NoError,
+            Some(served.as_str()),
+        ),
+        (
+            "the name the standard reserves for that interface",
+            "localhost",
+            TYPE::A,
+            RCODE::NoError,
+            Some(served.as_str()),
+        ),
+        (
+            "a name under that zone",
+            "endpoint.localhost",
+            TYPE::A,
+            RCODE::NoError,
+            Some(served.as_str()),
+        ),
+        (
+            "a type such a host holds no record of",
+            "127.0.0.1",
+            TYPE::AAAA,
+            RCODE::NoError,
+            None,
+        ),
+        (
+            "an address nothing of this process answers at",
+            "203.0.113.7",
+            TYPE::A,
+            RCODE::ServerFailure,
+            None,
+        ),
+        (
+            "an ordinary public name",
+            "aws.amazon.com",
+            TYPE::A,
+            RCODE::ServerFailure,
+            None,
+        ),
+    ];
+    for (case, name, kind, code, answered) in rows {
+        let reply = attachment
+            .resolved(&query(name, kind))
+            .unwrap_or_else(|| panic!("case {case:?}: the resolver must reply"));
+        let reply = Packet::parse(&reply)
+            .unwrap_or_else(|error| panic!("case {case:?}: the reply must parse: {error}"));
+        assert_eq!(
+            reply.rcode(),
+            code,
+            "case {case:?}: expected {code:?}, got {:?}",
+            reply.rcode()
+        );
+        assert!(
+            !reply.has_flags(::simple_dns::PacketFlag::AUTHORITATIVE_ANSWER),
+            "case {case:?}: this resolver holds no zone of those hosts, got {reply:?}"
+        );
+        let rendered: Vec<String> = reply
+            .answers
+            .iter()
+            .map(|record| match &record.rdata {
+                RData::A(address) => ::std::net::Ipv4Addr::from(address.address).to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        let expected: Vec<String> = answered.into_iter().map(str::to_string).collect();
+        assert_eq!(
+            rendered, expected,
+            "case {case:?}: expected the answers {expected:?}, got {rendered:?}"
+        );
+    }
+}
+
 /// A filter blocking ONE name of every VPC the `decision` way, for the rows below: the stand-in
 /// for the service that owns DNS Firewall, which records its own filter in this register when it
 /// is mounted on the engine.

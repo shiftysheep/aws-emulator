@@ -28,7 +28,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use media::{ComAmazonawsKinesisvideomediaAwsacuityinletserviceState, EmulatedService};
 
-use crate::get_media::split_payload;
+use crate::get_media::{assert_same_media_apart_from_credentials, split_payload};
 
 /// The region every request in this suite is signed for, and so the region the control
 /// plane holds the streams it creates in. `pub(crate)` because the suites built on this
@@ -429,10 +429,13 @@ async fn one_stream_identity_serves_the_control_plane_and_the_data_plane() {
         status(&by_name),
         error_code(&by_name)
     );
-    assert_eq!(
+    // The same media, chunk for chunk, each read's own resumption credential aside
+    // ([`assert_same_media_apart_from_credentials`]).
+    assert_same_media_apart_from_credentials(
+        "one identity",
         by_name.body(),
         by_arn.body(),
-        "case \"one identity\": the two identifier forms must answer the same media"
+        MEDIA,
     );
     let delivered: Vec<String> = split_payload("one identity", by_name.body(), MEDIA)
         .iter()

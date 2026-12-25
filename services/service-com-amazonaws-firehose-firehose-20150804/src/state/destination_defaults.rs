@@ -72,10 +72,7 @@ pub fn extended_s3_default_size_in_mbs(config: &ExtendedS3DestinationConfigurati
         .data_format_conversion_configuration
         .as_ref()
         .is_some_and(conversion_enabled);
-    let partitions = config
-        .dynamic_partitioning_configuration
-        .as_ref()
-        .is_some_and(|partitioning| partitioning.enabled == Some(true));
+    let partitions = super::destination_rules::partitions_dynamically(config);
     if converts || partitions {
         ASSEMBLED_OBJECT_SIZE_IN_MBS
     } else {

@@ -8,8 +8,8 @@
 //! `ValidationException`, the error documented as "The request failed a business rule
 //! validation ... or the subscription might not be in the required state for this
 //! operation" — while HTTP 409 `ConflictException` answers what a caller cannot correct in
-//! its own request: a version of the record that is no longer the current one, or a change
-//! already in flight on it. The two are not interchangeable: 409 is the signal a
+//! its own request: a change already in flight on the record. The two are not
+//! interchangeable: 409 is the signal a
 //! client answers by re-reading the resource and retrying, which for a subscription that
 //! has no scheduled change at all never terminates.
 //!

@@ -390,7 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::RedriveAllowPolicyRefusal::Document(why) => {
                     crate::scaffolded::Scaffolded::invalid_parameter_value(why)
                 }
-                state::RedriveAllowPolicyRefusal::Permission(error) => {
+                state::RedriveAllowPolicyRefusal::Unreadable(error) => {
                     CreateQueueErrorModeled::InvalidAttributeValue(error).into()
                 }
             });

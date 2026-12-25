@@ -1,41 +1,46 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `iss` claim EVERY token-minting path of a user pool stamps, against the pool's own
-//! provider name.
+//! The `iss` claim EVERY token-minting path of a user pool stamps, against the URL that pool
+//! publishes its OpenID Connect documents under.
 //!
 //! The rule under test, one level above the reported case (an ID token minted for a
-//! user-pool sign-in whose `iss` was the emulator's own listener authority, which carries
-//! neither the `cognito-idp` label nor the pool's Region and so can never be the provider
-//! name a `Logins` map, a `CognitoIdentityProviders` entry or a principal-tag mapping is
-//! keyed by):
+//! user-pool sign-in whose `iss` named a host that publishes no document at all):
 //!
-//! > A user pool's token issuer is its PROVIDER NAME as an `https` URL —
-//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>`, with the `issuer-` label in
-//! > front of the endpoint prefix for the `UPDATED` issuer type — and every token the pool
-//! > mints carries exactly that string in `iss`, whichever minting path issued it and
-//! > whatever endpoint of this emulator the caller reached. That same string resolves to the
-//! > pool for every verifier of a user-pool token, which is what lets a client take the
-//! > issuer off a token and use it as the key that names the pool.
+//! > A user pool's token issuer is the URL it SERVES its OpenID Connect documents under —
+//! > the endpoint of this emulator the pool was created through with the pool's id as the
+//! > whole path, and the pool's PROVIDER NAME
+//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` (with the `issuer-` label in
+//! > front of the endpoint prefix for the `UPDATED` issuer type) for a pool created by a
+//! > client that resolves AWS's own hostnames — and every token the pool mints carries
+//! > exactly that string in `iss`, whichever minting path issued it. Both spellings resolve
+//! > to the pool for every verifier of a user-pool token, which is what lets a client take
+//! > the issuer off a token, or key a `Logins` map by the pool's provider name, and name this
+//! > one pool.
 //!
-//! The issuer form is what the model states: `IssuerConfigurationType.Type`
+//! An issuer is the URL a verifier DEREFERENCES: it reads `iss`, fetches
+//! `<iss>/.well-known/openid-configuration` and then the key set that document locates
+//! (Amazon Cognito Developer Guide, "Verifying a JSON web token"), which is why the claim is
+//! the base those documents are served under. On AWS that base is the provider-name form
+//! `IssuerConfigurationType.Type` states
 //! (`smithy_query(query="shape",shape="IssuerConfigurationType")`) — "the issuer URL is
 //! hosted in the user pool's region… Original issuers have the format of
 //! `https://cognito-idp.[region].amazonaws.com/[userPoolId]`", and "updated issuers have the
-//! format of `https://issuer-cognito-idp.[region].amazonaws.com/[userPoolId]`" — and Amazon
-//! Cognito Identity's `CognitoIdentityProvider$ProviderName` carries the same string ("the
+//! format of `https://issuer-cognito-idp.[region].amazonaws.com/[userPoolId]`" — which Amazon
+//! Cognito Identity's `CognitoIdentityProvider$ProviderName` carries as well ("the
 //! provider name for an Amazon Cognito user pool. For example:
-//! cognito-idp.us-east-1.amazonaws.com/us-east-1_123456789"). The claim set inside the JWS is
-//! recorded behaviour; the WHERE of the documents under that issuer is a separate value and
-//! is `pool_issuer_address`'s subject.
+//! cognito-idp.us-east-1.amazonaws.com/us-east-1_123456789"), and which still resolves to the
+//! pool here. The claim set inside the JWS is recorded behaviour; WHERE those documents are
+//! served is `pool_issuer_address`'s subject.
 //!
 //! The rows span what the rule generalises over: the Region the pool lives in, the issuer
-//! configuration it holds (none, `ORIGINAL`, `UPDATED` — which moves the host's first label)
-//! and the endpoint the caller dialled (a loopback literal with a port, the loopback name on
-//! another port, a bracketed IPv6 literal, and this service's own published regional host).
-//! Each row drives EVERY path that mints a token — the admin sign-in, the refresh of that
-//! sign-in, and the machine-to-machine client-credentials grant — because the rule is about
-//! the token-issuance component the three share, and asserts for each minted token that its
-//! `iss` is the pool's provider name and that this value resolves to that pool.
+//! configuration it holds (none, `ORIGINAL`, `UPDATED` — which moves the documented host's
+//! first label) and the endpoint the caller dialled (a loopback literal with a port, the
+//! loopback name on another port, a bracketed IPv6 literal, and this service's own published
+//! regional host, which is a caller resolving nothing of this emulator). Each row drives EVERY
+//! path that mints a token — the admin sign-in, the refresh of that sign-in, and the
+//! machine-to-machine client-credentials grant — because the rule is about the token-issuance
+//! component the three share, and asserts for each minted token that its `iss` is the pool's
+//! published issuer and that this value resolves to that pool.
 
 use std::sync::Arc;
 
@@ -80,8 +85,13 @@ struct Row {
     issuer_type: Option<&'static str>,
     /// The `Host` every call of the row carries.
     dialled_host: &'static str,
-    /// The host the pool's provider name carries, written out in full so a row states the
+    /// The AUTHORITY the issuer of this pool's tokens carries — the endpoint the create
+    /// reached when that is an endpoint of this emulator, and the provider-name host for a
+    /// client that resolves AWS's own hostnames — written out in full so a row states the
     /// whole value rather than re-deriving it the way the code under test does.
+    issuer_authority: &'static str,
+    /// The host the pool's provider name carries, which still resolves to the pool for a
+    /// verifier configured from AWS's own documentation.
     issuer_host: &'static str,
 }
 
@@ -91,6 +101,7 @@ const ROWS: &[Row] = &[
         region: "us-west-2",
         issuer_type: None,
         dialled_host: "127.0.0.1:45563",
+        issuer_authority: "127.0.0.1:45563",
         issuer_host: "cognito-idp.us-west-2.amazonaws.com",
     },
     Row {
@@ -98,14 +109,15 @@ const ROWS: &[Row] = &[
         region: "eu-central-1",
         issuer_type: Some("ORIGINAL"),
         dialled_host: "localhost:9297",
+        issuer_authority: "localhost:9297",
         issuer_host: "cognito-idp.eu-central-1.amazonaws.com",
     },
     Row {
-        case: "the UPDATED issuer type, which carries the issuer- label, on a bracketed IPv6 \
-               literal",
+        case: "the UPDATED issuer type on a bracketed IPv6 literal",
         region: "ap-northeast-1",
         issuer_type: Some("UPDATED"),
         dialled_host: "[::1]:8443",
+        issuer_authority: "[::1]:8443",
         issuer_host: "issuer-cognito-idp.ap-northeast-1.amazonaws.com",
     },
     Row {
@@ -113,6 +125,7 @@ const ROWS: &[Row] = &[
         region: "us-east-1",
         issuer_type: None,
         dialled_host: "cognito-idp.us-east-1.amazonaws.com",
+        issuer_authority: "cognito-idp.us-east-1.amazonaws.com",
         issuer_host: "cognito-idp.us-east-1.amazonaws.com",
     },
 ];
@@ -275,15 +288,24 @@ async fn fixture(router: &MultiServiceRouter, row: &Row, index: usize) -> Fixtur
     }
 }
 
-/// Every token every minting path issues names the pool's provider name as its `iss`, and
-/// that value resolves to the pool it was minted by.
+/// Every token every minting path issues names the URL the pool publishes its documents
+/// under as its `iss`, and that value — like the pool's provider name — resolves to the pool
+/// it was minted by.
 #[tokio::test]
-async fn every_minted_token_names_the_pools_provider_name_as_its_issuer() {
+async fn every_minted_token_names_the_pools_published_issuer() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let (router, _engine) = router_and_engine();
         let fixture = fixture(&router, row, index).await;
-        let expected = format!("https://{}/{}", row.issuer_host, fixture.user_pool_id);
+        let expected = format!("https://{}/{}", row.issuer_authority, fixture.user_pool_id);
+        // The pool's provider name, which a `Logins` map, a `CognitoIdentityProviders` entry
+        // or a principal-tag mapping is keyed by, resolves to this pool whatever endpoint it
+        // was created through.
+        let provider_name = format!("https://{}/{}", row.issuer_host, fixture.user_pool_id);
+        assert!(
+            state::is_pool_issuer(row.region, &fixture.user_pool_id, &provider_name),
+            "case {case:?}: the provider name {provider_name:?} must resolve to the pool"
+        );
 
         // The admin sign-in, and the refresh of that same sign-in, and the
         // machine-to-machine grant: every path this service mints a token on.
@@ -346,8 +368,8 @@ async fn every_minted_token_names_the_pools_provider_name_as_its_issuer() {
             let announced = member(case, &claims(case, token), "iss");
             assert_eq!(
                 announced, expected,
-                "case {case:?} / {path}: iss must be the pool's provider name {expected:?}, \
-                 got {announced:?}"
+                "case {case:?} / {path}: iss must be the URL the pool publishes its documents \
+                 under, {expected:?}, got {announced:?}"
             );
             // The same string resolves to the pool that minted the token, which is what a
             // client keying a `Logins` map with the issuer it read relies on.

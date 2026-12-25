@@ -22,9 +22,11 @@
 //! by configuration.cognitoUserPoolConfiguration.issuer" and carries that same value
 //! (`smithy_query(query="shape",shape="CognitoUserPoolConfigurationDetail,IdentitySourceDetails")`,
 //! verifiedpermissions model) — both are statements about the POOL. What a pool puts in `iss`
-//! is token content no Cognito model describes; it is the pool's provider name, the issuer
-//! form `IssuerConfigurationType.Type` documents, and this emulator serves the documents under
-//! it on an address a client of it can fetch them from.
+//! is token content no Cognito model describes; it is the base that pool's OpenID Connect
+//! documents are SERVED at, which a verifier reads `iss` and dereferences — an address a client
+//! of this emulator can fetch them from — while the issuer form
+//! `IssuerConfigurationType.Type` documents is the pool's provider name, which names the same
+//! pool.
 //!
 //! The rows span what the rule generalises over: the DEPLOYMENT the pool lives on (an
 //! emulator served on a port, reached at its own endpoint and reached through this service's
@@ -371,10 +373,13 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
         } else {
             published_host()
         };
-        // A pool's issuer is its PROVIDER NAME: the documented regional host of the pool's own
-        // Region with the pool's id as the path, whatever endpoint the create reached. The
-        // documents under it are served by this emulator under that same path.
-        let authority = published_host();
+        // A pool's issuer is the base this emulator SERVES its OpenID Connect documents at: the
+        // `host[:port]` it answers on with the pool's id as the path, and the documented
+        // regional host for a deployment with no address of its own.
+        let authority = match deployment.served_base {
+            Some(_) => SERVED_AUTHORITY.to_string(),
+            None => published_host(),
+        };
 
         let pools = [
             seed_pool(&router, &host, "ledger-pool-one").await,

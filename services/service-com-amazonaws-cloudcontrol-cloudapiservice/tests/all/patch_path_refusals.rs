@@ -17,10 +17,11 @@
 //!   other operation naming one is refused for naming it, whatever the stored model
 //!   carries, because the type's read handler reports nothing there to update in place.**
 //!
-//! A `move` is not one of the operations the first rule bears on: it REMOVES the value at its
-//! source and writes it at its target, so a source the model does not carry leaves the target
-//! without a value rather than refusing the document — `patch_absent_source_move` holds that
-//! rule.
+//! The two operations that READ a value to write elsewhere — `move` and `copy` — are not ones
+//! the first rule bears on where their SOURCE is what the model does not carry: that pointer
+//! resolves to NO VALUE, so the operation writes a null at its target rather than refusing the
+//! document — `patch_absent_source_move` holds that rule. The pointer each of them WRITES
+//! through is the first rule's business like any other's.
 //!
 //! The rows differ along what the rules generalise over: the patch operation, the depth and
 //! form of the pointer, which of the document's operations breaks the rule, which property
@@ -34,7 +35,7 @@
 
 use serde_json::{json, Value};
 
-use super::emulator::{code, message, text, Emulator, STATUS_SUCCESS};
+use super::emulator::{code, message, progress, text, Emulator, STATUS_SUCCESS};
 
 /// A queue type, created with nothing but its name so the model carries few properties.
 const QUEUE: &str = "AWS::SQS::Queue";
@@ -118,11 +119,18 @@ async fn a_patch_operation_whose_pointer_resolves_to_nothing_is_refused_as_no_su
             path: "/RedrivePolicy/maxReceiveCount",
         },
         NoSuchPath {
-            case: "removing a property the model does not carry",
+            case: "removing a property from an object the model does not carry",
             type_name: QUEUE,
-            patch: json!([{ "op": "remove", "path": "/NoSuchProperty" }]),
+            patch: json!([{ "op": "remove", "path": "/RedrivePolicy/maxReceiveCount" }]),
             operation: "REMOVE",
-            path: "/NoSuchProperty",
+            path: "/RedrivePolicy/maxReceiveCount",
+        },
+        NoSuchPath {
+            case: "removing an index past the end of a list the model does carry",
+            type_name: TABLE,
+            patch: json!([{ "op": "remove", "path": "/Tags/3" }]),
+            operation: "REMOVE",
+            path: "/Tags/3",
         },
         NoSuchPath {
             case: "adding into an object the model does not carry",
@@ -132,13 +140,13 @@ async fn a_patch_operation_whose_pointer_resolves_to_nothing_is_refused_as_no_su
             path: "/Missing/Deeper",
         },
         NoSuchPath {
-            case: "copying from a path the model does not carry",
+            case: "copying into a member of an object the model does not carry",
             type_name: TABLE,
             patch: json!([
-                { "op": "copy", "from": "/Missing", "path": "/SSESpecification" },
+                { "op": "copy", "from": "/TableName", "path": "/Missing/Deeper" },
             ]),
             operation: "COPY",
-            path: "/Missing",
+            path: "/Missing/Deeper",
         },
         NoSuchPath {
             case: "an index past the end of a list the model does carry",
@@ -190,6 +198,33 @@ async fn a_patch_operation_whose_pointer_resolves_to_nothing_is_refused_as_no_su
             "case {case:?}: a refused patch must change nothing, got {after:?}"
         );
     }
+
+    // A removal is the one operation that is NOT about a pointer resolving: a member the
+    // object does not hold is already in the state the operation asks for, so the document
+    // applies and the model is left as it was.
+    let before = emulator.properties(QUEUE, &queue).await;
+    let (status, body) = emulator
+        .update(
+            QUEUE,
+            &queue,
+            &json!([{ "op": "remove", "path": "/NoSuchProperty" }]),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "removing a property the model does not carry: expected the document to be accepted, \
+         got {status} with body {body:?}"
+    );
+    emulator
+        .terminal(&text(&progress(&body), "RequestToken"))
+        .await;
+    let after = emulator.properties(QUEUE, &queue).await;
+    assert_eq!(
+        after, before,
+        "removing a property the model does not carry: expected the model to be left as it was, \
+         got {after:?}"
+    );
 
     // The neighbouring verdict: an operation whose pointer DID resolve is not an absent
     // path, so the reader states its own other verdict for it — which is what makes the

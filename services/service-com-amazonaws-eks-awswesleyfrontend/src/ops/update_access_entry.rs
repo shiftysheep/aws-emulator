@@ -19,6 +19,12 @@
 //! it would have chosen for the entry's type
 //! ([`crate::state::default_username`]).
 //!
+//! Only a `STANDARD` entry has an identity a caller composes at all, so this
+//! operation applies to that type alone and refuses an entry of any other with the
+//! one sentence this API states for that rule
+//! ([`crate::state::ACCESS_ENTRY_NOT_STANDARD`]) — the same refusal
+//! `AssociateAccessPolicy` states, since the two change the same thing.
+//!
 //! `clientRequestToken` is `@idempotencyToken`, and this call is already
 //! idempotent — applying the same body twice leaves the same two members stored —
 //! so there is nothing for a replayed token to absorb and the record keeps the
@@ -225,52 +231,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found());
         };
 
-        // "If you set the value to `EC2_LINUX` or `EC2_WINDOWS`, you can't specify
-        // values for `kubernetesGroups`" (`CreateAccessEntryRequest$type`): EKS manages
-        // a self-managed Amazon EC2 node's groups itself. That is a rule about the
-        // ENTRY's type, so it holds whichever call tries to set them — and the type is
-        // not an input here, so it is the stored one that decides.
-        let groups_requested = input
-            .kubernetes_groups
-            .as_ref()
-            .is_some_and(|groups| !groups.is_empty());
-        if groups_requested && crate::state::is_self_managed_node_entry_type(&entry.entry_type) {
+        // What this operation changes is the Kubernetes identity the entry confers —
+        // its `kubernetesGroups` and its `username` — and only a `STANDARD` entry
+        // carries one the caller composes: every other type stands for a node or a Pod
+        // Amazon EKS admits itself, whose username and groups are the server's
+        // ([`crate::state::default_username`],
+        // [`crate::state::server_managed_kubernetes_groups`]). So this operation
+        // applies to `STANDARD` entries alone and states the one sentence this API
+        // words that for ([`crate::state::ACCESS_ENTRY_NOT_STANDARD`]), the same
+        // sentence `AssociateAccessPolicy` states for the same rule.
+        if let Some(why) = crate::state::access_entry_not_standard_refusal(&entry.entry_type) {
             return Err(UpdateAccessEntryError::from(
                 UpdateAccessEntryErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         cluster_name: Some(input.cluster_name.clone()),
-                        message: Some(format!(
-                            "kubernetesGroups cannot be specified for an access entry of \
-                             type {}.",
-                            entry.entry_type
-                        )),
+                        message: Some(why.to_string()),
                         ..Default::default()
                     },
                 ),
             ));
-        }
-
-        // And the username is Amazon EKS's to specify for every type but `STANDARD`
-        // ([`crate::state::username_refusal`]) — a rule about the ENTRY's type, so it
-        // holds whichever call tries to set one, and the type is not an input here,
-        // so it is the stored one that decides. A blank username names nobody, which
-        // is the create path's blankness rule, and asks EKS to specify it instead.
-        if input
-            .username
-            .as_ref()
-            .is_some_and(|username| !username.trim().is_empty())
-        {
-            if let Some(why) = crate::state::username_refusal(&entry.entry_type) {
-                return Err(UpdateAccessEntryError::from(
-                    UpdateAccessEntryErrorModeled::InvalidParameterException(
-                        InvalidParameterException {
-                            cluster_name: Some(input.cluster_name.clone()),
-                            message: Some(why),
-                            ..Default::default()
-                        },
-                    ),
-                ));
-            }
         }
 
         // A member the request carries replaces the stored one; a member it omits

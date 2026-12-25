@@ -32,6 +32,12 @@
 //! * `cause` is why a failed outcome failed, in the words of the service
 //!   ([`super::SnapshotRecord::failure`]), and EMPTY for an outcome that did not fail,
 //!   nothing having caused it.
+//! * `transferType` is the snapshot's own transfer type — `standard` or `time-based`
+//!   ([`super::SNAPSHOT_TRANSFER_TYPE_STANDARD`], [`super::SNAPSHOT_TRANSFER_TYPE_TIME_BASED`])
+//!   — read off the record, so the word the event publishes is the word
+//!   `DescribeSnapshots` reports for that same snapshot and a consumer can classify the
+//!   snapshot a copy produced without reading it back. A record carrying none publishes no
+//!   such member.
 //! * `snapshot_id` and `source` name the snapshot the outcome is about and what it was made
 //!   from — the source volume of a create, the source snapshot of a copy — each as the ARN
 //!   THESE EVENTS name a resource by ([`snapshot_arn`]), which is also what the envelope's
@@ -44,10 +50,10 @@
 //! * the event's `time` is the instant the outcome falls DUE
 //!   ([`super::SnapshotRecord::completed_at`]), not the instant the publication was made, so
 //!   a consumer reads when the snapshot settled.
-//! * `request-id` identifies the call the outcome belongs to, in the form most AWS services
-//!   report one and minted by the ONE mint this tree has for it
-//!   (`service_common::query_error_envelope::new_request_id`), so two outcomes are told apart
-//!   by it.
+//!   `request-id` identifies the call the outcome belongs to: the id the CALLER's own answer
+//!   reports for that call, read through the ONE reading of it this service has
+//!   ([`super::answering_call_request_id`]), so a consumer pairs the event with the response
+//!   it holds and two outcomes are told apart by it.
 //!
 //! EventBridge is reached the way every emulated service reaches another: the AWS SDK over
 //! the framework's in-process callback, through the ONE client construction
@@ -171,11 +177,13 @@ pub struct SnapshotNotification {
     pub result: &'static str,
     /// Why a failed outcome failed, and empty for one that did not fail.
     pub cause: String,
+    /// The snapshot's own transfer type, as the record reports it: `standard` or
+    /// `time-based`, and `None` for a record that carries none.
+    pub transfer_type: Option<String>,
     /// The id of the call this is the outcome of.
     ///
-    /// The id the ANSWER to that call carries is written by the response renderer after the
-    /// handler has returned (`vendor/smithy-schema-server`'s ec2Query renderer), which no
-    /// handler can reach, so the event names the call with an id of its own in the same form.
+    /// The id the ANSWER to that call reports, so an event and the response the caller holds
+    /// name one call ([`super::answering_call_request_id`]).
     pub request_id: String,
 }
 
@@ -226,15 +234,20 @@ impl SnapshotNotification {
             state,
             result,
             cause,
-            request_id: ::service_common::query_error_envelope::new_request_id(),
+            // "Indicates whether the snapshot copy was created with a standard or time-based
+            // snapshot copy operation" (`Snapshot$TransferType`), read off the RECORD: the
+            // store settles one word for every snapshot it holds, so the event and
+            // `DescribeSnapshots` report the same transfer type for one snapshot.
+            transfer_type: record.view.transfer_type.clone(),
+            request_id: super::answering_call_request_id(),
         }
     }
 
-    /// The event's `detail`: which action, which result, which state, why, of what, and over
-    /// which interval.
+    /// The event's `detail`: which action, which result, which state, why, of what, of which
+    /// transfer type, and over which interval.
     #[must_use]
     pub fn detail(&self) -> ::serde_json::Value {
-        ::serde_json::json!({
+        let mut detail = ::serde_json::json!({
             "event": self.event,
             "result": self.result,
             "state": self.state,
@@ -248,7 +261,20 @@ impl SnapshotNotification {
             // publication cannot make a snapshot end before it started.
             "startTime": event_timestamp(self.started_millis.min(self.at_millis)),
             "endTime": event_timestamp(self.at_millis),
-        })
+        });
+        // The transfer type the snapshot itself reports, so a consumer that branches on how a
+        // copy was transferred reads it off the event. A record that carries none — a snapshot
+        // the store settled no transfer type for — publishes no such member rather than an
+        // empty one.
+        if let (Some(members), Some(transfer_type)) =
+            (detail.as_object_mut(), self.transfer_type.as_deref())
+        {
+            members.insert(
+                "transferType".to_string(),
+                ::serde_json::Value::from(transfer_type),
+            );
+        }
+        detail
     }
 
     /// Publish this notification once the outcome it reports has FALLEN DUE, without the
@@ -411,7 +437,51 @@ mod tests {
             state,
             result,
             cause: cause.to_string(),
+            transfer_type: Some(super::super::SNAPSHOT_TRANSFER_TYPE_STANDARD.to_string()),
             request_id: "00000000-0000-0000-0000-000000000000".to_string(),
+        }
+    }
+
+    /// THE RULE at the `transferType` member: a snapshot notification publishes the transfer
+    /// type the RECORD carries, whichever word that is, and publishes no such member for a
+    /// record carrying none.
+    ///
+    /// The rows span what the rule generalises over: the two words the member can carry
+    /// (`Snapshot$TransferType`'s `standard` and `time-based`, read here from the catalog
+    /// rather than restated) and a record with no transfer type at all.
+    #[test]
+    fn a_notification_publishes_the_transfer_type_its_record_carries() {
+        for (case, transfer_type) in [
+            (
+                "a standard copy",
+                Some(super::super::SNAPSHOT_TRANSFER_TYPE_STANDARD.to_string()),
+            ),
+            (
+                "a time-based copy",
+                Some(super::super::SNAPSHOT_TRANSFER_TYPE_TIME_BASED.to_string()),
+            ),
+            ("a record carrying no transfer type", None),
+        ] {
+            let notification = SnapshotNotification {
+                transfer_type: transfer_type.clone(),
+                ..outcome(
+                    COPY_SNAPSHOT_EVENT,
+                    "completed",
+                    SNAPSHOT_RESULT_SUCCEEDED,
+                    "",
+                    1_700_000_000_120,
+                    1_700_000_003_456,
+                )
+            };
+            let detail = notification.detail();
+            let actual = detail
+                .get("transferType")
+                .map(|member| member.as_str().unwrap_or_default().to_string());
+            assert_eq!(
+                actual, transfer_type,
+                "case {case:?}: expected the detail transferType {transfer_type:?}, got \
+                 {actual:?} in {detail}"
+            );
         }
     }
 

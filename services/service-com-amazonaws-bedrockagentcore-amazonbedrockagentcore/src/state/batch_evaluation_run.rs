@@ -249,15 +249,14 @@ fn names_the_service(span: &SpanReading, service_names: &[String]) -> bool {
 /// Whether the session (and trace) a span belongs to is one the job's filter admits.
 ///
 /// `sessionIds` names "a list of specific session IDs to evaluate. If specified, only these
-/// sessions are included", `sessionTraceIds` "restrict evaluation to specific traces within a
-/// session […] only the listed traces are evaluated", and `timeRange` is "the time range filter
-/// for selecting sessions to evaluate" (source: smithy_query query="shape"
+/// sessions are included" and `sessionTraceIds` "restrict evaluation to specific traces within a
+/// session […] only the listed traces are evaluated" (source: smithy_query query="shape"
 /// shape="CloudWatchFilterConfig") — so each one the request carried narrows the set and one it
-/// left out narrows nothing.
+/// left out narrows nothing. `timeRange` is not one of them: it selects SESSIONS rather than
+/// spans ([`has_activity_in_range`]).
 fn admitted_by_filter(
     span: &SpanReading,
     session_id: &str,
-    at: i64,
     filter: Option<&CloudWatchFilterConfig>,
 ) -> bool {
     let Some(filter) = filter else {
@@ -287,16 +286,36 @@ fn admitted_by_filter(
             }
         }
     }
-    if let Some(range) = filter.time_range.as_ref() {
-        if let Some(start) = range.start_time {
-            if at < start.to_millis().unwrap_or(i64::MIN) {
-                return false;
-            }
+    true
+}
+
+/// Whether a span recorded at `at` (epoch milliseconds) is ACTIVITY inside the job's time range —
+/// which is what decides whether the SESSION it belongs to is one the job evaluates.
+///
+/// `timeRange` is "the time range filter for selecting sessions to evaluate", and its bounds say
+/// what selects one: "only sessions with activity at or after this timestamp are included"
+/// (`startTime`) and "only sessions with activity before this timestamp are included" (`endTime`)
+/// (source: smithy_query query="shape" shape="CloudWatchFilterConfig,SessionFilterConfig"). So
+/// the window is half-open — a span AT the start is activity inside it, one at the end is not —
+/// and a bound the request left out bounds nothing on that side. A request carrying no range at
+/// all leaves every session selected.
+///
+/// What it decides is SELECTION, not what a selected session is rated from: a session with
+/// activity in the window is evaluated over everything it recorded, because the filter narrows
+/// "which sessions are included" rather than which of a session's spans count.
+#[must_use]
+fn has_activity_in_range(at: i64, filter: Option<&CloudWatchFilterConfig>) -> bool {
+    let Some(range) = filter.and_then(|filter| filter.time_range.as_ref()) else {
+        return true;
+    };
+    if let Some(start) = range.start_time {
+        if at < start.to_millis().unwrap_or(i64::MIN) {
+            return false;
         }
-        if let Some(end) = range.end_time {
-            if at > end.to_millis().unwrap_or(i64::MAX) {
-                return false;
-            }
+    }
+    if let Some(end) = range.end_time {
+        if at >= end.to_millis().unwrap_or(i64::MAX) {
+            return false;
         }
     }
     true
@@ -349,6 +368,11 @@ struct EvaluatedSession {
     /// The session's own spans, as the group holds them: what its score is MEASURED from
     /// ([`super::rate_session`]), bounded by [`MAX_SPANS_READ_PER_SESSION`].
     spans: Vec<Value>,
+    /// Whether any of those spans is activity inside the job's time range
+    /// ([`has_activity_in_range`]), which is what SELECTS this session: a session with none is
+    /// not one the job evaluates, and a job whose filter carries no range selects every session
+    /// its sources hold.
+    has_activity_in_range: bool,
 }
 
 /// The most spans of ONE session a run keeps to measure that session by. An EMULATOR ceiling: a
@@ -359,13 +383,18 @@ pub const MAX_SPANS_READ_PER_SESSION: usize = 64;
 /// The sessions one run found, each with the trace its spans belong to and the log group they
 /// were read from — in the order the run came across them, which is the order their results are
 /// written in.
+///
+/// A session the job's `timeRange` did not select is left out of the answer altogether: that
+/// filter selects SESSIONS by the activity they recorded inside the window
+/// ([`has_activity_in_range`]), so a session is kept or dropped as a whole and a kept one is
+/// rated from everything it recorded.
 async fn discovered_sessions(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     source: &CloudWatchLogsSource,
 ) -> Vec<EvaluatedSession> {
     let mut found: Vec<EvaluatedSession> = Vec::new();
-    for group in source_log_groups(callback, region, source).await {
+    'groups: for group in source_log_groups(callback, region, source).await {
         let held = ::service_common::cloudwatch_logs::held_events_over(
             callback,
             region,
@@ -375,7 +404,7 @@ async fn discovered_sessions(
         .await;
         for event in held {
             if found.len() >= MAX_SESSIONS_PER_BATCH_EVALUATION {
-                return found;
+                break 'groups;
             }
             let Ok(document) = ::serde_json::from_str::<Value>(&event.message) else {
                 // Not a JSON document at all, so no span and no session; see [`span_reading`].
@@ -395,18 +424,14 @@ async fn discovered_sessions(
             if !names_the_service(&span, &source.service_names) {
                 continue;
             }
-            if !admitted_by_filter(
-                &span,
-                &session_id,
-                event.timestamp,
-                source.filter_config.as_ref(),
-            ) {
+            if !admitted_by_filter(&span, &session_id, source.filter_config.as_ref()) {
                 continue;
             }
+            let in_range = has_activity_in_range(event.timestamp, source.filter_config.as_ref());
             // One session is evaluated once, however many of its spans the group holds, and it
             // belongs to the group and the trace its first span was read from — but EVERY span of
             // it the filter admitted counts towards what the session recorded, which is what its
-            // score is measured from.
+            // score is measured from, and ONE of them inside the time range is what selects it.
             if let Some(held) = found
                 .iter_mut()
                 .find(|held| held.session_id == session_id)
@@ -414,6 +439,7 @@ async fn discovered_sessions(
                 if held.spans.len() < MAX_SPANS_READ_PER_SESSION {
                     held.spans.push(document);
                 }
+                held.has_activity_in_range |= in_range;
                 continue;
             }
             found.push(EvaluatedSession {
@@ -421,9 +447,13 @@ async fn discovered_sessions(
                 trace_id: span.trace_id.clone(),
                 source_log_group: group.clone(),
                 spans: vec![document],
+                has_activity_in_range: in_range,
             });
         }
     }
+    // The sessions the time range selected, in the order they were found: one it did not select
+    // is no session of this job at all, so it is neither rated, counted nor written up.
+    found.retain(|session| session.has_activity_in_range);
     found
 }
 
@@ -691,6 +721,12 @@ async fn carry_out<Eng: Send + Sync + 'static>(
         super::publish_evaluation_scores(
             engine,
             destination.metrics_namespace.as_deref().unwrap_or_default(),
+            // The job these scores belong to, as the series of one run names it: the service
+            // whose sessions were evaluated and the job that evaluated them.
+            &super::ScoredJob {
+                service_name: service_name.clone(),
+                evaluation_job_arn: job.batch_evaluation_arn.clone(),
+            },
             &scores,
             ::std::time::SystemTime::now(),
         );
@@ -928,6 +964,7 @@ mod tests {
                 "name": "invoke_agent",
                 "attributes": {"session.id": "sess-1", "gen_ai.completion": "all done"},
             })],
+            has_activity_in_range: true,
         }
     }
 
@@ -1036,6 +1073,30 @@ mod tests {
                 false,
             ),
             (
+                "at the start of the time range, which is activity inside it",
+                Some(CloudWatchFilterConfig {
+                    time_range: Some(crate::ops::types::SessionFilterConfig {
+                        start_time: Some(::aws_smithy_types::DateTime::from_millis(at)),
+                        end_time: Some(::aws_smithy_types::DateTime::from_millis(at + 1_000)),
+                    }),
+                    ..CloudWatchFilterConfig::default()
+                }),
+                "sess-1",
+                true,
+            ),
+            (
+                "at the end of the time range, which is activity after it",
+                Some(CloudWatchFilterConfig {
+                    time_range: Some(crate::ops::types::SessionFilterConfig {
+                        start_time: Some(::aws_smithy_types::DateTime::from_millis(at - 1_000)),
+                        end_time: Some(::aws_smithy_types::DateTime::from_millis(at)),
+                    }),
+                    ..CloudWatchFilterConfig::default()
+                }),
+                "sess-1",
+                false,
+            ),
+            (
                 "a trace the session's listed traces name",
                 Some(CloudWatchFilterConfig {
                     session_trace_ids: Some(vec![crate::ops::types::SessionTraceIds {
@@ -1073,9 +1134,12 @@ mod tests {
             ),
         ];
         for (case, filter, session_id, expected) in rows {
+            // The two halves of the filter one span is read under: the session and trace it
+            // belongs to, and whether it is activity inside the window that selects its session.
+            let admitted = admitted_by_filter(&span, session_id, filter.as_ref())
+                && has_activity_in_range(at, filter.as_ref());
             assert_eq!(
-                admitted_by_filter(&span, session_id, at, filter.as_ref()),
-                expected,
+                admitted, expected,
                 "case {case:?}: expected {session_id} to be evaluated: {expected}"
             );
         }

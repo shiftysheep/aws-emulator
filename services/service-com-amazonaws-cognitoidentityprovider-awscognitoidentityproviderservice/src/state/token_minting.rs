@@ -456,10 +456,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// what a first sign-in does.
     ///
     /// The `iss` claim is the minting pool's own issuer ([`UserPool::issuer`]):
-    /// the regional user-pool issuer its stored Region, issuer configuration and
-    /// id render, so a token announces the same issuer however its holder
-    /// addressed this emulator, and that issuer is the discovery root a verifier
-    /// resolves the pool's key set from.
+    /// the base that pool publishes its discovery document and key set under, which
+    /// its stored endpoint, Region, issuer configuration and id render, so a token
+    /// announces the same issuer however its holder addressed this emulator, and
+    /// that issuer is the discovery root a verifier resolves the pool's key set
+    /// from.
     /// `device_key` is the device whose own proof of possession completed this
     /// sign-in ([`Self::issue_tokens_for_device`]), which the access token
     /// states as its `device_key` claim, and `None` for a sign-in no device

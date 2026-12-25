@@ -107,6 +107,12 @@ pub(crate) fn assert_announced_dns_name(case: &str, dns_name: &str) {
 /// about: one fixed sentence, with no variable part.
 pub(crate) const NO_STATUS_MESSAGE: &str = "No status message provided.";
 
+/// The name RFC 6761 reserves for the loopback interface, which is the interface the core
+/// binds its listeners on — so it is what an emulator reached at an address no client can dial
+/// a NAME at announces instead (a wildcard bind, which names no one interface; a process served
+/// on no endpoint at all; a host Amazon Web Services publishes its own endpoints at).
+const LOOPBACK_ZONE: &str = "localhost";
+
 /// `n` subnet ids of the modelled form, each naming a different subnet.
 fn subnet_ids(n: usize) -> Vec<String> {
     (0..n).map(|index| format!("subnet-0000000{index:03}")).collect()
@@ -877,5 +883,154 @@ async fn every_answer_about_an_endpoint_reports_its_arn_dns_name_and_status_mess
                  {summary} against {read_again}"
             );
         }
+    }
+}
+
+/// RULE: the `dnsName` a read of a license endpoint announces is the HOST of the endpoint this
+/// emulator is itself served at — the one address a client that resolves it reaches this
+/// process at — read off that served endpoint and off nothing a request carried, so one
+/// emulator announces one name for every endpoint it holds and at every status it reports one
+/// in.
+///
+/// The rows differ along the FORM the served endpoint takes, which is what the rule
+/// generalises over: an address literal of the loopback interface, a name with a port, a name
+/// an operator serves this emulator under, a name with no port at all, a routable address of
+/// another interface, a wildcard bind (which names no one interface), an emulator served on no
+/// endpoint at all, and a base in a zone Amazon Web Services publishes its own endpoints in.
+/// Where this emulator is served is told to the router the way the core tells it when it
+/// publishes the data port (`MultiServiceRouter::set_url_base`, read back by
+/// `OperationContext::endpoint`).
+#[tokio::test]
+async fn the_announced_dns_name_is_the_host_this_emulator_is_served_at() {
+    // (case, the endpoint this emulator is served at, the host a read of an endpoint announces)
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "a loopback literal with a port",
+            "https://127.0.0.1:9297",
+            "127.0.0.1",
+        ),
+        (
+            "a name with another port",
+            "https://localhost:39355",
+            "localhost",
+        ),
+        (
+            "a name an operator serves it under",
+            "https://emulator.test:39355",
+            "emulator.test",
+        ),
+        (
+            "a name with no port at all",
+            "https://emulator-host",
+            "emulator-host",
+        ),
+        (
+            "a routable address of another interface",
+            "https://198.51.100.7:8443",
+            "198.51.100.7",
+        ),
+        (
+            "a wildcard bind, which names no one interface",
+            "https://0.0.0.0:9297",
+            LOOPBACK_ZONE,
+        ),
+        (
+            "an emulator served on no endpoint at all",
+            ::smithy_server_runtime::UNSERVED_URL_BASE,
+            LOOPBACK_ZONE,
+        ),
+        (
+            "a base in a zone Amazon Web Services serves its own endpoints in",
+            "https://deadline.us-west-2.amazonaws.com",
+            LOOPBACK_ZONE,
+        ),
+    ];
+
+    // Every row's emulator is stood up and its endpoints created FIRST, so the move to READY
+    // the clock owes each of them comes due while the other rows are being created rather than
+    // one row's wait after another's.
+    let mut served: Vec<(&str, &str, &str, Emulator, Vec<String>)> = Vec::new();
+    for (case, base, host) in rows {
+        let emulator = Emulator::served_at(base);
+        // Two endpoints of one emulator, so the announced host cannot be a label of any one
+        // endpoint's own and the row does not rest on a single draw.
+        let mut ids: Vec<String> = Vec::new();
+        for vpc_id in ["vpc-0123456789abcdef0", "vpc-0123456789abcdef1"] {
+            let license_endpoint_id = create_endpoint(
+                &emulator,
+                case,
+                create_body(vpc_id, &subnet_ids(MIN_IDS), &security_group_ids(MIN_IDS)),
+            )
+            .await;
+            let (status, read) = emulator.get(&endpoint_path(&license_endpoint_id)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected GetLicenseEndpoint to answer 200, got {status} with \
+                 {read}"
+            );
+            let dns_name = string_at(&read, "dnsName");
+            assert_eq!(
+                dns_name, *host,
+                "case {case:?}: expected an emulator served at {base:?} to announce {host:?}, \
+                 got {dns_name:?}"
+            );
+            assert_announced_dns_name(case, &dns_name);
+            ids.push(license_endpoint_id);
+        }
+        served.push((case, base, host, emulator, ids));
+    }
+
+    for (case, base, host, emulator, ids) in &served {
+        // Nothing of a REQUEST moves the answer: a read signed for another Region, and sent to
+        // that Region's own host, announces the same address this PROCESS answers at.
+        let (status, elsewhere) = emulator
+            .get_signed_for("eu-west-1", &endpoint_path(&ids[0]))
+            .await;
+        assert_eq!(
+            (status, string_at(&elsewhere, "dnsName")),
+            (200, (*host).to_string()),
+            "case {case:?}: expected a read signed for another Region to announce {host:?} \
+             too, got {status} with {elsewhere}"
+        );
+
+        // The name stays put across the endpoint's whole lifecycle: the ready state the clock
+        // owes it and the removal a delete starts both announce what its stand-up announced.
+        let ready = poll_until_status(emulator, case, &ids[0], READY).await;
+        assert_eq!(
+            string_at(&ready, "dnsName"),
+            *host,
+            "case {case:?}: expected the ready endpoint to announce {host:?} still, got {ready}"
+        );
+        let (status, body) = emulator
+            .call("DELETE", &endpoint_path(&ids[0]), None, None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DeleteLicenseEndpoint to answer 200, got {status} with \
+             {body}"
+        );
+        let (status, deleting) = emulator.get(&endpoint_path(&ids[0])).await;
+        assert_eq!(
+            (status, string_at(&deleting, "status")),
+            (200, DELETE_IN_PROGRESS.to_string()),
+            "case {case:?}: expected the endpoint to report its removal underway, got {status} \
+             with {deleting}"
+        );
+        assert_eq!(
+            string_at(&deleting, "dnsName"),
+            *host,
+            "case {case:?}: expected the deleting endpoint to announce {host:?} still, got \
+             {deleting}"
+        );
+
+        // The other endpoint of the same emulator announces that one host as well: the value
+        // is where this process answers, not something each endpoint carries of its own.
+        let (status, other) = emulator.get(&endpoint_path(&ids[1])).await;
+        assert_eq!(
+            (status, string_at(&other, "dnsName")),
+            (200, (*host).to_string()),
+            "case {case:?}: expected every endpoint of the emulator served at {base:?} to \
+             announce {host:?}, got {status} with {other}"
+        );
     }
 }

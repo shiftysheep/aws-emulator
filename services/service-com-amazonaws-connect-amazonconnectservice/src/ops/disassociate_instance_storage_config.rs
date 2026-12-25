@@ -167,7 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DisassociateInstanceStorageConfigErrorModeled::InternalServiceException(
@@ -188,48 +188,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        let mut store = state.lock();
+        let region = crate::state::request_region(ctx.parts());
 
-        // An EXISTING configuration is removed, so both resources the request names are
-        // resolved first: the instance that holds the configuration, and then the
-        // association that identifies it. The two are different resources, so they are
-        // refused in different words: the instance takes the service's one fixed
-        // not-found sentence (`crate::state::resource_not_found`), and the association
-        // a CHANGE was asked of takes the storage configuration's own
-        // (`crate::state::storage_config_not_found`) — the sentence the reads of that
-        // same association do NOT state. Neither quotes anything the request carried.
-        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
-            DisassociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
-            )
-        })?;
+        // Everything this operation decides and removes is decided and removed under the lock;
+        // the guard is then RELEASED with the block, because what follows asks AWS KMS to take
+        // the authorization back and no lock of this store is held across that call.
+        let removed = {
+            let mut store = state.lock();
 
-        // The association identifies ONE resource type's configuration — the same
-        // pairing `DescribeInstanceStorageConfig` reads it back by and
-        // `UpdateInstanceStorageConfig` writes through — so an association id paired
-        // with another resource type names nothing to remove, and removes nothing.
-        //
-        // `ClientToken` deduplicates nothing here: the disassociation removes the
-        // configuration the request names, so a retry of it leaves the very same state.
-        // Once that configuration is gone the association names nothing, which is why a
-        // later read of it, and a later disassociation of it, are refused like any other
-        // association this instance does not hold.
-        let removed = instance
-            .remove_storage_config(&input.association_id, &input.resource_type)
-            .ok_or_else(|| {
+            // An EXISTING configuration is removed, so both resources the request names are
+            // resolved first: the instance that holds the configuration, and then the
+            // association that identifies it. The two are different resources, so they are
+            // refused in different words: the instance takes the service's one fixed
+            // not-found sentence (`crate::state::resource_not_found`), and the association
+            // a CHANGE was asked of takes the storage configuration's own
+            // (`crate::state::storage_config_not_found`) — the sentence the reads of that
+            // same association do NOT state. Neither quotes anything the request carried.
+            let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
                 DisassociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
-                    crate::state::storage_config_not_found(),
+                    crate::state::resource_not_found(),
                 )
             })?;
 
-        // The storage an attached file is kept in is what lets this instance's chats
-        // share attachments, and those operations are the Connect Participant Service's:
-        // removing that storage leaves this instance's chats — the ones already running
-        // included — with nowhere to upload a file to or download one from, so what the
-        // instance is configured with NOW is written onto the chats of it that service is
-        // serving, exactly as associating that storage was.
-        if removed.resource_type == crate::state::ATTACHMENTS_STORAGE_RESOURCE_TYPE {
-            crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
+            // The association identifies ONE resource type's configuration — the same
+            // pairing `DescribeInstanceStorageConfig` reads it back by and
+            // `UpdateInstanceStorageConfig` writes through — so an association id paired
+            // with another resource type names nothing to remove, and removes nothing.
+            //
+            // `ClientToken` deduplicates nothing here: the disassociation removes the
+            // configuration the request names, so a retry of it leaves the very same state.
+            // Once that configuration is gone the association names nothing, which is why a
+            // later read of it, and a later disassociation of it, are refused like any other
+            // association this instance does not hold.
+            let removed = instance
+                .remove_storage_config(&input.association_id, &input.resource_type)
+                .ok_or_else(|| {
+                    DisassociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+                        crate::state::storage_config_not_found(),
+                    )
+                })?;
+
+            // The storage an attached file is kept in is what lets this instance's chats
+            // share attachments, and those operations are the Connect Participant Service's:
+            // removing that storage leaves this instance's chats — the ones already running
+            // included — with nowhere to upload a file to or download one from, so what the
+            // instance is configured with NOW is written onto the chats of it that service is
+            // serving, exactly as associating that storage was.
+            if removed.resource_type == crate::state::ATTACHMENTS_STORAGE_RESOURCE_TYPE {
+                crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
+            }
+            removed
+        };
+
+        // The configuration was what the instance's grant on the caller's key was taken for,
+        // so a configuration that is gone leaves no authorization on that key: the grant the
+        // association took is retired here, which is where a client looking the grant up by
+        // its grantee principal stops finding it.
+        if let Some(grant) = &removed.key_grant {
+            crate::state::retire_storage_key_grant(ctx, &region, grant).await;
         }
 
         Ok(DisassociateInstanceStorageConfigOutput)

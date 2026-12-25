@@ -63,15 +63,22 @@ use crate::wire::{emulator_with_engine, error_code, read_until};
 
 /// One stage of the flow as the STORE holds it: the instant the record the stage is about
 /// was created at, and the instant the clock owes that stage its terminal value at.
+///
+/// Reachable from the sibling suites of this test binary, so a suite that holds another of
+/// this service's owed moves against the same window reads it the same way rather than
+/// through a copy ([`crate::deploy_stages_are_owed_inside_one_window`]).
 #[derive(Debug)]
-struct Owed {
-    created_at: SystemTime,
-    due: Option<SystemTime>,
+pub(crate) struct Owed {
+    pub(crate) created_at: SystemTime,
+    pub(crate) due: Option<SystemTime>,
 }
 
 /// Assert the two halves of the rule on one stage: the move is owed STRICTLY AFTER the
 /// record it is about was created, and no later than one settlement window after it.
-fn assert_owed_promptly(case: &str, stage: &str, owed: &Owed) {
+///
+/// Reachable from the sibling suites for the same reason [`Owed`] is: the rule is ONE
+/// rule, so a second copy of its assertion is a second place it can drift.
+pub(crate) fn assert_owed_promptly(case: &str, stage: &str, owed: &Owed) {
     let Some(due) = owed.due else {
         panic!("case {case:?}: {stage} must record the instant its move falls due, got {owed:?}");
     };
@@ -91,7 +98,9 @@ fn assert_owed_promptly(case: &str, stage: &str, owed: &Owed) {
 }
 
 /// The stage a cluster's `CREATING` -> `ACTIVE` move is, as the store holds it.
-fn cluster_activation(engine: &Arc<engine::InMemoryEngine>, region: &str, cluster: &str) -> Owed {
+///
+/// Reachable from the sibling suites for the same reason [`Owed`] is.
+pub(crate) fn cluster_activation(engine: &Arc<engine::InMemoryEngine>, region: &str, cluster: &str) -> Owed {
     let store = engine.state::<ComAmazonawsEksAwswesleyfrontendState>();
     let guard = store.lock();
     let record = guard

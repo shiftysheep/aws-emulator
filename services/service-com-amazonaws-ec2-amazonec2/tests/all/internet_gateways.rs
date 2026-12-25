@@ -835,9 +835,9 @@ struct RefusedTagCase {
 /// broken, so between it and rule 1's on-the-bound rows the create is pinned on BOTH sides of
 /// every bound.
 ///
-/// The bounds are this crate's shared tag bounds, each taken from the member that documents it
-/// — `MAX_TAGS_PER_RESOURCE`, and `MAX_TAG_KEY_CHARS` / `MAX_TAG_VALUE_CHARS` from `Tag$Key`
-/// and `Tag$Value` ("accept a maximum of 127 / 256 Unicode characters") — and the rules are
+/// The bounds are this crate's shared tag bounds, each taken from the source that documents it
+/// — `MAX_TAGS_PER_RESOURCE`, and `MAX_TAG_KEY_CHARS` / `MAX_TAG_VALUE_CHARS` (the lengths
+/// EC2's own refusals of an over-long key and value state) — and the rules are
 /// that tag keys are unique per resource, are not empty, and do not sit in the reserved
 /// `aws:` namespace (`RESERVED_TAG_PREFIX`).
 fn refused_tag_cases() -> Vec<RefusedTagCase> {
@@ -858,24 +858,24 @@ fn refused_tag_cases() -> Vec<RefusedTagCase> {
                     .collect::<Vec<_>>(),
             ),
             code: "TagLimitExceeded",
-            message: format!(
-                "The request carries {count} tags, above the maximum of \
-                 {MAX_TAGS_PER_RESOURCE} per resource",
-                count = MAX_TAGS_PER_RESOURCE + 1,
-            ),
+            message: ec2::state::tag_limit_exceeded_message(),
         },
         RefusedTagCase {
             case: "a key one character past its published length",
             params: tag_params(&[(long_key.as_str(), "edge")]),
             code: "InvalidParameterValue",
-            message: format!("A tag key accepts at most {MAX_TAG_KEY_CHARS} characters"),
+            message: format!(
+                "Value ( {long_key} ) for parameter key is invalid. Tag key exceeds the \
+                 maximum length of {MAX_TAG_KEY_CHARS} characters"
+            ),
         },
         RefusedTagCase {
             case: "a value one character past its published length",
             params: tag_params(&[("Name", long_value.as_str())]),
             code: "InvalidParameterValue",
             message: format!(
-                "The value of tag key 'Name' accepts at most {MAX_TAG_VALUE_CHARS} characters"
+                "Value ( {long_value} ) for parameter value is invalid. Tag value exceeds the \
+                 maximum length of {MAX_TAG_VALUE_CHARS} characters"
             ),
         },
         RefusedTagCase {
@@ -890,8 +890,8 @@ fn refused_tag_cases() -> Vec<RefusedTagCase> {
             params: tag_params(&[(reserved_key.as_str(), "edge")]),
             code: "InvalidParameterValue",
             message: format!(
-                "Tag key '{reserved_key}' is invalid: the '{RESERVED_TAG_PREFIX}' prefix is \
-                 reserved"
+                "Value ( {reserved_key} ) for parameter key is invalid. Tag keys starting \
+                 with '{RESERVED_TAG_PREFIX}' are reserved for internal use"
             ),
         },
         RefusedTagCase {

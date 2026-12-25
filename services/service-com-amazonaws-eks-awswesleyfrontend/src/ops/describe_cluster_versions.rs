@@ -42,7 +42,13 @@
 //!   (`crate::state`'s `listed_cluster_versions`). A caller that wants only part of
 //!   the listing names a `status`/`versionStatus`, a `clusterVersions` or a
 //!   `clusterType` filter.
-//! * `maxResults` / `nextToken` — pagination over the filtered rows.
+//! * `maxResults` / `nextToken` — pagination over the filtered rows. The range this
+//!   read accepts is wider at the low end than the one its member declares: a
+//!   `maxResults` of zero asks for NO page limit and is answered the whole filtered
+//!   calendar with no token, and one above the published maximum is refused in this
+//!   operation's own sentence, both before this handler runs
+//!   (`smithy-model/LOCAL-ADDITIONS.md`,
+//!   `crate::service::parameter_contract::page_size_contract`).
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -187,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.version_status.as_deref() {
             status_filters.push(
                 SupportStatus::from_version_status(token)
-                    .ok_or_else(unknown_version_status)?,
+                    .ok_or_else(|| invalid_parameter(&state::cluster_version_status_message(token)))?,
             );
         }
         if let Some(token) = input.status.as_deref() {
@@ -221,14 +227,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let requested_type = input.cluster_type;
         let default_only = input.default_only.unwrap_or(false);
 
-        // `maxResults` is modelled 1..100, so a value outside that range is REFUSED by
-        // schema validation before this handler runs. Only the absent case gets a
-        // value, and it is a whole page. The floor of 1 is NOT a second guess at that
-        // validation: it is what makes the page arithmetic below total on its own,
-        // rather than depending on a check another layer performs.
-        let page_size = usize::try_from(input.max_results.unwrap_or(DEFAULT_LIST_PAGE_SIZE))
-            .unwrap_or(DEFAULT_LIST_PAGE_SIZE as usize)
-            .max(1);
+        // `maxResults` is "the maximum number of results, returned in paginated output":
+        // the largest page this listing answers. The range this read ACCEPTS is the
+        // operation's own, answered before this handler runs
+        // ([`crate::service::parameter_contract::page_size_contract`]), and it reaches
+        // BELOW the page sizes that name a page: a `maxResults` of
+        // [`state::MIN_CLUSTER_VERSIONS_MAX_RESULTS`] asks for no page limit at all, so
+        // the whole filtered calendar is answered and no token is minted for it. Every
+        // other value names a page of that many rows; the floor of 1 and the fallback
+        // keep the arithmetic below total on their own, rather than depending on a check
+        // another layer performs.
+        let page_size = match input.max_results {
+            None => DEFAULT_LIST_PAGE_SIZE as usize,
+            Some(asked) if i64::from(asked) <= state::MIN_CLUSTER_VERSIONS_MAX_RESULTS => {
+                usize::MAX
+            }
+            Some(asked) => usize::try_from(asked)
+                .unwrap_or(DEFAULT_LIST_PAGE_SIZE as usize)
+                .max(1),
+        };
 
         // A `nextToken` names the calendar row to resume AFTER. One this listing did
         // not issue — including a well-formed token another listing minted — is a bad
@@ -304,22 +321,4 @@ fn invalid_parameter(message: &str) -> DescribeClusterVersionsError {
         ..Default::default()
     })
     .into()
-}
-
-/// Refuse a `versionStatus` whose token the modelled enum does not declare, naming
-/// the member and the values that member accepts — the sentence this service states
-/// for a member judged by an enum's value set
-/// ([`state::value_must_be_one_of_message`]).
-///
-/// The DEPRECATED `status` spelling of the same filter states a refusal of its own
-/// ([`state::cluster_version_status_message`]) rather than this one.
-fn unknown_version_status() -> DescribeClusterVersionsError {
-    let accepted: Vec<String> = SupportStatus::all()
-        .iter()
-        .map(|status| status.version_status().to_string())
-        .collect();
-    invalid_parameter(&state::value_must_be_one_of_message(
-        "versionStatus",
-        &accepted,
-    ))
 }

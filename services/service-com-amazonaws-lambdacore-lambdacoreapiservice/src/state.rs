@@ -154,47 +154,53 @@ pub const MAX_VERSIONS_PER_CONNECTOR: usize = 100;
 /// workflow needs.
 pub const MAX_IDEMPOTENCY_TOKENS: usize = 1_000;
 
+/// How long the asynchronous work a call of this control plane starts stays owed before its
+/// outcome falls due — the length of the window the transient state occupies.
+///
+/// `CreateNetworkConnector` is "asynchronous", starts the connector "in `PENDING` state while
+/// ENIs are provisioned in your VPC" and tells a client to "use `GetNetworkConnector` to poll
+/// the connector state until it reaches `ACTIVE`"; an update's status "transitions through
+/// `InProgress` to `Successful`". A window of NO LENGTH leaves every behaviour the model states
+/// over the transient unreachable, because no request a client can send would ever meet the
+/// resource in it: the reads that report `PENDING` ("being created, resources provisioning"),
+/// and the two refusals stated over a connector that is not `ACTIVE` —
+/// `UpdateNetworkConnector`'s "the connector must be in `ACTIVE` state to accept updates" and
+/// `DeleteNetworkConnector`'s "you can delete connectors in `ACTIVE` or `FAILED` states", both
+/// modelled `ResourceConflictException`. So the window is never empty: the call a client makes
+/// straight after the starting one still meets the transient.
+///
+/// Its length is the emulator's OWN, not a duration AWS publishes: AWS provisions ENIs in
+/// however long that takes ("provisioning typically takes up to 10 minutes" is a typical, not a
+/// rule) and states no duration for an update or for a runtime child either. It is measured in
+/// the REQUESTS a client sends — wide enough that the exchange a client makes next lands inside
+/// it, and short enough that the poll the documentation prescribes converges far inside the
+/// budget any client gives that loop.
+pub const PROVISIONING_COMPLETES_AFTER: Duration = Duration::from_secs(3);
+
 /// The instant the outcome of the asynchronous work a call `started` falls due.
 ///
 /// That work is provisioning a new connector (`PENDING` -> `ACTIVE`, on the connector and
 /// on the version the create minted), a configuration update (`LastUpdateStatus`
 /// `InProgress` -> `Successful`, with the version it appends provisioning in turn) and the
 /// asynchronous half of a runtime create or update (`CREATING` / `UPDATING` -> `ACTIVE`).
-/// `CreateNetworkConnector` is "asynchronous", starts the connector "in `PENDING` state
-/// while ENIs are provisioned in your VPC" and tells a client to "use `GetNetworkConnector`
-/// to poll the connector state until it reaches `ACTIVE`"; an update's status "transitions
-/// through `InProgress` to `Successful`".
 ///
-/// The outcome is owed FROM THE INSTANT THE STARTING CALL ANSWERS, so the window it leaves
-/// behind is that answer itself: the transient is the value the starting call reports (the
-/// create's own `202` carries `PENDING`, which the model documents for it), and the FIRST call
-/// that reports the record afterwards materialises the outcome the clock owed from then on.
-///
-/// That is decided by the only side of the window the service documents, the CLIENT'S: a client
-/// is told to "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`",
-/// and the interval that poll probes at and the budget it allows the loop are both the client's.
-/// A client that probes once, straight after the call that started the work, and whose next
-/// probe would fall outside the budget it allowed, still has to see that loop converge — so no
-/// wall-clock span serves it, because every span is wider than some client's whole remaining
-/// budget, and a poll that expires against the transient leaves everything the model states over
-/// the state it converges on (attaching the connector to a compute resource, updating it,
-/// deleting it) unreachable. AWS provisions ENIs in however long that takes and states no
-/// duration for it, so there is no duration to be faithful to here — only that loop.
-///
-/// The transient states, and the refusals the model states over them, are reachable from the
-/// RECORD rather than from a race: every operation answers from the stored state, so a connector
-/// that is not `ACTIVE` is answered exactly as the model says it is, and the one window this
-/// clock does hold open is the one the model itself states a behaviour over — a deletion in
-/// flight ([`DELETION_COMPLETES_AFTER`]), whose repeat delete "succeeds without error" only
-/// while the record is still there, and which is what a client's next call meets `DELETING` and
-/// is refused an update over.
+/// It falls due [`PROVISIONING_COMPLETES_AFTER`] past the call that started it: the transient
+/// is the value that starting call reports (the create's own `202` carries `PENDING`, which the
+/// model documents for it) AND the value the record carries from then until the outcome is due,
+/// so the calls a client sends next are answered from a resource that is genuinely still
+/// provisioning. The work the connector and the version it minted both owe falls due together,
+/// because they provision as one resource rather than one after the other.
 ///
 /// Nothing sleeps, and no read advances anything: the instant is stored on the record and
 /// materialised by whichever later call reports it ([`NetworkConnector::settle`]), so the
 /// outcome is owed whether or not anybody calls, and a record carrying a due instant that
-/// has not been reached still reports its transient through every operation.
+/// has not been reached still reports its transient through every operation. The other window
+/// this clock holds is a deletion in flight ([`DELETION_COMPLETES_AFTER`]), whose repeat delete
+/// "succeeds without error" only while the record is still there.
 pub fn settles_at(started: SystemTime) -> SystemTime {
     started
+        .checked_add(PROVISIONING_COMPLETES_AFTER)
+        .unwrap_or(started)
 }
 
 /// How long a connector a delete has been accepted for stays in the store before the clock

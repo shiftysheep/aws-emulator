@@ -5,14 +5,15 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the
 //! same `MultiServiceRouter` the production router uses).
 //!
-//! The rule under test: the operation answers an invoice profile for the LINKED accounts of the
+//! The rule under test: the operation answers an invoice profile for the account the request is
+//! SIGNED FOR and for the LINKED accounts of the
 //! requester's organization — "the accounts must be linked accounts under the requester
 //! management account organization" — and
 //! refuses the request WHOLE with the modelled 403 `AccessDeniedException`, naming the first
-//! account id in request order that is not one of them. What links an account in is this
-//! service's STATE, and the account the request is SIGNED FOR is the organization's MANAGEMENT
-//! account rather than a linked one — so the caller's own id earns its answer the same way every
-//! other id does, from a stored configuration, and is refused by name until one links it.
+//! account id in request order that is not one of them. What links an OTHER account in is this
+//! service's STATE, while the account the request is SIGNED FOR is inside its own organization
+//! whatever this service holds — so the caller's own id is answered with no configuration at
+//! all, and every other id is refused by name until one links it.
 //!
 //! The rows span what the rule generalises over: how (and whether) a configuration names
 //! the account asked about, in each of the ways this service's state can name one (nowhere,
@@ -182,7 +183,7 @@ async fn create_unit(
 /// How this service's state names (or does not name) one account, as the rows of the
 /// tables below. Each arrangement is applied BOTH to the caller's own account and to an
 /// ordinary account id, which is what pins what the identity does and does not decide: the
-/// arrangement decides the answer for either of them alike.
+/// arrangement decides the answer for an ordinary id, and nothing about the caller's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arrangement {
     /// A fresh emulator: no invoice unit at all, which is how a client first meets this
@@ -210,8 +211,8 @@ enum Arrangement {
 
 impl Arrangement {
     /// Whether this arrangement LINKS the subject into the organization, which is the whole
-    /// of what decides the answer for an account id, the one the caller authenticates as
-    /// included.
+    /// of what decides the answer for an account id OTHER than the one the caller
+    /// authenticates as.
     fn links_the_subject(self) -> bool {
         matches!(
             self,
@@ -398,12 +399,11 @@ async fn assert_reported(
     }
 }
 
-/// RULE, the caller's own account: it is answered with its invoice profile exactly where an
-/// arrangement of this service's state LINKS it — the request is signed for the MANAGEMENT
-/// account of the organization the read is scoped to, which is no linked account of it — and
-/// refused by name otherwise, in every shape the batch it is asked about in takes.
+/// RULE, the caller's own account: it is answered with its invoice profile whatever
+/// arrangement this service's state is in — the request is signed for an account inside the
+/// organization the read is scoped to — in every shape the batch it is asked about in takes.
 #[tokio::test]
-async fn the_callers_own_account_is_answered_exactly_where_state_links_it() {
+async fn the_callers_own_account_is_answered_whatever_state_holds() {
     let own = own_account();
 
     for arrangement in ARRANGEMENTS {
@@ -446,19 +446,13 @@ async fn the_callers_own_account_is_answered_exactly_where_state_links_it() {
 
         for (shape, requested) in shapes {
             let label = format!("{arrangement:?}, {shape}");
-            if arrangement.links_the_subject() {
-                let mut expected: Vec<String> = Vec::new();
-                for id in &requested {
-                    if !expected.contains(id) {
-                        expected.push(id.clone());
-                    }
+            let mut expected: Vec<String> = Vec::new();
+            for id in &requested {
+                if !expected.contains(id) {
+                    expected.push(id.clone());
                 }
-                assert_reported(&router, &label, &requested, &expected).await;
-            } else {
-                // The refusal names the first id in request order the organization does not
-                // link, which is the own account wherever it sits in the batch.
-                assert_refused(&router, &label, &requested, &own).await;
             }
+            assert_reported(&router, &label, &requested, &expected).await;
         }
 
         // Every account the arrangement linked into the organization is readable whatever the
@@ -556,9 +550,10 @@ async fn an_account_outside_the_organization_refuses_the_whole_batch_by_name() {
     }
 }
 
-/// RULE, the state half: what admits an account id — the caller's own included — is a stored
+/// RULE, the state half: what admits an account id other than the caller's own is a stored
 /// configuration linking it and nothing else, so a create that links it turns the very same
-/// refused request into an answer. A read (reported or
+/// refused request into an answer, while the caller's own id is answered throughout. A read
+/// (reported or
 /// refused) changes nothing a
 /// later caller sees and never teaches the service about an account.
 #[tokio::test]
@@ -567,13 +562,13 @@ async fn a_stored_configuration_admits_an_account_other_than_the_own_account() {
     let own = own_account();
     let other = account(21);
 
-    // Against a bare organization no account is readable, the caller's own included;
+    // Against a bare organization no account but the caller's own is readable;
     // repeating either request answers identically, so neither read changed state.
-    assert_refused(
+    assert_reported(
         &router,
         "bare organization, the caller's own account",
         std::slice::from_ref(&own),
-        &own,
+        std::slice::from_ref(&own),
     )
     .await;
     let own_first = batch_get(&router, std::slice::from_ref(&own)).await;
@@ -594,8 +589,8 @@ async fn a_stored_configuration_admits_an_account_other_than_the_own_account() {
          account, got {first:?} then {second:?}"
     );
 
-    // A create linking both accounts is what admits them, the caller's own id along with the
-    // other.
+    // A create linking the other account is what admits it; the caller's own id was answered
+    // before it and is answered after.
     create_unit(
         &router,
         "admits-two-accounts",

@@ -216,12 +216,14 @@ impl Row {
 
 /// The WHOLE `stoppedReason` every task of every row must carry: the container runtime's
 /// error class, the reference the revision named and the registry that reference resolves to,
-/// in the condition a placement with no path to it produces. Spelled out here rather than
+/// in the condition a placement with no path to it produces, closed by the sentence that classes
+/// the stop as the task's NETWORKING. Spelled out here rather than
 /// imported, so a wrong constant in the implementation cannot make this test pass.
 fn expected_reason() -> String {
     format!(
         "{CANNOT_PULL}: failed to resolve ref {IMAGE}: failed to do request: \
-         Get \"https://{REGISTRY}/v2/\": dial tcp {REGISTRY}:443: i/o timeout"
+         Get \"https://{REGISTRY}/v2/\": dial tcp {REGISTRY}:443: i/o timeout. Please check \
+         your task network configuration."
     )
 }
 

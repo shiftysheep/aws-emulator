@@ -40,7 +40,7 @@ use crate::appconfig_estate_provisioning::{
 use crate::refused_resource_sdk_exception::parts;
 use crate::stack_lifecycle::{
     call, create_stack, deploy, describe_stack, member, resource_event_reason, router,
-    wait_for_the_transition, xml_text,
+    wait_for_the_transition, xml_text, REGION,
 };
 
 /// The action points AppConfig's workflow publishes, which are the keys an extension's
@@ -386,13 +386,18 @@ async fn a_client_call_on_the_published_extension_id_resolves() {
     let extension_id = output(case, &published, "ExtensionId");
     let application_id = output(case, &published, "ApplicationId");
 
+    // `CreateExtensionAssociation$ResourceIdentifier` is "the ARN of an application,
+    // configuration profile, or environment", so a client attaching the extension to the
+    // published application addresses it by AppConfig's own ARN for it, built around the id the
+    // stack published.
     let (status, document) = appconfig(
         &router,
         "POST",
         "/extensionassociations",
         Some(&json!({
             "ExtensionIdentifier": extension_id,
-            "ResourceIdentifier": application_id
+            "ResourceIdentifier":
+                format!("arn:aws:appconfig:{REGION}:000000000000:application/{application_id}")
         })),
     )
     .await;
@@ -538,6 +543,15 @@ async fn a_declared_association_exists_under_the_published_id() {
         resource_arn.contains(&application_id),
         "case {case:?}: expected the association to bind the application the stack published \
          ({application_id}), got {resource_arn:?}"
+    );
+    // The declaration stated the application by `Ref`, which answers the ID AppConfig minted,
+    // while `CreateExtensionAssociation` takes the resource's ARN — so what reached AppConfig
+    // is that application's own ARN, composed around the published id.
+    assert_eq!(
+        resource_arn,
+        format!("arn:aws:appconfig:{REGION}:000000000000:application/{application_id}"),
+        "case {case:?}: expected the declared application ID to reach AppConfig as that \
+         application's own ARN, got {resource_arn:?}"
     );
     assert_eq!(
         document.get("ExtensionVersionNumber").and_then(Value::as_i64),

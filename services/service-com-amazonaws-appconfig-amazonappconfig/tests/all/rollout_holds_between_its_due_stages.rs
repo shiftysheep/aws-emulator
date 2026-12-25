@@ -8,12 +8,12 @@
 //! shape="DeploymentStrategy")`) and a deployment's `PercentageComplete` is "the percentage of
 //! targets for which the deployment is available" (`smithy_query(query="doc",
 //! shape="Deployment", member="PercentageComplete")`), so the share a rollout has reached
-//! grows at the intervals of its rollout window and at NO other instant: at every instant
-//! between two of them the share the deployment reports, the `DeploymentState` it is in and
-//! the targets its configuration is in force for are exactly what the earlier one left, and
-//! the share only ever grows. Reading the deployment is not one of those instants, so the
-//! share a reader is answered is the same share however many readers ask and however long
-//! after.
+//! grows at the instants of its rollout window its growth steps deliver at and at NO other
+//! instant: at every instant between two of them the share the deployment reports, the
+//! `DeploymentState` it is in and the targets its configuration is in force for are exactly
+//! what the earlier one left, and the share only ever grows. Reading the deployment is not one
+//! of those instants, so the share a reader is answered is the same share however many readers
+//! ask and however long after.
 //!
 //! That is what lets a consumer observe a rollout part-way through at all: a share a reader
 //! could overtake by being slow, or move by asking twice, would be a share nothing could be
@@ -23,9 +23,10 @@
 //!
 //! The rows differ along what the rule generalises over: the growth TYPE, the growth FACTOR
 //! and therefore how many intervals the rollout takes, and within each row every interval of
-//! the window is walked and probed just after it opens, at its midpoint and just before the
-//! next one falls due. Nothing here waits for any span: the schedule is walked at instants
-//! this file names, and the leg that goes over the wire holds the schedule out of reach.
+//! the window is walked and probed just after its share is delivered, at the midpoint of the
+//! span that follows and just before the next share is delivered. Nothing here waits for any
+//! span: the schedule is walked at instants this file names, and the leg that goes over the
+//! wire holds the schedule out of reach.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -172,41 +173,46 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
              not instant"
         );
         let intervals = deployment.rollout_duration().as_nanos() / interval.as_nanos();
-        // Each interval's share has been received by the END of that interval, so the
-        // instants the rollout advances at are the interval boundaries, and the end of the
-        // window is the last boundary of all.
+        let delivery = state::growth_delivery::delivery_span(interval);
+        // Each interval's share receives the configuration INSIDE that interval, one delivery
+        // after it opens, so those are the instants the rollout advances at, and the end of
+        // the window is the last instant of all.
         let window_ends_at = started_at + deployment.rollout_duration();
 
         for step in 0..intervals {
             let step = u32::try_from(step).expect("the interval count fits the span arithmetic");
-            let opened_at = started_at + interval * step;
-            deployment.materialize(opened_at);
+            let delivered_at = (started_at + interval * step + delivery).min(window_ends_at);
+            deployment.materialize(delivered_at);
             let opened = reading(&deployment);
 
-            // The next instant the schedule makes due: the share this interval receives,
-            // which falls due when it ends, or the end of the window when that is the nearer
-            // of the two.
-            let next_due_at = (started_at + interval * (step + 1)).min(window_ends_at);
+            // The next instant the schedule makes due: the share the NEXT interval receives,
+            // which falls due one delivery into it, or the end of the window when that is the
+            // nearer of the two.
+            let next_due_at =
+                (started_at + interval * (step + 1) + delivery).min(window_ends_at);
             let span = next_due_at
-                .duration_since(opened_at)
-                .expect("an interval opens before the instant that closes it");
+                .duration_since(delivered_at)
+                .expect("a share is delivered before the instant the next one is");
 
-            // Every instant strictly inside the interval: the record is owed nothing until the
-            // next one falls due, so each of these reads sees exactly what the interval opened
-            // with.
+            // Every instant strictly inside that span: the record is owed nothing until the
+            // next share is delivered, so each of these reads sees exactly what this one left.
             for inside in [
                 Duration::from_nanos(1),
-                Duration::from_millis(1).min(span / 2),
+                Duration::from_millis(1),
                 span / 2,
                 span.saturating_sub(Duration::from_nanos(1)),
-            ] {
-                deployment.materialize(opened_at + inside);
+            ]
+            .into_iter()
+            .filter(|inside| *inside < span)
+            {
+                deployment.materialize(delivered_at + inside);
                 let probed = reading(&deployment);
                 assert_eq!(
                     probed,
                     opened,
-                    "case {case:?}: interval {step} read {inside:?} in must report what the \
-                     interval opened with, {:?} at {}%, got {:?} at {}%",
+                    "case {case:?}: interval {step} read {inside:?} after its share was \
+                     delivered must report what that delivery left, {:?} at {}%, got {:?} at \
+                     {}%",
                     opened.state,
                     opened.share(),
                     probed.state,
@@ -214,7 +220,7 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
                 );
             }
 
-            // And at the instant the next interval falls due the rollout has reached a further
+            // And at the instant the next share is delivered the rollout has reached a further
             // share of its targets — unless it had already reached them all.
             deployment.materialize(next_due_at);
             let grown = reading(&deployment);

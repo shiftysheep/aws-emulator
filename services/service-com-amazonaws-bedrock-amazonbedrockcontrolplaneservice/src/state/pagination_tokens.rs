@@ -39,6 +39,14 @@ const PER_API_INVALID_PAGINATION_TOKENS: &[(&str, &str)] = &[
         "The nextToken value that you provided has expired. Get a new nextToken value and \
          retry your request with it.",
     ),
+    (
+        "ListCustomModelDeployments",
+        "The provided next token is invalid",
+    ),
+    (
+        "ListEvaluationJobs",
+        "Parameter nextToken is not valid. Please use a valid nextToken and try again",
+    ),
     ("ListInferenceProfiles", "The provided next token is invalid"),
     ("ListModelInvocationJobs", "Next token value is invalid."),
     (

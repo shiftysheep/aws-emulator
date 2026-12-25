@@ -83,7 +83,7 @@ fn rows() -> Vec<Row> {
                      \x20 comments(limit: Int = 10, after: String): [Comment!]!\n\
                      \x20 legacyTitle: String @deprecated(reason: \"use title\")\n\
                      }\n",
-            document: "{\"name\":\"Post\",\"kind\":\"OBJECT\",\"description\":\"A blog post.\",\
+            document: "{\"name\":\"Post\",\"kind\":\"OBJECT\",\
                        \"fields\":[\
                        {\"name\":\"id\",\"type\":{\"kind\":\"NON_NULL\",\"ofType\":{\"name\":\"ID\"}},\
                        \"args\":[],\"directives\":[],\"isDeprecated\":false},\
@@ -126,7 +126,7 @@ fn rows() -> Vec<Row> {
             stated: "\"\"\"How posts are ordered.\"\"\"\n\
                      enum PostOrder {\n  NEWEST\n  OLDEST @deprecated\n}\n",
             document: "{\"name\":\"PostOrder\",\"kind\":\"ENUM\",\
-                       \"description\":\"How posts are ordered.\",\"enumValues\":[\
+                       \"enumValues\":[\
                        {\"name\":\"NEWEST\",\"isDeprecated\":false},\
                        {\"name\":\"OLDEST\",\"isDeprecated\":true,\
                        \"deprecationReason\":\"No longer supported\"}],\"directives\":[]}",
@@ -142,8 +142,7 @@ fn rows() -> Vec<Row> {
             label: "a described scalar type, which carries no members at all",
             name: "Money",
             stated: "\"\"\"An amount of money.\"\"\"\nscalar Money\n",
-            document: "{\"name\":\"Money\",\"kind\":\"SCALAR\",\
-                       \"description\":\"An amount of money.\",\"directives\":[]}",
+            document: "{\"name\":\"Money\",\"kind\":\"SCALAR\",\"directives\":[]}",
         },
     ]
 }

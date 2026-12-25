@@ -40,6 +40,36 @@ pub fn s3_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_s3::Cli
     client_signing_with(callback, region, callback.aws_credentials_provider())
 }
 
+/// The host Amazon S3 serves its GLOBAL endpoint at, which is "not an endpoint for any one
+/// Region": "if you send your `CreateBucket` request to the s3.amazonaws.com global endpoint,
+/// the request goes to the us-east-1 Region" (`CreateBucket`'s own documentation).
+const GLOBAL_ENDPOINT_HOST: &str = "s3.amazonaws.com";
+
+/// The Region a request to the global endpoint is SIGNED for: "the signature calculations in
+/// Signature Version 4 must use us-east-1 as the Region, even if the location constraint in the
+/// request specifies another Region" (`CreateBucket`'s own documentation).
+const GLOBAL_ENDPOINT_SIGNING_REGION: &str = "us-east-1";
+
+/// The Amazon S3 client a service asks about a bucket it knows by NAME alone — addressed to
+/// S3's GLOBAL endpoint rather than to one Region's.
+///
+/// A bucket name is global to Amazon S3, while a bucket LIVES in one Region and is served at
+/// that Region's endpoint: a request addressed to another Region's endpoint is refused for its
+/// authorization header rather than answered about the bucket. So a service that holds a
+/// bucket's name but not the Region it was created in — a destination a client named by a
+/// region-less address among them — asks at the endpoint that is "not an endpoint for any one
+/// Region", which serves a bucket wherever it lives. Everything else about the hop is
+/// [`s3_client`]'s, including whose credentials it signs with.
+#[must_use]
+pub fn s3_global_client(callback: &EmbeddedEmulator) -> ::aws_sdk_s3::Client {
+    client_for_endpoint(
+        callback,
+        GLOBAL_ENDPOINT_SIGNING_REGION,
+        format!("https://{GLOBAL_ENDPOINT_HOST}"),
+        callback.aws_credentials_provider(),
+    )
+}
+
 /// Whether Amazon S3 ANSWERED that it holds no bucket under `name`.
 ///
 /// A service POINTED at a bucket it is to deliver into has to resolve that bucket where
@@ -114,11 +144,28 @@ pub fn s3_client_signed_as(
     )
 }
 
-/// The ONE builder both constructions above share, so the hop is configured one way whoever
-/// the call is signed as.
+/// One REGION's endpoint, whoever the call is signed as — the address a service that knows
+/// which Region holds the bucket uses.
 fn client_signing_with(
     callback: &EmbeddedEmulator,
     region: &str,
+    credentials: impl ::aws_sdk_s3::config::ProvideCredentials + 'static,
+) -> ::aws_sdk_s3::Client {
+    client_for_endpoint(
+        callback,
+        region,
+        format!("https://s3.{region}.amazonaws.com"),
+        credentials,
+    )
+}
+
+/// The ONE builder every construction above shares, over the endpoint the hop is addressed to:
+/// one Region's ([`s3_client`]) or the global one ([`s3_global_client`]). The endpoint is
+/// addressing for the in-process transport, not a host this process connects to.
+fn client_for_endpoint(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    endpoint_url: String,
     credentials: impl ::aws_sdk_s3::config::ProvideCredentials + 'static,
 ) -> ::aws_sdk_s3::Client {
     let config = ::aws_sdk_s3::Config::builder()
@@ -126,7 +173,7 @@ fn client_signing_with(
         .http_client(callback.http_client())
         .credentials_provider(credentials)
         .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
+        .endpoint_url(endpoint_url)
         .force_path_style(true)
         // The object this hop writes carries the properties the SERVICE sets and no others.
         // Left at its default, the SDK computes a checksum of its own choosing for every

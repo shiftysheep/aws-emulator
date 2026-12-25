@@ -329,7 +329,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.acquired_role_values.remove(&key);
         store.withdraw_provisioned_role(&key);
         if let Some((deleted_arn, deleted_role_id)) = deleted {
-            store.record_deleted_entity(&deleted_arn, &deleted_role_id);
+            store.record_deleted_entity(
+                &deleted_arn,
+                &deleted_role_id,
+                crate::state::clock_now(&*self.engine),
+            );
         }
 
         // Audit record for the change: the acting principal, the operation and the task it

@@ -121,6 +121,17 @@ fn template_missing_message(member: &str) -> Option<String> {
     Some(super::name_not_specified_message(subject))
 }
 
+/// The text AppSync states a request mapping template the request does not supply with: the
+/// one sentence above for that member ([`template_missing_message`]).
+///
+/// A template that arrives EMPTY and a template that does not arrive at all are the same
+/// absence — in both the definition the template was to carry is not there — so the
+/// operations that need one state it in this one sentence rather than in two
+/// (`crate::state::resolver_definition_refusal`).
+pub fn request_template_missing_message() -> String {
+    super::name_not_specified_message(REQUEST_TEMPLATE_SUBJECT)
+}
+
 /// The refusal text for a mapping template outside `MappingTemplate`'s modelled
 /// `@length`, or `None` for one inside it — including a member the request omits, which
 /// sets no template at all.

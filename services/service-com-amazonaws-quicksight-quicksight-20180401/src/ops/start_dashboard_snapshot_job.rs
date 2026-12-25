@@ -234,32 +234,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.snapshot_job_id,
         );
         let now = std::time::SystemTime::now();
-        let mut store = state.lock();
 
-        // The files are rendered out of the dashboard this account holds, so a job can only
-        // be started for a dashboard there is one of.
-        let Some(dashboard) = store.dashboard(&input.aws_account_id, &input.dashboard_id) else {
-            return Err(
-                StartDashboardSnapshotJobErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::dashboard_not_found_message(
-                            &region,
-                            &input.aws_account_id,
-                            &input.dashboard_id,
-                        )),
-                        // `ExceptionResourceType` declares no member for a dashboard, so this
-                        // refusal reports none rather than an unmodelled value.
-                        resource_type: None,
-                        request_id: Some(request_id),
-                    },
-                )
-                .into(),
-            );
-        };
-
+        // The request's own body is judged BEFORE anything the path addresses is looked up:
+        // a body that does not satisfy the shape's constraints is malformed whatever state
+        // the service holds, so it is refused as an invalid parameter value rather than as a
+        // resource the service cannot find.
+        //
         // The model documents the user configuration as describing "the users that the
-        // dashboard snapshot is generated for", and the snapshot is generated for an
-        // anonymous user: a request that names none asks for a snapshot for nobody.
+        // dashboard snapshot is generated for", and `SnapshotAnonymousUserList` admits
+        // 1..1 entries: a request that names none asks for a snapshot for nobody.
         let names_an_anonymous_user = input
             .user_configuration
             .as_ref()
@@ -276,6 +259,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        let mut store = state.lock();
+
+        // The files are rendered out of the dashboard this account holds, so a job can only
+        // be started for a dashboard there is one of — and the snapshot path names the
+        // dashboard it could not resolve, not the job that would have hung under it.
+        let Some(dashboard) = store.dashboard(&input.aws_account_id, &input.dashboard_id) else {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::snapshot_dashboard_not_found_message()),
+                        // `ExceptionResourceType` declares no member for a dashboard, so this
+                        // refusal reports none rather than an unmodelled value.
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
 
         // A snapshot is of the sheets the dashboard presents, so every sheet a file selects
         // has to be one of them. The version the snapshot is taken from is the dashboard's

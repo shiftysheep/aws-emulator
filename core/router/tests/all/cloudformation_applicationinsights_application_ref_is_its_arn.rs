@@ -192,7 +192,16 @@ async fn create_group(router: &MultiServiceRouter, region: &str, name: &str) {
         .header("content-type", "application/json")
         .header("authorization", authorization(RESOURCE_GROUPS, region))
         .body(Bytes::from(
-            serde_json::to_vec(&json!({ "Name": name })).expect("the request body serializes"),
+            serde_json::to_vec(&json!({
+                "Name": name,
+                // A create defines the group's membership: a tag query over every
+                // supported resource type is the smallest definition one can carry.
+                "ResourceQuery": {
+                    "Type": "TAG_FILTERS_1_0",
+                    "Query": "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":[]}"
+                }
+            }))
+            .expect("the request body serializes"),
         ))
         .expect("a well-formed request");
     let response = router.dispatch(request).await;

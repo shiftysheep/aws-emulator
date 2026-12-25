@@ -201,6 +201,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(reason));
         }
 
+        // "The ARN of an application, configuration profile, or environment" — so whether
+        // `ResourceIdentifier` carries an ARN at all is the member's own shape, and it is
+        // settled HERE, before either end of the association is looked up: a value that is
+        // no ARN addresses no resource, so the caller is told its input is malformed rather
+        // than that some resource is missing.
+        if !crate::state::is_resource_arn(&input.resource_identifier) {
+            return Err(bad_request(crate::state::not_a_valid_arn(
+                RESOURCE_IDENTIFIER_MEMBER,
+            )));
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
@@ -330,6 +341,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The member name the ARN-shape refusal above names, as this operation's model spells it
+/// (`smithy_query(query="operation",operation="CreateExtensionAssociation")`).
+const RESOURCE_IDENTIFIER_MEMBER: &str = "ResourceIdentifier";
 
 /// The `BadRequestException` (HTTP 400) this operation answers a request it will not store
 /// with: "The input fails to satisfy the constraints specified by an Amazon Web Services

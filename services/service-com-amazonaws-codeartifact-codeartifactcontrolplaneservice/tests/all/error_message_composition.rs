@@ -47,17 +47,22 @@ const CONFLICT: (u16, &str) = (409, "ConflictException");
 const INVALID: (u16, &str) = (400, "ValidationException");
 
 // The `@pattern` of each member exercised by the validation table, as a refusal must
-// state it: the model's expression with the anchors removed. Source:
-// `smithy_query(query="operation",
-// operation="CreateDomain,CreateRepository,DescribeDomain")` — `DomainName`
-// `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$`, `RepositoryName`
+// state it: the model's expression with the anchors removed. (An abbreviated whitespace
+// class is written out only at a member naming a package coordinate, which none of these
+// is; `tests/all/advertised_expression_rules.rs` pins that half.)
+// Source: `smithy_query(query="operation",
+// operation="CreateDomain,CreateRepository,DescribeDomain,DeleteDomainPermissionsPolicy")` —
+// `DomainName` `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$`, `RepositoryName`
 // `^[A-Za-z0-9][A-Za-z0-9._\-]{1,99}$`, `AccountId` `^[0-9]{12}$`, `Arn` (the
-// `encryptionKey` member) `^\S+$`, `Description` `^\P{C}*$`.
+// `encryptionKey` member) `^\S+$`, `Description` `^\P{C}*$`, `PolicyRevision` (the
+// `policyRevision` member) `^\S+$` — the last of which this service publishes as the model
+// declares it, abbreviation and all.
 const DOMAIN_NAME_PATTERN: &str = r"[a-z][a-z0-9\-]{0,48}[a-z0-9]";
 const REPOSITORY_NAME_PATTERN: &str = r"[A-Za-z0-9][A-Za-z0-9._\-]{1,99}";
 const ACCOUNT_ID_PATTERN: &str = "[0-9]{12}";
 const ARN_PATTERN: &str = r"\S+";
 const DESCRIPTION_PATTERN: &str = r"\P{C}*";
+const POLICY_REVISION_PATTERN: &str = r"\S+";
 
 /// One row of a refusal table: a request, and the answer the rule requires.
 struct Case {
@@ -453,9 +458,13 @@ async fn non_empty_domain_delete_states_the_precondition_only() {
     }
 }
 
-/// RULE 3: a `@pattern` violation quotes the expression WITHOUT the model's anchors, for
-/// every member that carries one — a path or query member and a body member alike — and
-/// every other violation class keeps the framework's own wording.
+/// RULE 3: a `@pattern` violation quotes the expression the service publishes for the
+/// member's value shape WITHOUT the model's anchors, for every member that carries one — a
+/// path or query member and a body member alike — and every other violation class keeps the
+/// framework's own wording.
+///
+/// Two shapes of this model declare the same abbreviated expression and publish different
+/// texts for it (`Arn` written out, `PolicyRevision` as declared), so the rows carry both.
 #[tokio::test]
 async fn pattern_refusals_quote_the_expression_without_the_models_anchors() {
     let router = emulator();
@@ -507,6 +516,38 @@ async fn pattern_refusals_quote_the_expression_without_the_models_anchors() {
                 "key with space",
                 "encryptionKey",
                 &pattern_requirement(ARN_PATTERN),
+            )),
+        },
+        Case {
+            // `PolicyRevision` declares the same `^\S+$` as `Arn` above and is published
+            // differently: the shape decides the advertised text, not the expression.
+            label: "DeleteDomainPermissionsPolicy, policyRevision outside its pattern"
+                .to_string(),
+            method: "DELETE",
+            uri: "/v1/domain/permissions/policy?domain=ok-domain&policy-revision=rev%20one"
+                .to_string(),
+            body: None,
+            answer: INVALID,
+            message: one_error(&clause(
+                "rev one",
+                "policyRevision",
+                &pattern_requirement(POLICY_REVISION_PATTERN),
+            )),
+        },
+        Case {
+            // The same input at the repository policy: the published text follows the input
+            // at every operation that takes it.
+            label: "PutRepositoryPermissionsPolicy, policyRevision outside its pattern"
+                .to_string(),
+            method: "PUT",
+            uri: "/v1/repository/permissions/policy?domain=ok-domain&repository=ok-repo"
+                .to_string(),
+            body: Some(json!({ "policyDocument": "{}", "policyRevision": "two words" })),
+            answer: INVALID,
+            message: one_error(&clause(
+                "two words",
+                "policyRevision",
+                &pattern_requirement(POLICY_REVISION_PATTERN),
             )),
         },
         Case {

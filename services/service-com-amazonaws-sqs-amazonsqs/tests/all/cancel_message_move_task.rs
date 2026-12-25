@@ -14,8 +14,10 @@
 //!
 //! The second rule under test is which refusal a handle that resolves to nothing carries: a
 //! value this service cannot read as naming a task is refused for the VALUE the parameter
-//! carried, while one that names a task no record answers to is refused as the MISSING TASK
-//! it names — the operation's modelled `ResourceNotFoundException` at HTTP 404.
+//! carried, a value that names a task whose embedded source queue is not written as a queue
+//! ARN is refused for THAT value with the format an ARN has, and one that names a task no
+//! record answers to is refused as the MISSING TASK it names — the operation's modelled
+//! `ResourceNotFoundException` at HTTP 404.
 //!
 //! The delivery table spans what the rule generalises over rather than one example: the
 //! message count, the movement rate (fixed, or left to the service), both ways of
@@ -77,6 +79,15 @@ const COMPLETED: &str = "COMPLETED";
 /// the handle back. Spelled out here rather than imported, so a drifting constant in the
 /// service cannot make a row pass.
 const UNRESOLVABLE_HANDLE_MESSAGE: &str = "Value for parameter TaskHandle is invalid.";
+
+/// What it says when the handle DOES name a task but the source queue its document carries is
+/// not written as a queue ARN: the fault is in that embedded `SourceArn`, so the sentence is
+/// the format an ARN has, which is the only thing telling a caller which part of the opaque
+/// value it has to repair. Fixed text down to Amazon SQS's own angle-bracketed placeholders;
+/// spelled out here rather than imported, so a drifting constant in the service cannot make a
+/// row pass.
+const SOURCE_ARN_FORMAT_MESSAGE: &str = "You must use this format to specify the SourceArn: \
+     arn:<partition>:<service>:<region>:<account-id>:<resource-id>";
 
 /// What it says when a handle that DOES name a task names one this service does not hold:
 /// the task is the resource that does not exist, as fixed text carrying no part of the
@@ -507,10 +518,12 @@ async fn a_cancel_naming_no_running_task_is_refused() {
 
     // (case, TaskHandle, expected status, expected error code, the message the refusal must
     // carry). A value this service cannot read as naming a task at all is a VALUE this
-    // parameter does not accept; a task that is not running is a task a cancellation cannot
-    // act on, under the same class and the rule's own sentence; and a request carrying no
-    // handle at all supplied the required parameter no more than one leaving it out did. A
-    // value that DOES name a task is the other test's table
+    // parameter does not accept; a handle that names a task whose embedded source queue is
+    // not written as a queue ARN carries a fault in THAT value, so the refusal is the format
+    // sentence the parameter taking a `SourceArn` publishes; a task that is not running is a
+    // task a cancellation cannot act on, under the same class and the rule's own sentence;
+    // and a request carrying no handle at all supplied the required parameter no more than
+    // one leaving it out did. A value that DOES name a task is the other test's table
     // ([`a_cancel_naming_a_task_no_record_answers_to_reports_the_task_missing`]).
     let rows: &[(&str, String, u16, &str, &str)] = &[
         (
@@ -560,7 +573,7 @@ async fn a_cancel_naming_no_running_task_is_refused() {
             encoded_handle(&json!({"taskId": UNISSUED_TASK_ID, "sourceArn": "not-an-arn"})),
             400,
             INVALID_PARAMETER_VALUE,
-            UNRESOLVABLE_HANDLE_MESSAGE,
+            SOURCE_ARN_FORMAT_MESSAGE,
         ),
         (
             "an encoded document whose source ARN names another service's resource",
@@ -570,17 +583,7 @@ async fn a_cancel_naming_no_running_task_is_refused() {
             })),
             400,
             INVALID_PARAMETER_VALUE,
-            UNRESOLVABLE_HANDLE_MESSAGE,
-        ),
-        (
-            "an encoded document whose source queue is another account's",
-            encoded_handle(&json!({
-                "taskId": UNISSUED_TASK_ID,
-                "sourceArn": format!("arn:aws:sqs:{REGION}:{OTHER_ACCOUNT}:someone-elses"),
-            })),
-            400,
-            INVALID_PARAMETER_VALUE,
-            UNRESOLVABLE_HANDLE_MESSAGE,
+            SOURCE_ARN_FORMAT_MESSAGE,
         ),
         (
             "an empty handle",
@@ -829,8 +832,9 @@ async fn a_move_cannot_push_the_destination_queue_past_what_it_may_hold() {
 /// accept: HTTP 404 with the operation's modelled `ResourceNotFoundException`.
 ///
 /// The rows differ along what the rule generalises over: which part of the named task is one
-/// nothing answers to (the task id, the queue it was to move messages out of, the region
-/// that queue lives in) and how much the document carries beside the task it names. The
+/// nothing answers to (the task id, the queue it was to move messages out of, the region that
+/// queue lives in, the account that owns it) and how much the document carries beside the
+/// task it names. The
 /// values that name no task at all stay a parameter refusal — those rows are
 /// [`a_cancel_naming_no_running_task_is_refused`]'s — and the positive control below is the
 /// same encoding resolving a task this service really started, so no row passes because the
@@ -878,6 +882,13 @@ async fn a_cancel_naming_a_task_no_record_answers_to_reports_the_task_missing() 
             json!({
                 "taskId": UNISSUED_TASK_ID,
                 "sourceArn": expected_arn_in(OTHER_REGION, "cancel-missing-elsewhere"),
+            }),
+        ),
+        (
+            "an unissued task id over another account's queue",
+            json!({
+                "taskId": UNISSUED_TASK_ID,
+                "sourceArn": format!("arn:aws:sqs:{REGION}:{OTHER_ACCOUNT}:someone-elses"),
             }),
         ),
         (

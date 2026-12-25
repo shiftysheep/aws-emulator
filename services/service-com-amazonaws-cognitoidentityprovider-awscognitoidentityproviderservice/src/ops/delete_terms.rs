@@ -200,10 +200,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's `ResourceNotFoundException` for an absent user pool.
+/// This operation's `ResourceNotFoundException` for an absent user pool, worded
+/// as [`crate::state::terms_user_pool_not_found_message`] — the sentence the
+/// terms-document operations answer that lookup with, which carries no
+/// terminating full stop.
 fn user_pool_not_found(user_pool_id: &str) -> DeleteTermsError {
     DeleteTermsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!("User pool {user_pool_id} does not exist.")),
+        message: Some(crate::state::terms_user_pool_not_found_message(
+            user_pool_id,
+        )),
     })
     .into()
 }

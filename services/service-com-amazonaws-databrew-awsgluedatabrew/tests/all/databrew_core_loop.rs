@@ -1655,13 +1655,14 @@ async fn an_update_of_a_profile_job_replaces_its_definition_and_keeps_the_rest()
     }
 }
 
-/// An update that resolves no PROFILE job of the account modifies nothing and says so with
-/// the sentence every job lookup of this service states: the operation modifies "an
-/// existing profile job" addressed as `PUT /profileJobs/{Name}`
-/// (`smithy_query(query="operation", operation="UpdateProfileJob")`), so a name holding no
-/// profile job — none at all, or a job of the other type — resolves nothing here.
+/// An update this operation cannot apply modifies nothing, and the refusal it answers with
+/// tells the two reasons apart: the operation modifies "an existing profile job" addressed
+/// as `PUT /profileJobs/{Name}` (`smithy_query(query="operation",
+/// operation="UpdateProfileJob")`), so a name the account holds NO job under is the missing
+/// resource its 404 is for, while a name holding a job of the OTHER type resolves and is
+/// refused as the bad input it is (400).
 #[tokio::test]
-async fn an_update_of_a_profile_job_that_resolves_nothing_writes_nothing() {
+async fn an_update_of_a_profile_job_that_cannot_be_applied_writes_nothing() {
     let emulator = Emulator::new();
     assert_eq!(
         create_dataset(&emulator, PROFILE_DATASET, s3_input("in/data.csv"))
@@ -1693,9 +1694,21 @@ async fn an_update_of_a_profile_job_that_resolves_nothing_writes_nothing() {
         "RoleArn": UPDATED_ROLE_ARN,
         "Timeout": 30,
     });
-    for (case, name) in [
-        ("a name no job holds", "absent-profile-job"),
-        ("a name a RECIPE job holds", "recipe-held-name"),
+    for (case, name, expected_status, expected_code, expected_message) in [
+        (
+            "a name no job holds",
+            "absent-profile-job",
+            404,
+            "ResourceNotFoundException",
+            "Job absent-profile-job wasn't found.",
+        ),
+        (
+            "a name a RECIPE job holds",
+            "recipe-held-name",
+            400,
+            "ValidationException",
+            "Updates to a profile job can't be applied to a recipe job.",
+        ),
     ] {
         let refused = emulator
             .call(
@@ -1705,19 +1718,19 @@ async fn an_update_of_a_profile_job_that_resolves_nothing_writes_nothing() {
             )
             .await;
         assert_eq!(
-            refused.status, 404,
-            "case {case:?}: expected 404, got {} {:?}",
+            refused.status, expected_status,
+            "case {case:?}: expected {expected_status}, got {} {:?}",
             refused.status, refused.body
         );
         assert_eq!(
             refused.error_type.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            Some(expected_code),
+            "case {case:?}: expected {expected_code}, got {:?}",
             refused.error_type
         );
         assert_eq!(
             refused.error_message(),
-            format!("Job {name} wasn't found."),
+            expected_message,
             "case {case:?}: unexpected message, got {:?}",
             refused.body
         );

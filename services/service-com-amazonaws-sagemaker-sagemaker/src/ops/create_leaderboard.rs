@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateLeaderboard
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateLeaderboard`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateLeaderboard::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints one leaderboard of this account in the Region the request signed for: the record
+//! it writes is what `GetLeaderboard` replays, what the tag operations reach the tag set
+//! of, and what `AddCandidate` ranks candidates on.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateLeaderboard` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateLeaderboardErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateLeaderboard"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        // "The name must be unique in your account in the current Region"
+        // (`CreateLeaderboard$Name`), and the ARN carries both beside it, so the ARN minted
+        // from the signed Region and the name IS this leaderboard's identity and the store's
+        // key.
+        let arn = crate::state::resource_arn(&region, crate::state::LEADERBOARD_KIND, &input.name);
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // An idempotency token identifies one CALL of the operation, so a token already spent
+        // answers the ARN that call minted and adds no second leaderboard — checked FIRST,
+        // because a retry of a create is not a name collision. What the emulator records about
+        // a create is the LEADERBOARD it made rather than a copy of the request, so the
+        // leaderboard's own identity — the name the request asks for — is what a retry is held
+        // to: a token spent on another name is a different request, and the operation's
+        // modelled `ConflictException` is what it gets.
+        if let Some(spent) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.leaderboard_by_client_token(&region, token))
+        {
+            if spent.name != input.name {
+                let spent_on = spent.name.clone();
+                return Err(CreateLeaderboardErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::leaderboard_client_token_reused(&spent_on)),
+                    },
+                )
+                .into());
+            }
+            return Ok(CreateLeaderboardOutput {
+                arn: Some(spent.arn.clone()),
+            });
+        }
+        // "If a leaderboard with the same name already exists, CreateLeaderboard returns a
+        // ResourceAlreadyExists error": the name is refused rather than overwritten, otherwise
+        // the caller reads a 200 for a leaderboard it did not create and the one it did create
+        // is gone.
+        if store.leaderboards.contains_key(&arn) {
+            return Err(CreateLeaderboardErrorModeled::ResourceAlreadyExists(
+                ResourceAlreadyExists {
+                    message: Some(crate::state::leaderboard_already_exists(&input.name)),
+                },
+            )
+            .into());
+        }
+        // The store is bounded, so a caller varying `Name` cannot grow it without end.
+        // `ResourceLimitExceeded` is the limit failure this operation models.
+        if !store.leaderboards_below_quota() {
+            return Err(CreateLeaderboardErrorModeled::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    message: Some(format!(
+                        "The account-level service limit for leaderboards is {}, with current \
+                         utilization of {} and a request delta of 1.",
+                        crate::state::LEADERBOARD_QUOTA,
+                        store.leaderboards.len()
+                    )),
+                },
+            )
+            .into());
+        }
+
+        store.leaderboards.insert(
+            arn.clone(),
+            crate::state::Leaderboard {
+                name: input.name.clone(),
+                arn: arn.clone(),
+                leaderboard_type: input.r#type,
+                description: input.description,
+                // "You can't change the list after you create the leaderboard", so what this
+                // call carried is what `GetLeaderboard` reports for the leaderboard's whole
+                // life — and a create that named no list leaves it absent rather than empty,
+                // because the modelled list's minimum length is 1.
+                required_metrics: input.required_metrics,
+                // The tag set the leaderboard holds, resolved to the EMPTY list for a create
+                // that mentioned none, so the tag operations report what it holds rather than
+                // deciding again what an absent member meant.
+                tags: input.tags.unwrap_or_default(),
+                client_token: input.client_token,
+                creation_time: now,
+            },
+        );
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(CreateLeaderboardOutput { arn: Some(arn) })
     }
 }

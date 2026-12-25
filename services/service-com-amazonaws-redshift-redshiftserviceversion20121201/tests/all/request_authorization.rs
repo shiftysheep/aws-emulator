@@ -515,3 +515,253 @@ async fn a_role_session_is_judged_on_the_roles_policies() {
         answered.body
     );
 }
+
+/// A policy document allowing `action` on each of `resources`.
+fn allow_each(action: &str, resources: &[&str]) -> String {
+    let list = resources
+        .iter()
+        .map(|resource| format!("\"{resource}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
+         "Action":"{action}","Resource":[{list}]}}]}}"#
+    )
+}
+
+/// A policy document allowing `action` on every resource and denying it again on
+/// `resource` alone.
+fn allow_all_then_deny_resource(action: &str, resource: &str) -> String {
+    format!(
+        r#"{{"Version":"2012-10-17","Statement":[
+         {{"Effect":"Allow","Action":"{action}","Resource":"*"}},
+         {{"Effect":"Deny","Action":"{action}","Resource":"{resource}"}}]}}"#
+    )
+}
+
+/// IAM's closing clause for a request no readable `Allow` covers.
+fn no_policy_allows(action: &str) -> String {
+    format!("because no identity-based policy allows the {action} action")
+}
+
+/// Its closing clause for a request an explicit `Deny` covers.
+const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
+
+/// IAM's whole sentence for a refusal of `action` on `resource`, closed by `reason`.
+fn refusal_naming(principal: &str, action: &str, resource: &str, reason: &str) -> String {
+    format!("User: {principal} is not authorized to perform: {action} on resource: {resource} {reason}")
+}
+
+/// The form parameters one credential-vending call carries.
+type Params = Vec<(&'static str, &'static str)>;
+
+/// What one credential-vending call must be answered with.
+enum Vended {
+    /// The gate refuses it, naming this resource and closing with this reason.
+    Refused { resource: String, reason: String },
+    /// It passes the gate and is answered by the service layer, which holds no such
+    /// cluster.
+    Served,
+}
+
+/// RULE: a request for an action IAM publishes over a resource type OTHER than the
+/// one its request names is authorized against the ARN of that published resource,
+/// built from the request's own members — for the credential-vending calls the
+/// database user (`dbuser:<cluster>/<user>`) and, when the request names one, the
+/// database (`dbname:<cluster>/<database>`) the credentials are for — so a policy
+/// whose `Resource` element does not cover that ARN refuses the call with 403
+/// `AccessDenied`, naming the action on that very resource.
+///
+/// The rows span what the rule generalises over: the OPERATION (the call that names
+/// its database user, and the one that maps it to the caller's IAM identity), WHICH
+/// published resource the grant misses (the database user, the database, neither),
+/// and the SHAPE of the grant in force (about another action, scoped to another
+/// database user, to another database, to the cluster that holds them, to the very
+/// resource asked for, to every resource, and an explicit deny of one ARN beside a
+/// grant of all of them).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn credential_vending_is_judged_over_the_database_resource_it_vends_for() {
+    let emulator = Emulator::with_identity_services();
+    let user_name = "rs-db-credentials";
+    let (user_arn, user_key) =
+        user_with_no_policy(&emulator, "a credential-vending caller", user_name).await;
+
+    let cluster = "never-created-cluster";
+    let credentials = "redshift:GetClusterCredentials";
+    let with_iam = "redshift:GetClusterCredentialsWithIAM";
+    // The resources these calls are published over, as Amazon Redshift spells them.
+    let asked_user = arn("dbuser", &format!("{cluster}/audit_viewer"));
+    let other_user = arn("dbuser", &format!("{cluster}/ledger_writer"));
+    let asked_database = arn("dbname", &format!("{cluster}/finance"));
+    let other_database = arn("dbname", &format!("{cluster}/dev"));
+    let cluster_arn = arn("cluster", cluster);
+
+    // (case, the action, its parameters, the document in force, the answer owed)
+    let rows: Vec<(&str, &str, Params, String, Vended)> = vec![
+        (
+            "no grant for the action at all",
+            "GetClusterCredentials",
+            vec![("ClusterIdentifier", cluster), ("DbUser", "audit_viewer")],
+            allow("redshift:DescribeClusters", "*"),
+            Vended::Refused {
+                resource: asked_user.clone(),
+                reason: no_policy_allows(credentials),
+            },
+        ),
+        (
+            "a grant scoped to another database user",
+            "GetClusterCredentials",
+            vec![("ClusterIdentifier", cluster), ("DbUser", "audit_viewer")],
+            allow(credentials, &other_user),
+            Vended::Refused {
+                resource: asked_user.clone(),
+                reason: no_policy_allows(credentials),
+            },
+        ),
+        (
+            "a grant scoped to the cluster rather than to the database user",
+            "GetClusterCredentials",
+            vec![("ClusterIdentifier", cluster), ("DbUser", "audit_viewer")],
+            allow(credentials, &cluster_arn),
+            Vended::Refused {
+                resource: asked_user.clone(),
+                reason: no_policy_allows(credentials),
+            },
+        ),
+        (
+            "a grant scoped to the database user asked for",
+            "GetClusterCredentials",
+            vec![("ClusterIdentifier", cluster), ("DbUser", "audit_viewer")],
+            allow(credentials, &asked_user),
+            Vended::Served,
+        ),
+        (
+            "a grant of the action on every resource",
+            "GetClusterCredentials",
+            vec![("ClusterIdentifier", cluster), ("DbUser", "audit_viewer")],
+            allow(credentials, "*"),
+            Vended::Served,
+        ),
+        (
+            "a database named beside the user, with the user alone granted",
+            "GetClusterCredentials",
+            vec![
+                ("ClusterIdentifier", cluster),
+                ("DbUser", "audit_viewer"),
+                ("DbName", "finance"),
+            ],
+            allow(credentials, &asked_user),
+            Vended::Refused {
+                resource: asked_database.clone(),
+                reason: no_policy_allows(credentials),
+            },
+        ),
+        (
+            "a database named beside the user, with another database granted",
+            "GetClusterCredentials",
+            vec![
+                ("ClusterIdentifier", cluster),
+                ("DbUser", "audit_viewer"),
+                ("DbName", "finance"),
+            ],
+            allow_each(credentials, &[&asked_user, &other_database]),
+            Vended::Refused {
+                resource: asked_database.clone(),
+                reason: no_policy_allows(credentials),
+            },
+        ),
+        (
+            "a database named beside the user, with both granted",
+            "GetClusterCredentials",
+            vec![
+                ("ClusterIdentifier", cluster),
+                ("DbUser", "audit_viewer"),
+                ("DbName", "finance"),
+            ],
+            allow_each(credentials, &[&asked_user, &asked_database]),
+            Vended::Served,
+        ),
+        (
+            "an explicit deny of the database user beside a grant of every resource",
+            "GetClusterCredentials",
+            vec![("ClusterIdentifier", cluster), ("DbUser", "audit_viewer")],
+            allow_all_then_deny_resource(credentials, &asked_user),
+            Vended::Refused {
+                resource: asked_user.clone(),
+                reason: EXPLICIT_DENY.to_string(),
+            },
+        ),
+        (
+            "an IAM-identity mint with no grant for the action at all",
+            "GetClusterCredentialsWithIAM",
+            vec![("ClusterIdentifier", cluster), ("DbName", "finance")],
+            allow("redshift:DescribeClusters", "*"),
+            Vended::Refused {
+                resource: asked_database.clone(),
+                reason: no_policy_allows(with_iam),
+            },
+        ),
+        (
+            "an IAM-identity mint whose grant names another database",
+            "GetClusterCredentialsWithIAM",
+            vec![("ClusterIdentifier", cluster), ("DbName", "finance")],
+            allow(with_iam, &other_database),
+            Vended::Refused {
+                resource: asked_database.clone(),
+                reason: no_policy_allows(with_iam),
+            },
+        ),
+        (
+            "an IAM-identity mint whose grant names the database asked for",
+            "GetClusterCredentialsWithIAM",
+            vec![("ClusterIdentifier", cluster), ("DbName", "finance")],
+            allow(with_iam, &asked_database),
+            Vended::Served,
+        ),
+        (
+            // "If the database name is not specified, access to all databases is
+            // allowed" (`GetClusterCredentialsWithIAMMessage$DbName`), so a request
+            // naming none is judged over no database at all.
+            "an IAM-identity mint naming no database, with one database granted",
+            "GetClusterCredentialsWithIAM",
+            vec![("ClusterIdentifier", cluster)],
+            allow(with_iam, &other_database),
+            Vended::Served,
+        ),
+    ];
+
+    for (case, action, params, document, owed) in rows {
+        put_user_policy(&emulator, case, user_name, &document).await;
+        let answered = emulator.call_as(&user_key, action, &params).await;
+        match owed {
+            Vended::Refused { resource, reason } => {
+                assert_denied(
+                    case,
+                    &answered,
+                    &refusal_naming(&user_arn, &format!("redshift:{action}"), &resource, &reason),
+                );
+                // A refused mint issues nothing: the refusal precedes the handler.
+                assert_eq!(
+                    (
+                        answered.text("DbUser"),
+                        answered.text("DbPassword"),
+                        answered.text("Expiration")
+                    ),
+                    (None, None, None),
+                    "case {case:?}: a refused mint must carry no credentials, got body {}",
+                    answered.body
+                );
+            }
+            Vended::Served => assert_eq!(
+                (answered.status, answered.error_code().as_deref()),
+                (404, Some("ClusterNotFound")),
+                "case {case:?}: expected the service layer's 404 ClusterNotFound, got {} / {:?} \
+                 with body {}",
+                answered.status,
+                answered.error_code(),
+                answered.body
+            ),
+        }
+        delete_user_policy(&emulator, case, user_name).await;
+    }
+}

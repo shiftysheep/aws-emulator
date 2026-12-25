@@ -37,6 +37,22 @@ const LOCAL_RESOURCE_TYPES: &[&str] = &[
     "AWS::Region",
 ];
 
+/// The identifier a local resource of `resource_type` is named by, in the form the
+/// model fixes for that type and in the Region the request is made in: a Region's
+/// own name, an Availability Zone name, or the ARN of a VPC, subnet or cluster
+/// (`smithy_query(query="doc",shape="MonitorLocalResource",member="identifier")`).
+fn local_identifier(resource_type: &str, index: usize) -> String {
+    match resource_type {
+        "AWS::Region" => REGION.to_string(),
+        "AWS::AvailabilityZone" => format!("{REGION}a"),
+        "AWS::EC2::Subnet" => {
+            format!("arn:aws:ec2:{REGION}:{ACCOUNT_ID}:subnet/subnet-{index}")
+        }
+        "AWS::EKS::Cluster" => format!("arn:aws:eks:{REGION}:{ACCOUNT_ID}:cluster/cluster-{index}"),
+        _ => format!("arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc/vpc-{index}"),
+    }
+}
+
 /// One row of the scope create-and-read-back table.
 struct ScopeRow {
     case: &'static str,
@@ -397,7 +413,10 @@ fn monitor_rows() -> Vec<MonitorRow> {
             ]),
             remote_resources: Some(json!([
                 { "type": "AWS::AWSService", "identifier": "S3" },
-                { "type": "AWS::Region", "identifier": "us-east-1" },
+                // Beside a service, a remote resource names the Region the
+                // request is made in — the rule the member's own documentation
+                // states, asserted in `monitor_resource_regions.rs`.
+                { "type": "AWS::Region", "identifier": REGION },
             ])),
             tags: Some(json!({ "owner": "net-team" })),
         },
@@ -1101,7 +1120,10 @@ async fn every_local_resource_type_the_model_declares_round_trips() {
     // `MONITOR_LOCAL_RESOURCE_TYPE_VALUES` lists it.
     for (index, resource_type) in LOCAL_RESOURCE_TYPES.iter().enumerate() {
         let name = format!("typed-{index}");
-        let local_resources = json!([{ "type": resource_type, "identifier": format!("resource-{index}") }]);
+        let local_resources = json!([{
+            "type": resource_type,
+            "identifier": local_identifier(resource_type, index),
+        }]);
         let created = emulator
             .create_monitor(json!({
                 "monitorName": name,
@@ -2672,19 +2694,22 @@ async fn a_performance_monitor_query_runs_on_the_clock_and_reports_its_result_se
             "case {case:?}: expected 200, got {} with body {}",
             results.status, results.body
         );
-        // The columns and the rows are reported together off one result set: this
-        // emulator observes no network flow, so the set is empty — no rows, and so
-        // no columns describing them.
+        // The columns and the rows are reported off one result set: this emulator
+        // observes no network flow, so the set holds no row — and the columns are
+        // the schema of the query TYPE, so they are named and typed all the same
+        // (pinned in full in `performance_query_schema.rs`).
         assert_eq!(
             results.member("data"),
             &json!([]),
             "case {case:?}: expected no rows, got {:?}",
             results.member("data")
         );
-        assert_eq!(
-            results.member("fields"),
-            &json!([]),
-            "case {case:?}: a result set with no rows carries no columns, got {:?}",
+        assert!(
+            results
+                .member("fields")
+                .as_array()
+                .is_some_and(|fields| !fields.is_empty()),
+            "case {case:?}: a result set names and types its columns, got {:?}",
             results.member("fields")
         );
         assert_eq!(

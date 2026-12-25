@@ -146,7 +146,7 @@ pub(super) async fn create_ssm_ops_item(
 /// calls use and the identifier `Ref` returns cannot drift apart. An identifier carrying no
 /// path is passed through: it is the id itself, which is what a record from before the ARN was
 /// published carries.
-fn minted_id(physical_resource_id: &str) -> &str {
+pub(super) fn minted_id(physical_resource_id: &str) -> &str {
     physical_resource_id
         .rsplit_once('/')
         .map_or(physical_resource_id, |(_, id)| id)

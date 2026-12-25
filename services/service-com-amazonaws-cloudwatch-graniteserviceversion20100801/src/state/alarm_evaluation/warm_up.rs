@@ -197,7 +197,7 @@ impl State {
         };
         let watched = self.watched_data(alarm, now_secs, budget);
         let grid = EvaluationGrid::of(alarm, now_secs).grading_the_open_period(
-            watched.storage_span,
+            watched.finest_storage_span.unwrap_or_default(),
             graded_window_secs(alarm),
             watched.newest_instant,
             now_secs,

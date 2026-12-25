@@ -573,6 +573,73 @@ pub fn error_message(xml: &str) -> String {
     unescaped(&element(xml, "Message").unwrap_or_default())
 }
 
+/// What the pointer clause of an authorization refusal names just before the authorization id
+/// it hands out — written out here as AWS words it, rather than taken from the service under
+/// test, so a suite asserting it asserts AWS's own text.
+const POINTER_API: &str = " for complete details, or call the GetRequestAuthorizationDetails \
+                           API with the following authorization id: ";
+
+/// The whole clause a refusal decided in `console_region` closes with: the console address of
+/// that one request's authorization details and the API to read them from, naming
+/// `authorization_id` in both.
+fn pointer_clause(console_region: &str, authorization_id: &str) -> String {
+    format!(
+        ". Go to https://{console_region}.console.aws.amazon.com/iam/home?region=\
+         {console_region}#/authorization-details/{authorization_id}{POINTER_API}\
+         {authorization_id}"
+    )
+}
+
+/// The authorization id the pointer clause of `message` hands out, or `None` for a refusal
+/// that closes with no such pointer at all.
+pub fn refusal_authorization_id(message: &str) -> Option<&str> {
+    message
+        .rsplit_once(POINTER_API)
+        .map(|(_, authorization_id)| authorization_id)
+        .filter(|authorization_id| !authorization_id.is_empty())
+}
+
+/// Assert that `message` states `sentence` and CLOSES with the pointer at the authorization
+/// details of that decision — the console of `console_region` and the API to read them from,
+/// naming one per-request authorization id in both — and answer that id.
+///
+/// The ONE reader of such a refusal in this crate, so every suite asserting one asserts the
+/// same text: the id is minted per refused request and so is read out of the message rather
+/// than written down, and every other character is compared. The clause opens with the full
+/// stop that ends the sentence it closes, so a sentence this service closes with one of its own
+/// — a refusal stated ON a resource — is separated from the clause by that one stop.
+pub fn assert_refusal_pointer(
+    case: &str,
+    message: &str,
+    sentence: &str,
+    console_region: &str,
+) -> String {
+    let authorization_id = refusal_authorization_id(message).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the refusal to close with the pointer at its \
+             authorization details, got {message:?}"
+        )
+    });
+    assert!(
+        authorization_id
+            .chars()
+            .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+        "case {case:?}: expected the authorization id to be spelled in lowercase \
+         alphanumerics, got {authorization_id:?} in {message:?}"
+    );
+    let clause = pointer_clause(console_region, authorization_id);
+    let expected = match sentence.ends_with('.') {
+        true => format!("{sentence}{}", clause.trim_start_matches('.')),
+        false => format!("{sentence}{clause}"),
+    };
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected the refusal to state {sentence:?} and to close with the \
+         pointer at its authorization details"
+    );
+    authorization_id.to_string()
+}
+
 /// The body `DescribeInstanceTypes` answers for exactly one instance type, as that call's
 /// own 200, signed for `region`.
 ///

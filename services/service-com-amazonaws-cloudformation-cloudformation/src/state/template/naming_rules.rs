@@ -808,6 +808,18 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         crate::state::provisioner::synthetics_resources::SYNTHETICS_GROUP => {
             rules(64, Characters::AsGenerated)
         }
+        // Every EC2 Image Builder create takes the resource's name as `ResourceName`,
+        // `^[-_A-Za-z-0-9][-_A-Za-z0-9 ]{1,126}[-_A-Za-z-0-9]$` (that service's own Smithy
+        // model), which a generated name is already inside — letters, digits and the hyphen are
+        // all admitted, at either edge too — but may be longer than the 128 characters it
+        // bounds one at.
+        crate::state::provisioner::imagebuilder_resources::IMAGEBUILDER_COMPONENT
+        | crate::state::provisioner::imagebuilder_resources::IMAGEBUILDER_CONTAINER_RECIPE
+        | crate::state::provisioner::imagebuilder_resources::IMAGEBUILDER_DISTRIBUTION_CONFIGURATION
+        | crate::state::provisioner::imagebuilder_resources::IMAGEBUILDER_IMAGE_PIPELINE
+        | crate::state::provisioner::imagebuilder_resources::IMAGEBUILDER_INFRASTRUCTURE_CONFIGURATION => {
+            rules(128, Characters::AsGenerated)
+        }
         // Amazon Location Service `CreateGeofenceCollection.CollectionName`,
         // `CreateMap.MapName`, `CreatePlaceIndex.IndexName`,
         // `CreateRouteCalculator.CalculatorName`, `CreateTracker.TrackerName` and

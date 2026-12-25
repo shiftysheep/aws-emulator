@@ -76,6 +76,10 @@ pub mod cors_preflight;
 // The refusal a request earns for naming MORE THAN ONE sub-resource of the resource it
 // addressed, which names no single operation — see `service/conflicting_subresources.rs`.
 pub mod conflicting_subresources;
+// What the SUB-RESOURCE a request selects says about its own address: the METHOD it was used
+// with, and whether that resource is addressed by a version id at all — see
+// `service/subresource_addressing.rs`.
+pub mod subresource_addressing;
 // The refusal a request earns for the REGION its SigV4 credential scope names, when that is
 // not the Region of the bucket it addressed — see `service/credential_scope_region.rs`.
 pub mod credential_scope_region;
@@ -2378,6 +2382,15 @@ fn front_door<Eng: Send + Sync + 'static>(
         conflicting_subresources::REFUSE_CONFLICTING_SUBRESOURCES,
         Box::new(conflicting_subresources::RefuseConflictingSubresources::new()),
     );
+    // And the refusal a request earns for the ADDRESS its sub-resource selector names: a method
+    // that sub-resource serves no operation on, and a `versionId` stated against one no
+    // operation of this model addresses by a version ([`subresource_addressing`]). Held here for
+    // the same reason and under a key of the same kind: it stands in front of every operation of
+    // this service that binds a sub-resource, which no routing key can name.
+    table.add_operation(
+        subresource_addressing::REFUSE_SUBRESOURCE_ADDRESSING,
+        Box::new(subresource_addressing::RefuseSubresourceAddressing::new()),
+    );
     // And the refusal a call on one MULTIPART UPLOAD earns for stating no object key at all,
     // held here for the same reason and under a key of the same kind
     // ([`upload_without_a_key`]): it stands in front of every operation of the multipart
@@ -3729,6 +3742,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             if let Some(refusal) = self
                 .door
                 .get(conflicting_subresources::REFUSE_CONFLICTING_SUBRESOURCES)
+            {
+                return Some(refusal);
+            }
+        }
+        // And what the ONE sub-resource a request selects says about its own address: a METHOD
+        // that sub-resource serves no operation on, and a `versionId` stated against one no
+        // operation of this model addresses by a version. Both are statements about the request
+        // alone, so they are answered before anything that reads the store — and before the
+        // model's routing table, which would otherwise match such a request to whichever route
+        // shares its method and bare path. After the conflict above, which is what leaves ONE
+        // sub-resource to judge. See [`subresource_addressing`].
+        if subresource_addressing::addressing_fault(
+            req.method(),
+            wire::request_query(req.uri()),
+        )
+        .is_some()
+        {
+            if let Some(refusal) = self
+                .door
+                .get(subresource_addressing::REFUSE_SUBRESOURCE_ADDRESSING)
             {
                 return Some(refusal);
             }

@@ -26,6 +26,15 @@
 //! it is no key of the feature and the request is refused 400
 //! `ValidationException`.
 //!
+//! A feature whose account-group sharing the model configures with one of a
+//! closed set of GROUP KEYS ("Send exactly one of these group keys with the
+//! value `ENABLED`") takes at most one of them per request: the keys are
+//! mutually exclusive modes of one setting, so a request naming two is refused
+//! 400 `ValidationException` and stores nothing, and putting one in effect takes
+//! every other one out of effect — which is what lets `GetBillingPreferences`
+//! report "the group key that is in effect".
+
+//!
 //! A key that names an attribute the model records ON the resource it names
 //! SETS that attribute, so the preference takes effect rather than being merely
 //! remembered: `credit/{creditId}/status` is the named credit's own
@@ -361,6 +370,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(_) => {}
                 }
             }
+        }
+
+        // "For RI_SHARING and CREDIT_SHARING, you can share benefits by account
+        // group. Each rule in a Cost Category is one group. Send exactly one of
+        // these group keys with the value ENABLED" — and
+        // "`GetBillingPreferences` returns the group key that is in effect"
+        // (`billingPreferencesPerKey` doc). The enumerated keys are mutually
+        // exclusive modes of ONE setting (`state::group_key_form`), so a request
+        // naming two of them names two contradictory modes at once and is
+        // refused 400 before anything is written; which mode a legal request
+        // leaves in effect is the store's rule
+        // (`state::set_preference`). Every other key of such a feature is one
+        // the model leaves to the caller, and this pass does not touch it.
+        let mut group_key: Option<&str> = None;
+        for preference in &input.billing_preferences_per_key {
+            if crate::state::group_key_form(feature, &preference.key).is_none() {
+                continue;
+            }
+            if let Some(first) = group_key {
+                return Err(invalid_field(
+                    KEYS_MEMBER,
+                    &format!(
+                        "{first} and {} are mutually exclusive group keys of {feature}: send \
+                         exactly one of {} with the value ENABLED",
+                        preference.key,
+                        crate::state::group_key_forms_listed(feature)
+                    ),
+                ));
+            }
+            group_key = Some(&preference.key);
         }
 
         // The credit every key of the request names, when the feature is the one

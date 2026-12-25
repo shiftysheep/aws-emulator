@@ -185,8 +185,12 @@ fn export_cases() -> Vec<ExportCase> {
         ExportCase {
             case: "an output whose Export name does not resolve publishes no export",
             stack_name: "unresolved-name",
+            // The pseudo parameter that stands for NO value, in the NAME position: there is no
+            // handle for another stack to import the value by, so the output publishes no
+            // export at all. (Inside a LIST that same pseudo parameter removes the element it
+            // is rather than the whole expression, which `stack_outputs.rs` pins.)
             template: r#"{"Outputs":{"Imported":{"Value":"has-a-value",
-                   "Export":{"Name":{"Fn::Join":["-",["a",{"Ref":"AWS::NoValue"}]]}}}}}"#
+                   "Export":{"Name":{"Ref":"AWS::NoValue"}}}}}"#
                 .to_string(),
             parameters: vec![],
             expected: vec![],

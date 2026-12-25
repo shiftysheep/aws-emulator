@@ -8,6 +8,14 @@
 //! the modeled decimal string unchanged. `ListBusinessSupportAccountCharges`
 //! and `GetEnterpriseSupportChargeSummary` both price stored spend this way, so
 //! the arithmetic lives here rather than beside either handler.
+//!
+//! How a stored amount reaches the wire is the same one computation: which
+//! members a read reports an amount on stays beside that read, next to the
+//! modeled member they are reported on, but pairing the rendering of a stored
+//! scale with the currency the record is denominated in is [`modeled_amount`],
+//! so no two reads can report one stored amount two ways.
+
+use crate::ops::types::Amount;
 
 use super::MINOR_UNITS_PER_UNIT;
 
@@ -32,6 +40,22 @@ pub fn amount(minor: i64) -> String {
     let magnitude = minor.unsigned_abs();
     let scale = MINOR_UNITS_PER_UNIT.unsigned_abs();
     format!("{sign}{}.{:02}", magnitude / scale, magnitude % scale)
+}
+
+/// An amount of minor units as the modeled `Amount` shape, in the currency the
+/// record holding it is denominated in.
+///
+/// This service holds every amount in minor units of the record's own currency
+/// and the modeled `Amount` carries both halves of that — "the three-letter ISO
+/// 4217 currency code" (`Amount$currencyCode`) and the amount as the decimal
+/// string [`amount`] renders that scale as (`Amount$currencyAmount`) — so one
+/// stored amount becomes one modeled amount here rather than once per read of
+/// it.
+pub fn modeled_amount(currency_code: &str, minor: i64) -> Amount {
+    Amount {
+        currency_code: currency_code.to_string(),
+        currency_amount: amount(minor),
+    }
 }
 
 /// The amount of minor units a modeled money member's decimal string states —

@@ -230,6 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             managed_ruleset_name: entry.managed_ruleset_name.clone(),
             triggers: Some(entry.triggers.clone()),
             schedule_expression: entry.schedule_expression.clone(),
+            // The zone that expression is interpreted in, which the stored record holds
+            // beside it: a configuration that runs on a schedule reports the zone its
+            // schedule is read in, one with no schedule has none to report.
+            schedule_expression_timezone: entry.schedule_expression_timezone.clone(),
             start_at: entry.start_at,
             end_at: entry.end_at,
             pause_runs: Some(entry.pause_runs),

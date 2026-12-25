@@ -35,9 +35,10 @@
 //! change went nowhere.
 //!
 //! And the DROPPED-PROPERTY half is where that rule meets the reset a property an update no
-//! longer declares asks for: it is applied where the change the same update is ALREADY
-//! asking the owning service for leaves the resource without that property, and refused only
-//! where nothing the update does would effect it.
+//! longer declares asks for: the property goes back to the value a queue created without it
+//! carries — the attribute's own documented default, or the empty value that removes an
+//! attribute whose form admits text of any length — and is refused only where Amazon SQS
+//! publishes no value to put it back to at all.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -606,80 +607,273 @@ async fn an_update_applies_changed_queue_properties_in_place() {
     }
 }
 
-/// A property the update NO LONGER declares would have to be reset to Amazon SQS's own
-/// documented default, which `SetQueueAttributes` cannot be asked for: the update is
-/// refused naming that property rather than reported as applied, and the queue keeps the
-/// value it has — so no stack ever reports a queue configured differently from its
-/// declaration.
-#[tokio::test]
-async fn an_update_that_drops_a_declared_property_is_refused_rather_than_dropped() {
-    let router = build_router();
-    let case = "an update that stops declaring VisibilityTimeout";
-    let stack_name = "update-dropped-stack";
-    let queue_name = "update-dropped-queue";
-
-    let body = create_and_settle(
-        &router,
-        case,
-        stack_name,
-        &one_queue_template(
-            r#"{"QueueName":"update-dropped-queue","VisibilityTimeout":90,"DelaySeconds":5}"#,
-        ),
-    )
-    .await;
-    assert_eq!(
-        xml_text(&body, "StackStatus").as_deref(),
-        Some("CREATE_COMPLETE"),
-        "case {case:?}: expected the stack to complete before the update, got {body}"
-    );
-    let url = queue_url(queue_name);
-
-    let body = update_and_settle(
-        &router,
-        case,
-        stack_name,
-        &one_queue_template(r#"{"QueueName":"update-dropped-queue","DelaySeconds":5}"#),
-    )
-    .await;
-    assert_eq!(
-        xml_text(&body, "StackStatus").as_deref(),
-        Some("UPDATE_ROLLBACK_COMPLETE"),
-        "case {case:?}: expected the update to be refused and rolled back rather than \
-         silently dropped, got {body}"
-    );
-    // The STACK's reason summarises which resource the update failed on; the property it
-    // will not reset is that resource's own diagnosis, on its event.
-    let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::UPDATE, ["Queue"]),
-        "case {case:?}: expected the stack reason to summarise what failed, got {reason:?}"
-    );
-    let (_, events) =
-        cloudformation(&router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
-    assert!(
-        xml_texts(&events, "ResourceStatusReason")
-            .iter()
-            .any(|reported| reported.contains("VisibilityTimeout")),
-        "case {case:?}: expected the failing resource's event to name the property it will \
-         not reset, got {events}"
-    );
-
-    // The queue is exactly as it was: nothing was applied by the refused update.
-    let attributes = reported_attributes(&router, case, &url).await;
-    assert_eq!(
-        (
-            attributes.get("VisibilityTimeout").map(String::as_str),
-            attributes.get("DelaySeconds").map(String::as_str)
-        ),
-        (Some("90"), Some("5")),
-        "case {case:?}: expected the queue to keep the configuration it has, got {attributes:?}"
-    );
-}
-
 /// The url a queue named `name` is addressed at in this emulator.
 fn queue_url(name: &str) -> String {
     format!("https://sqs.{REGION}.amazonaws.com/{ACCOUNT_ID}/{name}")
+}
+
+// ---------------------------------------------------------------------------
+// What a declared property changed OUTSIDE the stack is reported as
+// ---------------------------------------------------------------------------
+
+/// The change one drift row makes to the queue BEHIND the stack's back, with none of
+/// CloudFormation's own calls involved.
+#[derive(Debug, Clone, Copy)]
+enum OutOfBand {
+    /// A declared tag given another value, through Amazon SQS's own `TagQueue`.
+    TagRevalued,
+    /// A declared tag taken off the queue, through `UntagQueue`.
+    TagRemoved,
+    /// The declared dead-letter configuration given another `maxReceiveCount`.
+    RedrivePolicyRevalued,
+    /// The declared dead-letter configuration taken off the queue altogether: an attribute
+    /// whose form admits text of any length is removed by setting it to an empty string.
+    RedrivePolicyRemoved,
+    /// Nothing at all — the control row, whose resource is in sync.
+    Nothing,
+}
+
+/// One row of the drift table: what is changed behind the stack's back, the drift status the
+/// queue must then be reported with, and the path prefix one of its property differences must
+/// name.
+struct DriftRow {
+    case: &'static str,
+    stack_name: &'static str,
+    queue_name: &'static str,
+    dead_letter_name: &'static str,
+    change: OutOfBand,
+    expected_status: &'static str,
+    /// The prefix of a `PropertyPath` the report must carry, or `None` where the resource is
+    /// in sync and the report must carry no difference at all.
+    expected_path_prefix: Option<&'static str>,
+}
+
+/// The rows differ along what the rule generalises over: WHICH declared property reality left
+/// (the tag set a service holds through its own tagging calls, and the dead-letter
+/// configuration it holds as an attribute), HOW it left it (a value changed, the property
+/// removed outright) and the row where nothing changed at all.
+const DRIFT_ROWS: &[DriftRow] = &[
+    DriftRow {
+        case: "a declared tag given another value out of band",
+        stack_name: "drift-tag-stack",
+        queue_name: "drift-tag-queue",
+        dead_letter_name: "drift-tag-dlq",
+        change: OutOfBand::TagRevalued,
+        expected_status: "MODIFIED",
+        expected_path_prefix: Some("/Tags"),
+    },
+    DriftRow {
+        case: "a declared tag taken off the queue out of band",
+        stack_name: "drift-untag-stack",
+        queue_name: "drift-untag-queue",
+        dead_letter_name: "drift-untag-dlq",
+        change: OutOfBand::TagRemoved,
+        expected_status: "MODIFIED",
+        expected_path_prefix: Some("/Tags"),
+    },
+    DriftRow {
+        case: "the declared dead-letter configuration re-valued out of band",
+        stack_name: "drift-redrive-stack",
+        queue_name: "drift-redrive-queue",
+        dead_letter_name: "drift-redrive-dlq",
+        change: OutOfBand::RedrivePolicyRevalued,
+        expected_status: "MODIFIED",
+        expected_path_prefix: Some("/RedrivePolicy"),
+    },
+    DriftRow {
+        case: "the declared dead-letter configuration removed out of band",
+        stack_name: "drift-undrive-stack",
+        queue_name: "drift-undrive-queue",
+        dead_letter_name: "drift-undrive-dlq",
+        change: OutOfBand::RedrivePolicyRemoved,
+        expected_status: "MODIFIED",
+        expected_path_prefix: Some("/RedrivePolicy"),
+    },
+    DriftRow {
+        case: "nothing changed outside the stack",
+        stack_name: "drift-insync-stack",
+        queue_name: "drift-insync-queue",
+        dead_letter_name: "drift-insync-dlq",
+        change: OutOfBand::Nothing,
+        expected_status: "IN_SYNC",
+        expected_path_prefix: None,
+    },
+];
+
+/// A template declaring a queue whose `Tags` and `RedrivePolicy` the drift rows change behind
+/// the stack's back, beside the dead-letter queue that configuration names.
+fn drift_template(queue_name: &str, dead_letter_name: &str) -> String {
+    format!(
+        r#"{{"Resources":{{
+             "DeadLetters":{{"Type":"AWS::SQS::Queue",
+               "Properties":{{"QueueName":"{dead_letter_name}"}}}},
+             "{QUEUE_LOGICAL_ID}":{{"Type":"AWS::SQS::Queue","Properties":{{
+               "QueueName":"{queue_name}",
+               "Tags":[{{"Key":"team","Value":"blue"}},{{"Key":"env","Value":"staging"}}],
+               "RedrivePolicy":{{"deadLetterTargetArn":{{"Fn::GetAtt":["DeadLetters","Arn"]}},
+                 "maxReceiveCount":5}}}}}}}},
+           "Outputs":{{"QueueUrl":{{"Value":{{"Ref":"{QUEUE_LOGICAL_ID}"}}}}}}}}"#
+    )
+}
+
+/// Run a drift detection over the stack and poll until it CONCLUDES, answering the
+/// `DescribeStackResourceDrifts` body. The wait is for the condition, never for a time.
+async fn detected_drifts(router: &MultiServiceRouter, case: &str, stack_name: &str) -> String {
+    let (status, started) =
+        cloudformation(router, "DetectStackDrift", &[("StackName", stack_name)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DetectStackDrift, got {status} with {started}"
+    );
+    let detection_id = xml_text(&started, "StackDriftDetectionId")
+        .unwrap_or_else(|| panic!("case {case:?}: no StackDriftDetectionId in {started}"));
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = cloudformation(
+            router,
+            "DescribeStackDriftDetectionStatus",
+            &[("StackDriftDetectionId", &detection_id)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the detection status, got {status} with \
+             {body}"
+        );
+        let reported = xml_text(&body, "DetectionStatus").unwrap_or_default();
+        if reported != "DETECTION_IN_PROGRESS" {
+            assert_eq!(
+                reported, "DETECTION_COMPLETE",
+                "case {case:?}: expected the detection to complete, got {body}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the detection never concluded, last {reported:?} in {body}"
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+    let (status, report) = cloudformation(
+        router,
+        "DescribeStackResourceDrifts",
+        &[("StackName", stack_name)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeStackResourceDrifts, got {status} with \
+         {report}"
+    );
+    report
+}
+
+/// A declared property a client changed OUTSIDE the stack is reported as drift: the queue is
+/// `MODIFIED` and the report names the path of every value the template and the live queue
+/// disagree about — whichever call of the owning service holds that property, its attributes
+/// or its tags. A queue nothing touched is `IN_SYNC` with no difference at all.
+#[tokio::test]
+async fn drift_detection_sees_an_out_of_band_change_to_a_declared_property() {
+    let router = build_router();
+
+    for row in DRIFT_ROWS {
+        let case = row.case;
+        let body = create_and_settle(
+            &router,
+            case,
+            row.stack_name,
+            &drift_template(row.queue_name, row.dead_letter_name),
+        )
+        .await;
+        assert_eq!(
+            xml_text(&body, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the stack to complete before the change, got {body}"
+        );
+        let url = queue_url(row.queue_name);
+
+        // The change itself: Amazon SQS's own calls, with nothing of CloudFormation's
+        // involved — which is what makes the live queue differ from what the stack declared.
+        match row.change {
+            OutOfBand::TagRevalued => {
+                sqs_ok(
+                    &router,
+                    case,
+                    "TagQueue",
+                    json!({"QueueUrl": url, "Tags": {"team": "red"}}),
+                )
+                .await;
+            }
+            OutOfBand::TagRemoved => {
+                sqs_ok(
+                    &router,
+                    case,
+                    "UntagQueue",
+                    json!({"QueueUrl": url, "TagKeys": ["team"]}),
+                )
+                .await;
+            }
+            OutOfBand::RedrivePolicyRevalued => {
+                let policy = json!({
+                    "deadLetterTargetArn": queue_arn(row.dead_letter_name),
+                    "maxReceiveCount": 9,
+                })
+                .to_string();
+                sqs_ok(
+                    &router,
+                    case,
+                    "SetQueueAttributes",
+                    json!({"QueueUrl": url, "Attributes": {"RedrivePolicy": policy}}),
+                )
+                .await;
+            }
+            OutOfBand::RedrivePolicyRemoved => {
+                sqs_ok(
+                    &router,
+                    case,
+                    "SetQueueAttributes",
+                    json!({"QueueUrl": url, "Attributes": {"RedrivePolicy": ""}}),
+                )
+                .await;
+            }
+            OutOfBand::Nothing => {}
+        }
+
+        let report = detected_drifts(&router, case, row.stack_name).await;
+        let reported = reported_drift_of(&report, QUEUE_LOGICAL_ID)
+            .unwrap_or_else(|| panic!("case {case:?}: no drift reported for the queue: {report}"));
+        assert_eq!(
+            xml_text(&reported, "StackResourceDriftStatus").as_deref(),
+            Some(row.expected_status),
+            "case {case:?}: expected the queue to be reported {:?}, got {reported}",
+            row.expected_status
+        );
+        let paths = xml_texts(&reported, "PropertyPath");
+        match row.expected_path_prefix {
+            Some(prefix) => assert!(
+                paths.iter().any(|path| path.starts_with(prefix)),
+                "case {case:?}: expected a difference under {prefix}, got {paths:?} in \
+                 {reported}"
+            ),
+            None => assert!(
+                paths.is_empty(),
+                "case {case:?}: expected no difference at all, got {paths:?}"
+            ),
+        }
+    }
+}
+
+/// The whole reported record for one logical id, out of a `DescribeStackResourceDrifts` body.
+///
+/// One record is the slice from that logical id to the NEXT record's, the reports being
+/// serialised one after another: every member of the record the read is about — its drift
+/// status and the differences under it — is inside that slice.
+fn reported_drift_of(report: &str, logical_id: &str) -> Option<String> {
+    let marker = format!("<LogicalResourceId>{logical_id}</LogicalResourceId>");
+    let start = report.find(&marker)?;
+    let rest = &report[start + marker.len()..];
+    let end = rest.find("<LogicalResourceId>").unwrap_or(rest.len());
+    Some(rest[..end].to_string())
 }
 
 /// The ARN a queue named `name` carries.
@@ -1095,8 +1289,8 @@ enum DroppedOutcome {
     /// The queue is brought to the declared configuration in place: the stack reaches
     /// `UPDATE_COMPLETE` and the queue keeps its url and its messages.
     Applied,
-    /// The reset is one no Amazon SQS call expresses, so the update is refused naming the
-    /// property (the value is the property the failing resource's event must name) and the
+    /// Amazon SQS publishes no value to put the property back to, so the update is refused
+    /// naming it (the value is the property the failing resource's event must name) and the
     /// stack rolls back with the queue exactly as it was.
     Refused(&'static str),
 }
@@ -1118,19 +1312,64 @@ struct DroppedRow {
     absent_attributes: &'static [&'static str],
 }
 
-/// The rows differ along what the rule generalises over: WHICH encryption attributes the
-/// update drops (the key alone, the key and the period, the period alone), WHICH option the
-/// declaration then puts the queue on (the Amazon SQS owned key, a customer managed key,
-/// neither named), and the DIRECTION of the migration — plus the one row where nothing is
-/// dropped at all, which re-values both KMS attributes in a single update.
+/// The rows differ along what the rule generalises over: WHICH property the update drops (a
+/// number, a JSON document, the opaque key id), WHAT it goes back to (the attribute's own
+/// documented default, or the empty value that removes it), how many are dropped at once,
+/// WHICH option an encryption change then puts the queue on (the Amazon SQS owned key, a
+/// customer managed key, neither named), the DIRECTION of that migration, the one property
+/// Amazon SQS publishes no reset value for — plus the row where nothing is dropped at all,
+/// which re-values both KMS attributes in a single update.
 ///
-/// The attribute vocabulary is Amazon SQS's own: `KmsMasterKeyId` ("the ID of an Amazon Web
-/// Services managed customer master key (CMK) for Amazon SQS or a custom CMK"),
+/// The attribute vocabulary and every expected default are Amazon SQS's own: `VisibilityTimeout`
+/// ("Valid values: An integer from 0 to 43,200 (12 hours). Default: 30"),
+/// `MessageRetentionPeriod` ("Default: 345,600 (4 days)"), `MaximumMessageSize` ("Default:
+/// 1,048,576 bytes (1 MiB)"), `ReceiveMessageWaitTimeSeconds` ("Default: 0"),
+/// `RedriveAllowPolicy` (a JSON object), `KmsMasterKeyId` ("the ID of an Amazon Web Services
+/// managed customer master key (CMK) for Amazon SQS or a custom CMK"),
 /// `KmsDataKeyReusePeriodSeconds` ("an integer representing seconds, between 60 seconds (1
 /// minute) and 86,400 seconds (24 hours)") and `SqsManagedSseEnabled` ("enables server-side
 /// queue encryption using SQS owned encryption keys"), of which "only one server-side
 /// encryption option is supported per queue".
 const DROPPED_ROWS: &[DroppedRow] = &[
+    DroppedRow {
+        case: "the visibility timeout dropped, which goes back to its documented default",
+        stack_name: "dropped-timeout-stack",
+        queue_name: "dropped-timeout-queue",
+        created: r#"{"QueueName":"dropped-timeout-queue","VisibilityTimeout":90,
+             "MessageRetentionPeriod":600}"#,
+        updated: r#"{"QueueName":"dropped-timeout-queue","MessageRetentionPeriod":600}"#,
+        outcome: DroppedOutcome::Applied,
+        // The dropped property is back to the documented default; the one the update still
+        // declares keeps the value it declares.
+        expected_attributes: &[("VisibilityTimeout", "30"), ("MessageRetentionPeriod", "600")],
+        absent_attributes: &[],
+    },
+    DroppedRow {
+        case: "three numeric properties dropped in one update",
+        stack_name: "dropped-numbers-stack",
+        queue_name: "dropped-numbers-queue",
+        created: r#"{"QueueName":"dropped-numbers-queue","MessageRetentionPeriod":600,
+             "MaximumMessageSize":2048,"ReceiveMessageWaitTimeSeconds":10}"#,
+        updated: r#"{"QueueName":"dropped-numbers-queue"}"#,
+        outcome: DroppedOutcome::Applied,
+        expected_attributes: &[
+            ("MessageRetentionPeriod", "345600"),
+            ("MaximumMessageSize", "1048576"),
+            ("ReceiveMessageWaitTimeSeconds", "0"),
+        ],
+        absent_attributes: &[],
+    },
+    DroppedRow {
+        case: "a JSON document dropped, which the queue stops carrying at all",
+        stack_name: "dropped-document-stack",
+        queue_name: "dropped-document-queue",
+        created: r#"{"QueueName":"dropped-document-queue",
+             "RedriveAllowPolicy":{"redrivePermission":"denyAll"}}"#,
+        updated: r#"{"QueueName":"dropped-document-queue"}"#,
+        outcome: DroppedOutcome::Applied,
+        expected_attributes: &[],
+        absent_attributes: &["RedriveAllowPolicy"],
+    },
     DroppedRow {
         case: "the key and its reuse period dropped for the Amazon SQS owned key",
         stack_name: "sse-managed-stack",
@@ -1206,17 +1445,20 @@ const DROPPED_ROWS: &[DroppedRow] = &[
     },
 ];
 
-/// A property an update no longer declares is applied — not refused — where the change the
-/// same update is already asking the owning service for leaves the resource without it; only
-/// a reset nothing that update does would effect is refused.
+/// A property an update no longer declares is RESET: the queue goes back to the value a queue
+/// created without that property carries — the attribute's own documented default, or the
+/// empty value that removes an attribute whose form admits text of any length — and the stack
+/// reaches `UPDATE_COMPLETE`. Only a property Amazon SQS publishes no such value for is
+/// refused, with the queue left exactly as it is.
 ///
-/// For an `AWS::SQS::Queue` that is its server-side encryption, which is one setting rather
-/// than three independent attributes: an empty `KmsMasterKeyId` takes a queue off its KMS
-/// key, and `KmsDataKeyReusePeriodSeconds` is the period that key is used under, so a
-/// declaration leaving the queue on no customer managed key drops the period with the key
-/// and the stack reaches `UPDATE_COMPLETE` — same queue, same url, messages intact.
+/// The reset reaches the queue through that service's own `SetQueueAttributes`, so the queue
+/// keeps its url and its messages: same queue, re-configured, never replaced. The encryption
+/// rows are the case where one setting spans three attributes — an empty `KmsMasterKeyId`
+/// takes a queue off its KMS key and `KmsDataKeyReusePeriodSeconds` is the period that key is
+/// used under, so a declaration leaving the queue on no customer managed key drops the period
+/// with the key.
 #[tokio::test]
-async fn an_update_applies_a_dropped_property_the_same_change_already_resets() {
+async fn an_update_resets_a_dropped_property_to_the_value_a_queue_without_it_carries() {
     let router = build_router();
 
     for row in DROPPED_ROWS {

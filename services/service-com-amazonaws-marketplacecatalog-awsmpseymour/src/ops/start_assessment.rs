@@ -185,28 +185,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The unique identifier of the framework that defines the controls to
-        // run" — the frameworks this catalog assesses against are the ones the
-        // model's `FrameworkFilters` members name
-        // (`crate::state::ASSESSMENT_FRAMEWORKS`), each with a set of controls
-        // the catalog can actually run, and those controls belong to the one
-        // framework VERSION this catalog evaluates
-        // (`crate::state::ASSESSMENT_FRAMEWORK_VERSION`, the version the
-        // assessment reports) — so a value naming none of those frameworks, or
-        // one of them at any OTHER version, defines no controls to run and is
-        // refused before anything is read, rather than answered with this
-        // version's findings relabelled. A framework the model NAMES but this
-        // catalog defines no controls of is refused here for the same reason,
-        // and the refusal quotes the frameworks a start can run rather than
-        // every framework the model names (`unassessed_framework_id`) — the
-        // wider set belongs to SELECTING by framework, which such a value is
-        // served an empty page for. `FrameworkId` is therefore read as the
-        // framework at a version this catalog evaluates
-        // (`crate::state::evaluated_assessment_framework`); the unversioned
-        // form the member documents names that version.
+        // run" — the frameworks this catalog assesses against are the four the
+        // model enumerates (`crate::state::ASSESSMENT_FRAMEWORKS`, read off
+        // `FrameworkSummary`), each with a set of controls the catalog can
+        // actually run, and those controls belong to the one framework VERSION
+        // this catalog evaluates (`crate::state::ASSESSMENT_FRAMEWORK_VERSION`,
+        // the version the assessment reports) — so a value naming none of those
+        // frameworks, or one of them at any OTHER version, defines no controls
+        // to run and is refused before anything is read, rather than answered
+        // with this version's findings relabelled. `FrameworkId` is therefore
+        // read as the framework at a version this catalog evaluates
+        // (`crate::state::evaluated_assessment_framework`); the unversioned form
+        // the member documents names that version.
         let Some(framework) = crate::state::evaluated_assessment_framework(&input.framework_id)
         else {
             return Err(StartAssessmentErrorModeled::ValidationException(
-                crate::state::unassessed_framework_id(&input.framework_id),
+                crate::state::invalid_framework_id(&input.framework_id),
             )
             .into());
         };
@@ -366,14 +360,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // "Starts an assessment of a product entity against a framework": each
-        // framework of this catalog assesses the delivery form of ONE kind of
-        // product (`crate::state::entity_framework`), so a framework that does
-        // not assess the entity named defines no controls to run over it and the
+        // "Starts an assessment of a product entity against a framework": a
+        // framework of this catalog assesses either the delivery form of ONE
+        // kind of product or the LISTING of any product
+        // (`crate::state::entity_frameworks`), so a framework that does not
+        // assess the entity named defines no controls to run over it and the
         // request is refused rather than answered with findings about members
         // that entity never carries.
-        let entity_framework = crate::state::entity_framework(&entity.entity_type);
-        if entity_framework != Some(framework) {
+        let entity_frameworks = crate::state::entity_frameworks(&entity.entity_type);
+        if !entity_frameworks.contains(&framework) {
             let entity_type = entity.entity_type.clone();
             return Err(StartAssessmentErrorModeled::ValidationException(
                 crate::state::validation(
@@ -404,10 +399,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // framework is included in the assessment, and a control that you don't
         // specify gets no input"), each run over the input the request supplied
         // for it — the caller's own attestation — or, for a control the request
-        // left unspecified, over the delivery option the entity delivers, which
-        // is the catalog's own finding.
+        // left unspecified, over what the catalog itself holds, which is the
+        // catalog's own finding: the delivery option the entity delivers for a
+        // framework that assesses a delivery form, and the entity's own listing
+        // members for one that assesses the listing
+        // (`crate::state::assessed_members`).
         let (delivery_option_id, submitted) =
-            crate::state::current_delivery_option(&entity.details);
+            crate::state::assessed_members(framework, &entity.details);
+        // `ListingQualitySummary$Tier` / `ListingRecommendationsSummary$Tier`:
+        // the quality tier of the listing, at the revision this run read it —
+        // computed from the same listing members the controls are run over, and
+        // reported by the two listing frameworks alone, since the summary
+        // members of the security frameworks carry no tier.
+        let listing = crate::state::LISTING_FRAMEWORKS.contains(&framework);
+        let tier = listing.then(|| crate::state::listing_tier(&submitted).to_string());
+        let entity_revision = listing.then(|| entity.revision.to_string());
         let assessed: Vec<ControlAssessment> = controls
             .iter()
             .filter_map(|control| match provided.get(*control) {
@@ -425,6 +431,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             framework_id: crate::state::versioned_framework_id(framework),
             framework: framework.to_string(),
             delivery_option_id,
+            tier,
+            entity_revision,
             // The target of this assessment is the ENTITY the request named; no
             // change set submitted it.
             entity_id: Some(input.entity_id.clone()),

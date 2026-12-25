@@ -358,6 +358,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same reading the create makes of the QUERY a resolver runs: a UNIT resolver
+        // states it as its `code`, as its request mapping template, or not at all where
+        // AppSync renders the request itself for a data source it invokes directly — so an
+        // update that would leave the resolver with none of the three is refused and the
+        // stored resolver is left exactly as it was
+        // (`crate::state::request_template_refusal`).
+        if let Some(message) = crate::state::request_template_refusal(
+            &kind,
+            input.code.as_deref(),
+            input.runtime.as_ref(),
+            input.request_mapping_template.as_deref(),
+            input
+                .data_source_name
+                .as_deref()
+                .and_then(|name| api.data_sources.get(name)),
+        ) {
+            return Err(UpdateResolverErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // The same pairing the create enforces: conflict detection and resolution work on
         // the item versions a data source keeps, so an update that would configure them
         // against a data source that keeps none is refused and the stored resolver is left

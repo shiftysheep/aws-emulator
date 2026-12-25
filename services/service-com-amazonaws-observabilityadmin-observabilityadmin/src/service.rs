@@ -58,10 +58,19 @@
 //! skips the variant of a union. [`input_refusal`] is the door that states every one of them,
 //! in front of every modelled operation, and [`constraint_refusal`] is the ONE renderer both
 //! it and `override_refusal` word a refusal with.
+//!
+//! ## The collection a clause quotes
+//!
+//! One half of one clause cannot be stated by any of the three: the COLLECTION a clause about
+//! a list or map member held to its own `@length` is about, which the validating walk
+//! summarises as a size and which only the REQUEST holds. [`quoted_collections`] is the layer
+//! in front of the door that reads it back, and it words its refusals through the same one
+//! renderer.
 
 mod constraint_refusal;
 mod front_door;
 mod input_refusal;
+mod quoted_collections;
 
 use front_door::FrontDoorDefinition;
 use smithy_server_runtime::{
@@ -140,8 +149,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. This endpoint words that class itself — every clause states the
-        // member's position alone and the clauses are ordered by member path — through the
+        // service reword it. This endpoint words that class itself — a clause about a member
+        // of the operation's own input shape states that member's position alone, one about a
+        // member nested inside the body that input carried quotes the value it held, and the
+        // clauses are ordered by member path — through the
         // ONE renderer behind every operation ([`constraint_refusal`]), which the door in
         // front of each operation words its own refusals with too, so the two cannot differ.
         //

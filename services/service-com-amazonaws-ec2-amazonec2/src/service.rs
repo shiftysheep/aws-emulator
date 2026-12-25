@@ -107,6 +107,10 @@ pub mod request_conditions;
 /// rested on.
 pub mod authorization_diagnostics;
 
+/// The RECORD of the decision [`authorization`] took about a refused request, filed through
+/// the identity service's own seam, and the clause that points the refused caller at it.
+pub mod authorization_details;
+
 /// The `DryRun` flag a request carries, and the verdict EC2 gives it for an operation this
 /// emulator has not written yet: the answer [`FinishedEnvelope::served`] puts in place of the
 /// scaffold's 501, because the flag is a question about the CALLER that EC2 answers ahead of
@@ -145,6 +149,13 @@ pub mod resolution_order;
 /// form EC2's own API documents take: what [`management_events`] puts in the record it
 /// writes for every call this front door serves.
 pub mod audited_documents;
+
+/// The ONE id a call of this service is answered under, decided before the call is served so
+/// the EVENTS it causes can name it: stated in the success envelope on the way out
+/// ([`answered_request_id::naming_the_answered_request`]) and in the refusal envelope this
+/// service writes itself ([`with_error_request_id`]), which is what lets the caller, the audit
+/// record of the call and the events published for it name one id for one call.
+pub mod answered_request_id;
 
 /// This front door's AUDIT leg: every call it serves — the ones it REFUSES as much as the
 /// ones it accepts — is a management event of this service, recorded in the account's event
@@ -559,13 +570,16 @@ fn new_error_request_id() -> String {
     )
 }
 
-/// `body` with a freshly generated request id written into the error envelope, or `None`
-/// when the body is not an envelope this can add one to.
+/// `body` with the request id this call is answered under written into the error envelope, or
+/// `None` when the body is not an envelope this can add one to.
 ///
-/// One id per response ([`new_error_request_id`]): the id is what a client correlates a
-/// failure on, so each response carries its own — an identifier, not a secret. It is
-/// generated per RESPONSE rather than read from state, so nothing about it is stored and two
-/// refusals are distinguishable.
+/// The id is the one the call was DECIDED to be answered under where a scope decided one
+/// ([`answered_request_id`], `service_common::query_error_envelope::served_request_id`), so a
+/// refusal, the audit record of the call and anything this service published for it name one
+/// id; a response rendered outside such a scope is named by a fresh id of this service's own
+/// form ([`new_error_request_id`]). Either way it is one id per response: the id is what a
+/// client correlates a failure on, so each response carries its own — an identifier, not a
+/// secret.
 ///
 /// A body that does not end with the envelope's closing element is left alone rather than
 /// guessed at, so this can only ever add the element the envelope documents — and so is
@@ -577,7 +591,8 @@ fn with_error_request_id(body: &[u8]) -> Option<Vec<u8>> {
     if head.contains(&format!("<{ERROR_REQUEST_ID_ELEMENT}>")) {
         return None;
     }
-    let request_id = new_error_request_id();
+    let request_id = ::service_common::query_error_envelope::served_request_id()
+        .unwrap_or_else(new_error_request_id);
     Some(
         format!(
             "{head}<{ERROR_REQUEST_ID_ELEMENT}>{request_id}</{ERROR_REQUEST_ID_ELEMENT}>\
@@ -1137,75 +1152,24 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for FinishedEnvelope<Eng> {
         req: &'r RtRequest,
         ctx: &'r smithy_server_runtime::OperationContext<'r>,
     ) -> smithy_server_runtime::BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Whatever this thread may still hold belongs to no call this run serves (see
-            // [`management_events`]): cleared before the slot is used, so one call's
-            // outcome can never be recorded on another call's response.
-            management_events::forget_any_unanswered();
-            // And whatever input shape it may hold belongs to no call this run serves
-            // either ([`parameter_refusals`]): cleared before the walk that fills it, so one
-            // call's refusal can never be worded from another call's input.
-            parameter_refusals::forget_input_being_read();
-            // Same for the spelling a request gave a member read without regard to case
-            // ([`values_as_sent`]): cleared before the walk that fills it, so one call's
-            // resource can never report another call's spelling.
-            values_as_sent::forget_values_as_sent();
-            // Same for the parameter a request stated that no shape of the model declares
-            // ([`unrecognized_parameters`]): cleared before the walk that fills it, so one
-            // call can never be refused for another call's parameter.
-            unrecognized_parameters::forget_unrecognized_parameter();
-            // Same for the subnet option sets a projection hands the response renderer
-            // ([`recorded_response_members`]): cleared before the call that fills the slot,
-            // so one call's reported subnets can never carry another call's answer.
-            recorded_response_members::forget_any_held_subnet_options();
-            // Same for the public hostnames an instance's projection of its network
-            // interfaces hands that renderer ([`recorded_response_members`]), cleared for the
-            // same reason: one call's reported interfaces can never carry another call's.
-            recorded_response_members::forget_any_held_instance_interface_hostnames();
-            // Same for the public-hostname options an instance's own projection hands it
-            // ([`recorded_response_members`]), cleared for the same reason: one call's
-            // reported instances can never carry another call's options.
-            recorded_response_members::forget_any_held_instance_hostname_options();
-            // Same for the placement group a delete hands that renderer as its receipt
-            // ([`recorded_response_members`]): cleared for the same reason, so one call's
-            // receipt can never be answered on another call's response.
-            recorded_response_members::forget_any_held_deleted_placement_group();
-            let mut response = self.served(svc, req, ctx).await;
-            stamp_envelope(&mut response);
-            // The AUDIT leg, after the response the caller gets has been finished and
-            // before it is answered: every call this front door serves is a management
-            // event of this service, recorded in the account's event history where
-            // CloudTrail reads it ([`management_events`]). It changes nothing about what
-            // this call answers.
-            management_events::record_served_call(&*self.engine, svc, req, ctx, &response).await;
-            // The TELEMETRY leg, for the same reason and in the same place: the request has
-            // been answered, so what it left the account's instances in is sampled into the
-            // `AWS/EC2` series each running instance publishes about itself, with no store
-            // lock held, and the clock that keeps sampling them is (re)started.
-            crate::state::publish_instance_metrics(&*self.engine);
-            crate::state::drive_instance_metric_clock(&self.engine);
-            // The GUEST leg, in the same place and for the same reason: an instance this call
-            // launched, started or rebooted has a guest boot owed on the clock, and that boot
-            // RUNS the instance's user data — work no later call of this service is needed for —
-            // so the one bounded clock that materialises it is (re)started here, with no store
-            // lock held ([`crate::state::drive_guest_boots`]).
-            crate::state::drive_guest_boots(&*self.engine);
-            // The FLOW LOG leg, in the same place and for the same reason: a flow log of this
-            // account publishes its records for as long as it exists, and the client that
-            // created it then reads its DESTINATION rather than this service, so the one clock
-            // that closes its aggregation windows and delivers them is (re)started here too,
-            // with no store lock held ([`crate::state::drive_flow_log_delivery`]). It publishes
-            // nothing itself and starts nothing when no flow log of the store publishes.
-            crate::state::drive_flow_log_delivery(ctx, &self.engine);
-            response
-        })
+        // The id this call is answered under is decided HERE, before anything of the request is
+        // read, rather than as its answer is rendered: the EVENTS this call causes name the
+        // call they belong to by the id its answer reports, and a handler publishing one has to
+        // read that id while it is still running ([`answered_request_id`]). The answer is then
+        // stated under that very id on the way out.
+        Box::pin(
+            ::service_common::query_error_envelope::answered_under_one_request_id(
+                self.answered(svc, req, ctx),
+                answered_request_id::naming_the_answered_request,
+            ),
+        )
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         // `None` defers to the modelled operation the request's routing key names — the
         // operation this decorator runs — so serving a request through here cannot change
         // which auth schemes the model requires of it. The router resolves those schemes
-        // from the modelled operation FIRST and consults the operation it is about to run
+        // from the modeled operation FIRST and consults the operation it is about to run
         // only when the model names none: `authenticate` in
         // `vendor/smithy-server-runtime/src/multi_service_router.rs`, which reads them
         // through its own `modeled_operation` lookup rather than from the value
@@ -1215,6 +1179,84 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for FinishedEnvelope<Eng> {
 }
 
 impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
+    /// The whole answer to one call, inside the scope that decided the id it is answered
+    /// under: the operation served, the envelope finished, and the legs that run once the
+    /// caller's answer exists.
+    async fn answered(
+        &self,
+        svc: &dyn Service,
+        req: &RtRequest,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> RtResponse {
+        // Whatever this thread may still hold belongs to no call this run serves (see
+        // [`management_events`]): cleared before the slot is used, so one call's
+        // outcome can never be recorded on another call's response.
+        management_events::forget_any_unanswered();
+        // And whatever input shape it may hold belongs to no call this run serves
+        // either ([`parameter_refusals`]): cleared before the walk that fills it, so one
+        // call's refusal can never be worded from another call's input.
+        parameter_refusals::forget_input_being_read();
+        // Same for the spelling a request gave a member read without regard to case
+        // ([`values_as_sent`]): cleared before the walk that fills it, so one call's
+        // resource can never report another call's spelling.
+        values_as_sent::forget_values_as_sent();
+        // Same for the parameter a request stated that no shape of the model declares
+        // ([`unrecognized_parameters`]): cleared before the walk that fills it, so one
+        // call can never be refused for another call's parameter.
+        unrecognized_parameters::forget_unrecognized_parameter();
+        // Same for the subnet option sets a projection hands the response renderer
+        // ([`recorded_response_members`]): cleared before the call that fills the slot,
+        // so one call's reported subnets can never carry another call's answer.
+        recorded_response_members::forget_any_held_subnet_options();
+        // Same for the public hostnames an instance's projection of its network
+        // interfaces hands that renderer ([`recorded_response_members`]), cleared for the
+        // same reason: one call's reported interfaces can never carry another call's.
+        recorded_response_members::forget_any_held_instance_interface_hostnames();
+        // Same for the public-hostname options an instance's own projection hands it
+        // ([`recorded_response_members`]), cleared for the same reason: one call's
+        // reported instances can never carry another call's options.
+        recorded_response_members::forget_any_held_instance_hostname_options();
+        // Same for the placement group a delete hands that renderer as its receipt
+        // ([`recorded_response_members`]): cleared for the same reason, so one call's
+        // receipt can never be answered on another call's response.
+        recorded_response_members::forget_any_held_deleted_placement_group();
+        let mut response = self.served(svc, req, ctx).await;
+        stamp_envelope(&mut response);
+        // The id this call was decided to be answered under, stated in the envelope the
+        // renderer wrote ([`answered_request_id`]) BEFORE the legs below read the answer: the
+        // audit record of the call names the id the caller holds, and so does every event this
+        // call published.
+        if let Some(decided) = ::service_common::query_error_envelope::served_request_id() {
+            response = answered_request_id::naming_the_answered_request(response, &decided);
+        }
+        // The AUDIT leg, after the response the caller gets has been finished and
+        // before it is answered: every call this front door serves is a management
+        // event of this service, recorded in the account's event history where
+        // CloudTrail reads it ([`management_events`]). It changes nothing about what
+        // this call answers.
+        management_events::record_served_call(&*self.engine, svc, req, ctx, &response).await;
+        // The TELEMETRY leg, for the same reason and in the same place: the request has
+        // been answered, so what it left the account's instances in is sampled into the
+        // `AWS/EC2` series each running instance publishes about itself, with no store
+        // lock held, and the clock that keeps sampling them is (re)started.
+        crate::state::publish_instance_metrics(&*self.engine);
+        crate::state::drive_instance_metric_clock(&self.engine);
+        // The GUEST leg, in the same place and for the same reason: an instance this call
+        // launched, started or rebooted has a guest boot owed on the clock, and that boot
+        // RUNS the instance's user data — work no later call of this service is needed for —
+        // so the one bounded clock that materialises it is (re)started here, with no store
+        // lock held ([`crate::state::drive_guest_boots`]).
+        crate::state::drive_guest_boots(&*self.engine);
+        // The FLOW LOG leg, in the same place and for the same reason: a flow log of this
+        // account publishes its records for as long as it exists, and the client that
+        // created it then reads its DESTINATION rather than this service, so the one clock
+        // that closes its aggregation windows and delivers them is (re)started here too,
+        // with no store lock held ([`crate::state::drive_flow_log_delivery`]). It publishes
+        // nothing itself and starts nothing when no flow log of the store publishes.
+        crate::state::drive_flow_log_delivery(ctx, &self.engine);
+        response
+    }
+
     /// The response this request is SERVED with: the gates ahead of every operation, then
     /// the modelled operation itself, each answer finished with this service's envelope.
     ///
@@ -1431,11 +1473,13 @@ fn authorization_refusal<Eng: Send + Sync + 'static>(
         &request_conditions::request_conditions(req, operation, &region),
     )
     .err()?;
-    // The refusal's own sentence, closed by the encoded authorization failure message where
-    // the decision carries one — minted into the registry `sts:DecodeAuthorizationMessage`
-    // decodes one from, so a caller that captures the blob off this sentence decodes the very
-    // decision this gate took ([`authorization::refusal_message`]).
-    let message = authorization::refusal_message(engine, operation, &refusal);
+    // The refusal's own sentence, closed by the DETAIL of the decision the gate took: the
+    // encoded authorization failure message where the operation's refusals carry one — minted
+    // into the registry `sts:DecodeAuthorizationMessage` decodes one from, so a caller that
+    // captures the blob off this sentence decodes the very decision this gate took — and
+    // otherwise the pointer at the record of that decision, filed under the authorization id
+    // the pointer names ([`authorization::refusal_message`]).
+    let message = authorization::refusal_message(engine, operation, &region, &refusal);
     let response = smithy_server_runtime::protocol_error_response_with(
         smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },
         ProtocolError::Unauthenticated {

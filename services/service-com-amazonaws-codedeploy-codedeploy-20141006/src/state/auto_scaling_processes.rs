@@ -57,12 +57,13 @@ const AUTO_SCALING_PROCESSES: &[&str] = &[
 /// request naming processes for a deployment group that has no Auto Scaling group
 /// is refused with.
 ///
-/// Fixed text: it names the member, what the member acts on and what the caller has
-/// to add, so no process name, group name or application name stands in it.
+/// Fixed text: it names the member, what the member acts on, the two ways out of the
+/// combination and the retry, so no process name, group name or application name
+/// stands in it.
 pub const NO_AUTO_SCALING_GROUP: &str =
     "autoScalingGroupProcessesToSuspend applies only to instances in an Auto Scaling group, and \
      the deployment group has no Auto Scaling groups. Add an Auto Scaling group to the deployment \
-     group, or remove the parameter.";
+     group or remove autoScalingGroupProcessesToSuspend, and then try again.";
 
 /// `InvalidAutoScalingGroupProcessToSuspendException` (HTTP 400): the sentence
 /// `name` earns for not being a process CodeDeploy suspends during a deployment.

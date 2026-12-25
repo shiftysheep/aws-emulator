@@ -83,17 +83,16 @@ pub fn registry_host_in(region: &str) -> String {
 }
 
 /// The authority this registry publishes a repository of the registry this account owns in
-/// `region` at: that registry's own NAME over the `host:port` of the socket the core
+/// `region` at: the `host:port` of the socket the core
 /// opened for it, read out of the engine's own record of it.
 ///
 /// `Repository$repositoryUri` is read by splitting it on the first `/`: a container client takes
-/// what is ahead of that `/` as the registry, READS the account and the Region out of its labels
-/// and DIALS it — so that half of the value is this registry's documented layout written over an
+/// what is ahead of that `/` as the registry and DIALS it — so that half of the value is an
 /// address this emulator answers that registry at
 /// ([`assert_published_registry_authority`]), never the registry
 /// host AWS serves ([`registry_host_in`], whose zone resolves at Amazon ECR rather than anywhere
 /// near this process). WHICH registry
-/// holds the repository is said by those labels and by the registry that address serves — one
+/// holds the repository is said by the registry that address serves — one
 /// socket per registry, which
 /// [`registry_region_served_at`] reads back — and is reported beside the value by
 /// `Repository$registryId` and `Repository$repositoryArn`. The URL a `docker login` is pointed
@@ -134,13 +133,14 @@ pub fn registry_region_served_at(
     ecr::state::registry_region_served_at(&**engine, authority)
 }
 
-/// The `host:port` of the SOCKET this emulator serves the registry of `region` on — the address
-/// the published authority's labels are written over ([`published_registry_authority`]), read out
+/// The `host:port` of the SOCKET this emulator serves the registry of `region` on — which is the
+/// authority every repository of that registry is published at ([`published_registry_authority`]),
+/// read out
 /// of the engine's own record of it.
 ///
 /// For a suite that holds the TRANSPORT half of a published value: the socket is a `host:port` of
-/// the interface the core binds its listeners on, and the name published over it resolves to that
-/// same interface.
+/// the interface the core binds its listeners on, and the registry's own AWS-shaped name over it
+/// is answered by that same socket.
 pub fn registry_socket_address(engine: &Arc<engine::InMemoryEngine>, region: &str) -> String {
     use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 
@@ -153,23 +153,22 @@ pub fn registry_socket_address(engine: &Arc<engine::InMemoryEngine>, region: &st
         .unwrap_or_else(|| panic!("the registry of {region} must be served on a socket"))
 }
 
-/// RULE: the authority a repository is published at is the REGISTRY's own documented NAME over
-/// an address this emulator answers that registry at, with no scheme and no path. The layout of
-/// the labels is AWS's (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format
-/// is `https://aws_account_id.dkr.ecr.region.amazonaws.com`") — the owning account's 12-digit
-/// registry id, the fixed `dkr` and `ecr` labels and the registry's Region, in that order — so
-/// everything that reads the value for WHICH registry holds the repository recovers the account
-/// and the Region from it. Those labels stand over the ZONE and the PORT of the socket serving
-/// that registry: the zone a resolver answers with the interface the core binds its listeners on
-/// (RFC 6761 reserves `localhost` "and any names falling within '.localhost.'" for it), never a
-/// zone AWS serves its own registries in — a name there resolves at genuine Amazon ECR, which
-/// would send the next push out of the emulated environment with the credential its
-/// `docker login` was issued with. The socket's own bare `host:port` is served beside the name,
-/// for a client that dialled the address rather than resolving it.
+/// RULE: the authority a repository is published at is an ADDRESS this emulator answers that
+/// registry's registry API at — a `host:port` of the interface the core binds its listeners on —
+/// with no scheme and no path. `Repository$repositoryUri` is "The URI for the repository. You can
+/// use this URI for container image `push` and `pull` operations", so the authority a client
+/// splits out of it is DIALLED, and only an address of this process is one a client on this
+/// machine opens a connection to. A registry DNS name of AWS's layout
+/// (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
+/// `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is therefore never published, in any
+/// zone: the zone AWS serves resolves at genuine Amazon ECR, which would send the next push out
+/// of the emulated environment with the credential its `docker login` was issued with, and such a
+/// name under any other zone resolves nowhere at all. That name is SERVED beside the published
+/// address, for a client pointed at that spelling by hand.
 ///
 /// Asserted here, once, because every suite that reads a published repository URI reads the
-/// same authority out of it. WHICH registry holds the repository is said by those labels and by
-/// the registry that address SERVES ([`registry_region_served_at`]) — one socket per registry —
+/// same authority out of it. WHICH registry holds the repository is said by the registry that
+/// address SERVES ([`registry_region_served_at`]) — one socket per registry —
 /// and is reported beside the value by the members modelled for that identity,
 /// `Repository$registryId` and `Repository$repositoryArn`, which is what the suites reading
 /// those assert.
@@ -192,52 +191,21 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
              {authority:?}"
         );
     }
-    // The labels of the registry host AWS publishes, read off the value by a consumer holding
-    // nothing but it: `<registryId>.dkr.ecr.<region>.<zone>`.
-    let labels: Vec<&str> = host.split('.').collect();
+    // An address of this emulator, read by the workspace's one reading of that question: a port
+    // the core assigned a listener and a host of the interface those listeners are bound on.
     assert!(
-        labels.len() >= 5,
-        "case {case:?}: a published authority carries the registry id, the `dkr` and `ecr` \
-         labels, the Region and the zone it is served in, got {authority:?}"
-    );
-    assert_eq!(
-        (labels[0], labels[1], labels[2]),
-        (REGISTRY_ID, "dkr", "ecr"),
-        "case {case:?}: expected the owning account and the fixed registry labels ahead of the \
-         Region of {authority:?}"
-    );
-    assert!(
-        !labels[3].is_empty() && !labels[4..].iter().any(|label| label.is_empty()),
-        "case {case:?}: expected a Region label over a zone of its own in {authority:?}"
-    );
-    let port = service_common::data_plane_addressing::addressed_port(Some(authority));
-    assert!(
-        port.is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port)),
-        "case {case:?}: a published authority carries the port the socket serving that registry \
-         answers on, got {authority:?}"
-    );
-    // The LABELS, read back by this service's own one reading of a registry host: the owning
-    // account's registry id, the fixed `dkr` and `ecr` labels and the registry's Region.
-    let named = ecr::state::registry_host_parts(authority).unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: a published authority carries this registry's own labels, \
-             <registryId>.dkr.ecr.<region>.<zone>, got {authority:?}"
-        )
-    });
-    assert_eq!(
-        named.registry_id, REGISTRY_ID,
-        "case {case:?}: a published authority names the account owning the registry, got \
+        ecr::state::authority_names_a_bound_socket(authority),
+        "case {case:?}: a published authority is a `host:port` of the interface this emulator \
+         binds its listeners on, which is the address a client of this machine reaches, got \
          {authority:?}"
     );
-    // ...over an address this emulator ANSWERS at: the zone the labels stand over is the one a
-    // resolver answers with the interface the core binds its listeners on.
+    // And it is an ADDRESS rather than a registry DNS name: nothing a client of this machine
+    // resolves answers a `<registryId>.dkr.ecr.<region>.<zone>` host, so publishing one would
+    // hand every push and pull a target it cannot connect to.
     assert!(
-        service_common::data_plane_addressing::names_the_loopback_interface(
-            service_common::data_plane_addressing::host_only(authority)
-        ),
-        "case {case:?}: a published authority stands over an address of the interface this \
-         emulator binds its listeners on, which is the address a client of this machine reaches, \
-         got {authority:?}"
+        ecr::state::registry_host_parts(authority).is_none(),
+        "case {case:?}: a published authority is an address this emulator answers at, not a \
+         registry DNS name nothing on this machine resolves, got {authority:?}"
     );
 }
 

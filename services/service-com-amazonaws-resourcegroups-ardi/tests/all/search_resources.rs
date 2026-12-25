@@ -32,7 +32,9 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::group_tags::stored_tags;
-use super::resource_group_lifecycle::{error_code, is_modelled_token, static_group, Emulator};
+use super::resource_group_lifecycle::{
+    error_code, is_modelled_token, queried_group, static_group, Emulator,
+};
 use super::ungroup_resources::sorted;
 
 /// The URI the model binds this operation to
@@ -108,9 +110,9 @@ impl Fixtures {
             ("search-gamma", json!({ "Stage": "Archived", "Version": "4" })),
         ];
         for (name, tags) in tagged {
-            let created = emulator
-                .ok("/groups", &json!({ "Name": name, "Tags": tags }))
-                .await;
+            let mut request = queried_group(name);
+            request["Tags"] = tags;
+            let created = emulator.ok("/groups", &request).await;
             group_arns.insert(name, group_arn(&created));
         }
         for (name, members) in [
@@ -128,13 +130,9 @@ impl Fixtures {
         }
         // Another region's group, tagged like `search-alpha`: a search of one region
         // reaches no other region's resources.
-        let west = emulator
-            .ok_in(
-                "us-west-2",
-                "/groups",
-                &json!({ "Name": "search-west", "Tags": { "Stage": "Test" } }),
-            )
-            .await;
+        let mut west_request = queried_group("search-west");
+        west_request["Tags"] = json!({ "Stage": "Test" });
+        let west = emulator.ok_in("us-west-2", "/groups", &west_request).await;
         Self {
             emulator,
             group_arns,

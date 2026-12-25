@@ -33,14 +33,27 @@
 //!   [`super::organization_management_account`] takes when it falls back to the
 //!   account this emulator presents.
 //!
+//! An account that roster holds is one of the organization's whatever this
+//! service was told about it, so a surface that also has records of its own of
+//! who is in the organization ([`super::organization_accounts`], which
+//! `ListMemberAccounts` reports) weighs an account against the two together
+//! ([`organization_member_accounts`]) rather than against either alone. That
+//! includes the scope of a stored POLICY, whose "all accounts" base is the same
+//! membership ([`policy_scope_in_organization`]): a policy naming no
+//! `IncludeMap` "applies the policy to all accounts except for those specified
+//! by the ExcludeMap" (`Policy$IncludeMap`), and which accounts those are is
+//! Organizations' state too.
+//!
 //! LOCK ORDER: the read takes the Organizations store's lock and hands back an
 //! owned set, so it is made with NO Firewall Manager store guard held — the
 //! one-directional cross-service read this crate's other readers of another
 //! service's store keep to.
 
 use std::collections::BTreeSet;
+use std::time::SystemTime;
 
-use crate::ops::types::InvalidInputException;
+use super::ComAmazonawsFmsAwsfms20180101State;
+use crate::ops::types::{InvalidInputException, Policy};
 
 /// Every account AWS Organizations records as belonging to the organization the
 /// CALLING account belongs to, or `None` when it records no organization for
@@ -80,6 +93,87 @@ pub fn caller_organization_accounts<Eng: Send + Sync + 'static>(
         accounts.extend(store.accounts.keys().cloned());
     }
     Some(accounts)
+}
+
+/// Every account the caller's organization holds, as a request member documented
+/// to name one of them is weighed against: the accounts AWS Organizations records
+/// as belonging to it (`roster`, [`caller_organization_accounts`]) TOGETHER WITH
+/// the accounts this service's own control plane records as the organization's
+/// (`recorded`, [`super::organization_accounts`] — the set `ListMemberAccounts`
+/// reports plus the accounts the discovered-resource inventory holds resources
+/// in).
+///
+/// Who belongs to an organization is Organizations' own state, so an account it
+/// records as belonging to the caller's organization IS one of the organization's
+/// whatever this service has been told about it — it needs no administrator
+/// record, no policy scope map naming it and no resource of its own here. And
+/// where Organizations records no organization for this caller at all (`roster`
+/// `None`, which is "unknown" rather than "empty") there is no roster to resolve
+/// an account against, so what this service itself records is the whole answer —
+/// the same stance [`non_member_account_refusal`] takes.
+///
+/// LOCK ORDER: `roster` is read with NO Firewall Manager store guard held and
+/// `recorded` under it, so this takes the two as values and holds neither lock.
+pub fn organization_member_accounts(
+    roster: Option<BTreeSet<String>>,
+    recorded: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut accounts = recorded;
+    if let Some(roster) = roster {
+        accounts.extend(roster);
+    }
+    accounts
+}
+
+/// The accounts of the caller's organization the stored `policy` applies to:
+/// [`ComAmazonawsFmsAwsfms20180101State::policy_scope_accounts_within`] resolved
+/// against the organization's MEMBERSHIP — what this service itself records
+/// about the organization ([`super::organization_accounts`]'s store half, the
+/// set `ListMemberAccounts` reports) together with the roster AWS Organizations
+/// holds ([`organization_member_accounts`]).
+///
+/// This is the resolution every reader narrowed by a (policy, member account)
+/// pair answers from. `Policy$IncludeMap` documents that a policy naming no
+/// `IncludeMap` applies "to all accounts except for those specified by the
+/// ExcludeMap", and who those accounts are is Organizations' own state — so an
+/// account it records as belonging to the caller's organization is one of the
+/// organization's however little this service has been told about it, exactly as
+/// it is for every other member documented to name an account of that
+/// organization.
+///
+/// LOCK ORDER: `roster` is [`caller_organization_accounts`], read by the caller
+/// BEFORE this store's guard is taken, so this takes it as a value and holds
+/// only the guard it was handed `store` under.
+pub fn policy_scope_in_organization(
+    store: &ComAmazonawsFmsAwsfms20180101State,
+    policy: &Policy,
+    roster: Option<BTreeSet<String>>,
+    now: SystemTime,
+) -> BTreeSet<String> {
+    store.policy_scope_accounts_within(
+        policy,
+        organization_member_accounts(roster, store.member_accounts(now)),
+        now,
+    )
+}
+
+/// Whether the stored `policy` applies to the member account `account`, resolved
+/// against the organization's membership ([`policy_scope_in_organization`]).
+///
+/// The ONE resolution an operation that reports about a (policy, member account)
+/// pair makes: Firewall Manager evaluates a policy only against the accounts it
+/// applies to, so an account outside that scope has no evaluation of this policy
+/// to report — the modelled not-found rather than an empty report.
+///
+/// LOCK ORDER: as [`policy_scope_in_organization`].
+pub fn policy_applies_to_organization_account(
+    store: &ComAmazonawsFmsAwsfms20180101State,
+    policy: &Policy,
+    account: &str,
+    roster: Option<BTreeSet<String>>,
+    now: SystemTime,
+) -> bool {
+    policy_scope_in_organization(store, policy, roster, now).contains(account)
 }
 
 /// The refusal of a request member documented to name an account of the caller's

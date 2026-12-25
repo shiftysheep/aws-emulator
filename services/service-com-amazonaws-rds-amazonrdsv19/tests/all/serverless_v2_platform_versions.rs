@@ -50,6 +50,13 @@ const ACTION: &str = "DescribeServerlessV2PlatformVersions";
 /// member="Engine")`).
 const SERVERLESS_V2_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
 
+/// EVERY cluster engine this report publishes platform versions for: the two Aurora engines
+/// above and the graph engine, which runs its own serverless form on the same
+/// service-managed platform and whose clusters this same front door creates and reports a
+/// `ServerlessV2PlatformVersion` for. The report's own entries are stated against this list;
+/// the rows that create an AURORA cluster stay with the list above.
+const PLATFORM_ENGINES: [&str; 3] = ["aurora-mysql", "aurora-postgresql", "neptune"];
+
 /// The two values `Status` publishes: "`enabled` - The platform version is in use.
 /// `disabled` - The platform version is not in use."
 /// (`smithy_query(query="doc",shape="ServerlessV2PlatformVersionInfo",member="Status")`).
@@ -215,8 +222,8 @@ async fn every_entry_is_a_platform_version_of_an_engine_that_runs_serverless_v2(
     for entry in &catalogue {
         let case = format!("{} {}", entry.engine, entry.version);
         assert!(
-            SERVERLESS_V2_ENGINES.contains(&entry.engine.as_str()),
-            "case {case:?}: expected one of the engines {SERVERLESS_V2_ENGINES:?}, got {:?}",
+            PLATFORM_ENGINES.contains(&entry.engine.as_str()),
+            "case {case:?}: expected one of the engines {PLATFORM_ENGINES:?}, got {:?}",
             entry.engine
         );
         assert!(
@@ -268,7 +275,7 @@ async fn every_entry_is_a_platform_version_of_an_engine_that_runs_serverless_v2(
     // Per engine: exactly one default, versions NEWEST first, and a capacity window that never
     // narrows as the version rises — a later platform version carries at least the capacity
     // of an earlier one.
-    for engine in SERVERLESS_V2_ENGINES {
+    for engine in PLATFORM_ENGINES {
         let versions: Vec<&Platform> = catalogue
             .iter()
             .filter(|entry| entry.engine == engine)
@@ -319,7 +326,7 @@ async fn every_entry_is_a_platform_version_of_an_engine_that_runs_serverless_v2(
 
     // The platform sits UNDER the engine, so each engine publishes the same platform
     // versions.
-    let per_engine: Vec<Vec<String>> = SERVERLESS_V2_ENGINES
+    let per_engine: Vec<Vec<String>> = PLATFORM_ENGINES
         .iter()
         .map(|engine| {
             catalogue
@@ -852,7 +859,7 @@ async fn each_engines_platform_versions_are_served_newest_first() {
             reading.case
         );
 
-        for engine in SERVERLESS_V2_ENGINES {
+        for engine in PLATFORM_ENGINES {
             let numbers: Vec<u32> = entries
                 .iter()
                 .filter(|entry| entry.engine == engine)

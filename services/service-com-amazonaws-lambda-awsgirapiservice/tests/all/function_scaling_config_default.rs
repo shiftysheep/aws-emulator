@@ -7,9 +7,10 @@
 //! from the moment the function exists, so every qualifier of a function whose
 //! configuration names a capacity provider reports a scaling configuration straight away —
 //! the service-managed floor of execution environments, with no maximum, because nothing
-//! caps the function until a caller asks for a cap — as BOTH the configuration in effect and
-//! the one requested for it, the service having asked for its own. A
-//! `PutFunctionScalingConfig` call on a
+//! caps the function until a caller asks for a cap — as the configuration IN EFFECT. It
+//! reports NO requested configuration: "the scaling configuration that was requested for the
+//! function" is an outstanding request, and nobody has asked for anything on such a
+//! qualifier. A `PutFunctionScalingConfig` call on a
 //! qualifier REPLACES what the service manages for that qualifier alone, and reading
 //! changes nothing a later caller sees. (A function that runs on no capacity provider is
 //! outside the surface these operations serve at all; its refusal is covered by
@@ -395,9 +396,9 @@ async fn unconfigured_qualifier_reports_the_service_managed_configuration() {
         );
         assert_eq!(
             answer.at("/RequestedFunctionScalingConfig"),
-            expected_default(),
-            "case {:?}: the service-managed configuration is the one asked for before a call \
-             asks for anything, got {}",
+            Value::Null,
+            "case {:?}: nothing is outstanding before a call asks for anything, so no requested \
+             configuration is reported, got {}",
             case.name,
             answer.text()
         );

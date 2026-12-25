@@ -163,6 +163,42 @@ pub fn default_sender_refusal(
         .then_some(DEFAULT_SENDER_CONFIGURATION_SET_MESSAGE)
 }
 
+/// The sentence a configuration that sends through the CALLER's own Amazon SES without
+/// naming the identity to send from is refused with.
+///
+/// Fixed text: it names what is missing and the sending account that requires it, and
+/// nothing of the pool or the request.
+pub const DEVELOPER_SENDER_SOURCE_ARN_MESSAGE: &str =
+    "Source ARN is required to use DEVELOPER email sending owner";
+
+/// The refusal a pool's `EmailConfiguration` owes the caller's OWN Amazon SES account, or
+/// `None` where it names the identity such a send goes out from.
+///
+/// The mirror of [`default_sender_refusal`]: the `DEVELOPER` account sends the pool's mail
+/// through the caller's own Amazon SES, FROM a verified identity of that account —
+/// `EmailConfigurationType.SourceArn` is "the ARN of a verified email address or an address
+/// from a verified domain in Amazon SES", "required if `EmailSendingAccount` is `DEVELOPER`"
+/// (this service's model) — so a configuration that names that account and no identity
+/// describes a sender nothing could ever send as, and is refused rather than stored.
+///
+/// Read off the account the pool would send under, as every other reading of this structure
+/// is: a configuration that names no account sends through the built-in one and owes nothing
+/// here. An EMPTY `SourceArn` names no identity either, so it is the absence it is.
+#[must_use]
+pub fn developer_sender_refusal(
+    configuration: Option<&EmailConfigurationType>,
+) -> Option<&'static str> {
+    let configuration = configuration?;
+    if sends_with_built_in_email_account(configuration) {
+        return None;
+    }
+    configuration
+        .source_arn
+        .as_deref()
+        .is_none_or(str::is_empty)
+        .then_some(DEVELOPER_SENDER_SOURCE_ARN_MESSAGE)
+}
+
 /// The sentence a request that configures email message MFA on a pool sending through
 /// the built-in email account is refused with.
 ///
@@ -389,6 +425,63 @@ mod tests {
                      through the built-in account ({built_in}), got {mfa:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: the caller's own Amazon SES sends a pool's mail FROM a verified identity of
+    /// that account, so a configuration naming `DEVELOPER` without one is refused, while
+    /// the built-in account requires none.
+    ///
+    /// The rows differ along which sending account is named, whether an identity is named
+    /// beside it, whether that identity is an EMPTY value, and whether a configuration is
+    /// carried at all.
+    #[test]
+    fn the_callers_own_sending_account_requires_an_identity_to_send_from() {
+        let configuration = |account: Option<&str>, source_arn: Option<&str>| {
+            EmailConfigurationType {
+                email_sending_account: account.map(str::to_string),
+                source_arn: source_arn.map(str::to_string),
+                ..EmailConfigurationType::default()
+            }
+        };
+        let identity = format!(
+            "arn:aws:ses:us-east-1:{}:identity/example.com",
+            ::engine::emulator_account_id()
+        );
+        let rows: Vec<(&str, Option<EmailConfigurationType>, Option<&str>)> = vec![
+            (
+                "the caller's own account with no identity",
+                Some(configuration(Some("DEVELOPER"), None)),
+                Some(DEVELOPER_SENDER_SOURCE_ARN_MESSAGE),
+            ),
+            (
+                "the caller's own account with an empty identity",
+                Some(configuration(Some("DEVELOPER"), Some(""))),
+                Some(DEVELOPER_SENDER_SOURCE_ARN_MESSAGE),
+            ),
+            (
+                "the caller's own account naming an identity",
+                Some(configuration(Some("DEVELOPER"), Some(&identity))),
+                None,
+            ),
+            (
+                "the built-in account, which needs none",
+                Some(configuration(Some(DEFAULT_EMAIL_SENDING_ACCOUNT), None)),
+                None,
+            ),
+            (
+                "no sending account named, which is the built-in one",
+                Some(configuration(None, None)),
+                None,
+            ),
+            ("no configuration at all", None, None),
+        ];
+        for (case, requested, expected) in rows {
+            let actual = developer_sender_refusal(requested.as_ref());
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
         }
     }
 }

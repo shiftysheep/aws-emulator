@@ -744,10 +744,11 @@ async fn an_update_during_a_schema_creation_is_refused_then_allowed() {
             "case {case}: expected UpdateType 200 once the creation is performed, got {updated:?}"
         );
         // The update's own projection carries no `name` — the read below does — so the
-        // members asserted here are the ones it carries.
+        // members asserted here are the ones it carries. The description the replacement is
+        // written with is not among them: AppSync keeps no description for a type a caller
+        // states.
         for (member, expected) in [
             ("definition", json!(replacement)),
-            ("description", json!("Updated after the creation.")),
             ("format", json!(state::SDL_FORMAT)),
         ] {
             assert_eq!(
@@ -756,6 +757,11 @@ async fn an_update_during_a_schema_creation_is_refused_then_allowed() {
                 updated.body["type"][member]
             );
         }
+        assert!(
+            updated.body["type"]["description"].is_null(),
+            "case {case}: expected no description member at all, got {:?}",
+            updated.body["type"]["description"]
+        );
         assert!(
             updated.body["type"]["name"].is_null(),
             "case {case}: expected no name member at all, got {:?}",

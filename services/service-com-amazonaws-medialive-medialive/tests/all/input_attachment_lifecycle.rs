@@ -664,6 +664,211 @@ async fn a_retried_create_attaches_its_input_once() {
     }
 }
 
+/// What refuses the first create of one row of
+/// [`a_refused_create_records_no_idempotency_token`] — a different refusal class
+/// each, repaired without touching the token the body carries.
+#[derive(Clone, Copy, Debug)]
+enum Refused {
+    /// The input the body attaches is already held by another channel, repaired
+    /// by deleting that channel: the sequence this suite is about.
+    AttachedInput,
+    /// The body attaches no input at all, repaired by attaching one.
+    NoAttachment,
+    /// The body describes a configuration this service could not run, repaired
+    /// by declaring the encoder settings it left out.
+    NoEncoderSettings,
+}
+
+/// Rule: a `CreateChannel` the service REFUSES writes nothing a later create can
+/// see — neither a channel nor a record of the request's `@idempotencyToken`
+/// `RequestId` — so once whatever refused it is gone the same body, carrying the
+/// same token, is accepted, mints a channel of its own and settles in `IDLE`;
+/// the token belongs to the create that really RAN, so a repeat of that body
+/// answers with the channel it created rather than minting a second one.
+///
+/// This is the leg the refuse / delete / recreate sequence turns on: a refusal
+/// that recorded the caller's token would answer the repeated create with the
+/// channel the refusal never created, leaving a client polling a channel that
+/// cannot settle instead of getting the 201 the accepted create earns.
+///
+/// The rows span the refusal classes a create can earn, because the rule is
+/// about every refusal and not about one of them: the attachment conflict (409,
+/// repaired by deleting the channel that holds the input), a request that
+/// attaches nothing (400, repaired by attaching the input) and a configuration
+/// the service could not run (422, repaired by declaring the encoder settings).
+#[tokio::test]
+async fn a_refused_create_records_no_idempotency_token() {
+    // The one token every create of a row carries, refused and accepted alike:
+    // as far as the service is concerned they are the same request.
+    const TOKEN: &str = "the-token-the-client-chose";
+    // The name the refused body, and then the accepted one, carries.
+    const NAME: &str = "replacement";
+
+    // (case, what refuses the first create, the status and the modelled error
+    // shape that refusal earns)
+    let table: [(&str, Refused, u16, &str); 3] = [
+        (
+            "an input another channel holds",
+            Refused::AttachedInput,
+            409,
+            "ConflictException",
+        ),
+        (
+            "no attachment at all",
+            Refused::NoAttachment,
+            400,
+            "BadRequestException",
+        ),
+        (
+            "no encoder settings",
+            Refused::NoEncoderSettings,
+            422,
+            "UnprocessableEntityException",
+        ),
+    ];
+
+    for (case, refused, expected_status, expected_code) in table {
+        let router = medialive();
+        let input = create_input(&router, case, input_body("feed", "URL_PULL")).await;
+        let input_id = input["id"].as_str().unwrap_or_default().to_string();
+
+        // Only the conflict row needs a channel holding the input; the others
+        // are refused for the request itself.
+        let holder = if matches!(refused, Refused::AttachedInput) {
+            let (status, held) = create_channel(
+                &router,
+                json!({
+                    "name": "holder",
+                    "encoderSettings": channel_encoder_settings(),
+                    "inputAttachments": [attachment("feed", &input_id)],
+                }),
+            )
+            .await;
+            assert_eq!(
+                status, 201,
+                "case {case:?}: CreateChannel \"holder\": expected 201, got {status}: {held}"
+            );
+            let holder = held["channel"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            channel_in_state(&router, case, &holder, "IDLE").await;
+            Some(holder)
+        } else {
+            None
+        };
+
+        let mut body = json!({
+            "name": NAME,
+            "requestId": TOKEN,
+            "encoderSettings": channel_encoder_settings(),
+            "inputAttachments": [attachment("feed", &input_id)],
+        });
+        match refused {
+            Refused::AttachedInput => {}
+            // An attachment list the body already carries is sent as it stands,
+            // the empty one included (`crate::wire`), so this request really
+            // attaches nothing.
+            Refused::NoAttachment => body["inputAttachments"] = json!([]),
+            Refused::NoEncoderSettings => {
+                body.as_object_mut()
+                    .expect("the body is a JSON object")
+                    .remove("encoderSettings");
+            }
+        }
+
+        let (status, refusal) = create_channel(&router, body.clone()).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected the create to be refused with {expected_status}, got \
+             {status}: {refusal}"
+        );
+        assert_eq!(
+            error_code(status, &refusal),
+            expected_code,
+            "case {case:?}: expected the modelled {expected_code}, got {refusal}"
+        );
+        if let Refused::AttachedInput = refused {
+            assert_eq!(
+                error_message(&refusal),
+                input_already_attached_message(&input_id),
+                "case {case:?}: expected the message {:?}, got {:?}",
+                input_already_attached_message(&input_id),
+                error_message(&refusal)
+            );
+        }
+        let listed = listed_channels(&router, case).await;
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|channel| channel["name"] == json!(NAME))
+                .count(),
+            0,
+            "case {case:?}: expected the refused name to be absent from ListChannels, got {listed:?}"
+        );
+
+        // Whatever refused the create is repaired, and the token is left
+        // exactly as the refused request spelled it.
+        match refused {
+            Refused::AttachedInput => {
+                let held = holder
+                    .clone()
+                    .expect("the conflict row created the channel that holds the input");
+                let (status, deleting) =
+                    call(&router, "DELETE", &format!("/prod/channels/{held}"), None).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: DeleteChannel: expected 200, got {status}: {deleting}"
+                );
+                input_in_state(&router, case, &input_id, "DETACHED").await;
+            }
+            Refused::NoAttachment => {
+                body["inputAttachments"] = json!([attachment("feed", &input_id)]);
+            }
+            Refused::NoEncoderSettings => {
+                body["encoderSettings"] = channel_encoder_settings();
+            }
+        }
+
+        let (status, created) = create_channel(&router, body.clone()).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the repaired body to be accepted, got {status}: {created}"
+        );
+        let created_id = created["channel"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !created_id.is_empty() && Some(&created_id) != holder.as_ref(),
+            "case {case:?}: expected the accepted create to mint a channel of its own, got \
+             {created_id:?} beside the holder {holder:?}"
+        );
+        channel_in_state(&router, case, &created_id, "IDLE").await;
+
+        // Only now is the token spent: the same body answers with the channel
+        // the accepted create made rather than minting a second one.
+        let (status, retried) = create_channel(&router, body).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the retried create to be accepted, got {status}: {retried}"
+        );
+        assert_eq!(
+            retried["channel"]["id"],
+            json!(created_id),
+            "case {case:?}: expected the retry to answer the channel {created_id:?}, got {:?}",
+            retried["channel"]["id"]
+        );
+        let read = describe_input(&router, case, &input_id).await;
+        assert_eq!(
+            read["attachedChannels"],
+            json!([created_id]),
+            "case {case:?}: expected the input to be held by that one channel, got {:?}",
+            read["attachedChannels"]
+        );
+    }
+}
+
 /// Rule: an input security group is not deleted while inputs still use it, so
 /// `DeleteInputSecurityGroup` is refused with 409 `ConflictException` carrying
 /// "Input Security Group <id> cannot be deleted because it is still being used

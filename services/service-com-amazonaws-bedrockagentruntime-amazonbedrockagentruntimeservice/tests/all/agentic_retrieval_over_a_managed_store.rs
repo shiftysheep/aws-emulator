@@ -613,15 +613,25 @@ async fn a_request_past_the_iteration_ceiling_is_refused() {
 /// RULE: a memory configuration says WHAT the retrieval reads from the memory it names —
 /// either the session whose history is restored or the long-term namespaces the agent may
 /// retrieve from — so one that says neither is refused for that rule, whatever the AgentCore
-/// planes hold, while one that does say it is resolved against those planes and a memory the
-/// account does not hold is reported as the missing resource it is.
+/// planes hold, while one that does say it is resolved against those planes and a `memoryId`
+/// they do not resolve is refused on the member itself, naming the account the container was
+/// looked for in.
 #[tokio::test]
 async fn a_memory_configuration_has_to_say_what_it_reads() {
     let managed = Managed::new("agentic-memory").await;
 
+    /// The sentence a `memoryId` the owning planes do not resolve is refused with: fixed text
+    /// around the identifier the request carried and the account it was looked for in.
+    fn unresolved_memory(memory_id: &str) -> String {
+        format!(
+            "Memory resource {memory_id} not found in account {}",
+            engine::EMULATOR_ACCOUNT_ID
+        )
+    }
+
     // (case, the memoryConfiguration the request carries, the status the refusal answers,
     // the error class it answers under, the whole sentence it states)
-    let rows: Vec<(&str, Value, u16, &str, &str)> = vec![
+    let rows: Vec<(&str, Value, u16, &str, String)> = vec![
         (
             "a memory configuration naming neither leg",
             json!({ "memoryId": "Memory-abcdefghij" }),
@@ -630,7 +640,8 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
             // The sentence this error class is worded with on the wire, naming the member
             // and both alternatives.
             "memoryConfiguration must include at least one of sessionBinding (short-term \
-             memory) or retrievalConfigs (long-term memory).",
+             memory) or retrievalConfigs (long-term memory)."
+                .to_string(),
         ),
         (
             "a long-term configuration naming no namespace at all",
@@ -641,7 +652,8 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
             400,
             "ValidationException",
             "memoryConfiguration.retrievalConfigs entries must specify either namespace or \
-             namespacePath.",
+             namespacePath."
+                .to_string(),
         ),
         (
             // Six expressions, one past the bound the plane that evaluates them states: the
@@ -663,7 +675,8 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
             400,
             "ValidationException",
             "memoryConfiguration.retrievalConfigs entries carry at most 5 metadataFilters \
-             expressions; got 6.",
+             expressions; got 6."
+                .to_string(),
         ),
         (
             "a memory configuration naming the session to continue",
@@ -671,9 +684,9 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
                 "memoryId": "Memory-abcdefghij",
                 "sessionBinding": { "actorId": "actor-1", "sessionId": "session-1" },
             }),
-            404,
-            "ResourceNotFoundException",
-            "Memory not found: Memory-abcdefghij",
+            400,
+            "ValidationException",
+            unresolved_memory("Memory-abcdefghij"),
         ),
         (
             "a memory configuration naming a long-term namespace to read",
@@ -681,9 +694,9 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
                 "memoryId": "Memory-abcdefghij",
                 "retrievalConfigs": [{ "namespace": "support/tickets" }],
             }),
-            404,
-            "ResourceNotFoundException",
-            "Memory not found: Memory-abcdefghij",
+            400,
+            "ValidationException",
+            unresolved_memory("Memory-abcdefghij"),
         ),
     ];
 

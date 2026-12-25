@@ -21,6 +21,10 @@ use super::*;
 /// * A record at every level the model's `PlaceType` enum names, because
 ///   `Filter.IncludePlaceTypes` selects among them and a structured query resolves
 ///   at the granularity of the component it supplies ([`COMPONENT_GRANULARITY`]).
+/// * A main street address with SECONDARY addresses inside it, because
+///   `SecondaryAddresses` reports "all secondary addresses that are associated
+///   with a main address" and `MainAddress` the other way round, which only a
+///   building the data holds several addresses of can answer.
 /// * SEVERAL places per business chain and per category inside one area, so a page
 ///   of N results and a category search have something to fill them with.
 /// * Places at VARIED distances around each anchor position, so a `QueryRadius`
@@ -680,6 +684,50 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_categories(&[("coffee_shop", "Coffee Shop")])
         .with_food_types(&["Coffee"])
         .with_opening_hours(&["Mon-Sun: 06:30 - 19:00"])
+        .in_time_zone(pacific),
+    ]);
+
+    // --- A multi-unit building: a main street address and the SECONDARY
+    // --- addresses inside it.
+    //
+    // "A secondary address is one that includes secondary designators, such as a
+    // Suite or Unit Number, Building, or Floor information"
+    // (`GetPlaceResponse$SecondaryAddresses`), and the place data's coverage of
+    // them is published for AUS, CAN, NZL, USA and PRI, so the building the
+    // catalog holds them for is a United States one. Each suite is a record of
+    // its own: the building's street address with its own designator, addressed
+    // at its own point inside the building.
+    let second_avenue = street_in(&seattle, "1301", "2nd Ave", "98101", Some("Downtown"));
+    let suite = |designator: &str, number: &str| AddressRecord {
+        secondary_address_components: vec![SecondaryAddressComponentRecord::new(
+            designator, number,
+        )],
+        ..second_avenue.clone()
+    };
+    let second_avenue_position = [-122.336_600, 47.608_600];
+    places.extend([
+        PlaceRecord::new(
+            "1301 Second Avenue",
+            PLACE_TYPE_POINT_ADDRESS,
+            second_avenue_position,
+            second_avenue.clone(),
+        )
+        .in_time_zone(pacific),
+        // Each suite is addressed at its own point inside the building, the way
+        // the place data holds a position for every address it carries.
+        PlaceRecord::new(
+            "1301 Second Avenue Suite 1200",
+            PLACE_TYPE_SECONDARY_ADDRESS,
+            [-122.336_620, 47.608_640],
+            suite("Ste", "1200"),
+        )
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "1301 Second Avenue Suite 2500",
+            PLACE_TYPE_SECONDARY_ADDRESS,
+            [-122.336_570, 47.608_560],
+            suite("Ste", "2500"),
+        )
         .in_time_zone(pacific),
     ]);
 

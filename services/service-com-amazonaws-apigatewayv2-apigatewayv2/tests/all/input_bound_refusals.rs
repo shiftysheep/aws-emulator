@@ -17,7 +17,11 @@
 //! > the member the collection arrived in and lists the two length requirements, and writes
 //! > nothing. WHO states the report decides the member it names: the ARN-addressed tag plane
 //! > is fronted by the resource-tagging layer, which states the tags the call ADDS, while a
-//! > create states its own member.
+//! > create states its own member. The layer in front of this plane does not pass a
+//! > request-validation report on bare: the PAYLOAD of such a refusal is the one-member JSON
+//! > document it rendered the report into, with the apostrophes the report quotes with escaped
+//! > on top of the JSON encoding — the quoting a client undoes before it parses the document,
+//! > and the framing `tests/all/tag_entry_bound_refusals.rs` pins byte for byte.
 //!
 //! > **A JWT authorizer's identity source is ONE request header or request query-string
 //! > selection expression.** "For JWT, a single entry that specifies where to extract the
@@ -57,11 +61,12 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call, call_reading_headers, emulator, error_code};
+use crate::api_lifecycle::{as_str, call, emulator};
 use crate::domain_name_lifecycle::certificate_arn;
 use crate::path_label::addressed;
 use crate::portal_lifecycle::portal_content;
 use crate::resource_tag_removal::{taggable_resources, TAGS};
+use crate::tag_entry_bound_refusals::{refusal_a_client_reads, wire_call, WireAnswer};
 
 /// The error code every refusal below carries, in the body's `__type` and in the
 /// `x-amzn-errortype` header a restJson1 client resolves the shape from.
@@ -102,9 +107,12 @@ fn timeout_refusal(max: i32) -> String {
     format!("Timeout should be between 50 ms and {max} ms")
 }
 
-/// Send one request and assert the refusal END TO END: the status, the error code in the
-/// body AND on the response headers, and the message. Answers the response headers, so a
-/// caller can judge the framing of the envelope as well.
+/// Send one request and assert the refusal END TO END: the status, the error class in the
+/// header a restJson1 client resolves the shape from, and the refusal a client reads out of the
+/// payload — whichever framing that payload travelled in, since a request-validation report the
+/// resource-tagging layer states is handed on in that layer's own document
+/// ([`refusal_a_client_reads`]; `tests/all/tag_entry_bound_refusals.rs` pins those bytes).
+/// Answers what arrived on the wire, so a caller can judge the framing of the payload as well.
 async fn assert_refused(
     emulator: &MultiServiceRouter,
     case: &str,
@@ -112,43 +120,40 @@ async fn assert_refused(
     uri: &str,
     body: Option<Value>,
     message: &str,
-) -> http::HeaderMap {
-    let (status, headers, answer) = call_reading_headers(emulator, method, uri, body).await;
+) -> WireAnswer {
+    let answered = wire_call(emulator, method, uri, body).await;
+    let payload = String::from_utf8_lossy(&answered.body).to_string();
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected 400 from {method} {uri}, got {status} {answer}"
+        answered.status, 400,
+        "case {case:?}: expected 400 from {method} {uri}, got {} {payload}",
+        answered.status
     );
     assert_eq!(
-        error_code(&answer),
-        BAD_REQUEST,
-        "case {case:?}: expected {BAD_REQUEST}, got {answer}"
-    );
-    assert_eq!(
-        headers
-            .get("x-amzn-errortype")
-            .and_then(|value| value.to_str().ok()),
+        answered.error_shape.as_deref(),
         Some(BAD_REQUEST),
-        "case {case:?}: expected {BAD_REQUEST} on the response headers, got {headers:?}"
+        "case {case:?}: expected {BAD_REQUEST} on the response headers, got {:?}",
+        answered.error_shape
     );
     assert_eq!(
-        as_str(&answer, "message"),
+        refusal_a_client_reads(case, &answered.body),
         message,
-        "case {case:?}: expected the refusal {message:?}, got {answer}"
+        "case {case:?}: expected the refusal {message:?}, got {payload:?}"
     );
-    headers
+    answered
 }
 
-/// Assert the answer STATES the length of the envelope it carries, which is what a client
+/// Assert the answer STATES the length of the payload it carries, which is what a client
 /// reads the message end from.
-fn assert_states_envelope_length(case: &str, headers: &http::HeaderMap) {
-    let stated_length = headers
-        .get("content-length")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<usize>().ok());
+fn assert_states_envelope_length(case: &str, answered: &WireAnswer) {
+    assert_eq!(
+        answered.stated_length,
+        Some(answered.body.len()),
+        "case {case:?}: expected the refusal to state the length of the payload it carries ({})",
+        answered.body.len()
+    );
     assert!(
-        stated_length.is_some_and(|length| length > 0),
-        "case {case:?}: expected the refusal to state the length of the envelope it carries, \
-         got {stated_length:?}"
+        !answered.body.is_empty(),
+        "case {case:?}: expected the refusal to carry a payload at all"
     );
 }
 
@@ -234,7 +239,7 @@ async fn a_tag_write_refuses_a_key_outside_the_published_window_and_writes_nothi
     for target in &targets {
         for (form, tags, rendered) in out_of_bound_keys() {
             let case = format!("{form} written onto {}", target.kind);
-            let headers = assert_refused(
+            let answered = assert_refused(
                 &emulator,
                 &case,
                 "POST",
@@ -243,9 +248,9 @@ async fn a_tag_write_refuses_a_key_outside_the_published_window_and_writes_nothi
                 &tag_key_refusal(ADDED_TAGS, &rendered),
             )
             .await;
-            // The recorded answer to this write carries a JSON envelope and states its
+            // The recorded answer to this write carries a JSON payload and states its
             // length, where the accepted write carries no content at all.
-            assert_states_envelope_length(&case, &headers);
+            assert_states_envelope_length(&case, &answered);
         }
 
         // An offending key BESIDE a storable one: the collection is refused as a whole, so
@@ -771,7 +776,7 @@ async fn an_integration_timeout_is_held_to_the_window_its_apis_protocol_has() {
         ),
     ];
     for (case, protocol, api_id, timeout, stated_max, worded_by_the_handler) in &refused {
-        let headers = assert_refused(
+        let answered = assert_refused(
             &emulator,
             case,
             "POST",
@@ -785,7 +790,7 @@ async fn an_integration_timeout_is_held_to_the_window_its_apis_protocol_has() {
             // error channel, so the envelope it carries states its length. The rows outside
             // the MODELLED window are refused before any handler runs, at the framework's
             // own refusal seam, which this service does not reframe.
-            assert_states_envelope_length(case, &headers);
+            assert_states_envelope_length(case, &answered);
         }
     }
 

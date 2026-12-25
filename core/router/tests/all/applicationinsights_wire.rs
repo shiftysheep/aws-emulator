@@ -534,7 +534,7 @@ pub(crate) fn poll_until(case: &str, what: &str, mut ready: impl FnMut() -> bool
 
 /// `POST /groups` — Resource Groups' own `CreateGroup`, in `region`, with the
 /// service configuration the caller needs (none, for a group nothing is grouped
-/// into by hand).
+/// into by hand, which is then defined by a resource query instead).
 pub(crate) fn create_group(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
@@ -543,10 +543,25 @@ pub(crate) fn create_group(
     configuration: Option<Value>,
 ) {
     let mut body = json!({ "Name": name });
-    if let Some(configuration) = configuration {
-        body.as_object_mut()
-            .expect("the request is a JSON object")
-            .insert("Configuration".to_string(), configuration);
+    match configuration {
+        Some(configuration) => {
+            body.as_object_mut()
+                .expect("the request is a JSON object")
+                .insert("Configuration".to_string(), configuration);
+        }
+        // A create DEFINES the group's membership with a resource query or a service
+        // configuration, so a group that carries no configuration carries a query.
+        None => {
+            body.as_object_mut()
+                .expect("the request is a JSON object")
+                .insert(
+                    "ResourceQuery".to_string(),
+                    json!({
+                        "Type": "TAG_FILTERS_1_0",
+                        "Query": "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":[]}"
+                    }),
+                );
+        }
     }
     let answer = resource_groups(router, runtime, region, "/groups", body);
     assert_eq!(

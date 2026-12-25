@@ -4,16 +4,17 @@
 //! source its `SourceDBInstanceArn` names: the replication of that source's automated backups
 //! into the Region the call was made to, read from the Region and identifier the ARN carries.
 //!
-//! The rule under test: the member names the resource the call is about, so the instance its
-//! ARN names is RESOLVED before any state is judged — an ARN naming no DB instance of the Region
-//! it points at earns the modelled `DBInstanceNotFoundFault` (awsQuery code
+//! The rule under test: the member names the resource the call is about, and the lookup it asks
+//! for is the CROSS-REGION one — an ARN pointing at a Region OTHER than the one the call was made
+//! to and naming no DB instance there earns the modelled `DBInstanceNotFoundFault` (awsQuery code
 //! `DBInstanceNotFound`, HTTP 404) under the Region-qualified sentence `Requested DB Instance
 //! <identifier> not found in source region <region>`, from BOTH legs of the pair, which read
 //! that one member one way. The modelled `InvalidDBInstanceStateFault` (awsQuery code
 //! `InvalidDBInstanceState`, HTTP 400), worded `DB Instance <SourceDBInstanceArn> is not
 //! replicating to the current region.` over the ARN the request carried, is what the stop
-//! answers for an instance that DOES exist and that the Region of the call holds no replication
-//! in force from.
+//! answers for every source the Region of the call replicates nothing from — including one named
+//! by an ARN of that Region itself, which replicates nothing into itself and so asks for no
+//! cross-Region lookup at all.
 //!
 //! The rows span what the rule generalises over: the Region the ARN points at against the
 //! Region of the call, an identifier that exists in ANOTHER Region than the ARN names, an ARN
@@ -132,15 +133,6 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
             source_region: "ap-southeast-2",
         },
         NoSuchSource {
-            // An ARN with an EMPTY Region segment names no Region other than the one the
-            // request was signed for, so that is the Region the source is looked for in.
-            case: "a source ARN carrying no Region segment",
-            request_region: "ca-central-1",
-            source_arn: format!("arn:aws:rds::{ACCOUNT}:db:emu-stop-src-region-less"),
-            identifier: "emu-stop-src-region-less",
-            source_region: "ca-central-1",
-        },
-        NoSuchSource {
             // The identifier is named as the REQUEST spelled it, while the Region is the one
             // the lookup consulted, which this service folds to its published lowercase form.
             case: "a source ARN whose Region segment is upper-cased",
@@ -208,10 +200,11 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
     }
 }
 
-/// RULE (the other side): a stop whose source instance EXISTS and that names no replication
-/// into the Region of the call is refused the STATE fault over the ARN the request carried — so
-/// the state fault answers an instance that is there and in no state to be stopped, while the
-/// not-found fault answers one that is not there at all.
+/// RULE (the other side): a stop that names no replication into the Region of the call is
+/// refused the STATE fault over the ARN the request carried — whether the source exists there,
+/// exists elsewhere, or does not exist at all — because a source of the Region of the call asks
+/// for no cross-Region lookup; the not-found fault answers only an ARN pointing at ANOTHER
+/// Region that holds no such instance.
 #[tokio::test]
 async fn a_stop_whose_source_exists_and_replicates_nothing_here_is_refused_the_state_fault() {
     let router = emulator();
@@ -241,8 +234,9 @@ async fn a_stop_whose_source_exists_and_replicates_nothing_here_is_refused_the_s
             db_instance_arn("US-WEST-2", "emu-stop-src-idle"),
         ),
         (
-            // A Region-less ARN is RESOLVED in the Region of the call, so an instance that
-            // does exist there is found and judged rather than reported missing.
+            // A Region-less ARN names the Region of the call, which replicates nothing into
+            // itself: an instance that does exist there is judged on that rather than reported
+            // missing.
             "a source in the Region of the call, named by a Region-less ARN",
             "us-east-1",
             format!("arn:aws:rds::{ACCOUNT}:db:emu-stop-src-local"),
@@ -251,6 +245,19 @@ async fn a_stop_whose_source_exists_and_replicates_nothing_here_is_refused_the_s
             "the same source, named by the ARN it reports",
             "us-east-1",
             local.clone(),
+        ),
+        (
+            // And an ARN of the Region of the call naming NO instance at all: the Region of the
+            // call still replicates nothing from itself, so there is no cross-Region source to
+            // look for and the answer is the same state fault.
+            "an ARN of the Region of the call naming no instance",
+            "us-east-1",
+            db_instance_arn("us-east-1", "emu-stop-src-local-ghost"),
+        ),
+        (
+            "a Region-less ARN naming no instance of the Region of the call",
+            "ca-central-1",
+            format!("arn:aws:rds::{ACCOUNT}:db:emu-stop-src-region-less"),
         ),
     ];
 

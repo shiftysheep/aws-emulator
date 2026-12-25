@@ -39,6 +39,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Compresses a request body, so the suite pinning that what this service reads off a
+# body follows from the request rather than from the transport coding it travelled
+# under can send the same call gzipped.
+flate2 = "1"
 
 [lints]
 workspace = true

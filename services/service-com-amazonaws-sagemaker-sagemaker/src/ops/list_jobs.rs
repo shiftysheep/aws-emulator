@@ -6,11 +6,12 @@
 //! members say — one `JobSummary` per job. This is the ONLY file to touch for this
 //! operation.
 //!
-//! A pure report: a job this emulator accepted stays in the status it was accepted in for
-//! as long as it is held (`crate::state::JOB_STATUS_IN_PROGRESS`, the same fact
-//! `DescribeJob` states), because the job's WORK is the rollouts the caller's own harness
-//! drives through the job runtime data plane — so there is no transition the clock owes and
-//! this call writes nothing at all.
+//! The one write this reporting call makes is the `Stopping` -> `Stopped` move the clock
+//! already owed a job `StopJob` asked to stop (`crate::state::Job::settle_status`, the same
+//! transition `DescribeJob` materialises), so a listing reports the status a read at this
+//! same instant reports and `StatusEquals` cannot select on a status a job has already
+//! left. Nothing else moves a job: its WORK is the rollouts the caller's own harness drives
+//! through the job runtime data plane.
 //!
 //! ## Shape of an operation
 //!
@@ -158,8 +159,9 @@ impl SortField {
 
 /// One stored job as this listing summarises it.
 ///
-/// `EndTime` is "the date and time that the job ended": a job this emulator holds has not
-/// ended, so it reports none — the same absence `DescribeJob` reports for it.
+/// `EndTime` is "the date and time that the job ended": only a job that has reached a
+/// terminal status has one, which is the same absence or instant `DescribeJob` reports for
+/// it (`crate::state::Job::end_time`).
 fn summary(job: &crate::state::Job) -> JobSummary {
     JobSummary {
         job_arn: job.arn.clone(),
@@ -169,7 +171,7 @@ fn summary(job: &crate::state::Job) -> JobSummary {
         job_secondary_status: job.secondary_status.clone(),
         creation_time: crate::state::timestamp(job.creation_time),
         last_modified_time: crate::state::timestamp(job.last_modified_time),
-        end_time: None,
+        end_time: job.end_time().map(crate::state::timestamp),
     }
 }
 
@@ -207,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
@@ -267,7 +269,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .last_modified_time_before
             .map(crate::state::timestamp_key);
 
-        let store = state.lock();
+        let mut store = state.lock();
+        // The one write a reporting call makes: every `Stopping` -> `Stopped` move the
+        // clock already owed. Each was due at the job's stored instant whether or not
+        // anybody listed the jobs, so this listing reports the status a `DescribeJob` at
+        // this same instant reports — which is what makes `StatusEquals` and a `Status` sort
+        // agree with the reader instead of selecting on a status the job has already left.
+        let settled = store.settle_jobs(::std::time::SystemTime::now());
         // "Lists jobs in a specified category": `JobCategory` is required, and it is part
         // of a job's identity (the segment its ARN carries before the name), so the result
         // set is the account's jobs of THAT category and nothing else. Every other filter
@@ -356,9 +364,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => None,
         };
 
-        Ok(ListJobsOutput {
+        let output = ListJobsOutput {
             job_summaries: retrieved.iter().copied().map(summary).collect(),
             next_token,
-        })
+        };
+        drop(store);
+
+        for arn in &settled {
+            // Each transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+        Ok(output)
     }
 }

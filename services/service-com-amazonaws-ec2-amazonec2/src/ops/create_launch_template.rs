@@ -179,6 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             LAUNCH_TEMPLATE_TAGGABLE_RESOURCE, LaunchTemplateSpec, MAX_CLIENT_TOKEN_CHARS,
             MAX_LAUNCH_TEMPLATES, MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE, MAX_USER_DATA_BYTES,
+            tag_limit_exceeded_message,
             invalid_launch_template_name_malformed, launch_template_limit_exceeded,
             launch_template_name_already_exists, launch_template_name_is_well_formed,
             launch_template_payload_bytes, carries_a_launch_parameter, require_service_state,
@@ -237,11 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Each resource can have a maximum of 50 tags" (`CreateTags`), which is the same
         // ceiling however the tags reach the resource.
         if tags.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "The request carries {} tags, above the maximum of \
-                 {MAX_TAGS_PER_RESOURCE} per resource",
-                tags.len()
-            )));
+            return Err(Scaffolded::tag_limit_exceeded(tag_limit_exceeded_message()));
         }
         // "You must specify at least one parameter for the launch template data"
         // (`smithy_query(query="shape",shape="RequestLaunchTemplateData")`). The member is

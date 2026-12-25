@@ -151,6 +151,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// A pure REPORT of persisted state: every number comes from a record
     /// `CreateSMSSandboxPhoneNumber` wrote, carrying the verification status that
     /// record holds, and nothing here writes.
+    ///
+    /// The token is an ARGUMENT of the SMS service behind this listing, so a `NextToken`
+    /// the call carried and left EMPTY is an empty argument value rather than a request
+    /// that named no page, and is refused with that service's own sentence.
     async fn handle(
         &self,
         input: Self::Input,
@@ -167,6 +171,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ListSMSSandboxPhoneNumbersErrorModeled::AuthorizationErrorException(
                     AuthorizationErrorException {
                         message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A `NextToken` this call CARRIED but left EMPTY: the SMS listings read the member
+        // as an argument of the service behind them rather than as a cursor that may be
+        // absent, so an empty one is an empty argument value and is refused ahead of any
+        // page being cut — where the listings this service serves itself read it as the
+        // request having named no page at all.
+        if state::listing_continuation::carried_empty(input.next_token.as_deref()) {
+            return Err(
+                ListSMSSandboxPhoneNumbersErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            state::listing_continuation::sms_null_empty_or_invalid_refusal(&[
+                                state::listing_continuation::SMS_NEXT_TOKEN_ARGUMENT,
+                            ]),
+                        ),
                     },
                 )
                 .into(),

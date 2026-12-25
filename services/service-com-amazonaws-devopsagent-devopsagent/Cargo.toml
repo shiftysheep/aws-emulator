@@ -32,10 +32,6 @@ sha2 = { workspace = true }
 # Reads the zip bundle an asset's content can arrive as, so its entries become the
 # asset's files, and writes the bundle an asset's content is exported as.
 zip = { version = "9", default-features = false, features = ["deflate"] }
-# `mime_guess`: reads the media type a stored asset file's path suffix names, over the
-# types the IANA registry publishes for file suffixes, so the service does not carry a
-# suffix table of its own.
-mime_guess = { version = "2.0.5", default-features = false }
 # `yaml-rust2`: a skill bundle's entry point carries the skill's own description as a
 # YAML front-matter block, which is where the skill's name comes from when the create
 # supplies the bundle instead of describing it; yaml-rust2 is the pure-Rust YAML 1.2

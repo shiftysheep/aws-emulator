@@ -32,8 +32,8 @@
 use serde_json::Value;
 
 use crate::revocation_status::{
-    base_instant, certificate_hash, job_arn, params, profile_version_arn, timestamp_param,
-    Emulator, PLATFORM,
+    base_instant, certificate_hash, job_arn, job_arn_of_length, params, profile_version_arn,
+    profile_version_arn_of_length, timestamp_param, Emulator, PLATFORM,
 };
 
 /// The framework's own ceiling on the value it renders into a constraint clause
@@ -725,6 +725,228 @@ async fn the_list_member_sentence_is_stated_only_where_the_request_supplied_noth
             "case {case}: the sentence {:?} belongs to the request that supplied the \
              parameter nothing (supplied={supplied}), got {stated:?}",
             list_sentence(LIST_MEMBER)
+        );
+    }
+}
+
+/// The modelled floor of an `Arn` member (`smithy_query(query="shape", shape="Arn")`:
+/// `@length(min: 20, max: 2048)`), the ceiling being [`ARN_MAX_LENGTH`] above.
+const ARN_MIN_LENGTH: usize = 20;
+
+/// The character class `platformId` admits (`smithy_query(query="shape",
+/// shape="PlatformId")`: `@pattern ^[a-zA-Z0-9_-]+$`), as the clause quotes it.
+const PLATFORM_ID_PATTERN: &str = "^[a-zA-Z0-9_-]+$";
+
+/// The clause a value shorter than its member's modelled `@length` floor earns.
+fn length_floor_clause(member: &str, value: &str, min: usize) -> String {
+    format!(
+        "Value '{value}' at '{member}' failed to satisfy constraint: Member must have length \
+         greater than or equal to {min}"
+    )
+}
+
+/// The clause a value longer than its member's modelled `@length` ceiling earns.
+fn length_ceiling_clause(member: &str, value: &str, max: usize) -> String {
+    format!(
+        "Value '{value}' at '{member}' failed to satisfy constraint: Member must have length \
+         less than or equal to {max}"
+    )
+}
+
+/// The clause a value outside its member's modelled `@pattern` earns.
+fn pattern_clause(member: &str, value: &str, pattern: &str) -> String {
+    format!(
+        "Value '{value}' at '{member}' failed to satisfy constraint: Member must satisfy regular \
+         expression pattern: {pattern}"
+    )
+}
+
+/// One row of [`every_rule_the_request_broke_is_stated_in_one_refusal`]: the case, the
+/// members the request supplies nothing for, the values it supplies in place of the
+/// well-formed ones, and the clauses the refusal must carry.
+type BrokenRules = (
+    &'static str,
+    Vec<&'static str>,
+    Vec<(&'static str, String)>,
+    Vec<String>,
+);
+
+/// RULE: a request addressing this route is judged against the route's whole published
+/// contract — every `@required` member it supplied nothing for AND the modelled constraints
+/// of the values it DID supply — and is refused for all of them in one envelope, whichever
+/// of the two classes it broke first.
+///
+/// Why it needs its own case: a required `@httpQuery` member is part of the ROUTE, so a
+/// request that leaves one out matches no route of this model at all, and a read that stops
+/// at the first absent member never reaches the values the request did carry. Either way a
+/// caller told about one of two broken rules would fix it, re-send and be refused again.
+///
+/// The rows span what the rule generalises over: WHICH member supplied nothing (each
+/// single-value member in turn, and the LIST member, whose sentence is its own), HOW MANY
+/// did, which member carries the out-of-bound value, which constraint class that value
+/// breaks (the `Arn` `@length` floor and its ceiling, the `platformId` `@pattern`, and the
+/// `@length` floor on a `certificateHashes` ENTRY), and how many values are outside a bound
+/// at once. Every row differs from a SERVED request only in the parameter it drops and the
+/// value it replaces.
+#[tokio::test]
+async fn every_rule_the_request_broke_is_stated_in_one_refusal() {
+    let emulator = Emulator::new();
+    let profile = profile_version_arn("both-classes");
+    let job = job_arn("both-classes");
+    let hash = certificate_hash("both-classes");
+    let complete = params(
+        base_instant(),
+        PLATFORM,
+        &profile,
+        &job,
+        std::slice::from_ref(&hash),
+    );
+
+    // The complete request is served, so each row below differs from an accepted request
+    // only in what it drops and what it replaces.
+    let (status, body) = emulator.get(&complete).await;
+    assert_eq!(
+        status, 200,
+        "case \"the complete request\": expected HTTP 200, got {status} with {body}"
+    );
+
+    // One character under the `Arn` floor, one over its ceiling, and a value whose shape the
+    // member admits at each: `job_arn_of_length` / `profile_version_arn_of_length` pad a
+    // well-formed ARN, so length is the only rule such a value can break.
+    let too_short = "arn:aws:signer:us-e".to_string();
+    assert_eq!(
+        too_short.len(),
+        ARN_MIN_LENGTH - 1,
+        "the too-short ARN must be one character under the modelled floor"
+    );
+    let job_too_long = job_arn_of_length(ARN_MAX_LENGTH + 1);
+    let profile_too_long = profile_version_arn_of_length(ARN_MAX_LENGTH + 1);
+    // Outside the `platformId` pattern, carried as the wire spells a space.
+    let spaced_platform = "bad id";
+
+    let rows: Vec<BrokenRules> = vec![
+        (
+            "platformId absent, jobArn one under the Arn floor",
+            vec!["platformId"],
+            vec![("jobArn", too_short.clone())],
+            vec![
+                framework_null_clause("platformId"),
+                length_floor_clause("jobArn", &too_short, ARN_MIN_LENGTH),
+            ],
+        ),
+        (
+            "jobArn absent, profileVersionArn one under the Arn floor",
+            vec!["jobArn"],
+            vec![("profileVersionArn", too_short.clone())],
+            vec![
+                framework_null_clause("jobArn"),
+                length_floor_clause("profileVersionArn", &too_short, ARN_MIN_LENGTH),
+            ],
+        ),
+        (
+            "certificateHashes absent, jobArn one over the Arn ceiling",
+            vec![LIST_MEMBER],
+            vec![("jobArn", job_too_long.clone())],
+            vec![
+                list_sentence(LIST_MEMBER),
+                length_ceiling_clause("jobArn", &job_too_long, ARN_MAX_LENGTH),
+            ],
+        ),
+        (
+            "signatureTimestamp absent, platformId outside its pattern",
+            vec!["signatureTimestamp"],
+            vec![("platformId", spaced_platform.replace(' ', "%20"))],
+            vec![
+                framework_null_clause("signatureTimestamp"),
+                // `platformId` is an unconstrained string in the CONTROL plane's copy of
+                // the model (`smithy_query(query="shape", shape="PlatformId")` there), so
+                // this clause is one only this endpoint's published contract declares.
+                pattern_clause("platformId", spaced_platform, PLATFORM_ID_PATTERN),
+            ],
+        ),
+        (
+            "platformId absent, a certificateHashes entry carrying nothing",
+            vec!["platformId"],
+            vec![(LIST_MEMBER, String::new())],
+            vec![
+                framework_null_clause("platformId"),
+                // A `certificateHashes` entry is an unconstrained string in the CONTROL
+                // plane's copy of the model, so this clause too is this endpoint's own.
+                empty_entry_clause(1),
+            ],
+        ),
+        (
+            "two members absent beside a value under the Arn floor",
+            vec!["platformId", LIST_MEMBER],
+            vec![("jobArn", too_short.clone())],
+            vec![
+                framework_null_clause("platformId"),
+                list_sentence(LIST_MEMBER),
+                length_floor_clause("jobArn", &too_short, ARN_MIN_LENGTH),
+            ],
+        ),
+        (
+            "one member absent beside two values outside the Arn band",
+            vec!["signatureTimestamp"],
+            vec![
+                ("jobArn", too_short.clone()),
+                ("profileVersionArn", profile_too_long.clone()),
+            ],
+            vec![
+                framework_null_clause("signatureTimestamp"),
+                length_floor_clause("jobArn", &too_short, ARN_MIN_LENGTH),
+                length_ceiling_clause("profileVersionArn", &profile_too_long, ARN_MAX_LENGTH),
+            ],
+        ),
+    ];
+
+    for (case, omitted, replaced, clauses) in rows {
+        let request: Vec<(&str, String)> = complete
+            .iter()
+            .filter(|(name, _)| !omitted.contains(name))
+            .map(|(name, carried)| {
+                let value = replaced
+                    .iter()
+                    .find(|(member, _)| member == name)
+                    .map_or_else(|| carried.clone(), |(_, value)| value.clone());
+                (*name, value)
+            })
+            .collect();
+
+        let (status, body) = emulator.get(&request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        let stated = message(&body);
+        assert!(
+            stated.starts_with(&format!("{} validation errors detected: ", clauses.len())),
+            "case {case:?}: expected the envelope over {} clauses, got {stated:?}",
+            clauses.len()
+        );
+        for clause in &clauses {
+            assert!(
+                stated.contains(clause),
+                "case {case:?}: expected the refusal to carry {clause:?}, got {stated:?}"
+            );
+        }
+
+        // The same request at the CONTROL plane's endpoint of the same route: it refuses
+        // the request too, for a member the request supplied nothing for. Which rules it
+        // states beside that one is its OWN operations' business — a read that stops at the
+        // first absent member states one, and nothing in this crate wraps those operations
+        // — so what is pinned here is that neither endpoint SERVES such a request.
+        let (status, body) = emulator.get_at_control_plane(&request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: the control plane's endpoint must refuse the same request, got \
+             {status} with {body}"
+        );
+        let elsewhere = message(&body);
+        assert!(
+            omitted.iter().any(|member| elsewhere.contains(member)),
+            "case {case:?}: expected the control plane's refusal to name a member the request \
+             supplied nothing for ({omitted:?}), got {elsewhere:?}"
         );
     }
 }

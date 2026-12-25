@@ -27,13 +27,18 @@
 //!   `GetRevocationStatus` — whose `signatureTimestamp` is bound to the query string —
 //!   is served through [`QueryTimestampForms`], so every form the wire names an instant
 //!   in binds and a value that names none is refused the way the protocol refuses one.
+//!   It also names the operation a request the route LOOKUP withheld the route from
+//!   addressed — one that left a `@required` `@httpQuery` member out — so that request
+//!   is served by the operation it addressed and judged by the boundary walk whole,
+//!   absent members and supplied values together.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
-//!   404, …). Return `Some(resp)` to answer in your own envelope if desired.
+//!   404, …) — which is what this service keeps: no refusal of the route's own
+//!   members is worded beside the walk (see the note on that method).
 //! - `override_framework_error` — how this service words a transport-level
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
 //!   body). The default returns `None`, keeping the entry's protocol-correct
@@ -63,11 +68,16 @@
 use service_common::query_timestamps::QueryTimestampForms;
 use service_common::quoted_refusals::QuotedRefusals;
 use smithy_server_runtime::{
-    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
+    http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+
+/// The gate that states every rule of this route's published contract one request broke,
+/// rather than only the first the framework's own sequence reaches.
+mod every_broken_rule;
+use every_broken_rule::StatingEveryBrokenRule;
 
 /// This service's endpoint prefix, as the model gives it (`data-signer`) — distinct
 /// from its SigV4 signing name (`signer`), which the generated identity carries.
@@ -76,6 +86,14 @@ use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 /// service claims is stated once, at [`Service::can_handle`] below — the code that reads
 /// this constant — so an editor has one statement of that rule to read and to change.
 pub const ENDPOINT_PREFIX: &str = "data-signer";
+
+/// The routing key this service's one operation is served under: that operation's own
+/// `Operation::NAME`, read off the generated `impl Operation` rather than written out, so
+/// the table this file builds ([`EmulatedService::new`]) and the operation a request
+/// ADDRESSES ([`operation_addressed_without_a_required_query_parameter`]) cannot come to
+/// name it differently.
+const GET_REVOCATION_STATUS: &str =
+    <crate::ops::get_revocation_status::GetRevocationStatus<()> as Operation>::NAME;
 
 /// The `com-amazonaws-signerdata-signerdataplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -98,14 +116,27 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         // The one operation this service models, and it binds a timestamp to the query
         // string (`signatureTimestamp`), so it is the whole of this table.
+        //
+        // The layers, outermost first: the reading of that timestamp, which hands on the
+        // instant the client named whatever form it was sent in; the gate that states
+        // EVERY rule of the route's published contract one request broke, which needs the
+        // instant rather than the form ([`every_broken_rule`]); and the layer that quotes a
+        // refused value as the request carried it, closest to the operation that owns
+        // deserialize -> validate -> handle -> serialize.
         let mut query_timestamp_forms = OperationRoutingTable::new();
         query_timestamp_forms.add_operation(
-            "GetRevocationStatus",
+            GET_REVOCATION_STATUS,
             Box::new(QueryTimestampForms::over::<
                 crate::ops::get_revocation_status::GetRevocationStatus<Eng>,
-            >(QuotedRefusals::new(
-                crate::ops::get_revocation_status::GetRevocationStatus::new(Arc::clone(&engine)),
-            ))) as Box<dyn ErasedOperation>,
+            >(StatingEveryBrokenRule::<
+                crate::ops::get_revocation_status::GetRevocationStatus<Eng>,
+            >::over(Box::new(
+                QuotedRefusals::new(
+                    crate::ops::get_revocation_status::GetRevocationStatus::new(Arc::clone(
+                        &engine,
+                    )),
+                ),
+            )))) as Box<dyn ErasedOperation>,
         );
         Self {
             entry: crate::ServiceDefinition::new(engine),
@@ -162,8 +193,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the operation's five `@required` `@httpQuery` members out, yet such a request
         // addresses exactly the method and path this model publishes: it is a
         // GetRevocationStatus missing a required parameter, so it is claimed here and
-        // refused for that member ([`Self::override_routing_error`]) rather than told that
-        // this endpoint does not serve `/revocations`.
+        // served by the operation it addresses ([`Self::override_operation`]) — which
+        // refuses it for that member, rather than telling the caller that this endpoint
+        // does not serve `/revocations`.
         //
         // This is the ONE statement of the rule. The claim table in this file's own
         // `tests` asks the code for it per request line, and
@@ -183,17 +215,37 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     /// in (see the module docs).
     ///
     /// This is NOT a re-route: the key is the one the generated table's own protocol
-    /// resolves, and the operation it names is the one served. A request the protocol can
-    /// name no operation for — this service's route declares five `@required` `@httpQuery`
-    /// members, so one of them absent matches no route — resolves to `None` here exactly
-    /// as it does for an unedited service, leaving [`Self::override_routing_error`] to
-    /// state the refusal it earns.
+    /// resolves, and the operation it names is the one served.
+    ///
+    /// A request the protocol names no operation for is not dropped here either. This
+    /// service's route declares five `@required` `@httpQuery` members, so the REST route
+    /// LOOKUP withholds the only route this model has from a request that left one of them
+    /// out — and such a request nevertheless ADDRESSES that route
+    /// ([`operation_addressed_without_a_required_query_parameter`]). It is handed to the
+    /// operation it addressed, as the control plane's endpoint of this same route hands
+    /// such a request to the operation IT addressed, so neither endpoint answers one from a
+    /// routing seam — and the boundary in front of that operation then judges the whole
+    /// request: the members it supplied nothing for AND the modelled constraints of the
+    /// values it DID supply, reported together in one refusal
+    /// ([`every_broken_rule`]). Every other request the protocol names no operation for
+    /// resolves to `None` here exactly as it does for an unedited service, keeping the
+    /// framework's own routing answer.
     fn override_operation(
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.query_timestamp_forms.get(key)
+        match self.entry.protocol().routing_key(req) {
+            Ok(key) => self.query_timestamp_forms.get(key),
+            Err(_) => {
+                let operation = operation_addressed_without_a_required_query_parameter(req)?;
+                // Served through the same wrapper a routable request reaches, so the
+                // reading of a query-bound timestamp and the wording of every refusal are
+                // the ones this endpoint already applies.
+                self.query_timestamp_forms
+                    .get(operation)
+                    .or_else(|| self.entry.routing_table().get(operation))
+            }
+        }
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -236,41 +288,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
-        // The router calls this when a request reached this service but named no
-        // modeled operation. This service models exactly ONE operation, and every one
-        // of its five input members is `@required` + `@httpQuery`, so the REST
-        // router's required-binding check rejects the only route it has whenever one
-        // of those query parameters is absent — and the protocol default would then
-        // answer 501 `NotImplemented`, claiming nobody implemented the operation when
-        // what actually happened is that the request left a required parameter out.
+        // The router calls this when a request reached this service but named no modeled
+        // operation. A `GET /revocations` that left a `@required` query parameter out is
+        // no longer such a request: it ADDRESSES the route this model publishes, so it is
+        // served through the operation it addressed ([`Self::override_operation`]) and
+        // refused by the centralized walk's own boundary — which judges the members the
+        // request supplied nothing for TOGETHER with the modelled constraints of the
+        // values it did supply, rather than from the absent NAMES alone. Wording a
+        // refusal here instead would state only the absent names, leaving a value that
+        // breaks this route's published contract unjudged whenever another required
+        // parameter is absent beside it.
         //
-        // A `GET /revocations` that failed to route is therefore a GetRevocationStatus
-        // missing required query parameters, and the service states it the way it
-        // states any other refusal of the model's own rules: 400 `ValidationException`
-        // naming each absent member. Anything else (another path, another method)
-        // keeps the framework's protocol-correct default.
-        let missing = missing_required_query_parameters(req)?;
-        let violations: Vec<Violation> = missing
-            .into_iter()
-            .map(|member| Violation {
-                path: member.to_string(),
-                kind: ViolationKind::MissingRequiredMember,
-                value: None,
-                sensitive: false,
-            })
-            .collect();
-        // Rendered through the generated entry, so this refusal lands in the same
-        // envelope as one the boundary validator raises for a value that was
-        // present but out of bounds — and through `refusal_response` with this
-        // service's own wording (`override_refusal`), so a required member the
-        // ROUTER found absent and one the VALIDATOR found absent are stated
-        // identically.
-        let chosen = self.override_refusal(&Refusal::Invalid(violations.clone()));
-        Some(self.entry.refusal_response(
-            aws_smithy_schema_server::ProtocolError::Invalid(violations),
-            chosen,
-            req,
-        ))
+        // Everything that still reaches this seam addresses no route of this model (a
+        // deeper path, a method the route does not publish), and keeps the framework's
+        // protocol-correct default.
+        let _ = req;
+        None
     }
 
     fn override_framework_error(
@@ -314,10 +347,11 @@ fn is_list_member(member_name: &str) -> bool {
 ///
 /// Every refusal of such a member on this endpoint's wire is stated from this
 /// file: a required query parameter the request left out matches no route, so the
-/// refusal is built here ([`Service::override_routing_error`]) and worded here
-/// ([`Service::override_refusal`]) before any handler runs — and a parameter the
-/// request DID supply binds at least one element, which the model's own `@length`
-/// on an entry judges. No handler restates either sentence.
+/// request is served by the operation it addressed
+/// ([`Service::override_operation`]) and the refusal its boundary walk raises is
+/// worded here ([`Service::override_refusal`]) before any handler runs — and a
+/// parameter the request DID supply binds at least one element, which the model's own
+/// `@length` on an entry judges. No handler restates either sentence.
 pub use service_common::signer_input_refusals::{
     absent_member_constraint, missing_list_member_constraint,
 };
@@ -390,8 +424,8 @@ fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
 /// enumerating envelope.
 ///
 /// A request can leave that member out together with any other required query
-/// parameter — [`Service::override_routing_error`] builds one violation per
-/// parameter the request did not supply — and absence is the same bytes on the
+/// parameter — the boundary walk reports one violation per member the request
+/// supplied nothing for — and absence is the same bytes on the
 /// query string whatever else the request did, so the clause asserting the
 /// member's value was null is not stated for it in that refusal either.
 ///
@@ -451,7 +485,7 @@ fn required_query_parameters() -> impl Iterator<Item = &'static str> {
 /// The required query parameters `req` leaves out, when `req` targets this service's
 /// one route and leaves any out; `None` when it targets another route, or carries them
 /// all (in which case it failed to route for some other reason and the framework's
-/// default wording stands).
+/// default answer stands).
 ///
 /// A parameter counts as present when its NAME is on the query string, whatever value
 /// it carries, and the name is compared as the request spells it. That is precisely the
@@ -459,9 +493,13 @@ fn required_query_parameters() -> impl Iterator<Item = &'static str> {
 /// pairs (`parse_query_pairs`) and asks whether the name occurs
 /// (`required_binding_score`, `vendor/smithy-schema-server/src/rest_xml.rs`), with no
 /// percent-decoding of names on the routing path — so the two cannot disagree about
-/// which parameters a request supplied. A present-but-invalid value is not this
-/// function's business: the route then matches and the boundary validator refuses the
-/// value itself.
+/// which parameters a request supplied.
+///
+/// The VALUES the request carried are no part of this answer, and no refusal is worded
+/// from it: what it decides is only whether `req` is the route's own request after all
+/// ([`operation_addressed_without_a_required_query_parameter`]), which hands it to the
+/// operation it addressed — and the boundary walk there judges the absent members and
+/// the modelled constraints of the values the request DID supply in one pass.
 fn missing_required_query_parameters(
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Option<Vec<&'static str>> {
@@ -490,6 +528,31 @@ fn missing_required_query_parameters(
         .filter(|required| !supplied.contains(required))
         .collect();
     (!missing.is_empty()).then_some(missing)
+}
+
+/// The operation `req` ADDRESSED when the protocol's own routing key named none: this
+/// model's one operation, for a request on that operation's route that left a `@required`
+/// query parameter out — and `None` for every other request, which keeps the answer it
+/// already had.
+///
+/// Every `@required` `@httpQuery` member is part of the ROUTE the REST router matches, so
+/// a candidate route whose required binding the request does not carry is not selected at
+/// all (`route_lookup`, `vendor/smithy-schema-server/src/rest_xml.rs`). That rule exists to
+/// tell several operations apart on ONE method + URI template by the shape of the request;
+/// it cannot un-name the only operation a route has. The request's method and path are the
+/// ones this model publishes, so it IS that operation's request, and naming the operation
+/// here hands it to the operation it addressed rather than to a refusal built beside the
+/// walk — which is what makes the route's published constraints apply to every request on
+/// it, however many of its parameters are absent.
+///
+/// Nothing about the route is written down here: which requests the operation addresses is
+/// read off its own generated input schema, which carries its `@http` method and URI
+/// pattern ([`missing_required_query_parameters`]), and the operation is named by its own
+/// `Operation::NAME` ([`GET_REVOCATION_STATUS`]).
+fn operation_addressed_without_a_required_query_parameter(
+    req: &aws_smithy_runtime_api::http::Request,
+) -> Option<&'static str> {
+    missing_required_query_parameters(req).map(|_| GET_REVOCATION_STATUS)
 }
 
 #[cfg(test)]

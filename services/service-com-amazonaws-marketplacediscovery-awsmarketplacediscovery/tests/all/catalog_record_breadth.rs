@@ -343,6 +343,10 @@ async fn every_record_reports_its_own_resource_kinds() {
     let mut catalog_types: BTreeSet<String> = BTreeSet::new();
     let mut catalog_formats: BTreeSet<String> = BTreeSet::new();
     let mut shapes: BTreeSet<Vec<(String, String)>> = BTreeSet::new();
+    // How many resources the catalog reports under a label, and how many its sellers publish
+    // bare: `Resource$displayName` is optional, so both cases must reach a client.
+    let mut labelled = 0_usize;
+    let mut unlabelled = 0_usize;
     for (listing_id, listing) in &listings {
         let mut rows: Vec<(String, Value)> = vec![(format!("getListing {listing_id}"), listing.clone())];
         for product in products_of(&router, listing).await {
@@ -387,11 +391,22 @@ async fn every_record_reports_its_own_resource_kinds() {
                     "case {case} / contentType={content_type}: the value must be in that \
                      format, got {value:?}"
                 );
-                assert!(
-                    !text(resource, "displayName").trim().is_empty(),
-                    "case {case} / contentType={content_type}: a resource the catalog labels \
-                     must carry a non-blank displayName, got {resource}"
-                );
+                // `Resource$displayName` is "[a]n optional human-readable label for the
+                // resource": a resource its seller published under a label carries it,
+                // non-blank, and one published without a label carries NO member at all —
+                // which is a different case to a typed client than a blank label.
+                match resource.get("displayName") {
+                    Some(label) => {
+                        let label = label.as_str().unwrap_or_default();
+                        assert!(
+                            !label.trim().is_empty(),
+                            "case {case} / contentType={content_type}: a resource the catalog \
+                             labels must carry a non-blank displayName, got {resource}"
+                        );
+                        labelled += 1;
+                    }
+                    None => unlabelled += 1,
+                }
             }
             records += 1;
         }
@@ -418,6 +433,12 @@ async fn every_record_reports_its_own_resource_kinds() {
         shapes.len() > 1,
         "case the whole catalog: the resources a record carries are its seller's own, so the \
          catalog holds records whose resource kinds differ, got {shapes:?}"
+    );
+    assert!(
+        labelled > 0 && unlabelled > 0,
+        "case the whole catalog: a label is published per resource, so it must hold resources \
+         published under a label and resources published without one, got {labelled} labelled \
+         and {unlabelled} unlabelled"
     );
     assert!(
         records > listings.len(),

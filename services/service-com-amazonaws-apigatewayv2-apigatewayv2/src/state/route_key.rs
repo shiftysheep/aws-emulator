@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Route keys: the grammar a route key is written in, which depends on the PROTOCOL of the
-//! api the route belongs to, and the form the service stores an accepted one in.
+//! api the route belongs to, the form the service stores an accepted one in, and the
+//! RESOLUTION of a key against the routes an api holds.
 //!
 //! A module of its own under [`crate::state`], because the route key is the api's data-plane
 //! MATCH key and more than one operation writes one — `CreateRoute`, `UpdateRoute`, and the
 //! quick-create route `CreateApi`/`UpdateApi` name with their `RouteKey` member — so every
 //! writer has to hold it to one grammar and store it in one form, or a key that reaches the
-//! store matches no request and a duplicate of a stored key is not recognised as one.
-//! [`crate::state`] re-exports every public item here, so a handler reaches them the way it
-//! reaches the rest of this service's state helpers.
+//! store matches no request and a duplicate of a stored key is not recognised as one. The
+//! writers of a STAGE read it too: `CreateStage` and `UpdateStage` resolve each key of the
+//! `RouteSettings` map they carry against the routes of the api being staged
+//! ([`unresolved_route_settings_key`]), which is the same reading of a key those writers
+//! store one in. [`crate::state`] re-exports every public item here, so a handler reaches
+//! them the way it reaches the rest of this service's state helpers.
 
-use super::{HTTP_PROTOCOL_TYPE, WEBSOCKET_PROTOCOL_TYPE};
+use super::{Api, HTTP_PROTOCOL_TYPE, WEBSOCKET_PROTOCOL_TYPE};
+use crate::ops::types as wire;
 
 /// The route key that "acts as a catch-all for any request made to your API"
 /// (`CreateApi$RouteKey`): valid on an api of either protocol, and the key quick create
@@ -303,6 +308,54 @@ pub fn undefined_route_target_message(route_id: &str, route_key: &str) -> String
         "A route target (typically an Integration) must be defined for route {route_id} with \
          key {route_key}"
     )
+}
+
+/// How API Gateway words the refusal of a stage write whose `RouteSettings` map is keyed by a
+/// route key the api being staged holds no route for.
+///
+/// The sentence names the kind that resolved to nothing, quotes the key the request wrote —
+/// its only variable part, taken verbatim from the map's key — and says where it was read
+/// from, the settings map the request supplied. Shared by every writer of a stage's route
+/// settings, so the create and the patch cannot word the same miss two ways.
+pub fn route_settings_route_not_found_message(route_key: &str) -> String {
+    format!("Unable to find Route by key {route_key} within the provided RouteSettings")
+}
+
+/// Does `api` hold a route whose key is `route_key`?
+///
+/// The key is read in the form this service STORES route keys in
+/// ([`normalized_route_key`]), so a key whose method half is written in another case names
+/// the same route of an HTTP api — the one reading of a route key the writers of a route
+/// already share — while a WEBSOCKET api's keys are selector values and are matched exactly
+/// as written.
+fn holds_route_with_key(api: &Api, route_key: &str) -> bool {
+    let addressed = normalized_route_key(&api.protocol_type, route_key);
+    api.routes
+        .values()
+        .any(|route| route.route_key == addressed)
+}
+
+/// The key of a stage's `RouteSettings` map that names no route of `api`, or `None` where
+/// every key of it names one.
+///
+/// "Route settings for the stage, by routeKey" (`CreateStage$RouteSettings`): each entry of
+/// the map configures ONE route of the api the stage serves, so an entry keyed by a route key
+/// the api holds no route for would throttle and meter nothing at all. Every writer of a
+/// stage's route settings asks this before it persists anything, and refuses the key it
+/// answers as the modelled `NotFoundException`
+/// ([`route_settings_route_not_found_message`]).
+///
+/// The keys are weighed in sorted order, so a map naming more than one unknown route is
+/// refused by the same one of them however the request ordered them — the map arrives
+/// unordered, and a stage reports its settings in that same stable order.
+pub fn unresolved_route_settings_key<'settings>(
+    api: &Api,
+    route_settings: &'settings ::std::collections::HashMap<String, wire::RouteSettings>,
+) -> Option<&'settings str> {
+    let mut keys: Vec<&str> = route_settings.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .find(|route_key| !holds_route_with_key(api, route_key))
 }
 
 #[cfg(test)]

@@ -482,10 +482,22 @@ async fn one_launch_takes_a_seat_of_the_reservation_that_accepts_it_and_of_no_ot
              {expected_target:?}, got {:?}",
             reported_instance.target
         );
-        let expected_preference = row.launch.preference.unwrap_or(OPEN);
+        // "The action returns the `capacityReservationPreference` response element if the
+        // instance is configured to run in On-Demand capacity, or if it is configured in run in
+        // any `open` Capacity Reservation …. The action returns the
+        // `capacityReservationTarget` response element if the instance explicily targets a
+        // specific Capacity Reservation or Capacity Reservation group"
+        // (`CapacityReservationSpecificationResponse`): the two are the two halves of one fact,
+        // so a launch that targeted a reservation reports the target alone and one that
+        // targeted none reports the preference alone.
+        let expected_preference = row
+            .launch
+            .target
+            .is_none()
+            .then(|| row.launch.preference.unwrap_or(OPEN));
         assert_eq!(
             reported_instance.preference.as_deref(),
-            Some(expected_preference),
+            expected_preference,
             "case {case:?}: the instance must report the preference {expected_preference:?}, \
              got {:?}",
             reported_instance.preference

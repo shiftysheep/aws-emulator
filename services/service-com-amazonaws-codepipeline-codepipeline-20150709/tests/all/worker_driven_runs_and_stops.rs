@@ -3,9 +3,9 @@
 //! What a run a job WORKER drives reaches — end to end over the wire this service speaks
 //! (`awsJson1_1`, `POST /` with `X-Amz-Target: CodePipeline_20150709.<Operation>`).
 //!
-//! The rule under test: **a run nothing holds out of its first stage is admitted by the
-//! call that started it**, so a start that follows it waits behind it rather than
-//! displacing it — every run in flight runs the stages whose turn it gets, and the run a
+//! The rule under test: **a run that has CROSSED into its first stage keeps it**, so a
+//! start that follows it waits behind it rather than displacing it — every run in flight
+//! runs the stages whose turn it gets, and the run a
 //! worker answers with `PutJobSuccessResult` has its action retired, its stage rolled up
 //! and itself moved to the terminal `Succeeded`, where `GetPipelineExecution` observes it.
 //! A stop addressed at it afterwards is refused HTTP 400
@@ -256,6 +256,31 @@ pub(crate) async fn wait_until_every_run_has_run_its_source_stage(
     }
 }
 
+/// Poll until `execution`'s run of the custom action is `InProgress`, so it has CROSSED
+/// into the build stage and holds it until a worker answers its job.
+///
+/// The wait is for the CONDITION with a generous deadline, like every other wait here:
+/// entering a stage and reaching its action are steps the clock owes.
+pub(crate) async fn wait_until_the_build_action_is_in_progress(
+    emulator: &Emulator,
+    pipeline: &str,
+    execution: &str,
+    case: &str,
+) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let reported = action_statuses(emulator, pipeline, execution, BUILD_STAGE).await;
+        if reported.iter().any(|status| status == "InProgress") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {execution} never entered the build stage, got {reported:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// The message `PipelineExecutionNotStoppableException` carries: fixed text with the two
 /// values the REQUEST gave.
 pub(crate) fn not_stoppable_message(execution: &str, pipeline: &str) -> String {
@@ -354,11 +379,10 @@ async fn a_worker_driven_run_settles_and_a_later_stop_is_refused() {
         let mut runs = vec![creation_run(&emulator, &pipeline).await];
         for _ in 0..starts {
             // Every run in flight runs its SOURCE stage: a start made while another run
-            // holds that stage waits behind it and runs once it has left, and so does one
-            // made while the run before it is still CROSSING into the stage — nothing holds
-            // it out of a stage nobody is in, so it keeps its turn
-            // (`tests/all/runs_started_during_a_crossing.rs` pins that, with no wait at
-            // all). Waiting here keeps each row's runs in a known order.
+            // holds that stage waits behind it and runs once it has left. A start made
+            // while the run before it has NOT yet entered a stage takes that stage from it
+            // instead (`tests/all/runs_started_during_a_crossing.rs` pins that, with no
+            // wait at all), so waiting here is what keeps each row's runs in a known order.
             wait_until_every_run_has_run_its_source_stage(&emulator, &pipeline, &runs, case).await;
             runs.push(start(&emulator, &pipeline).await);
         }

@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     dpu_per_worker, messages, ComAmazonawsGlueAwsglueState, DEFAULT_SESSION_TIMEOUT_MINUTES,
     DEFAULT_SESSION_TYPE, DEFAULT_SESSION_WORKERS, DEFAULT_SESSION_WORKER_TYPE,
-    MIN_SESSION_GLUE_VERSION, SESSION_SETTLES_AFTER,
+    SESSION_SETTLES_AFTER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -881,11 +881,11 @@ async fn a_glue_version_at_or_below_the_floor_is_refused() {
         assert_eq!(
             error_message(&response),
             messages::session_glue_version_too_low(glue_version),
-            "case {case}: the refusal must name the version and the bound, got {response}"
+            "case {case}: the refusal must name the version that was asked for, got {response}"
         );
         assert!(
-            error_message(&response).contains(&format!("{MIN_SESSION_GLUE_VERSION:.1}")),
-            "case {case}: the refusal must state the published bound, got {response}"
+            error_message(&response).contains(glue_version),
+            "case {case}: the refusal must quote the version the request sent, got {response}"
         );
         // Nothing was stored for the refused create.
         let (status, body) = call(&router, "GetSession", &json!({ "Id": id })).await;

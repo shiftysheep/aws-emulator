@@ -1138,7 +1138,9 @@ struct RangeCase {
     cidr_block: Option<&'static str>,
     ipv6_cidr_block: Option<&'static str>,
     code: &'static str,
-    /// The member the refusal must name, for a range that is not a CIDR block.
+    /// The member the refusal must name, for an IPv4 range that is not a CIDR block — `None`
+    /// where EC2's sentence for the class names no member (the pair that may not be combined,
+    /// and an IPv6 range it states is malformed).
     names: Option<&'static str>,
 }
 
@@ -1190,7 +1192,7 @@ async fn an_entry_matches_one_well_formed_range() {
             cidr_block: None,
             ipv6_cidr_block: Some("2001:db8::/129"),
             code: "InvalidParameterValue",
-            names: Some("ipv6CidrBlock"),
+            names: None,
         },
         RangeCase {
             case: "an IPv6 address with no prefix at all",
@@ -1198,7 +1200,7 @@ async fn an_entry_matches_one_well_formed_range() {
             cidr_block: None,
             ipv6_cidr_block: Some("2001:db8::"),
             code: "InvalidParameterValue",
-            names: Some("ipv6CidrBlock"),
+            names: None,
         },
     ];
 
@@ -1234,6 +1236,19 @@ async fn an_entry_matches_one_well_formed_range() {
                 "case {case:?}: expected the refusal to name parameter {member} and the \
                  value {requested:?} the request sent, got {message:?}"
             );
+        }
+        // A range EC2 cannot read as an IPv6 block is stated MALFORMED, in the sentence that
+        // names the range and no member: that is the class's own wording, and it is the whole
+        // message rather than a fragment of one.
+        if row.cidr_block.is_none() {
+            if let Some(requested) = row.ipv6_cidr_block {
+                assert_eq!(
+                    error_message(&body),
+                    format!("CIDR block {requested} is malformed"),
+                    "case {case:?}: expected the sentence EC2 words for a malformed range, \
+                     got {body}"
+                );
+            }
         }
         assert!(
             entry_at(&router, case, &acl_id, row.rule_number, false)

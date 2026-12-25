@@ -167,7 +167,7 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
             cognito_user_pools::Decision::Authorized(authorized) => {
                 report
                     .steps
-                    .push(accepted_identity_token_line(&authorizer.name));
+                    .push(accepted_identity_token_line(&authorizer.id));
                 report.decided = true;
                 report.claims = Some(authorized.claims);
                 report
@@ -184,7 +184,7 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
                 // the verdict reaches the log, the reading of the caller's value does not.
                 report
                     .steps
-                    .push(unaccepted_identity_token_line(&authorizer.name));
+                    .push(unaccepted_identity_token_line(&authorizer.id));
                 ::tracing::debug!(
                     authorizer = %authorizer.name,
                     %reason,
@@ -331,13 +331,15 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
     report
 }
 
-/// The execution-log event stating that the authorizer `authorizer_name` ACCEPTED the
+/// The execution-log event stating that the authorizer `authorizer_id` ACCEPTED the
 /// identity token the request presented: its verdict about this request, which is what the
 /// step of the authorizer walk the simulation reached is read from.
 ///
-/// Names the authorizer and nothing of the value presented to it.
-fn accepted_identity_token_line(authorizer_name: &str) -> String {
-    format!("Authorizer {authorizer_name} accepted the presented identity token")
+/// Names the authorizer the way the log's own authorizer line names it — by the ID it is
+/// addressed by (`crate::ops::test_invoke_authorizer`) — so one log identifies the authorizer it
+/// is about ONE way wherever it names it, and nothing of the value presented to it.
+fn accepted_identity_token_line(authorizer_id: &str) -> String {
+    format!("Authorizer {authorizer_id} accepted the presented identity token")
 }
 
 /// The same event for the OTHER verdict: the authorizer evaluated the presented identity
@@ -348,8 +350,8 @@ fn accepted_identity_token_line(authorizer_name: &str) -> String {
 /// tells a developer which step was reached only when it passed. Carries no reading of the
 /// caller's value, exactly as its sibling carries none: the verdict is the authorizer's, what
 /// was wrong with the presented value is about that value.
-fn unaccepted_identity_token_line(authorizer_name: &str) -> String {
-    format!("Authorizer {authorizer_name} did not accept the presented identity token")
+fn unaccepted_identity_token_line(authorizer_id: &str) -> String {
+    format!("Authorizer {authorizer_id} did not accept the presented identity token")
 }
 
 /// The value the simulated request carries for the header `name`, compared

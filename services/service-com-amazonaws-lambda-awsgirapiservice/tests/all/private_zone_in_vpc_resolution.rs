@@ -295,7 +295,7 @@ pub(crate) fn emulator() -> Emulator {
 /// A Route 53 client over `callback`, the in-process seam this emulator routes on — the same
 /// construction the EC2 client of these suites takes
 /// ([`crate::vpc_attachment_interfaces::ec2_client`]).
-fn route53_client(callback: &EmbeddedEmulator) -> aws_sdk_route53::Client {
+pub(crate) fn route53_client(callback: &EmbeddedEmulator) -> aws_sdk_route53::Client {
     let config = aws_sdk_route53::Config::builder()
         .behavior_version(aws_sdk_route53::config::BehaviorVersion::latest())
         .region(aws_sdk_route53::config::Region::new(REGION.to_string()))

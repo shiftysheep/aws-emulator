@@ -393,3 +393,283 @@ async fn a_duplicate_safety_rule_name_is_refused_by_the_colliding_rules_id() {
         );
     }
 }
+
+/// Which resource kind a row of the shared-rule table below drives the rule through, and so
+/// which create and which rename that row calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A control panel, whose parent is its cluster.
+    ControlPanel,
+    /// A routing control, whose parent is its control panel.
+    RoutingControl,
+    /// A safety rule, whose parent is the control panel whose controls it guards.
+    SafetyRule,
+}
+
+impl Kind {
+    /// The kind as the refusal sentence names it.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::ControlPanel => "control panel",
+            Self::RoutingControl => "routing control",
+            Self::SafetyRule => "safety rule",
+        }
+    }
+}
+
+/// Two SIBLING parents of one kind, with everything a create of that kind under either of
+/// them needs.
+struct Siblings {
+    /// The cluster the parents belong to; for a control panel the parents ARE clusters, so
+    /// this is the first of them.
+    cluster_arn: String,
+    /// The two parents the same name is asked for under.
+    parents: [String; 2],
+    /// One routing control inside each parent — what an assertion rule asserts over. Left
+    /// empty for the kinds whose create needs none.
+    controls: [String; 2],
+}
+
+/// Build two sibling parents for `kind`: two clusters for a control panel, two control
+/// panels of one cluster otherwise, each holding a routing control when a safety rule is
+/// what will be created in it.
+async fn sibling_parents(router: &MultiServiceRouter, kind: Kind, label: &str) -> Siblings {
+    if kind == Kind::ControlPanel {
+        let mut parents = [String::new(), String::new()];
+        for (index, parent) in parents.iter_mut().enumerate() {
+            let cluster =
+                create_cluster(router, json!({ "ClusterName": format!("{label}-{index}") })).await;
+            *parent = cluster["ClusterArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+        }
+        let cluster_arn = parents[0].clone();
+        return Siblings {
+            cluster_arn,
+            parents,
+            controls: [String::new(), String::new()],
+        };
+    }
+
+    let cluster = create_cluster(router, json!({ "ClusterName": format!("{label}-cluster") })).await;
+    let cluster_arn = cluster["ClusterArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let mut parents = [String::new(), String::new()];
+    let mut controls = [String::new(), String::new()];
+    for (index, (parent, control)) in parents.iter_mut().zip(controls.iter_mut()).enumerate() {
+        let panel = create_control_panel(
+            router,
+            json!({
+                "ClusterArn": cluster_arn,
+                "ControlPanelName": format!("{label}-panel-{index}")
+            }),
+        )
+        .await;
+        *parent = panel["ControlPanelArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if kind == Kind::SafetyRule {
+            let created = create_routing_control(
+                router,
+                json!({
+                    "ClusterArn": cluster_arn,
+                    "ControlPanelArn": parent,
+                    "RoutingControlName": format!("{label}-control-{index}")
+                }),
+            )
+            .await;
+            *control = created["RoutingControlArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+        }
+    }
+    Siblings {
+        cluster_arn,
+        parents,
+        controls,
+    }
+}
+
+/// Create one resource of `kind` named `name` under the parent `parents[index]` names.
+async fn create_in_parent(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    siblings: &Siblings,
+    index: usize,
+    name: &str,
+) -> (u16, Value) {
+    match kind {
+        Kind::ControlPanel => {
+            call(
+                router,
+                "POST",
+                "/controlpanel",
+                Some(json!({
+                    "ClusterArn": siblings.parents[index],
+                    "ControlPanelName": name
+                })),
+            )
+            .await
+        }
+        Kind::RoutingControl => {
+            call(
+                router,
+                "POST",
+                "/routingcontrol",
+                Some(json!({
+                    "ClusterArn": siblings.cluster_arn,
+                    "ControlPanelArn": siblings.parents[index],
+                    "RoutingControlName": name
+                })),
+            )
+            .await
+        }
+        Kind::SafetyRule => {
+            call(
+                router,
+                "POST",
+                "/safetyrule",
+                Some(assertion_rule(
+                    &siblings.parents[index],
+                    &siblings.controls[index],
+                    name,
+                )),
+            )
+            .await
+        }
+    }
+}
+
+/// Rename the resource of `kind` that `arn` identifies onto `name`.
+async fn rename_in_parent(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    arn: &str,
+    name: &str,
+) -> (u16, Value) {
+    match kind {
+        Kind::ControlPanel => rename_control_panel(router, arn, name).await,
+        Kind::RoutingControl => rename_routing_control(router, arn, name).await,
+        Kind::SafetyRule => {
+            call(
+                router,
+                "PUT",
+                "/safetyrule",
+                Some(json!({
+                    "AssertionRuleUpdate": {
+                        "Name": name,
+                        "SafetyRuleArn": arn,
+                        "WaitPeriodMs": 5000
+                    }
+                })),
+            )
+            .await
+        }
+    }
+}
+
+/// The resource `body` reports, as the member each kind's create and rename publish it
+/// under.
+fn reported(kind: Kind, body: &Value) -> &Value {
+    match kind {
+        Kind::ControlPanel => &body["ControlPanel"],
+        Kind::RoutingControl => &body["RoutingControl"],
+        Kind::SafetyRule => &body["AssertionRule"],
+    }
+}
+
+/// The ARN `body` reports for a resource of `kind`.
+fn reported_arn(kind: Kind, body: &Value) -> String {
+    let member = match kind {
+        Kind::ControlPanel => "ControlPanelArn",
+        Kind::RoutingControl => "RoutingControlArn",
+        Kind::SafetyRule => "SafetyRuleArn",
+    };
+    reported(kind, body)[member]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The name `body` reports for a resource of `kind`.
+fn reported_name(kind: Kind, body: &Value) -> String {
+    reported(kind, body)["Name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// RULE, stated once over every kind that states it: a resource's name identifies it within
+/// the PARENT that scopes it, excluding the resource being renamed — so the same name is
+/// free under a sibling parent, taken under the same parent, and a rename onto the name the
+/// resource already carries is honoured rather than refused as already taken.
+///
+/// The rows span what the rule generalises over: every kind whose name is scoped by a parent
+/// (a control panel in its cluster, a routing control and a safety rule in their control
+/// panel), each driven through its OWN create and its OWN rename — the six request paths the
+/// rule gates — and several fillings of the name itself, including both published `@length`
+/// bounds.
+#[tokio::test]
+async fn one_name_rule_scopes_every_kind_to_its_parent_and_excludes_the_renamed_resource() {
+    let router = router();
+    for kind in [Kind::ControlPanel, Kind::RoutingControl, Kind::SafetyRule] {
+        for (index, (name_case, name)) in names().into_iter().enumerate() {
+            let label = format!("{}-{index}", kind.noun().replace(' ', "-"));
+            let siblings = sibling_parents(&router, kind, &label).await;
+            let case = format!("a {} named by {name_case}", kind.noun());
+
+            // The first create under the first parent takes the name there.
+            let (status, holder) = create_in_parent(&router, kind, &siblings, 0, &name).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected the create that takes the name to answer 200, got \
+                 {status} {holder:?}"
+            );
+            let holder_arn = reported_arn(kind, &holder);
+
+            // The SAME name is free under a sibling parent: it is scoped to one parent.
+            let (status, sibling) = create_in_parent(&router, kind, &siblings, 1, &name).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: the same name is free under a sibling parent, expected 200, got \
+                 {status} {sibling:?}"
+            );
+            let sibling_arn = reported_arn(kind, &sibling);
+            assert_ne!(
+                sibling_arn, holder_arn,
+                "case {case}: the sibling is a second resource with its own ARN, got \
+                 {sibling_arn:?}"
+            );
+
+            // Taken under the SAME parent: refused, naming the resource holding the name.
+            let (status, refused) = create_in_parent(&router, kind, &siblings, 0, &name).await;
+            assert_refused(
+                &format!("{case}, created a second time under the same parent"),
+                status,
+                &refused,
+                kind.noun(),
+                &holder_arn,
+                &name,
+            );
+
+            // The resource being renamed is excluded from the lookup: a rename onto the name
+            // it already carries is honoured, not refused as taken by itself.
+            let (status, renamed) = rename_in_parent(&router, kind, &holder_arn, &name).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: a rename onto the name the resource already carries is honoured, \
+                 expected 200, got {status} {renamed:?}"
+            );
+            let actual = reported_name(kind, &renamed);
+            assert_eq!(
+                actual, name,
+                "case {case}: expected the rename to report {name:?}, got {actual:?}"
+            );
+        }
+    }
+}

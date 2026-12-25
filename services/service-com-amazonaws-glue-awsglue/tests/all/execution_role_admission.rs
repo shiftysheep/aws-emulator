@@ -479,7 +479,11 @@ async fn the_role_member_is_resolved_whether_it_names_a_role_or_its_arn() {
 /// refused for that other member, which is what makes this about precedence rather than
 /// about the other check having gone away.
 ///
-/// The rows differ along which other member is also wrong, and on which write.
+/// The rows differ along which other member is also wrong, and on which write. What a row may
+/// NOT be is a check that reads nothing but the request: a session create states its
+/// `WorkerType` and `GlueVersion` refusals ahead of the role (see
+/// `constraint_clause_quotes_the_submitted_value`), so those precede the resolution rather
+/// than following it.
 #[tokio::test]
 async fn the_role_is_judged_before_the_other_members_of_the_request() {
     let (router, engine) = emulator_with_iam();
@@ -510,13 +514,6 @@ async fn the_role_is_judged_before_the_other_members_of_the_request() {
             }),
             "Schedule every monday is not a cron expression of the form \
              cron(<minutes> <hours> <day-of-month> <month> <day-of-week> <year>)",
-        ),
-        (
-            "a session whose GlueVersion names no runtime",
-            Write::Session,
-            json!({ "Id": "ordering_session", "Command": { "Name": "glueetl" }, "GlueVersion": "1.0" }),
-            "GlueVersion 1.0 is not supported for sessions, whose GlueVersion must be greater \
-             than 2.0",
         ),
     ];
 

@@ -168,12 +168,16 @@ pub fn no_stack_instance_in_region(region: &str) -> String {
 /// TemplateURL, or set the UsePreviousTemplate to true."
 ///
 /// A request carrying none of them states no template to act on, and the service words that
-/// as the two members a template may be SUBMITTED on — the sentence the recorded refusals of
-/// this condition carry. The ONE wording of it, shared by every operation whose input carries
-/// the three members (`UpdateStack`, `CreateChangeSet`, `UpdateStackSet`), so the sentence
-/// cannot drift between them. A request that reuses the stack's template AND submits one of
-/// its own is refused for that COMBINATION ([`PREVIOUS_AND_SUBMITTED_TEMPLATE`]), and one
-/// that submits two sources for [`BOTH_TEMPLATE_SOURCES`].
+/// as the two members a template may be SUBMITTED on, spelled the way its refusals of this
+/// family spell them ([`super::BOTH_TEMPLATE_SOURCES`] names the same two members the same
+/// way) — the sentence the recorded refusals of this condition carry. The ONE wording of it,
+/// shared by every operation whose input carries a way of stating a template source at all:
+/// the three-member trio (`UpdateStack`, `CreateChangeSet`, `UpdateStackSet`) and the
+/// `TemplateBody`/`TemplateURL` pair (`CreateStack`, `CreateStackSet`, `ValidateTemplate`,
+/// `EstimateTemplateCost`), so the sentence cannot drift between them. A request that reuses
+/// the stack's template AND submits one of its own is refused for that COMBINATION
+/// ([`PREVIOUS_AND_SUBMITTED_TEMPLATE`]), and one that submits two sources for
+/// [`BOTH_TEMPLATE_SOURCES`].
 pub const ONE_TEMPLATE_SOURCE: &str = "Either Template URL or Template Body must be specified.";
 
 /// The refusal for a request that asks to reuse the stack's existing template AND submits a

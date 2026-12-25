@@ -425,7 +425,7 @@ async fn an_ec2_tag_filter_has_to_state_every_member_its_type_selects_on() {
 const NO_AUTO_SCALING_GROUP: &str =
     "autoScalingGroupProcessesToSuspend applies only to instances in an Auto Scaling group, and \
      the deployment group has no Auto Scaling groups. Add an Auto Scaling group to the deployment \
-     group, or remove the parameter.";
+     group or remove autoScalingGroupProcessesToSuspend, and then try again.";
 
 /// RULE: the Auto Scaling processes a deployment group asks to have suspended are
 /// suspended on that group's OWN Auto Scaling groups, so a request naming processes

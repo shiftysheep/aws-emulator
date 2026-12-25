@@ -50,8 +50,9 @@ pub struct RemoteOperation {
     /// The identifier the call answered with (`MoveId`, `DeleteId` or `ListingId`),
     /// which is where the outcome is recorded.
     pub operation_id: String,
-    /// The connector's `Url`, whose endpoint this operation runs against.
-    pub url: Option<String>,
+    /// WHERE the connector connects: the `Url` its endpoint is named by, or the VPC
+    /// Lattice resource configuration its egress points at.
+    pub target: sftp_target::Target,
     /// The connector's SFTP settings: the secret the session authenticates with and
     /// the host keys it trusts.
     pub sftp_config: SftpConnectorConfig,
@@ -159,7 +160,7 @@ pub async fn deliver(
         callback,
         state,
         &operation.region,
-        operation.url.as_deref(),
+        &operation.target,
         &operation.sftp_config,
     )
     .await;

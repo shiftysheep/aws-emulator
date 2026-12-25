@@ -15,9 +15,9 @@
 //! rules they are. Each change appends one
 //! `PULL_REQUEST_APPROVAL_RULE_OVERRIDDEN` entry to the pull request's event
 //! log naming the calling identity, the revision and the status asked for, while a
-//! call asking for the state the pull request already holds either changes nothing
-//! (`REVOKE` with no override in place) or is refused as already set (`OVERRIDE` on
-//! rules already set aside). An override is not a revision of the pull request, so
+//! call asking for the state the pull request already holds — `REVOKE` with no override
+//! in place, or `OVERRIDE` on rules already set aside — is answered with the same empty
+//! 200 and changes nothing. An override is not a revision of the pull request, so
 //! the revision id does not move.
 //!
 //! The tables below span what that rule generalises over: both values of
@@ -101,8 +101,6 @@ const OVERRIDE_STATUS_REQUIRED: &str = "An override status is required, but no v
                                         provided. Valid values include OVERRIDE and REVOKE.";
 const INVALID_OVERRIDE_STATUS: &str =
     "The provided override status value is not valid. Valid values are: [OVERRIDE, REVOKE].";
-const OVERRIDE_ALREADY_SET: &str =
-    "The pull request has already had its approval rules set to override.";
 /// The sentences this operation's refusal of a pull request that is no longer open
 /// carries — worded for the change it refuses (the approval status of a merged or
 /// closed pull request), not for an update of the pull request's own status. The
@@ -456,6 +454,26 @@ async fn an_override_is_recorded_for_the_calling_identity_and_logged() {
             overridden: false,
             approved: false,
             merges: false,
+        },
+        OverrideRow {
+            case: "the same override asked for twice",
+            rules: vec![one()],
+            approvals: vec![],
+            calls: vec![(OVERRIDER, OVERRIDE), (OVERRIDER, OVERRIDE)],
+            logged: vec![(OVERRIDER, OVERRIDE)],
+            overridden: true,
+            approved: false,
+            merges: true,
+        },
+        OverrideRow {
+            case: "the same override asked for by another identity",
+            rules: vec![one()],
+            approvals: vec![],
+            calls: vec![(OVERRIDER, OVERRIDE), (OTHER_OVERRIDER, OVERRIDE)],
+            logged: vec![(OVERRIDER, OVERRIDE)],
+            overridden: true,
+            approved: false,
+            merges: true,
         },
         OverrideRow {
             case: "set aside, held again and set aside once more",
@@ -902,7 +920,7 @@ async fn a_request_naming_no_pull_request_revision_or_status_overrides_nothing()
 }
 
 #[tokio::test]
-async fn rules_already_set_aside_are_not_set_aside_a_second_time() {
+async fn a_call_asking_for_the_state_already_held_is_answered_and_records_nothing() {
     let fixture = fixture(&[(RULE, document(1, &[]))]).await;
     let revision = fixture.revision_id().await;
     ok_as(
@@ -916,31 +934,28 @@ async fn rules_already_set_aside_are_not_set_aside_a_second_time() {
     // Rows differ along the identity asking for the override already in place: the
     // one that set the rules aside, another, and the author of the pull request.
     for caller in [OVERRIDER, OTHER_OVERRIDER, AUTHOR] {
-        let (code, message) = refusal_as(
+        let answered = ok_as(
             &fixture.router,
             caller,
             OPERATION,
             &fixture.body(&revision, OVERRIDE),
-            CLIENT_ERROR_STATUS,
         )
         .await;
         assert_eq!(
-            code, "OverrideAlreadySetException",
-            "case {caller:?}: expected OverrideAlreadySetException, got {code:?}"
-        );
-        assert_eq!(
-            message, OVERRIDE_ALREADY_SET,
-            "case {caller:?}: expected {OVERRIDE_ALREADY_SET:?}, got {message:?}"
+            answered,
+            json!({}),
+            "case {caller:?}: expected the empty body this operation answers with, got {answered}"
         );
     }
 
-    // The refused calls recorded nothing: the one override that was asked for is
-    // still the only entry in the log, and the rules are still set aside.
+    // Those calls recorded nothing: the one override that CHANGED the state is still
+    // the only entry in the log, the identity that made it still holds the override,
+    // and the rules are still set aside.
     let logged = fixture.override_events().await;
     assert_eq!(
         logged.len(),
         1,
-        "a refused override records nothing, got {logged:?}"
+        "a call that changes nothing records nothing, got {logged:?}"
     );
     let read = fixture.override_state().await;
     assert_eq!(

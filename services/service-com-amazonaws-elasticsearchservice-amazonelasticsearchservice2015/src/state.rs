@@ -780,7 +780,6 @@ pub struct Domain {
     pub domain_id: String,
     pub domain_name: String,
     pub arn: String,
-    pub created: bool,
     pub deleted: bool,
     /// The domain's version upgrade — the one in flight, or the last one it ran.
     ///
@@ -850,7 +849,6 @@ impl Domain {
             published_at,
             indexes: BTreeMap::new(),
             domain_name,
-            created: true,
             deleted: false,
             upgrade: None,
             changes: Vec::new(),
@@ -874,6 +872,24 @@ impl Domain {
     /// Whether the domain's last change is still provisioning.
     pub fn processing(&self, now: SystemTime) -> bool {
         now < self.active_at
+    }
+
+    /// Whether the domain's own CREATION has finished — `Created`, "the domain
+    /// creation status. True if the creation of an Elasticsearch domain is
+    /// complete. False if domain creation is still in progress."
+    ///
+    /// Derived from the very clock that drives `Processing` and
+    /// `DomainProcessingStatus`, so the three cannot contradict one another:
+    /// creation is complete once the provisioning span the create STARTED has
+    /// fallen due ([`active_deadline`]), and a client polling inside that window
+    /// observes the modelled "creation still in progress" value.
+    ///
+    /// Measured from the instant the domain was created and from nothing else: a
+    /// later configuration change re-starts `Processing`, but only the create is
+    /// a creation, so a domain that has finished being created never goes back
+    /// to being created.
+    pub fn created(&self, now: SystemTime) -> bool {
+        now >= active_deadline(self.created_at)
     }
 
     /// The address the control plane PUBLISHES for this domain's data plane —
@@ -900,15 +916,18 @@ impl Domain {
 
     /// The domain's modelled processing status — one of
     /// `DOMAIN_PROCESSING_STATUS_TYPE_VALUES`.
+    ///
+    /// `Creating` is reported for exactly the window `Created` is false over
+    /// ([`Self::created`]), so the two members of one response cannot say
+    /// different things about the same creation; a domain whose creation has
+    /// finished and which is applying a change is `Modifying`.
     pub fn processing_status(&self, now: SystemTime) -> &'static str {
         if self.deleted {
             "Deleting"
+        } else if !self.created(now) {
+            "Creating"
         } else if self.processing(now) {
-            if self.config_version <= FIRST_CONFIG_VERSION {
-                "Creating"
-            } else {
-                "Modifying"
-            }
+            "Modifying"
         } else {
             "Active"
         }
@@ -936,7 +955,7 @@ impl Domain {
             domain_id: self.domain_id.clone(),
             domain_name: self.domain_name.clone(),
             arn: self.arn.clone(),
-            created: Some(self.created),
+            created: Some(self.created(now)),
             deleted: Some(self.deleted),
             endpoint: self.published_endpoint(),
             // Only a VPC domain reports per-subnet endpoints, and those are EC2-derived.
@@ -1944,4 +1963,133 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsElasticsearchserviceAmazonelasticsearchservice2015State>)
+}
+
+#[cfg(test)]
+mod creation_clock_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A stored domain created at `created_at`, with the cluster config every
+    /// domain has and nothing else: what the creation clock is read from is the
+    /// instant the create ran, not the options it carried.
+    fn domain_created_at(created_at: SystemTime) -> Domain {
+        Domain::create(
+            "creation-clock".to_string(),
+            DEFAULT_REGION,
+            1,
+            "localhost:9297".to_string(),
+            DomainConfigRecord::new(ElasticsearchClusterConfig::default(), created_at),
+            Vec::new(),
+            created_at,
+        )
+    }
+
+    /// An instant far from both ends of the clock's range, so a case may read
+    /// before and long after it.
+    fn create_instant() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
+
+    /// RULE: `Created` is the domain's CREATION status — false for as long as the
+    /// provisioning the create started is still in flight, true from the instant
+    /// that provisioning falls due — so it never contradicts the two members
+    /// computed from the same clock (`Processing` and `DomainProcessingStatus`).
+    ///
+    /// The rows span the window the rule divides: the instant the create returns,
+    /// points inside the span, the deadline itself, and points past it including
+    /// one far past.
+    #[test]
+    fn created_follows_the_provisioning_clock_of_the_create() {
+        let created_at = create_instant();
+        let span = PROVISIONING_SPAN;
+        let cases: &[(&str, Duration, bool)] = &[
+            ("the instant the create returns", Duration::ZERO, false),
+            ("one nanosecond into the window", Duration::from_nanos(1), false),
+            ("halfway through the window", span / 2, false),
+            ("one nanosecond before the deadline", span - Duration::from_nanos(1), false),
+            ("the deadline itself", span, true),
+            ("one nanosecond past the deadline", span + Duration::from_nanos(1), true),
+            ("a day after the create", Duration::from_secs(24 * 60 * 60), true),
+        ];
+        for (case, elapsed, expected) in cases {
+            let domain = domain_created_at(created_at);
+            let now = created_at + *elapsed;
+            let created = domain.created(now);
+            assert_eq!(
+                created, *expected,
+                "case {case:?}: expected Created={expected}, got {created}"
+            );
+            let status = domain.processing_status(now);
+            assert_eq!(
+                created,
+                status != "Creating",
+                "case {case:?}: Created={created} must not co-occur with \
+                 DomainProcessingStatus={status:?}"
+            );
+            assert!(
+                created || domain.processing(now),
+                "case {case:?}: a domain still being created is Processing, got \
+                 Processing={}",
+                domain.processing(now)
+            );
+            assert_eq!(
+                domain.domain_status(now).created,
+                Some(created),
+                "case {case:?}: the reported status must carry the computed value, got {:?}",
+                domain.domain_status(now).created
+            );
+        }
+    }
+
+    /// RULE: only the create is a creation — a later configuration change
+    /// re-opens `Processing` but never puts a created domain back to being
+    /// created, and a change begun while the create is still in flight does not
+    /// finish that creation early either.
+    ///
+    /// The rows span when the change begins relative to the creation deadline and
+    /// how far past that change's own deadline the read falls.
+    #[test]
+    fn a_later_change_never_moves_the_creation_status() {
+        let created_at = create_instant();
+        let span = PROVISIONING_SPAN;
+        let cases: &[(&str, Duration, Duration)] = &[
+            ("a change begun inside the creating window", span / 2, Duration::ZERO),
+            (
+                "a change begun inside that window, read while it provisions",
+                span / 2,
+                span / 2,
+            ),
+            ("a change begun at the creation deadline", span, Duration::ZERO),
+            ("a change begun a day later", Duration::from_secs(24 * 60 * 60), span / 2),
+            (
+                "a change begun a day later, read once it has settled",
+                Duration::from_secs(24 * 60 * 60),
+                span,
+            ),
+        ];
+        for (case, begun_after, read_after_change) in cases {
+            let mut domain = domain_created_at(created_at);
+            let begun_at = created_at + *begun_after;
+            domain.begin_change(domain.config_version + 1, begun_at);
+            let now = begun_at + *read_after_change;
+            // The creation deadline is the create's own and is unmoved by the
+            // change: whether creation is complete is decided by it alone.
+            let expected = now >= created_at + span;
+            let created = domain.created(now);
+            assert_eq!(
+                created, expected,
+                "case {case:?}: expected Created={expected} from the create's own clock, \
+                 got {created}"
+            );
+            let status = domain.processing_status(now);
+            assert_eq!(
+                created,
+                status != "Creating",
+                "case {case:?}: Created={created} must not co-occur with \
+                 DomainProcessingStatus={status:?}"
+            );
+        }
+    }
 }

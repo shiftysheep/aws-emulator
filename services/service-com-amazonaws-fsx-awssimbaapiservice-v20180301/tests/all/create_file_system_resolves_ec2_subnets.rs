@@ -57,10 +57,22 @@ const SHORT_ABSENT_SUBNET: &str = "subnet-0000beef";
 
 /// The VPC `ec2:CreateVpc` mints for `cidr_block`, as the id EC2 reported.
 pub(crate) async fn create_vpc(account: &Emulator, case: &str, cidr_block: &str) -> String {
+    create_vpc_with_tenancy(account, case, cidr_block, None).await
+}
+
+/// The VPC `ec2:CreateVpc` mints for `cidr_block` under `instance_tenancy`, as the id EC2
+/// reported. `None` names no tenancy at all, which EC2 documents as "Default: default".
+pub(crate) async fn create_vpc_with_tenancy(
+    account: &Emulator,
+    case: &str,
+    cidr_block: &str,
+    instance_tenancy: Option<&str>,
+) -> String {
     let created = account
         .ec2
         .create_vpc()
         .cidr_block(cidr_block)
+        .set_instance_tenancy(instance_tenancy.map(Into::into))
         .send()
         .await
         .unwrap_or_else(|error| {

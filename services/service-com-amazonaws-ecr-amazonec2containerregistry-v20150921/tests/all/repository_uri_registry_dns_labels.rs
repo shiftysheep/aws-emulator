@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The LABELS a published `Repository$repositoryUri` carries ahead of the repository's own name,
-//! read the way a consumer holding nothing but the response reads them: by splitting the string.
+//! The registry DNS LABELS a published `Repository$repositoryUri` does NOT carry, and the address
+//! it carries instead — read the way a consumer holding nothing but the response reads it: by
+//! splitting the string.
 //!
-//! The rule under test: **the authority of `Repository$repositoryUri` is the registry host layout
-//! AWS publishes for the registry HOLDING the repository — the owning account's 12-digit registry
-//! id, then the fixed `dkr` label, then the fixed `ecr` label, then that registry's Region, then
-//! at least one further label naming a zone this emulator answers in — and the path after the
-//! first `/` is exactly `Repository$repositoryName`. So a consumer recovers the registry id and
-//! the Region from the value itself, and they agree with the members reported beside it.**
+//! The rule under test: **the authority of `Repository$repositoryUri` is an address THIS EMULATOR
+//! answers the registry API at — never the registry host layout AWS publishes
+//! (`<registryId>.dkr.ecr.<region>.<zone>`), in AWS's zone or in any other — and the path after the
+//! first `/` is exactly `Repository$repositoryName`. WHICH registry holds the repository is
+//! reported beside the value, by `Repository$registryId` and the Region of
+//! `Repository$repositoryArn`, and by the registry the address serves.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -17,17 +18,13 @@
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations", and the registry URL format the model documents is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com` (`AuthorizationData$proxyEndpoint`).
-//! What is FIXED about that template is the label order and the two literal labels; the account
-//! id, the Region, the zone and the repository name are the variable parts, filled from state and
-//! from the request. Everything that derives a task-definition image, a Lambda `ImageUri`, a
-//! buildspec push target or a resource-policy condition from the value, and everything that
-//! parses the authority to recover the registry id and the Region (cross-account and
-//! cross-region checks, IaC assertions that an image belongs to this account), reads those
-//! labels — and a value that is a bare socket address carries none of them. The ZONE is this
-//! emulator's own rather than AWS's, because the value is DIALLED as well as read: a name in the
-//! zone AWS serves its own registries in resolves at genuine Amazon ECR, which would send the
-//! next push out of the emulated environment carrying the credential its `docker login` was
-//! issued with.
+//! That value is DIALLED by whoever holds it, and nothing a client of this emulator resolves
+//! answers a host of that layout: AWS's own zone is answered at genuine Amazon ECR, which would
+//! send the next push out of the emulated environment carrying the credential its `docker login`
+//! was issued with, and the same labels under any other zone are answered with nothing at all. So
+//! what is published is an address of this process — the socket serving that registry — and a
+//! consumer that splits the value on the first `/` has an authority it can open a connection to
+//! and the repository to ask it for.
 //!
 //! The rows differ along what the rule generalises over: the Region — and so the partition —
 //! whose registry holds the repository, the repository-name forms `RepositoryName`'s pattern
@@ -97,7 +94,7 @@ fn split_on_the_first_slash(case: &str, uri: &str) -> (String, String) {
 
 /// Assert the whole rule on the `Repository` at `pointer` of `body`, and answer the authority it
 /// publishes.
-fn assert_published_labels(
+fn assert_published_address(
     case: &str,
     body: &Value,
     pointer: &str,
@@ -112,52 +109,52 @@ fn assert_published_labels(
     );
 
     // The host is the authority without the port of the address it is served at, which is what a
-    // consumer reading the labels looks at.
+    // consumer reading the value looks at.
     let host = authority
         .rsplit_once(':')
         .map_or(authority.as_str(), |(host, _port)| host);
-    let prefix = format!("{REGISTRY_ID}.{}.{}.{region}.", FIXED_LABELS[0], FIXED_LABELS[1]);
+    let registry_layout =
+        format!("{REGISTRY_ID}.{}.{}.{region}.", FIXED_LABELS[0], FIXED_LABELS[1]);
     assert!(
-        host.starts_with(&prefix),
-        "case {case:?}: expected the authority of {uri:?} to begin with {prefix:?}, got {host:?}"
-    );
-    let labels: Vec<&str> = host.split('.').collect();
-    assert!(
-        labels.len() >= 5 && labels[4..].iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected at least one zone label after the Region of {host:?}"
+        !host.starts_with(&registry_layout),
+        "case {case:?}: expected an address this emulator answers at rather than the registry DNS \
+         layout {registry_layout:?} nothing on this machine resolves, got {uri:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
             !host.ends_with(suffix),
-            "case {case:?}: expected a zone this emulator answers in rather than one AWS serves, \
+            "case {case:?}: expected a host this emulator answers on rather than one AWS serves, \
              got {host:?}"
         );
     }
+    assert!(
+        service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
+        "case {case:?}: expected a `host:port` of the interface this emulator binds its listeners \
+         on in {uri:?}, got {authority:?}"
+    );
 
-    // The identity a consumer RECOVERS from the labels, against the members the same body reports
-    // beside the value: the owning account, and the Region the ARN names.
+    // The identity a consumer recovers BESIDE the value, off the members the same body reports:
+    // the owning account, and the Region the ARN names.
     let registry_id = text(case, body, &format!("{pointer}/registryId"));
     assert_eq!(
-        (labels[0], labels[3]),
-        (registry_id.as_str(), region),
-        "case {case:?}: expected the labels of {host:?} to name the registry reported beside the \
-         value, {registry_id:?} in {region:?}"
+        registry_id, REGISTRY_ID,
+        "case {case:?}: expected the owning account beside {uri:?}, got {registry_id:?}"
     );
     let arn = text(case, body, &format!("{pointer}/repositoryArn"));
     assert_eq!(
         arn.split(':').nth(3),
         Some(region),
-        "case {case:?}: expected the ARN beside {uri:?} to name the Region of its labels, got \
+        "case {case:?}: expected the ARN beside {uri:?} to name the Region holding it, got \
          {arn:?}"
     );
     authority
 }
 
-/// RULE: every operation that reports a `Repository` publishes it at its registry's own labels
-/// over a zone this emulator answers in, with the repository's own name as the path — in every
+/// RULE: every operation that reports a `Repository` publishes it at an address this emulator
+/// answers the registry API at, with the repository's own name as the path — in every
 /// Region, for every repository-name form.
 #[tokio::test]
-async fn every_reported_repository_carries_its_registrys_labels() {
+async fn every_reported_repository_carries_an_address_this_emulator_answers() {
     for region in HOLDING_REGIONS {
         let (router, engine) = emulator_with_engine();
         for name in REPOSITORY_NAMES {
@@ -171,7 +168,7 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            let published = assert_published_labels(&case, &created, "/repository", name, region);
+            let published = assert_published_address(&case, &created, "/repository", name, region);
 
             // The read a client discovers the push target through, by name and by enumerating the
             // registry, and the echo a delete answers with: one value, published once.
@@ -183,7 +180,7 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 &json!({"repositoryNames": [name]}),
             )
             .await;
-            let read = assert_published_labels(&case, &described, "/repositories/0", name, region);
+            let read = assert_published_address(&case, &described, "/repositories/0", name, region);
             assert_eq!(
                 read, published,
                 "case {case:?}: expected the read to publish the create's own value, got {read:?}"
@@ -201,7 +198,7 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 .unwrap_or_else(|| {
                     panic!("case {case:?}: expected {name:?} in the registry's listing, got {listed}")
                 });
-            let enumerated = assert_published_labels(
+            let enumerated = assert_published_address(
                 &case,
                 &listed,
                 &format!("/repositories/{index}"),
@@ -231,7 +228,7 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            let echoed = assert_published_labels(&case, &deleted, "/repository", name, region);
+            let echoed = assert_published_address(&case, &deleted, "/repository", name, region);
             assert_eq!(
                 echoed, published,
                 "case {case:?}: expected the delete to echo the create's own value, got {echoed:?}"
@@ -240,11 +237,12 @@ async fn every_reported_repository_carries_its_registrys_labels() {
     }
 }
 
-/// RULE: the labels are the HOLDING registry's, so they do not move with the address this
-/// emulator's own API is served at — and the authority they are written over is one this emulator
+/// RULE: the address published is the HOLDING registry's own serving socket, so it does not move
+/// with the address this
+/// emulator's own API is served at — and it is one this emulator
 /// ANSWERS the registry API at, asserted by opening a connection to the published value itself.
 #[tokio::test]
-async fn the_published_labels_answer_wherever_the_emulator_is_served() {
+async fn the_published_address_answers_wherever_the_emulator_is_served() {
     // The bases span what the rule generalises over: a loopback socket, another port of it, an
     // IPv6 socket, and a name an operator serves the process under.
     let bases = [
@@ -266,7 +264,7 @@ async fn the_published_labels_answer_wherever_the_emulator_is_served() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            let published = assert_published_labels(&case, &created, "/repository", name, region);
+            let published = assert_published_address(&case, &created, "/repository", name, region);
 
             // A client inside this process that holds nothing but the published value opens a
             // connection to it and is served this registry's own registry API.

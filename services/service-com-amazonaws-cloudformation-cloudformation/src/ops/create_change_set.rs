@@ -391,6 +391,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::resource_import::RESOURCES_TO_IMPORT_REQUIRED,
             ));
         }
+        // ...and each of them names a type an import can bring a resource of under the stack's
+        // management at all: a type that identifies no resource outside the stack has none for
+        // a change set to adopt, so such an import is refused HERE, before anything is written
+        // ([`crate::state::resource_import::validate_importable_types`]).
+        crate::state::resource_import::validate_importable_types(&resources_to_import)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // ...and each of them names the resource it imports by the keys its TYPE is identified
         // by: "the key is the name of one of the primary identifiers for the resource". A
         // mapping keyed by any other property identifies no resource of that type, so the plan

@@ -1170,6 +1170,9 @@ pub const FUNCTION_NOT_FOUND_MESSAGE: &str = "Function not found.";
 ///   of a member it left out);
 /// * `code` "When code is used, the runtime is required";
 /// * `runtime` "if a runtime is specified, code must also be specified";
+/// * `functionVersion` is "the version of the request mapping template. Currently, the
+///   supported value is 2018-05-29", so a version outside that set is one AppSync could not
+///   run the function against ([`function_version_refusal`]);
 /// * `functionVersion` "when using VTL and mapping templates, the functionVersion is
 ///   required" — a function that carries no `code` is defined in VTL, so it is the
 ///   one that needs the template version.
@@ -1190,6 +1193,9 @@ pub fn function_definition_refusal(
     ) {
         return Some(message);
     }
+    if let Some(message) = function_version_refusal(function_version) {
+        return Some(message);
+    }
     match (code, runtime) {
         (None, None) if function_version.is_none_or(str::is_empty) => Some(
             "Invalid functionVersion given. A functionVersion is required when using mapping \
@@ -1198,6 +1204,34 @@ pub fn function_definition_refusal(
         ),
         pair => code_runtime_refusal(pair.0, pair.1),
     }
+}
+
+/// The one `functionVersion` a function may be written against: "The version of the request
+/// mapping template. Currently, the supported value is 2018-05-29"
+/// (`CreateFunctionRequest$functionVersion`), which `FunctionConfiguration$functionVersion`
+/// states as well.
+pub const SUPPORTED_FUNCTION_VERSION: &str = "2018-05-29";
+
+/// The refusal text for a `functionVersion` AppSync does not support, or `None` for the one
+/// it does and for a request that supplies none.
+///
+/// The member is modelled as a free `String`, so the value set is the service's: a function
+/// is run against the one template version AppSync implements
+/// ([`SUPPORTED_FUNCTION_VERSION`]), and a request naming any other version describes a
+/// function it could not run — refused before anything is written, so nothing is created and
+/// a later listing reports no such function. The sentence names the versions that ARE
+/// supported, the way AppSync states an unsupported value, and interpolates nothing of the
+/// request.
+///
+/// Shared by every operation that takes the member (`CreateFunction` and `UpdateFunction`),
+/// so the two cannot disagree about which versions a function may be written against. A
+/// request that supplies no version at all is a different fault — a VTL function needs one
+/// ([`function_definition_refusal`]) — and is not this one.
+pub fn function_version_refusal(function_version: Option<&str>) -> Option<String> {
+    let version = function_version.filter(|version| !version.is_empty())?;
+    (version != SUPPORTED_FUNCTION_VERSION).then(|| {
+        format!("Invalid function version, supported versions are ({SUPPORTED_FUNCTION_VERSION})")
+    })
 }
 
 /// The text a `BadRequestException` (HTTP 400) carries for a definition that names a
@@ -1247,15 +1281,21 @@ pub fn runtime_templates_refusal(
 /// * "if a runtime is specified, code must also be specified".
 pub fn code_runtime_refusal(code: Option<&str>, runtime: Option<&AppSyncRuntime>) -> Option<String> {
     match (code, runtime) {
-        (Some(_), None) => Some(
-            "Invalid runtime given. A runtime is required when code is specified.".to_string(),
-        ),
-        (None, Some(_)) => Some(
-            "Invalid code given. Code is required when a runtime is specified.".to_string(),
-        ),
+        (Some(_), None) => Some(RUNTIME_REQUIRED_MESSAGE.to_string()),
+        (None, Some(_)) => Some(CODE_REQUIRED_MESSAGE.to_string()),
         (Some(_), Some(_)) | (None, None) => None,
     }
 }
+
+/// AppSync's text for a definition that supplies `code` and names no `runtime`: the engine
+/// that runs the code is what the request left out, and the sentence states that member and
+/// nothing of the request.
+pub const RUNTIME_REQUIRED_MESSAGE: &str = "Runtime must be supplied.";
+
+/// AppSync's text for a definition that names a `runtime` and supplies no `code`: the
+/// sentence states the member that is missing FOR the runtime the request named, and
+/// interpolates nothing of the request.
+pub const CODE_REQUIRED_MESSAGE: &str = "Code must be provided for the provided runtime.";
 
 /// One stored `Api`: an AppSync API created with an Event API configuration
 /// ("Describes an AppSync API. You can use `Api` for an AppSync API with your
@@ -3309,6 +3349,23 @@ fn is_absolute_url(candidate: &str) -> bool {
     ::url::Url::parse(candidate).is_ok_and(|parsed| parsed.has_host())
 }
 
+/// Whether `candidate` is an endpoint AppSync could send an HTTP request to.
+///
+/// An endpoint AppSync reaches over HTTP is "the HTTP URL endpoint"
+/// (`HttpDataSourceConfig$endpoint`) of a host it connects to, so beside being an absolute
+/// URL with a host ([`is_absolute_url`]) its scheme has to be one of the two the Hypertext
+/// Transfer Protocol is spoken over: a URL of any other scheme names a resource AppSync has
+/// no way to call, whatever host it carries.
+fn is_http_url(candidate: &str) -> bool {
+    ::url::Url::parse(candidate).is_ok_and(|parsed| {
+        parsed.has_host() && HTTP_URL_SCHEMES.contains(&parsed.scheme())
+    })
+}
+
+/// The URL schemes an endpoint AppSync calls over HTTP is addressed by: the plain and the
+/// TLS-protected form of the one protocol ([`is_http_url`]).
+const HTTP_URL_SCHEMES: &[&str] = &["http", "https"];
+
 /// The modelled bounds and alphabet of an `EnvironmentVariableKey`, and whether
 /// `candidate` satisfies them.
 ///
@@ -4003,6 +4060,34 @@ pub const CACHE_NOT_YET_AVAILABLE_MESSAGE: &str =
 /// The `DataSourceType` of an HTTP endpoint, the one type whose need for a service
 /// role depends on how the endpoint is authorized ([`data_source_needs_service_role`]).
 pub const HTTP_DATA_SOURCE_TYPE: &str = "HTTP";
+
+/// The `DataSourceType` of a data source with no backend behind it at all: "`NONE`: There is
+/// no data source. Use this type when you wish to invoke a GraphQL operation without
+/// connecting to a data source" (`DataSource$type`).
+pub const NONE_DATA_SOURCE_TYPE: &str = "NONE";
+
+/// Every `DataSourceType` an Event API holds no data source of.
+///
+/// An Event API reaches a data source only from a channel namespace's handlers, which run to
+/// invoke the backend behind it, and [`NONE_DATA_SOURCE_TYPE`] has none ("There is no data
+/// source") — so there is nothing for such a handler to reach and AppSync holds no data
+/// source of that type under an Event API. Every other type names a backend a handler can
+/// invoke and is held under either API family.
+pub const EVENT_API_UNSUPPORTED_DATA_SOURCE_TYPES: &[&str] = &[NONE_DATA_SOURCE_TYPE];
+
+/// The refusal text for a data source of `type` under an EVENT API, or `None` for a type
+/// that API family holds ([`EVENT_API_UNSUPPORTED_DATA_SOURCE_TYPES`]).
+///
+/// The sentence's one variable part is the type the request declared, stated in the wire
+/// form the request carried it in, and the rest is fixed: what is refused is the TYPE on
+/// this family of API, so nothing else of the request belongs in it. Shared by the
+/// operations that write a data source (`CreateDataSource` and `UpdateDataSource`), so a
+/// type an Event API cannot hold cannot be reached through an update either.
+pub fn event_api_data_source_refusal(r#type: &str) -> Option<String> {
+    EVENT_API_UNSUPPORTED_DATA_SOURCE_TYPES
+        .contains(&r#type)
+        .then(|| format!("{type} data sources are not supported for Event APIs.", type = r#type))
+}
 
 /// The `AuthorizationType` an `HttpDataSourceConfig` selects to have AppSync sign its
 /// requests to the endpoint with IAM credentials — which it can only do by assuming a

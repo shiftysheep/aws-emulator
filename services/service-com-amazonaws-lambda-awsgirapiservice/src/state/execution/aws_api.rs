@@ -2789,6 +2789,11 @@ impl AwsAccess {
                 // The extension surface of the environment reads the value it serves by
                 // CALLING the service that holds it, through this same seam.
                 serving: Some(self),
+                // The names the services of this emulator published for their own resources,
+                // so a URL whose host is one its owning service publishes nothing under
+                // addresses nothing — the same register the environment's own resolver reads
+                // a name through.
+                names: self.authoritative_dns.as_ref(),
             },
         ))
     }

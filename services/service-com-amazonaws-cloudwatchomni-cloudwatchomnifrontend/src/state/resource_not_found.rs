@@ -52,6 +52,11 @@ pub const SLO_NOT_FOUND_RESOURCE: &str = "SLO";
 /// ("Creates an experiment"), rather than by its modelled shape name.
 pub const EXPERIMENT_NOT_FOUND_RESOURCE: &str = "Experiment";
 
+/// How a miss names one RUN of an experiment: the resource as every operation's own doc names
+/// it ("Retrieves the details of a run", "Deletes a run that has ended"), under the experiment
+/// it belongs to, rather than by its modelled shape name.
+pub const EXPERIMENT_RUN_NOT_FOUND_RESOURCE: &str = "Experiment run";
+
 /// The message a request for a domain the store holds nothing under earns, whichever
 /// operation addressed it — a read, an update, or a call that names the domain as the
 /// parent of what it addresses.
@@ -122,6 +127,14 @@ pub fn slo_not_found_message(slo_id: &str) -> String {
 /// experiment's identity within the account and Region.
 pub fn experiment_not_found_message(experiment_id: &str) -> String {
     not_found_message(EXPERIMENT_NOT_FOUND_RESOURCE, experiment_id)
+}
+
+/// The message a request for a run the experiment holds nothing under earns, whichever
+/// operation addressed it: the `runId` the request addressed it by, which is a run's identity
+/// within its experiment. The `experimentId` the request also carried is not in it, because
+/// the experiment itself was found — what is absent is the run.
+pub fn experiment_run_not_found_message(run_id: &str) -> String {
+    not_found_message(EXPERIMENT_RUN_NOT_FOUND_RESOURCE, run_id)
 }
 
 /// The message a request for an alert the store holds nothing under earns.

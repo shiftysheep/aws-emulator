@@ -35,7 +35,7 @@ use crate::state::sql_walk::{walk_mut, SqlRewriter};
 /// position of each column, counted from one, after this fixed prefix. The one place that
 /// name is spelled, because a projection that renames those columns has to address them by
 /// exactly the names the engine gave them.
-const ENGINE_VALUES_COLUMN_PREFIX: &str = "column";
+pub(super) const ENGINE_VALUES_COLUMN_PREFIX: &str = "column";
 
 /// `sql` with every relation alias that names its relation's COLUMNS replaced by a relation
 /// that names them where the engine's grammar does, or `None` when it carries none — in

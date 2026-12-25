@@ -493,11 +493,13 @@ pub(super) async fn settle_triggered_rollbacks(
         let Some(stack) = store.resolve_mut(region, &stack_id) else {
             continue;
         };
+        // A resource whose owning service accepted the delete and still holds it holds this
+        // rollback open, exactly as it holds the operation being rolled back open. Written
+        // down BEFORE the events, so the removal's own terminal event is held back until that
+        // service answers ([`super::StoredStack::schedule_resource_events`]).
+        stack.record_stabilisations(&deleted.removing, SystemTime::now());
         stack.schedule_resource_events(&deleted.transitions);
         stack.record_materialised_resources(deleted.resources);
-        // A resource whose owning service accepted the delete and still holds it holds this
-        // rollback open, exactly as it holds the operation being rolled back open.
-        stack.record_stabilisations(&deleted.removing, SystemTime::now());
         if let Some(failure) = deleted.failure {
             // Reported once this teardown has asked about every resource it still can
             // ([`super::StoredStack::hold_teardown_failure`]).

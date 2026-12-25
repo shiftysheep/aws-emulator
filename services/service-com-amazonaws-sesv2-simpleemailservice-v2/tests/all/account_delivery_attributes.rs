@@ -29,7 +29,7 @@ use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::{
 };
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::SHARED_POOL_DELIVERY_MODE_GLOBAL;
 
-use crate::configuration_sets::{Reply, Ses};
+use crate::configuration_sets::{Reply, Ses, DEFAULTED_SHARED_POOL_DELIVERY_MODE};
 
 /// `PutAccountDeliveryAttributes`'s route, from the operation's HTTP binding
 /// (`smithy_query(query="operation",operation="PutAccountDeliveryAttributes")`:
@@ -234,9 +234,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let before = ses.get_set(&alone).await.member("DeliveryOptions");
         assert_eq!(
             before,
-            json!({}),
-            "case {alone:?}: a set nobody configured delivery for must report an empty \
-             DeliveryOptions structure, got {before:?}"
+            json!({"SharedPoolDeliveryMode": DEFAULTED_SHARED_POOL_DELIVERY_MODE}),
+            "case {alone:?}: a set nobody configured delivery for must report the mode it is \
+             delivered under and nothing else, got {before:?}"
         );
         let written = put_set_delivery(&ses, &alone, json!({"SharedPoolDeliveryMode": mode})).await;
         assert_eq!(
@@ -308,7 +308,7 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
 
         // A later write states no member at all, which resets the members an earlier
         // write stored — the mode included — leaving the set configured with no delivery
-        // options, which is a read reporting the structure empty.
+        // options, which is a read reporting it delivered under the account's own mode.
         let cleared = put_set_delivery(&ses, &created, json!({})).await;
         assert_eq!(
             cleared.status,
@@ -320,9 +320,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let reported = ses.get_set(&created).await.member("DeliveryOptions");
         assert_eq!(
             reported,
-            json!({}),
+            json!({"SharedPoolDeliveryMode": DEFAULTED_SHARED_POOL_DELIVERY_MODE}),
             "case {created:?}: expected a write carrying no members to leave the set with no \
-             delivery options, got {reported:?}"
+             delivery options of its own, got {reported:?}"
         );
     }
 }

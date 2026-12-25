@@ -845,12 +845,21 @@ struct RequestMetadataCase {
     documents: &'static [&'static str],
 }
 
-/// The schema the one line this catalogue publishes a provider-specific request field for
-/// accepts: a reasoning-effort choice, with the effort the model spends when a request
-/// names none as its default.
+/// The schema the OpenAI line this catalogue publishes a reasoning-effort field for accepts:
+/// a reasoning-effort choice, with the effort the model spends when a request names none as
+/// its default.
 const REASONING_EFFORT_SCHEMA: Option<&str> = Some(concat!(
     r#"{"reasoning_config":{"type":"enum","default":"medium","#,
     r#""enum":["low","medium","high","xhigh","max"]}}"#
+));
+
+/// The field set the Anthropic Claude line publishes for every model it serves: the sampling
+/// cut-off its API accepts and the reasoning budget a request may spend, which stops one token
+/// under the model's own generation ceiling — here the 64,000 the line publishes.
+const CLAUDE_REQUEST_FIELDS_SCHEMA: Option<&str> = Some(concat!(
+    r#"{"top_k":{"type":"number","default":250,"minimum":0,"maximum":500},"#,
+    r#""reasoningConfig":{"enabled":{"type":"boolean","default":false},"#,
+    r#""budgetTokens":{"type":"integer","default":2048,"minimum":1024,"maximum":63999}}}"#
 ));
 
 /// A model whose published entry documents no provider-specific request field states the
@@ -895,11 +904,11 @@ const REQUEST_METADATA_CASES: &[RequestMetadataCase] = &[
     },
     RequestMetadataCase {
         model_id: "anthropic.claude-opus-4-6-v1",
-        note: "an entry that states a halt set and no schema, on the line published with \
-               document input and a ceiling of its own",
-        schema: NO_REQUEST_FIELDS_SCHEMA,
+        note: "an entry that states a halt set and reads its LINE's field set, on the line \
+               published with document input and a ceiling of its own",
+        schema: CLAUDE_REQUEST_FIELDS_SCHEMA,
         states_a_halt_set: true,
-        max_tokens_maximum: Some(65_536),
+        max_tokens_maximum: Some(64_000),
         documents: &["pdf"],
     },
     RequestMetadataCase {

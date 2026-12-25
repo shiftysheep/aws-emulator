@@ -562,7 +562,12 @@ pub fn write_s3_vectors_chunks<Eng: Send + Sync + 'static>(
         let vector = vectors::StoredVector {
             key: chunk.key.clone(),
             data: chunk.vector.clone(),
-            metadata: chunk.metadata.clone(),
+            // What this index HOLDS beside the vector: the fields the chunk records, with
+            // its text under the key S3 Vectors holds a knowledge-base chunk's text under,
+            // so what a client reading the index sees is what AWS records there — and the
+            // retrieval that reads it back ([`s3_vectors_chunk_fields`]) finds the chunk
+            // under the same key whether this plane wrote the vector or a caller did.
+            metadata: s3_vectors_stored_metadata(&chunk.metadata),
         };
         if vectors::vector_data_defect(index, &vector.data).is_some() {
             continue;

@@ -690,25 +690,30 @@ pub fn model_validation_failure(type_name: &str, model: &Value) -> Option<String
         .map(|extraneous| extraneous_failure(extraneous))
 }
 
-/// The property a resource type's schema carries a list of OBJECTS under is not judged here:
-/// which definition those items are of, and which members that definition declares `required`,
-/// is read from the workspace's own record of what a schema declares
-/// ([`::service_common::cfn_provisioning::declared_item_definition`]) — the same record the
-/// root `required` above comes from, so one catalogue answers for every level of a schema and a
-/// row cannot drift from it.
+/// Where one ITEM of a list-valued property sits in the validated document: the property's own
+/// location followed by the item's position in the list, written like every other pointer this
+/// module states — relative to the root of the validated document ([`ROOT`]).
 ///
-/// How the reading of such an item states a member that definition requires which the item
-/// carries no string for: the member it looked for and the definition it belongs to, as the
-/// schema names them.
+/// The pointer is what tells a client WHICH element of a submitted model the validator judged,
+/// and it is the location every clause about that item, or about a member of it, is stated at.
+fn item_pointer(property: &str, position: usize) -> String {
+    format!("{property}/{position}")
+}
+
+/// How the validator states a member a nested definition declares `required` which the item does
+/// not carry: its own required-key clause, at the JSON pointer of the ITEM the key is missing
+/// from.
 ///
-/// Its own sentence rather than the model validator's clause ([`required_failure`]): what judged
-/// the item is the reading of that definition, which is about the VALUE the member carries — an
-/// item naming the member with nothing in it is refused exactly as one that names it not at all,
-/// because neither carries the string the definition declares.
-fn item_member_failure(definition: &str, member: &str) -> String {
+/// The same clause the root states for a property the type's schema requires
+/// ([`required_failure`]), located one level down: a schema states requirements at every level it
+/// defines, and the only thing that changes with the level is where the clause is reported.
+fn item_required_failure(property: &str, position: usize, member: &str) -> String {
     format!(
-        "'{member}' in {} must be a non-null string.",
-        definition.to_lowercase()
+        "Model validation failed {}",
+        required_key_clause_at(
+            &format!("{ROOT}/{}", item_pointer(property, position)),
+            member
+        )
     )
 }
 
@@ -722,21 +727,44 @@ fn item_member_failure(definition: &str, member: &str) -> String {
 /// once the work falls due — a malformed desired state must not provision a resource whose
 /// properties are not what the caller described.
 ///
+/// Which definition those items are of, and which members that definition declares `required`,
+/// is read from the workspace's own record of what a schema declares
+/// ([`::service_common::cfn_provisioning::declared_item_definition`]) — the same record the
+/// root `required` above comes from, so one catalogue answers for every level of a schema and a
+/// row cannot drift from it. Each such member is declared `string`, so the two ways an item can
+/// break its definition are the two the validator states at that level: a member the item does
+/// not carry at all is the required-key clause ([`item_required_failure`]), located at the ITEM,
+/// and a member carrying a value of another JSON type is the type clause, located at the MEMBER
+/// — exactly as the root states both for a property of the type itself.
+///
 /// Fail-open, as every schema reading in this module is: a property the record states no item
 /// definition for, one whose value is not a list of objects (a type whose schema carries its
 /// tags as a MAP of key to value), and an item that is not an object at all are each left to the
 /// owning service's handler.
 fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Option<String> {
     properties.iter().find_map(|(property, value)| {
-        let (definition, required) =
+        let (_definition, required) =
             ::service_common::cfn_provisioning::declared_item_definition(property)?;
-        value.as_array()?.iter().find_map(|item| {
-            let item = item.as_object()?;
-            required
-                .iter()
-                .find(|member| !item.get(**member).is_some_and(Value::is_string))
-                .map(|member| item_member_failure(definition, member))
-        })
+        value
+            .as_array()?
+            .iter()
+            .enumerate()
+            .find_map(|(position, item)| {
+                let item = item.as_object()?;
+                required
+                    .iter()
+                    .find(|member| !item.get(**member).is_some_and(Value::is_string))
+                    .map(|member| match item.get(*member) {
+                        // A member the item names with a value of another JSON type is judged by
+                        // the `type` keyword, at that member's own pointer.
+                        Some(carried) => type_failure(
+                            &format!("{}/{member}", item_pointer(property, position)),
+                            DeclaredType::Text.name(),
+                            found_type(carried),
+                        ),
+                        None => item_required_failure(property, position, member),
+                    })
+            })
     })
 }
 

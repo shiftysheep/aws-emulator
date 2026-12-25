@@ -330,6 +330,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // asks for: pinned onto the record below, so a later write of the plan does not
             // change which version this execution ran.
             let plan_version = plan.version();
+            // The plan AS IT STANDS AT THAT VERSION, pinned beside it for the same reason:
+            // every read of this execution reports the configuration it ran, rather than a
+            // later revision beside the version number of this one.
+            let pinned_plan = plan.as_plan();
             let plan_regions = plan.plan.regions.clone();
             let counterpart_region = plan.counterpart_region(&input.target_region);
             let active_execution = plan.active_execution.clone();
@@ -473,6 +477,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 plan_arn: input.plan_arn.clone(),
                 execution_id: execution_id.clone(),
                 plan_version,
+                plan: pinned_plan,
                 comment: input.comment,
                 mode: input.mode,
                 action: input.action,

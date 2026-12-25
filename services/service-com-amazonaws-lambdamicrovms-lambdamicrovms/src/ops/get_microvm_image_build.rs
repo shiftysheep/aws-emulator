@@ -213,6 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The VERSION half of the address is judged as a GENERATION before the build is
+        // looked up (`crate::state::is_holdable_image_version`, the one test every call
+        // addressed at a version takes): a label naming a generation number past the count
+        // this service holds addresses nothing it can ever hold, so it is a bad REQUEST
+        // rather than a build that happens to be missing.
+        if !crate::state::is_holdable_image_version(&input.image_version) {
+            return Err(invalid_image_version(&input.image_version));
+        }
+
         // Past the verdict the lookup is an own-account one, so an address this account's
         // own namespace holds no build at is the modelled 404 naming the whole address the
         // request carried — the build is what was asked for, and an identifier naming no
@@ -247,6 +256,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             build,
         ))
     }
+}
+
+/// 400: the `imageVersion` path label names no generation this service can hold, so it
+/// addresses nothing this read can look up
+/// ([`crate::state::is_holdable_image_version`]).
+fn invalid_image_version(image_version: &str) -> GetMicrovmImageBuildError {
+    GetMicrovmImageBuildErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::invalid_image_version_message(image_version)),
+    })
+    .into()
 }
 
 /// What `GetMicrovmImageBuild` answers: the modelled `GetMicrovmImageBuildOutput` plus

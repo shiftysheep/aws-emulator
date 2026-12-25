@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 use super::tag_sync_tasks::{group_arn, role_arn};
 
 /// Every value the modelled `QueryType` enum declares, which is the domain of the
@@ -204,7 +204,7 @@ async fn a_cancelled_task_is_no_longer_held_and_nothing_else_changes() {
     for case in cancel_cases() {
         let label = case.label;
         emulator
-            .ok_in(case.region, "/groups", &json!({ "Name": case.group }))
+            .ok_in(case.region, "/groups", &queried_group(case.group))
             .await;
         // Two tasks of ONE group, so the cancellation has a sibling to leave alone.
         let cancelled_arn = start_task(&emulator, case.region, &case.request("-cancelled")).await;
@@ -314,7 +314,7 @@ fn unminted_task_arn(region: &str, group: &str, seed: char) -> String {
 #[tokio::test]
 async fn cancelling_a_task_this_service_does_not_hold_is_not_found() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "cancel-absent" })).await;
+    emulator.ok("/groups", &queried_group("cancel-absent")).await;
     let stored_arn = start_task(
         &emulator,
         "us-east-1",

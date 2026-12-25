@@ -8,8 +8,13 @@
 //! sending authorization policy that permits you to use the email address specified in the
 //! FromEmailAddress parameter", and `…$FeedbackForwardingEmailAddressIdentityArn` says the
 //! same of the address bounce and complaint notifications are forwarded to. So each member
-//! NAMES the identity the address beside it is used under, and two readings follow from it:
+//! NAMES the identity the address beside it is used under, and three readings follow from
+//! it:
 //!
+//! * the request ASSERTS that the address falls under the identity it names, so a pairing
+//!   whose address the named identity would not authorise contradicts itself and is a
+//!   defect of the request's own form, read off its two values alone
+//!   ([`alignment_defect`]) and ahead of anything the account holds;
 //! * the address is weighed on THAT identity rather than on whichever identity of the
 //!   account covers it, and the authority a nominated identity lends is its OWN completed
 //!   verification — an identity still working through its own verification holds no policy
@@ -76,16 +81,93 @@ pub fn identity_named_by_arn<'store>(
 /// ([`ComAmazonawsSesv2SimpleemailserviceV2State::sending_identity_in`]), stated here for
 /// the identity a request NAMES rather than for the one a lookup finds.
 pub fn identity_authorises(record: &EmailIdentityRecord, address: &str) -> bool {
+    identity_of_kind_authorises(record.identity_kind, &record.name, address)
+}
+
+/// Whether the identity NAMED `identity` authorises the use of the mailbox `address`,
+/// read off the two values alone.
+///
+/// The same reach as [`identity_authorises`] for an identity no record is held for: which
+/// reading applies is decided by the classification an identity's NAME carries
+/// ([`IdentityKind::of`]), the one this service classifies every identity it is handed by.
+/// Needed by the ALIGNMENT reading below, which weighs the pairing a request states and
+/// therefore looks nothing up.
+pub fn identity_name_authorises(identity: &str, address: &str) -> bool {
+    let identity = super::addr_spec(identity);
+    identity_of_kind_authorises(IdentityKind::of(identity), identity, address)
+}
+
+/// The one reading of "this identity authorises this mailbox", for an identity of kind
+/// `kind` named `identity`.
+fn identity_of_kind_authorises(kind: IdentityKind, identity: &str, address: &str) -> bool {
     let mailbox = super::addr_spec(address);
-    match record.identity_kind {
-        IdentityKind::EmailAddress => {
-            super::identity_key(&record.name) == super::identity_key(mailbox)
-        }
+    match kind {
+        IdentityKind::EmailAddress => super::identity_key(identity) == super::identity_key(mailbox),
         IdentityKind::Domain => super::domain_covers(
-            &super::domain_key(super::identity_domain(&record.name)),
+            &super::domain_key(super::identity_domain(identity)),
             &super::domain_key(super::identity_domain(mailbox)),
         ),
     }
+}
+
+/// The email identity a sending-authorization ARN NAMES, read off the value alone, and
+/// `None` when the value addresses no email identity at all.
+///
+/// The member is documented as the ARN of an identity, which SES addresses as
+/// `identity/<identity>` in the resource field of its ARN ([`super::ses_resource_of`]) —
+/// so this is the name the request asserts its address is used under, whether or not any
+/// account holds an identity under it.
+fn identity_name_in_arn(identity_arn: &str) -> Option<&str> {
+    let (resource_type, identity) = super::ses_resource_of(identity_arn)?;
+    (resource_type == IDENTITY_RESOURCE_TYPE).then_some(identity)
+}
+
+/// How SES refuses an address a request pairs with a sending-authorization ARN that does
+/// not name an identity the address falls under: the fixed text `The address '`,
+/// `' does not align with the given ARN '` and `'.`, whose two variable parts are the
+/// address and the ARN exactly as the request spelled them.
+pub fn address_does_not_align(address: &str, identity_arn: &str) -> String {
+    format!("The address '{address}' does not align with the given ARN '{identity_arn}'.")
+}
+
+/// What is wrong with the PAIRING of `address` and the sending-authorization ARN the
+/// request states for it, or `None` when the two designate the same identity — a request
+/// that nominates no identity for the address included.
+///
+/// A sending-authorization member is "the ARN of the identity that is associated with the
+/// sending authorization policy that permits you to use the email address specified in the
+/// FromEmailAddress parameter", so the request ASSERTS that the address falls under the
+/// identity the ARN names ([`identity_name_authorises`]); an address the named identity
+/// does not authorise makes the request contradict itself, which is a defect of its own
+/// form. It is therefore read off the request's two values alone — no identity of any
+/// account is looked up for it, since what the pairing says is wrong whatever either
+/// account holds — and ahead of the verification check, which weighs identities the
+/// account does hold ([`send_is_authorised`]).
+pub fn alignment_defect(address: &str, identity_arn: Option<&str>) -> Option<String> {
+    let identity_arn = identity_arn?;
+    let identity = identity_name_in_arn(identity_arn)?;
+    (!identity_name_authorises(identity, address))
+        .then(|| address_does_not_align(address, identity_arn))
+}
+
+/// What is wrong with the pairings a SEND states between its addresses and the identities
+/// it nominates for them, in the order the model lists the members, or `None` when every
+/// pairing a request states holds ([`alignment_defect`]).
+///
+/// Both send paths read the same two pairings — the sending address with
+/// `FromEmailAddressIdentityArn`, and the address feedback is forwarded to with
+/// `FeedbackForwardingEmailAddressIdentityArn` — so the reading lives here once and
+/// neither path can disagree with the other about which pairing a request may state. An
+/// ARN nominated for an address the request does not name states no pairing at all, and
+/// is weighed nowhere.
+pub fn send_alignment_defect(
+    sender: &str,
+    authorities: SendAuthorities<'_>,
+    feedback_forwarding: Option<&str>,
+) -> Option<String> {
+    alignment_defect(sender, authorities.sender).or_else(|| {
+        alignment_defect(feedback_forwarding?, authorities.feedback_forwarding)
+    })
 }
 
 /// The identity a send NOMINATES for `address`, and `None` when the ARN names no identity

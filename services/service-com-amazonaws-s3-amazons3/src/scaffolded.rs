@@ -2786,6 +2786,19 @@ impl<E> Scaffolded<E> {
             Rejection::EventHoldOnWithoutOneDuration => Some(invalid_request(
                 crate::state::EVENT_HOLD_ON_REQUIRES_ONE_DURATION_MESSAGE,
             )),
+            // A duration past the maximum its unit publishes is a bad VALUE: the member
+            // carrying it is one the schema declares and holds an integer, so what the caller
+            // has to change is the figure, and the sentence states the bound it broke in the
+            // unit the request stated it in
+            // ([`crate::state::event_hold_duration_above_maximum_message`]). No
+            // `<ArgumentName>` travels with it: the field that carries a duration differs
+            // between the headers of an object write and the members of a `Retention`
+            // document, and the sentence already names the unit.
+            Rejection::EventHoldDurationAboveMaximum(duration) => Some(Self::unmodeled(
+                crate::state::INVALID_ARGUMENT_CODE,
+                crate::state::INVALID_ARGUMENT_STATUS,
+                crate::state::event_hold_duration_above_maximum_message(duration),
+            )),
             // And a date that does not cover the hold beside it is a bad value in the same
             // field, carrying the date as the calendar instant it names
             // ([`crate::state::refused_timestamp_utc_text`]).

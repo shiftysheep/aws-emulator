@@ -453,11 +453,17 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
     let profile = connector_profile(connection_type);
     let summary = entry.summary();
     let mut capabilities = summary.capabilities;
-    // A read of ONE connection type states whether the connector RETRIEVES the resources of
-    // its source — enumerates the entities reachable through it. This service holds a route
-    // to no connector's resources, so no connector it ships retrieves any, exactly as no
-    // connector an account registered does ([`registered_connector_capabilities`]).
-    capabilities.supports_resource_retrieval = Some(false);
+    // Whether the connector RETRIEVES the resources of its source — enumerates the entities
+    // reachable through it — is published for a connector DRIVEN BY A REST CONFIGURATION,
+    // whose entity configurations are what state how its entities are reached: a REST
+    // integration this service publishes, and a type an account registered
+    // ([`registered_connector_capabilities`]). The catalogued connectors publish no such
+    // flag, so a read of one reports none rather than one under a value of this emulator's
+    // own. This service holds a route to no connector's resources, so a connector that
+    // publishes the flag publishes it as retrieving none.
+    if entry.rest_integration {
+        capabilities.supports_resource_retrieval = Some(false);
+    }
     // The options the catalog LISTS for this type, in the order it lists them: the family's
     // own, with the connector's stated over them. The order is what a compute environment's
     // configuration publishes the position of each option from
@@ -1264,7 +1270,8 @@ pub fn authentication_configuration(
         authentication_types
             .iter()
             .map(|kind| {
-                let mut admitted = allowed_value(kind, Some(authentication_type_description(kind)));
+                let mut admitted =
+                    allowed_value(kind, Some(authentication_type_description(kind, profile)));
                 // The label the catalog publishes the value under, where it publishes one of
                 // its own rather than the value as written ([`authentication_type_label`]).
                 if let Some(label) = authentication_type_label(kind) {
@@ -1374,13 +1381,16 @@ const AUTHENTICATION_TYPE_DESCRIPTION: &str = "Authentication type to connect to
 /// How one admitted authentication type describes itself in the `AllowedValues` of the
 /// `AuthenticationType` property: what the value IS — authentication of that kind — as the
 /// catalog publishes the wording for that value. The credentials a CONNECTOR defines the keys
-/// of are published under a wording of their own
-/// ([`CUSTOM_AUTHENTICATION_DESCRIPTION`]); a value the catalog publishes no wording of its
+/// own for the credentials ITS connector defines ([`ConnectorProfile::custom_authentication`]);
+/// a value the catalog publishes no wording of its
 /// own for describes itself by the value followed by what it is, so a value the model adds
 /// later is described the same way.
-fn authentication_type_description(kind: &str) -> String {
+fn authentication_type_description(kind: &str, profile: Option<&ConnectorProfile>) -> String {
     match kind {
-        AUTHENTICATION_TYPE_CUSTOM => CUSTOM_AUTHENTICATION_DESCRIPTION.to_string(),
+        AUTHENTICATION_TYPE_CUSTOM => profile
+            .and_then(|profile| profile.custom_authentication)
+            .unwrap_or(CUSTOM_AUTHENTICATION_DESCRIPTION)
+            .to_string(),
         AUTHENTICATION_TYPE_BASIC => {
             format!("{BASIC_AUTHENTICATION_LABEL} Authentication")
         }
@@ -1405,9 +1415,12 @@ fn authentication_type_label(kind: &str) -> Option<&'static str> {
 /// label the value is published under and the word its own account is composed from.
 const BASIC_AUTHENTICATION_LABEL: &str = "Basic";
 
-/// What the CUSTOM authentication type is, as the catalog publishes it: credentials the
+/// What the CUSTOM authentication type is, as the catalog publishes it for a connector whose
+/// own account of the credentials it defines the catalog records none of: credentials the
 /// connector itself defines the keys of, named as a kind of authentication rather than by the
-/// value's own spelling.
+/// value's own spelling. A connector whose catalog names the credential it authenticates with
+/// publishes THAT account instead ([`ConnectorProfile::custom_authentication`]), because the
+/// value stands for the connector's own credential and not for custom credentials in general.
 const CUSTOM_AUTHENTICATION_DESCRIPTION: &str = "Custom Authentication";
 
 /// What the compute environment named here is, as its configuration describes it.
@@ -1502,14 +1515,21 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
     let connector_grants = [profile
         .and_then(|profile| profile.grant)
         .unwrap_or(OAUTH2_GRANT_AUTHORIZATION_CODE)];
+    // The grants a create of a connection of THIS type may state: a connector whose catalog
+    // records the grant its own authorization flow obtains a token by is authorized by that
+    // grant and by no other, so its grant property admits that value alone and takes it when a
+    // create states none. A connector the catalog records no grant for admits the modelled set,
+    // because nothing narrows it.
+    let admitted_grants: Vec<&str> = match profile.and_then(|profile| profile.grant) {
+        Some(grant) => vec![grant],
+        None => OAUTH2_GRANTS.to_vec(),
+    };
     // The scopes the connector asks its token for, where the catalog records them: the value
     // the service supplies for the type, which is what makes the scope a property the caller
-    // reads rather than one it states.
+    // reads rather than one it states. The label is the one composed from the member's own name
+    // ([`display_label`]), because the catalog records no label of its own for it.
     let mut scope = required_for_grants(
-        labelled(
-            read_only_property("Scope", SCOPE_DESCRIPTION),
-            OAUTH_SCOPES_DISPLAY_NAME,
-        ),
+        read_only_property("Scope", SCOPE_DESCRIPTION),
         &connector_grants,
     );
     scope.default_value = profile
@@ -1523,10 +1543,10 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
                     "OAuth2GrantType",
                     "The OAuth2 grant the access token is obtained by.",
                 ),
-                // The modelled `OAuth2GrantType` values.
-                OAUTH2_GRANTS,
+                // The grants this connector's own authorization flow admits.
+                &admitted_grants,
             ),
-            OAUTH2_GRANT_AUTHORIZATION_CODE,
+            admitted_grants[0],
         ),
         // The token endpoint is the PROVIDER's: the connector publishes the addresses of it
         // and the caller reads one, except where the address belongs to the caller's own
@@ -1536,17 +1556,18 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
         // ([`required_for_grants`]) beside that requirement.
         required_for_grants(
             endpoint("TokenUrl", TOKEN_URL_DESCRIPTION, token_urls, true),
-            OAUTH2_GRANTS,
+            &admitted_grants,
         ),
-        // The authorization endpoint is the one the USER is sent to, under the same rule: the
-        // leg that sends them there cannot be made without it, so it is due of every create
-        // that states the grant whose leg does — which is what its condition names.
+        // The authorization endpoint is the one the USER is sent to, and only the leg of one
+        // grant sends them: a create that states another grant supplies no address at all, so
+        // what the descriptor states is the grant whose creates it is due of
+        // ([`required_for_grants`]) and not a requirement of every create.
         required_for_grants(
             endpoint(
                 "AuthorizationCodeUrl",
                 AUTHORIZATION_CODE_URL_DESCRIPTION,
                 authorization_code_urls,
-                true,
+                false,
             ),
             &connector_grants,
         ),
@@ -1626,9 +1647,13 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
             AWS_MANAGED_CLIENT_ID_DESCRIPTION,
         ),
+        // The credential the caller's own client application is presented with is one the
+        // CALLER has to supply — the service holds no secret of an application it did not
+        // register — so the descriptor is published required, over the case that requirement
+        // applies in.
         required_for_caller_managed_client_application(
             labelled(
-                optional_secret(
+                secret_property(
                     "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
                     USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
                 ),
@@ -1656,7 +1681,13 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             ),
             &connector_grants,
         ),
-        optional_secret("ACCESS_TOKEN", ACCESS_TOKEN_DESCRIPTION),
+        // The token itself is obtained by the connector's own grant, so it is due of the
+        // creates that state that grant and of no other — the same condition every credential
+        // of one grant's leg carries.
+        required_for_grants(
+            optional_secret("ACCESS_TOKEN", ACCESS_TOKEN_DESCRIPTION),
+            &connector_grants,
+        ),
         required_for_grants(
             optional_secret("REFRESH_TOKEN", REFRESH_TOKEN_DESCRIPTION),
             &["REFRESH_TOKEN"],
@@ -1738,13 +1769,10 @@ const PROMPT_DESCRIPTION: &str =
 /// the connector's own published list ([`SCOPE_DESCRIPTION`], which is the same access).
 const OAUTH_SCOPES_DESCRIPTION: &str = "The OAuth2 scopes the access token is requested for.";
 
-/// The label the catalog publishes the scopes of the OAuth2 structure under: what the value
-/// IS — the scopes an OAuth2 authorization asks for — rather than the words of the member's
-/// own name.
-const OAUTH_SCOPES_DISPLAY_NAME: &str = "OAuth Scopes";
-
-/// The label the catalog publishes the scopes a CREATE states under; see
-/// [`OAUTH_SCOPES_DISPLAY_NAME`].
+/// The label the catalog publishes the scopes a CREATE states under: what the value IS — the
+/// scopes an OAuth2 authorization asks for — rather than the words of that key's own name. The
+/// scopes of the OAuth2 STRUCTURE carry no label of their own, so that member is published
+/// under the label composed from its name ([`display_label`]).
 const OAUTH_SCOPES_CREATE_DISPLAY_NAME: &str = "OAuth2 Scopes";
 
 /// What the scopes of an OAuth2 connection ARE, as the catalog publishes the descriptor: the

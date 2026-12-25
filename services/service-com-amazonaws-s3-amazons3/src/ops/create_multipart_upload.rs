@@ -464,62 +464,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The CHECKSUM headers this initiation states for the finished object's own checksum —
-        // the algorithm it is computed under and the type it is composed as — each have to
-        // name a value the model publishes: one outside the set names an algorithm or a type S3
-        // does not implement, refused through the one reading every write that binds those
-        // headers shares ([`crate::service::object_write::rejected_checksum_header`], which is
-        // also what withholds such a value from the codec so that it is answered HERE rather
-        // than ahead of the arguments above).
-        if let Some(refusal) = crate::service::object_write::rejected_checksum_header(
+        // The CHECKSUM ALGORITHM header this initiation states for the finished object's own
+        // checksum has to name a value the model publishes: one outside the set names an
+        // algorithm S3 does not implement, refused through the one reading every write that
+        // binds the header shares
+        // ([`crate::service::object_write::rejected_checksum_algorithm_header`], which is also
+        // what withholds such a value from the codec so that it is answered HERE rather than
+        // ahead of the arguments above). Everything this initiation states about the checksum
+        // TYPE is judged further down, after the encryption it asks for.
+        if let Some(refusal) = crate::service::object_write::rejected_checksum_algorithm_header(
             ctx.parts(),
             super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
         ) {
             return Err(refusal);
         }
-
-        // The `ChecksumType` this upload is SETTLED with, decided here — at the one request
-        // that settles it — from the algorithm the initiation named and the type it asked
-        // for ([`crate::state::settle_multipart_checksum_type`]). An initiation naming a
-        // type the algorithm does not admit (a full-object checksum of a multipart object
-        // under an algorithm whose part checksums do not combine into one, or a composition
-        // under the algorithm that is always a full-object checksum) names a parameter that is
-        // not valid for the request, which is `InvalidRequest` (400) — carrying the sentence
-        // S3 publishes for THAT pair
-        // ([`crate::state::incompatible_checksum_pair_message`]), which names the type and the
-        // algorithm the request stated and so says which of the two headers has to change.
-        // This operation declares no error shapes, so it goes out through the unmodelled
-        // channel, and nothing is recorded.
-        //
-        // A `ChecksumType` outside the two values the enum publishes is no pair to word that
-        // sentence from — it names no type at all — so it keeps the generic sentence the
-        // modelled shape states for any invalid parameter.
-        //
-        // An initiation that named no algorithm settles no type: no checksum is computed for
-        // such an upload at all (`crate::state::multipart_checksum`), so reporting a type
-        // would describe a computation nothing performed.
-        let checksum_type = match input.checksum_algorithm.as_deref() {
-            Some(algorithm) => {
-                let Some(settled) = crate::state::settle_multipart_checksum_type(
-                    algorithm,
-                    input.checksum_type.as_deref(),
-                ) else {
-                    let requested = input.checksum_type.as_deref().unwrap_or_default();
-                    let message = if crate::ops::types::CHECKSUM_TYPE_VALUES.contains(&requested) {
-                        crate::state::incompatible_checksum_pair_message(requested, algorithm)
-                    } else {
-                        crate::state::INVALID_REQUEST_MESSAGE.to_string()
-                    };
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_REQUEST_CODE,
-                        crate::state::INVALID_REQUEST_STATUS,
-                        message,
-                    ));
-                };
-                Some(settled.to_string())
-            }
-            None => None,
-        };
 
         // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
         // it is outside the published set, so this is where such a value is answered, exactly
@@ -529,79 +487,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carrying BOTH an encryption method S3 does not support and a tag-set header outside
         // its grammar is answered for the ENCRYPTION METHOD, which is what the recorded
         // initiation carrying the two answers, so it is asked before the tag set below and
-        // after the class and the checksum headers above.
+        // after the class and the checksum ALGORITHM above.
         if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
             ctx.parts(),
             super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
         ) {
             return Err(refusal);
-        }
-
-        // "The tag-set for the object. The tag-set must be encoded as URL query
-        // parameters" (`CreateMultipartUploadRequest$Tagging`) — read as the URL-encoded
-        // query string it is declared to be and judged against an OBJECT's published
-        // tag-set limits, the same seam `PutObject` judges its own header through, so one
-        // header cannot mean two different things. AWS refuses these with `InvalidTag`, a
-        // code this service's model declares no shape for, so the refusal is the one every
-        // tag-set write answers with ([`crate::scaffolded::Scaffolded::tag_set`]) through
-        // the unmodelled channel — and is decided BEFORE anything is recorded, so a refused
-        // initiation leaves the bucket's uploads untouched.
-        let tags = match input.tagging.as_deref() {
-            Some(header) => {
-                // The GRAMMAR that header is declared to be in comes first, through the one
-                // rule every write delivering a tag set in a header is judged by
-                // ([`crate::state::inline_tagging_header_is_well_formed`]).
-                if !crate::state::inline_tagging_header_is_well_formed(header) {
-                    return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
-                }
-                match crate::state::tag_set_from_header(
-                    header,
-                    crate::state::OBJECT_TAG_SET_LIMITS,
-                    crate::state::tag_key_origin(ctx),
-                    // A write states the whole tag set of a NEW object, so there is no set
-                    // in force for it to leave a reserved key as it is.
-                    &[],
-                ) {
-                    Ok(tags) => tags,
-                    Err(rejection) => {
-                        return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
-                    }
-                }
-            }
-            None => Vec::new(),
-        };
-
-        // The canned ACL this initiation names has to be one the `ACL` member publishes. The
-        // value is judged HERE rather than at the boundary because the refusal carries
-        // members of its own — see [`crate::service::wire::rejected_canned_acl`], which is
-        // where the request's own header is read, and
-        // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
-        // answers it with — and after the tag set, which S3 answers for an initiation carrying
-        // both.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
-            ctx.parts(),
-            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
-        }
-
-        // And the two CHECKSUM headers have to arrive TOGETHER: the type states how the
-        // finished object's checksum is composed out of its parts' ("the checksum type that is
-        // used to calculate the object’s checksum value",
-        // `CreateMultipartUploadRequest$ChecksumType`), so on its own it states the
-        // composition of a checksum the initiation named no algorithm to compute — nothing at
-        // all. S3 refuses such a request with the sentence naming the header it needs beside
-        // it, under the code it answers a parameter that is not valid for the request with
-        // ([`crate::state::INVALID_REQUEST_CODE`], HTTP 400), and nothing is recorded. It is
-        // asked AFTER the encryption method above, which S3 answers for an initiation
-        // carrying both (recorded response), and after the checksum VALUES each header
-        // carries, which are judged against their own published sets further up.
-        if input.checksum_type.is_some() && input.checksum_algorithm.is_none() {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
-                CHECKSUM_TYPE_WITHOUT_ALGORITHM_MESSAGE,
-            ));
         }
 
         // WHETHER the bucket this upload addresses serves a CUSTOMER-PROVIDED key at all, asked
@@ -707,6 +598,146 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::sse_kms::ENCRYPTION_CONTEXT_HEADER,
                 Some(value),
                 crate::state::sse_kms::ENCRYPTION_CONTEXT_MESSAGE,
+            ));
+        }
+
+        // What this initiation states about the checksum TYPE'S OWN VALUE, judged HERE: after
+        // every encryption ask above — the method, the members that qualify an SSE-KMS write
+        // and the customer-provided key the request supplies — which is what S3 answers an
+        // initiation carrying an encryption fault beside a checksum-type one (recorded
+        // response), and before the tag set below, which S3 answers for an initiation carrying
+        // both (recorded response). Two statements, the two that are about the value the header
+        // carries:
+        //
+        // * a VALUE outside the set the member publishes, refused through the one reading every
+        //   write that binds the header shares
+        //   ([`crate::service::object_write::rejected_checksum_type_header`], which is also what
+        //   withholds such a value from the codec so that it is answered here rather than with
+        //   the algorithm's own value further up);
+        if let Some(refusal) = crate::service::object_write::rejected_checksum_type_header(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+
+        // * and the PAIR's own compatibility, which is what SETTLES the `ChecksumType` this
+        //   upload is registered with — decided here, at the one request that settles it, from
+        //   the algorithm the initiation named and the type it asked for
+        //   ([`crate::state::settle_multipart_checksum_type`]). An initiation naming a type the
+        //   algorithm does not admit (a full-object checksum of a multipart object under an
+        //   algorithm whose part checksums do not combine into one, or a composition under the
+        //   algorithm that is always a full-object checksum) names a parameter that is not valid
+        //   for the request, which is `InvalidRequest` (400) — carrying the sentence S3
+        //   publishes for THAT pair
+        //   ([`crate::state::incompatible_checksum_pair_message`]), which names the type and the
+        //   algorithm the request stated and so says which of the two headers has to change.
+        //   This operation declares no error shapes, so it goes out through the unmodelled
+        //   channel, and nothing is recorded.
+        //
+        // A `ChecksumType` outside the two values the enum publishes is no pair to word that
+        // sentence from — it names no type at all — so it keeps the generic sentence the
+        // modelled shape states for any invalid parameter.
+        //
+        // An initiation that named no algorithm settles no type: no checksum is computed for
+        // such an upload at all (`crate::state::multipart_checksum`), so reporting a type
+        // would describe a computation nothing performed.
+        let checksum_type = match input.checksum_algorithm.as_deref() {
+            Some(algorithm) => {
+                let Some(settled) = crate::state::settle_multipart_checksum_type(
+                    algorithm,
+                    input.checksum_type.as_deref(),
+                ) else {
+                    let requested = input.checksum_type.as_deref().unwrap_or_default();
+                    let message = if crate::ops::types::CHECKSUM_TYPE_VALUES.contains(&requested) {
+                        crate::state::incompatible_checksum_pair_message(requested, algorithm)
+                    } else {
+                        crate::state::INVALID_REQUEST_MESSAGE.to_string()
+                    };
+                    return Err(crate::scaffolded::Scaffolded::unmodeled(
+                        crate::state::INVALID_REQUEST_CODE,
+                        crate::state::INVALID_REQUEST_STATUS,
+                        message,
+                    ));
+                };
+                Some(settled.to_string())
+            }
+            None => None,
+        };
+
+        // "The tag-set for the object. The tag-set must be encoded as URL query
+        // parameters" (`CreateMultipartUploadRequest$Tagging`) — read as the URL-encoded
+        // query string it is declared to be and judged against an OBJECT's published
+        // tag-set limits, the same seam `PutObject` judges its own header through, so one
+        // header cannot mean two different things. AWS refuses these with `InvalidTag`, a
+        // code this service's model declares no shape for, so the refusal is the one every
+        // tag-set write answers with ([`crate::scaffolded::Scaffolded::tag_set`]) through
+        // the unmodelled channel — and is decided BEFORE anything is recorded, so a refused
+        // initiation leaves the bucket's uploads untouched.
+        //
+        // Judged AFTER the encryption and the checksum type above, which is what S3 answers an
+        // initiation carrying a tag-set header outside its grammar beside either of them
+        // (recorded responses): this is the one write of the three whose tag set is judged
+        // after those two rather than before them, and the rest of the order it judges its
+        // arguments in is the order they all share
+        // ([`crate::service::object_write`]'s own header holds it).
+        let tags = match input.tagging.as_deref() {
+            Some(header) => {
+                // The GRAMMAR that header is declared to be in comes first, through the one
+                // rule every write delivering a tag set in a header is judged by
+                // ([`crate::state::inline_tagging_header_is_well_formed`]).
+                if !crate::state::inline_tagging_header_is_well_formed(header) {
+                    return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
+                }
+                match crate::state::tag_set_from_header(
+                    header,
+                    crate::state::OBJECT_TAG_SET_LIMITS,
+                    crate::state::tag_key_origin(ctx),
+                    // A write states the whole tag set of a NEW object, so there is no set
+                    // in force for it to leave a reserved key as it is.
+                    &[],
+                ) {
+                    Ok(tags) => tags,
+                    Err(rejection) => {
+                        return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
+
+        // The canned ACL this initiation names has to be one the `ACL` member publishes. The
+        // value is judged HERE rather than at the boundary because the refusal carries
+        // members of its own — see [`crate::service::wire::rejected_canned_acl`], which is
+        // where the request's own header is read, and
+        // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
+        // answers it with — and after the tag set, which S3 answers for an initiation carrying
+        // both.
+        if let Some(value) = crate::service::wire::rejected_canned_acl(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        }
+
+        // And the two CHECKSUM headers have to arrive TOGETHER: the type states how the
+        // finished object's checksum is composed out of its parts' ("the checksum type that is
+        // used to calculate the object’s checksum value",
+        // `CreateMultipartUploadRequest$ChecksumType`), so on its own it states the
+        // composition of a checksum the initiation named no algorithm to compute — nothing at
+        // all. S3 refuses such a request with the sentence naming the header it needs beside
+        // it, under the code it answers a parameter that is not valid for the request with
+        // ([`crate::state::INVALID_REQUEST_CODE`], HTTP 400), and nothing is recorded.
+        //
+        // The one statement about the checksum type that is NOT judged with the two about its
+        // value above: it is answered after the encryption, the tag set and the canned ACL
+        // (recorded responses), because what it reports is a header MISSING rather than a value
+        // the request got wrong.
+        if input.checksum_type.is_some() && input.checksum_algorithm.is_none() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                CHECKSUM_TYPE_WITHOUT_ALGORITHM_MESSAGE,
             ));
         }
 

@@ -42,9 +42,9 @@ use cur::state::ReportDelivery;
 // `stored_report_at` is the one seeded-report builder the suites of this target share; it
 // is the stored record a test pins the read-back projection against.
 use super::report_definition_lifecycle::{
-    assert_delivery_status, at_epoch_seconds, error_code, expected_read_back, is_report_timestamp,
-    minimal_definition, never_delivered, primary_billing_view_arn, read_back_of,
-    stored_report_at as stored_at, Cur,
+    assert_delivery_status, at_epoch_seconds, error_code, error_message, expected_read_back,
+    is_report_timestamp, minimal_definition, never_delivered, primary_billing_view_arn,
+    read_back_of, stored_report_at as stored_at, Cur,
 };
 
 #[tokio::test]
@@ -392,7 +392,7 @@ async fn a_definition_whose_parquet_preference_is_not_usable_is_refused() {
                  got {status} {body:?}"
             );
             assert_eq!(
-                body["Message"].as_str().or(body["message"].as_str()),
+                error_message(&body).and_then(Value::as_str),
                 Some(REFUSAL),
                 "case {case:?} via PutReportDefinition: expected the Parquet-preference \
                  refusal, got {body:?}"
@@ -435,7 +435,7 @@ async fn a_definition_whose_parquet_preference_is_not_usable_is_refused() {
                  got {status} {body:?}"
             );
             assert_eq!(
-                body["Message"].as_str().or(body["message"].as_str()),
+                error_message(&body).and_then(Value::as_str),
                 Some(REFUSAL),
                 "case {case:?} via ModifyReportDefinition: expected the Parquet-preference \
                  refusal, got {body:?}"

@@ -31,6 +31,10 @@ pub use queue_environments::*;
 mod queue_members;
 pub use queue_members::*;
 
+/// The principals a job holds a membership for, and the level each one holds.
+mod job_members;
+pub use job_members::*;
+
 /// The IAM Identity Center principal a membership names, read from the service that owns
 /// users and groups.
 mod member_principals;
@@ -1620,6 +1624,12 @@ pub struct Job {
     /// the model's paths nest it
     /// (`/2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}/sessions/{sessionId}`).
     pub sessions: HashMap<String, Session>,
+    /// Every principal this job holds a membership for, keyed by `principalId`, exactly as
+    /// the model's paths nest the membership
+    /// (`/2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}/members/{principalId}`),
+    /// so a membership is reachable only through its own job and a job holds at most one of
+    /// them per principal (see [`job_members`]).
+    pub members: HashMap<String, JobMembership>,
 }
 
 impl Job {
@@ -1634,6 +1644,11 @@ impl Job {
     /// only after both stages are due is answered where the job stands NOW, which is where it
     /// stood at that instant whether or not anybody called.
     ///
+    /// What a job's `lifecycleStatus`/`lifecycleStatusMessage` describe is the LAST transition
+    /// the job underwent, so a move the clock owed writes that account only where nothing has
+    /// moved the job out of the status the move was owed from: an update applied to the job's
+    /// tasks in the meantime is the later transition, and the account of it stands.
+    ///
     /// `queue_schedules_jobs` is [`Queue::schedules_jobs`] for the queue holding this job:
     /// the reconciliation places the job against the fleets its queue schedules onto, and
     /// a job no fleet can ever pick up is the one that settles to
@@ -1642,10 +1657,16 @@ impl Job {
         let now = Instant::now();
         if let Some(due) = self.create_complete_due_at {
             if now >= due {
-                self.lifecycle_status = JOB_LIFECYCLE_CREATE_COMPLETE.to_string();
-                self.lifecycle_status_message = JOB_CREATED_MESSAGE.to_string();
+                // The account of the creation is written only where the job still stands in
+                // the status the create left it in: a job whose tasks an update has moved
+                // since has undergone a LATER transition, and what a job describes is the
+                // last one it underwent, not the one that was owed first.
+                if self.lifecycle_status == JOB_LIFECYCLE_CREATE_IN_PROGRESS {
+                    self.lifecycle_status = JOB_LIFECYCLE_CREATE_COMPLETE.to_string();
+                    self.lifecycle_status_message = JOB_CREATED_MESSAGE.to_string();
+                }
                 // Creation has converged on the status the request asked the job to start
-                // in, so that is what the job's tasks now carry.
+                // in, so that is what the job's tasks still waiting for it now carry.
                 self.task_run_status = self.target_task_run_status.clone();
                 let target = self.target_task_run_status.clone();
                 for task in self.tasks_mut() {
@@ -1653,6 +1674,11 @@ impl Job {
                         task.run_status = target.clone();
                     }
                 }
+                // A task an update has already moved keeps what that update left it in, so
+                // what the job reports is what its tasks aggregate to rather than the status
+                // the create asked for. A job that holds no task has nothing to aggregate and
+                // keeps that status (`Job::settle_run_status_from_tasks`).
+                self.settle_run_status_from_tasks();
                 self.create_complete_due_at = None;
             }
         }
@@ -1748,12 +1774,10 @@ impl Job {
     /// Nothing is owed by the clock for such an update: there is no task to work it through,
     /// so the job reports it as succeeded from the moment it is applied — which is what a
     /// recorded read of a job a BATCH update moved reports, right after the call. A job whose
-    /// creation has not converged yet is left where it is: the move that creation still owes
-    /// is what decides where the job lands.
+    /// creation has not converged yet reports it all the same: the update has been applied to
+    /// the job, and what a job describes is the last transition it underwent (see
+    /// [`Job::settle`]).
     pub fn record_update_applied(&mut self, message: Option<String>) {
-        if self.create_complete_due_at.is_some() {
-            return;
-        }
         self.lifecycle_status = JOB_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
         if let Some(message) = message {
             self.lifecycle_status_message = message;
@@ -1776,11 +1800,12 @@ impl Job {
     /// ([`Task::updatable_to`]). Nothing can fail to update: a move this store makes to a
     /// task it holds always lands.
     ///
-    /// A job that holds no task has no task update to report, and one whose creation has not
-    /// converged yet is left where it is — the move that creation still owes is what decides
-    /// where the job lands, exactly as for [`Job::record_update_applied`].
+    /// A job that holds no task has no task update to report; a job whose creation has not
+    /// converged yet reports this update all the same, because the update HAS been applied to
+    /// its tasks and what a job describes is the last transition it underwent (the move its
+    /// creation still owes no longer rewrites that account — see [`Job::settle`]).
     pub fn record_tasks_updated(&mut self, target: &str, by: &str, at: SystemTime) {
-        if self.create_complete_due_at.is_some() || self.tasks().next().is_none() {
+        if self.tasks().next().is_none() {
             return;
         }
         let updated = self
@@ -2415,6 +2440,20 @@ impl ComAmazonawsDeadlineDeadlineState {
             .map(|queue| queue.queue_id.as_str())
             .min()
     }
+
+    /// The limit still associated with `queue_id` of `farm_id`, lowest id first so the
+    /// answer does not depend on map order. `None` when the queue holds no association.
+    ///
+    /// The other end of what [`queue_associated_with_limit`](Self::queue_associated_with_limit)
+    /// answers: one association joins one queue and one limit, so either end is still in use
+    /// while it exists.
+    pub fn limit_associated_with_queue(&self, farm_id: &str, queue_id: &str) -> Option<&str> {
+        self.queue(farm_id, queue_id)?
+            .limit_associations
+            .keys()
+            .map(String::as_str)
+            .min()
+    }
 }
 
 impl ComAmazonawsDeadlineDeadlineState {
@@ -2692,41 +2731,52 @@ pub fn fleet_at_worker_capacity(
     }
 }
 
-/// The 409 this service answers when a resource one or more of its farm's queues still
-/// names is deleted.
+/// The 409 this service answers when a resource another resource still references is
+/// deleted.
 ///
-/// A queue that names the resource — in its own configuration, or through an association
-/// reached from it — depends on it, so the resource is not deleted out from under that
-/// queue: the delete is refused as a conflict over the resource that is IN USE, never as a
-/// malformed request, because every member of the request satisfies its own constraints.
-/// `resource_id`/`resource_type` are the model's "the resource in use" pair
+/// A resource that is referenced — from another resource's own configuration, or through
+/// an association reached from it — is depended on, so it is not deleted out from under
+/// what references it: the delete is refused as a conflict over the resource that is IN
+/// USE, never as a malformed request, because every member of the request satisfies its own
+/// constraints. `resource_id`/`resource_type` are the model's "the resource in use" pair
 /// (`smithy_query(query="shape", shape="ConflictException")`), so they name the resource
 /// whose delete was refused, read from the request and this crate's own type spelling.
 ///
 /// The sentence states only what the caller has to change — the reference — and names
-/// neither the blocked resource nor the queues holding it, so `display_noun` (how this
-/// service spells that resource in prose, sentence case) is the only part that varies
-/// between resources. One place to change: the fixed text is the wording of this error
+/// neither the blocked resource's id nor the referencing resources, so the two parts that
+/// vary between resources are `display_noun` (how this service spells the blocked resource
+/// in prose, sentence case) and `holders_plural` (how it spells the KIND that holds the
+/// reference, plural). One place to change: the fixed text is the wording of this error
 /// class, not of one operation.
-fn in_use_by_queues(
+fn in_use_by(
     resource_type: &str,
     resource_id: &str,
     display_noun: &str,
+    holders_plural: &str,
 ) -> crate::ops::types::ConflictException {
     crate::ops::types::ConflictException {
         message: format!(
             "Request could not be completed: {display_noun} is associated with one or more \
-             Queues."
+             {holders_plural}."
         ),
         // From `smithy_query(query="shape", shape="ConflictExceptionReason")`:
         // CONFLICT_EXCEPTION, CONCURRENT_MODIFICATION, RESOURCE_ALREADY_EXISTS,
-        // RESOURCE_IN_USE, STATUS_CONFLICT. A queue's reference is a USE of the resource —
+        // RESOURCE_IN_USE, STATUS_CONFLICT. A reference to the resource is a USE of it —
         // nothing about the resource's own status conflicts.
         reason: "RESOURCE_IN_USE".to_string(),
         resource_id: resource_id.to_string(),
         resource_type: resource_type.to_string(),
         context: None,
     }
+}
+
+/// [`in_use_by`] for the resources one or more of a farm's QUEUES still names.
+fn in_use_by_queues(
+    resource_type: &str,
+    resource_id: &str,
+    display_noun: &str,
+) -> crate::ops::types::ConflictException {
+    in_use_by(resource_type, resource_id, display_noun, "Queues")
 }
 
 /// The 409 this service answers when a fleet a queue is still associated with is deleted.
@@ -2767,6 +2817,20 @@ pub fn storage_profile_in_use_by_queues(
 /// [`storage_profile_in_use_by_queues`] describes.
 pub fn limit_in_use_by_queues(limit_id: &str) -> crate::ops::types::ConflictException {
     in_use_by_queues(RESOURCE_TYPE_LIMIT, limit_id, "Limit")
+}
+
+/// The 409 this service answers when a queue still associated with a limit is deleted.
+///
+/// A queue-limit association joins ONE queue and ONE limit, and it is reached through both
+/// of them (`.../queue-limit-associations/{queueId}/{limitId}` under the farm), so while it
+/// exists EITHER end is still in use: the limit by its queue ([`limit_in_use_by_queues`]),
+/// and the queue by its limit, which is this refusal. The caller's way out is the one
+/// `DeleteQueueLimitAssociation` documents — stop the association through
+/// `UpdateQueueLimitAssociation` and delete it — after which the identical delete goes
+/// through. Same class as every other reference-blocked delete, so the sentence states the
+/// kind holding the reference and interpolates nothing: see [`in_use_by`].
+pub fn queue_in_use_by_limits(queue_id: &str) -> crate::ops::types::ConflictException {
+    in_use_by(RESOURCE_TYPE_QUEUE, queue_id, "Queue", "Limits")
 }
 
 /// The 409 this service answers when the status the resource a call names is in does not

@@ -4,11 +4,13 @@
 //!
 //! RULE: `GetDatabases` "[r]etrieves all databases defined in a given Data Catalog" — so
 //! it reports every database the addressed catalog actually holds, from the same records
-//! `CreateDatabase` wrote and `GetDatabase` reads back, through the SAME projection the
-//! single-database read serves, in folded-name order, one `MaxResults`-sized page at a
+//! `CreateDatabase` wrote and `GetDatabase` reads back, as the model declares a `Database`,
+//! in folded-name order, one `MaxResults`-sized page at a
 //! time with a `NextToken` that resumes the walk strictly after the last name served,
 //! narrowed by `ResourceShareType` to the share asked for and by `AttributesToGet` to the
-//! members named.
+//! members named. RECORDED, per operation: the two identity members the Data Catalog writes
+//! onto the database a SINGLE read answers with and the model does not declare
+//! (`CatalogIdentifier`, `DatabaseId`) are not carried by a listing's elements.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -34,12 +36,24 @@ async fn given_database(router: &MultiServiceRouter, input: &Value) {
     ok(router, "CreateDatabase", &json!({ "DatabaseInput": input })).await;
 }
 
-/// The `Database` one `GetDatabase` reports for `name`: the single-read projection every
-/// listed element is compared against.
+/// The `Database` one `GetDatabase` reports for `name`, less the two identity members a
+/// LISTING does not carry: the projection every listed element is compared against.
 async fn single_read(router: &MultiServiceRouter, name: &str) -> Value {
     let fetched = ok(router, "GetDatabase", &json!({ "Name": name })).await;
-    fetched["Database"].clone()
+    let mut database = fetched["Database"].clone();
+    if let Some(members) = database.as_object_mut() {
+        for identity in LISTING_OMITS {
+            members.remove(*identity);
+        }
+    }
+    database
 }
+
+/// The members a single-database read answers with that a LISTING's elements do not carry: the
+/// identity the Data Catalog writes onto a database beyond the members the model declares
+/// (`smithy_query shape=Database` declares neither), which RECORDED behaviour shows a
+/// `GetDatabases` element without.
+const LISTING_OMITS: &[&str] = &["CatalogIdentifier", "DatabaseId"];
 
 /// The `Name` of every element of a `GetDatabases` answer, in the order it returned them.
 fn listed_names(page: &Value) -> Vec<String> {
@@ -170,6 +184,64 @@ fn projection_rows() -> Vec<(&'static str, Value)> {
             json!({ "Name": "empty_description_db", "Description": "" }),
         ),
     ]
+}
+
+/// A listed element carries the `Database` the model declares; the two identity members the
+/// Data Catalog writes onto the database a SINGLE read answers with are not on it.
+///
+/// RULE (recorded, per operation): `GetDatabase` answers with the id the catalog assigned the
+/// database and the catalog it attributes it to beside the modelled definition
+/// (`CatalogIdentifier`, `DatabaseId`, neither declared by `smithy_query shape=Database`),
+/// while a LISTING answers each element with the declared members and nothing besides.
+///
+/// The rows differ along what a database was created with and how the page was asked for, so
+/// the difference is the operation's and not one database's or one page's.
+#[tokio::test]
+async fn a_listed_element_carries_the_modelled_database_and_not_the_single_reads_identity() {
+    let router = emulator();
+    for input in [
+        json!({ "Name": "listed_bare_db" }),
+        json!({ "Name": "listed_rich_db", "Description": "d", "Parameters": { "k": "v" } }),
+        json!({
+            "Name": "listed_linked_db",
+            "TargetDatabase": { "CatalogId": ACCOUNT_ID, "DatabaseName": "listed_bare_db" },
+        }),
+    ] {
+        given_database(&router, &input).await;
+    }
+
+    // (case, the listing request)
+    let requests: Vec<(&str, Value)> = vec![
+        ("the whole catalog", json!({})),
+        ("one element per page", json!({ "MaxResults": 1 })),
+        ("a projection naming NAME", json!({ "AttributesToGet": ["NAME"] })),
+        (
+            "a projection naming NAME and TARGET_DATABASE",
+            json!({ "AttributesToGet": ["NAME", "TARGET_DATABASE"] }),
+        ),
+        ("the federated share only", json!({ "ResourceShareType": "ALL" })),
+    ];
+
+    for (case, request) in &requests {
+        for element in walk_listing(&router, case, request).await {
+            let name = element["Name"].as_str().unwrap_or_default().to_string();
+            for identity in LISTING_OMITS {
+                assert!(
+                    element.get(*identity).is_none(),
+                    "case {case:?}: a listed element must not carry {identity}, got {element:?}"
+                );
+            }
+            // The SINGLE read of that same database does answer with both, so what differs is
+            // the operation and not the stored record.
+            let read = ok(&router, "GetDatabase", &json!({ "Name": &name })).await;
+            for identity in LISTING_OMITS {
+                assert!(
+                    read["Database"].get(*identity).is_some(),
+                    "case {case:?}: the single read of {name} answers with {identity}, got {read}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -308,12 +380,13 @@ async fn attributes_to_get_narrows_each_element_to_the_members_it_names() {
     )
     .await;
 
-    // The members the catalog itself writes onto every database it returns: a projection
-    // narrows the DEFINITION the client submitted, so these travel with every element
-    // whatever `AttributesToGet` names. Source: `smithy_query shape=Database` —
-    // `CatalogId`, `CatalogIdentifier` ("the Data Catalog writes this member onto every
-    // database it returns") and `DatabaseId` (the id the catalog assigned it).
-    const CATALOG_WRITTEN: &[&str] = &["CatalogId", "CatalogIdentifier", "DatabaseId"];
+    // The members the catalog itself writes onto every database it returns from a LISTING: a
+    // projection narrows the DEFINITION the client submitted, so the catalog that owns the
+    // database travels with every element whatever `AttributesToGet` names. Source:
+    // `smithy_query shape=Database` — `CatalogId` ("the ID of the Data Catalog in which the
+    // database resides"); the two identity members a single read also answers with
+    // ([`LISTING_OMITS`]) are not on a listing's elements at all.
+    const CATALOG_WRITTEN: &[&str] = &["CatalogId"];
 
     // (case, AttributesToGet, the attributes a linked element carries, the attributes a
     // plain element carries — each beside `CATALOG_WRITTEN`). Source:

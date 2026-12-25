@@ -185,13 +185,21 @@ pub const ASSOCIATED_ITEM_MESSAGE: &str = "AWS WAF couldn’t perform the operat
      because your resource is being used by another resource or it’s associated \
      with another resource.";
 
-/// The sentence `WAFLimitsExceededException` carries: the shape's own documented
-/// sentence (`smithy_query(query="shape",shape="WAFLimitsExceededException")`),
-/// link text flattened, which names no particular quota or request.
-pub const LIMITS_EXCEEDED_MESSAGE: &str = "WAF couldn’t perform the operation \
-     because you exceeded your resource limit. For example, the maximum number of \
-     WebACL objects that you can create for an Amazon Web Services account. For \
-     more information, see WAF quotas in the WAF Developer Guide.";
+/// The sentence `WAFLimitsExceededException` carries when WAF names no quota: the
+/// wire wording WAF answers with, as the recorded wafv2 responses show it, the way
+/// every other exception of this family words it (see [`DUPLICATE_ITEM_MESSAGE`]).
+///
+/// It is the service-name-prefixed refusal sentence and nothing else. The shape's
+/// `doc` is a different, longer paragraph — the same clause without the service name,
+/// then an example of one quota and a pointer to the developer guide — which is
+/// DOCUMENTATION of the class rather than the sentence the service puts on the wire,
+/// so it is not what a `Message` carries.
+///
+/// It is also what the named form ([`named_limit_exceeded_message`]) states before
+/// the quota's own token, because WAF words the two the same and only the named form
+/// goes on to say WHICH quota was hit.
+pub const LIMITS_EXCEEDED_MESSAGE: &str =
+    "AWS WAF couldn’t perform the operation because you exceeded your resource limit";
 
 /// `WAFDuplicateItemException` as WAF returns it: nothing but
 /// [`DUPLICATE_ITEM_MESSAGE`].
@@ -269,16 +277,13 @@ pub fn limits_exceeded_exception() -> WAFLimitsExceededException {
 /// exceeded is one WAF NAMES, as the recorded WAF responses word it: the
 /// resource-limit sentence, ending in the quota's own token and nothing else.
 ///
-/// The generic form ([`LIMITS_EXCEEDED_MESSAGE`]) states the class and illustrates
-/// it; this one states WHICH quota was hit, and the token is the only variable part
+/// It is [`LIMITS_EXCEEDED_MESSAGE`], the sentence this class always carries, with
+/// the quota's token after it: that token is the only variable part
 /// — no name, id or value from the request appears, because the quota is a property
 /// of the account's limits rather than of the call (see the note above
 /// [`DUPLICATE_ITEM_MESSAGE`]).
 pub fn named_limit_exceeded_message(quota: &str) -> String {
-    format!(
-        "AWS WAF couldn’t perform the operation because you exceeded your resource \
-         limit {quota}"
-    )
+    format!("{LIMITS_EXCEEDED_MESSAGE} {quota}")
 }
 
 /// `WAFLimitsExceededException` as WAF returns it for a quota it names:

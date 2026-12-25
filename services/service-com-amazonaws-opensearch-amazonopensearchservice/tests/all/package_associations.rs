@@ -88,13 +88,48 @@ pub(crate) fn package_key(name: &str) -> String {
 /// shape of a dictionary file, so the object the create imports from really holds something.
 pub(crate) const PACKAGE_CONTENT: &str = "alpha\nbeta\n";
 
-/// `CreatePackage` for `name` with type `package_type`, answering with the
-/// `PackageID` it minted.
+/// The `PackageStatus` `DescribePackages` reports for `package_id`, or `None` where the
+/// listing reports no such package at all — the read a client waits on a package through.
+pub(crate) async fn described_status(emulator: &Emulator, package_id: &str) -> Option<String> {
+    let answer = emulator
+        .call(
+            "POST",
+            &format!("{PREFIX}/packages/describe"),
+            Some(json!({ "Filters": [{ "Name": "PackageID", "Value": [package_id] }] })),
+        )
+        .await;
+    answer.body["PackageDetailsList"]
+        .as_array()?
+        .iter()
+        .find(|details| details["PackageID"].as_str() == Some(package_id))
+        .and_then(|details| details["PackageStatus"].as_str())
+        .map(ToString::to_string)
+}
+
+/// Look again until `package_id` reports its content in place, the way a client waits for
+/// an import it issued: the copy a package import starts is outstanding for a span of its
+/// own (`crate::state::PACKAGE_COPY`), so the calls gated on the package being available —
+/// the association, a further import, the delete — are issued once a read has found it
+/// there rather than after a fixed stretch of time.
+pub(crate) async fn settled_package(emulator: &Emulator, package_id: &str) {
+    poll_until(&format!("the content of {package_id} in place"), || async {
+        described_status(emulator, package_id).await.as_deref() == Some(PACKAGE_STATUS_AVAILABLE)
+    })
+    .await;
+}
+
+/// `CreatePackage` for `name` with type `package_type`, answering with the `PackageID` it
+/// minted the instant the create answers — with the copy that create started still
+/// outstanding.
 ///
 /// The content is PUT at the location the create imports from first
 /// ([`Emulator::given_object`]): a create whose Amazon S3 location holds no object is
 /// refused, so a suite that expects its package to exist puts one there.
-pub(crate) async fn create_package(emulator: &Emulator, name: &str, package_type: &str) -> String {
+pub(crate) async fn create_importing_package(
+    emulator: &Emulator,
+    name: &str,
+    package_type: &str,
+) -> String {
     let case = format!("CreatePackage({name:?}, {package_type:?})");
     emulator.given_object(PACKAGE_BUCKET, &package_key(name), PACKAGE_CONTENT);
     let answer = emulator
@@ -120,6 +155,15 @@ pub(crate) async fn create_package(emulator: &Emulator, name: &str, package_type
         .as_str()
         .unwrap_or_else(|| panic!("case {case}: expected a PackageID, got {:?}", answer.body))
         .to_string()
+}
+
+/// The same create, with the copy it started waited out the way a client waits for it
+/// ([`settled_package`]) before the id is handed back — because every call the callers of
+/// this helper make next is one the package has to be available for.
+pub(crate) async fn create_package(emulator: &Emulator, name: &str, package_type: &str) -> String {
+    let package_id = create_importing_package(emulator, name, package_type).await;
+    settled_package(emulator, &package_id).await;
+    package_id
 }
 
 /// The `DomainPackageDetailsList` of an accepted call, with the case named on
@@ -243,10 +287,9 @@ pub(crate) const PACKAGE_TYPES: [&str; 4] = [
 /// Create one AVAILABLE package per [`PACKAGE_TYPES`] entry and answer with their
 /// ids in that order.
 ///
-/// Nothing is waited for: the import a create performs is accounted for by the time that
-/// create answers, so the package every caller after it reads is one whose content is in
-/// place — which a package can be put on a domain only once
-/// ([`a_package_whose_content_is_not_in_place_yet_cannot_be_associated`]).
+/// Each create's copy is waited out ([`create_package`]), so the package every caller after
+/// it reads is one whose content is in place — which a package can be put on a domain only
+/// once ([`a_package_whose_content_is_not_in_place_yet_cannot_be_associated`]).
 pub(crate) async fn available_packages(emulator: &Emulator) -> Vec<String> {
     let mut ids = Vec::with_capacity(PACKAGE_TYPES.len());
     for (index, package_type) in PACKAGE_TYPES.iter().enumerate() {

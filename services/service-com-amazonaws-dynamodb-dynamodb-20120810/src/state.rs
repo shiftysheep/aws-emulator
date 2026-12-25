@@ -3901,9 +3901,10 @@ pub use table_minting::{mint_table, MintedTable, BILLING_MODE_PAY_PER_REQUEST};
 
 pub use streams_seam::{
     disable_stream_in, disable_table_stream, hand_back_table_stream, publish_item_changes,
-    register_table_stream, stream_view_type, streams_state, StreamFault, StreamsState,
-    STREAM_VIEW_TYPE_FORBIDDEN_ON_CREATE, STREAM_VIEW_TYPE_FORBIDDEN_ON_UPDATE,
-    STREAM_VIEW_TYPE_REQUIRED, STREAM_VIEW_TYPE_REQUIRED_ON_ENABLE,
+    publish_stream_resource_policy, register_table_stream, stream_view_type, streams_state,
+    StreamFault, StreamsState, STREAM_VIEW_TYPE_FORBIDDEN_ON_CREATE,
+    STREAM_VIEW_TYPE_FORBIDDEN_ON_UPDATE, STREAM_VIEW_TYPE_REQUIRED,
+    STREAM_VIEW_TYPE_REQUIRED_ON_ENABLE,
 };
 
 /// Hold one attribute value to the documented value rules WITHOUT changing it: the

@@ -30,7 +30,7 @@ const TABLE: &str = "AWS::Timestream::Table";
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// The model a read reports for the log group `name`: its identity, the class every group
-/// carries, the read-only ARNs the type's schema declares — rendered by the owning
+/// carries, the read-only ARN the type's schema declares — rendered by the owning
 /// service's own ARN builder, so the case pins the group Cloud Control API resolved to the
 /// one CloudWatch Logs holds — and the properties the type's read handler reports whatever
 /// has been set.
@@ -39,7 +39,6 @@ fn log_group_model(name: &str) -> Value {
         "LogGroupName": name,
         "LogGroupClass": "STANDARD",
         "Arn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, &format!("log-group:{name}:*")),
-        "LogGroupArn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, &format!("log-group:{name}")),
         "DataProtectionPolicy": {},
         "FieldIndexPolicies": [],
         "DeletionProtectionEnabled": false,
@@ -782,10 +781,11 @@ async fn an_update_applies_the_patch_and_refuses_one_that_cannot_be() {
                 .to_string(),
         ),
         (
-            "a remove of a path the model does not carry",
-            "[{\"op\":\"remove\",\"path\":\"/Missing\"}]",
+            "a remove whose containing object the model does not carry",
+            "[{\"op\":\"remove\",\"path\":\"/Missing/Deeper\"}]",
             "ValidationException",
-            "[REMOVE Operation] noSuchPath in source, path provided : //Missing".to_string(),
+            "[REMOVE Operation] noSuchPath in source, path provided : //Missing/Deeper"
+                .to_string(),
         ),
         (
             "a test operation that does not hold",

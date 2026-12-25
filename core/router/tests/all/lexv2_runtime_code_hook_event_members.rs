@@ -20,10 +20,11 @@
 //! 2. A pass taken at a step the bot LABELLED carries that label: "a label that
 //!    indicates the dialog step from which the dialog code hook is happening"
 //!    (`invocationLabel`, on `initialResponseSetting.codeHook` and on a slot's
-//!    `slotCaptureSetting.elicitationCodeHook`). The elicitation step is the one
-//!    an ANSWER to that prompt replies to, whether or not the answer turned out to
-//!    carry a value, so the turn that captures the answer is taken at it and then
-//!    at the capture point that follows it; a pass taken where the bot configured
+//!    `slotCaptureSetting.elicitationCodeHook`). That elicitation hook is "called
+//!    by Amazon Lex between eliciting slot values", so while the slot is being
+//!    elicited AGAIN it is called on every answer it is given: the answer that
+//!    captures is taken at it and then at the capture point that follows it; a pass
+//!    taken where the bot configured
 //!    no step — that capture point here, and the fulfilment itself — carries no
 //!    label, so a hook that routes on the label can tell the steps apart.
 //! 3. The event's `responseContentType` is the canonical media-type spelling of
@@ -479,21 +480,23 @@ async fn an_event_carries_its_transcription_step_label_and_canonical_content_typ
          still being elicited, got {retried}"
     );
 
-    // Turn three answers it with a value of the slot's type: it is taken at the
-    // CAPTURE point of that slot and at that one alone, the capture branch and the
-    // elicitation branch being alternatives — the bot configured no step for the
-    // capture, so that pass carries no label — and the fulfilment pass follows it,
-    // also unlabelled.
+    // Turn three answers it with a value of the slot's type. The slot was being elicited
+    // AGAIN, so this answer is taken at the step its `elicitationCodeHook` labelled once more
+    // — that hook is "called by Amazon Lex between eliciting slot values", so it is called for
+    // the answer that resolves the re-ask too — and then at the CAPTURE point of that slot,
+    // which the bot configured no step for, so that pass carries no label; the fulfilment pass
+    // follows it, also unlabelled.
     let case = "the turn that captures the answer and reaches fulfilment";
     let captured = turn(&router, &fixture, session, case, "7", plain, None).await;
     assert_eq!(
         attribute(case, &captured, "log"),
         format!(
             "DialogCodeHook:{OPENING_LABEL}|DialogCodeHook:{RETRY_LABEL}\
-             |DialogCodeHook:|FulfillmentCodeHook:"
+             |DialogCodeHook:{RETRY_LABEL}|DialogCodeHook:|FulfillmentCodeHook:"
         ),
-        "case {case:?}: expected one unlabelled capture pass and then the unlabelled \
-         fulfilment pass, in the documented order, got {captured}"
+        "case {case:?}: expected the re-asked slot's own elicitation pass, then the unlabelled \
+         capture pass and the unlabelled fulfilment pass, in the documented order, got \
+         {captured}"
     );
     // RULE 1, on a turn that DID resolve a slot: the reading's own
     // `resolvedSlots` carry the slot, with the resolutions the value carries.

@@ -27,6 +27,23 @@
 /// delegation set.
 pub const TLDS: [&str; 4] = ["com", "net", "org", "co.uk"];
 
+/// The FORMS Route 53 publishes its name servers under, as the service's own refusal of a
+/// malformed one states them ([`crate::state::change_guardrails`]).
+///
+/// A name server's name is `ns-<num>.<operator label>-<num>.<tld>`: the operator label names
+/// the partition whose name servers it is one of (`awsdns` in the commercial partition,
+/// `awsdns-cn` in China, `awsdns-eusc` in the European sovereign partition, `awsdns-us-gov` in
+/// GovCloud), and the top-level domain is one of the ones Route 53 publishes them in. The set
+/// is WIDER than [`TLDS`], the four a delegation set of THIS emulator is minted out of: the
+/// grammar is what the service tells a caller is acceptable across its partitions, while
+/// [`TLDS`] is what one delegation set uses.
+///
+/// Stated as the refusal states it, with the alternatives in the order the service lists them,
+/// because the grammar IS the actionable content of that refusal: it is what tells a caller
+/// which forms are accepted.
+pub const VALID_FORMATS: &str = "ns-{num}.{awsdns|awsdns-cn|awsdns-eusc|awsdns-us-gov}-{num}.\
+                                 {biz|cn|co.uk|com|de|eu|fr|net|nl|org|us}";
+
 /// The first label of a Route 53 name server's name.
 const HOST_LABEL_PREFIX: &str = "ns-";
 

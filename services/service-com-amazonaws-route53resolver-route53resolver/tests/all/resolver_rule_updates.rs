@@ -510,14 +510,11 @@ async fn an_update_a_rule_may_not_carry_is_refused_and_writes_nothing() {
             expected: "ResourceNotFoundException",
         },
         RefusalCase {
-            // "TargetIps is available only when the value of Rule type is
-            // FORWARD."
-            case: "target addresses for a SYSTEM rule",
-            rule: "system",
-            config: json!({ "TargetIps": [{ "Ip": "192.0.2.50" }] }),
-            expected: "InvalidRequestException",
-        },
-        RefusalCase {
+            // "The ID of the new outbound Resolver endpoint ...": a rule
+            // Resolver answers itself forwards nothing, so it may not be pointed
+            // at an endpoint. The addresses such a rule does not hold at all are
+            // a member the update SERVES and does not write, which
+            // [`super::resolver_rule_update_immutability`] spans.
             case: "an endpoint for a SYSTEM rule",
             rule: "system",
             config: json!({ "ResolverEndpointId": "{endpoint}" }),

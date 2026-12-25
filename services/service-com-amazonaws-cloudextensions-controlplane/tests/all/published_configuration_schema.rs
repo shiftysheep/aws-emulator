@@ -231,10 +231,11 @@ struct SecretsBinding {
 /// `ssrfToken`, and the capability it requires at the path `secretsmanager` — is accepted,
 /// whether a request carries the setting, the approval, or both.
 ///
-/// The rows differ along WHAT the request carries (the approval alone, the setting alone,
-/// both, the setting beside another declared setting) and along the FORM of the token (a
-/// 32-character hex token, a short one, and one at the longest length the declared setting
-/// admits), so neither refusal can come back for any of them.
+/// The rows differ along WHAT the request carries (the approval alone, the approval beside
+/// the setting, the setting beside another declared setting) and along the FORM of the token
+/// (a 32-character hex token, a short one, and one at the longest length the declared setting
+/// admits), so neither refusal can come back for any of them. Every row approves the
+/// capability the release declares as mandatory, which a binding has to approve.
 #[tokio::test]
 async fn the_secrets_manager_extension_accepts_its_published_security_setting() {
     let hex32 = "0f8b4c2d9e1a47f3b6c05d82ae71394c";
@@ -250,9 +251,9 @@ async fn the_secrets_manager_extension_accepts_its_published_security_setting() 
             approve: vec!["secretsmanager"],
         },
         SecretsBinding {
-            case: "the security group's token, with no capability approved",
-            settings: json!({ "security": { "ssrfToken": hex32 } }),
-            approve: Vec::new(),
+            case: "the security group's token beside a declared boolean setting",
+            settings: json!({ "security": { "ssrfToken": hex32 }, "refreshOnStart": false }),
+            approve: vec!["secretsmanager"],
         },
         SecretsBinding {
             case: "the published capability path and the published security setting",

@@ -138,3 +138,33 @@ pub async fn resolve_access_association_source(
         )),
     }
 }
+
+/// Resolve the `endpointConfiguration.vpcEndpointIds` of a REST API against the VPC endpoints
+/// the account has in `region`.
+///
+/// `vpcEndpointIds` is "a list of VpcEndpointIds of an API (RestApi) against which to create
+/// Route53 ALIASes", so each entry names a VPC endpoint of the account: the endpoint a private
+/// api is reached through, in whose private hosted zone that alias is created. An id the
+/// account has no endpoint under associates nothing, so it is refused with the sentence this
+/// service words every refusal of an identifier naming no endpoint of the account with
+/// ([`super::invalid_access_association_source`], the one place that text lives).
+///
+/// `Ok(())` for a list every entry of which names one — and for one EC2 could not be asked
+/// about at all, which is evidence of nothing (see this module's documentation). The ids are
+/// resolved in the order the request named them, so the refusal names the first one that
+/// resolves to nothing.
+pub async fn resolve_rest_api_vpc_endpoints(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    vpc_endpoint_ids: &[String],
+) -> Result<(), String> {
+    for vpc_endpoint_id in vpc_endpoint_ids {
+        match account_holds_endpoint(ctx, region, vpc_endpoint_id).await {
+            Answer::NotAsked | Answer::Holds(true) => {}
+            Answer::Holds(false) => {
+                return Err(super::invalid_access_association_source(vpc_endpoint_id))
+            }
+        }
+    }
+    Ok(())
+}

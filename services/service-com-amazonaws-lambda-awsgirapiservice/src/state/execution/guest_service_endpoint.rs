@@ -64,7 +64,12 @@ use super::super::in_process_http_plane as http_plane;
 
 /// The address a service's own endpoint host resolves to inside the execution environment:
 /// this machine's loopback, which is where this emulator serves everything it opens.
-pub const ENDPOINT_ADDRESS: Ipv4Addr = Ipv4Addr::LOCALHOST;
+///
+/// THE address of that interface, held once for the whole tree
+/// (`service_common::data_plane_addressing::SERVED_LOOPBACK_ADDRESS`) so the name service of
+/// this environment and the resolvers of a VPC cannot drift apart.
+pub const ENDPOINT_ADDRESS: Ipv4Addr =
+    ::service_common::data_plane_addressing::SERVED_LOOPBACK_ADDRESS;
 
 /// The ports a service endpoint answers on: the two the schemes of a service endpoint URL
 /// imply, which is what a client dialling `https://<host>` or `http://<host>` connects to.

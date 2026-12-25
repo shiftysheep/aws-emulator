@@ -121,6 +121,33 @@ impl EnvironmentBlueprintConfiguration {
             provisioning_configurations: written.provisioning_configurations,
         }
     }
+
+    /// This configuration as ONE entry of the page
+    /// `ListEnvironmentBlueprintConfigurations` serves.
+    ///
+    /// `EnvironmentBlueprintConfigurationItem` declares the same members the single-resource
+    /// report does (smithy_query(query="shape",shape="EnvironmentBlueprintConfigurationItem")),
+    /// and the entry is built from the SAME stored record through [`Self::put_output`], so a
+    /// configuration listed and the same configuration read one by one cannot be described
+    /// differently.
+    #[must_use]
+    pub fn item(&self) -> crate::ops::types::EnvironmentBlueprintConfigurationItem {
+        let written = self.put_output();
+        crate::ops::types::EnvironmentBlueprintConfigurationItem {
+            domain_id: written.domain_id,
+            environment_blueprint_id: written.environment_blueprint_id,
+            provisioning_role_arn: written.provisioning_role_arn,
+            environment_role_permission_boundary: written.environment_role_permission_boundary,
+            manage_access_role_arn: written.manage_access_role_arn,
+            enabled_regions: written.enabled_regions,
+            regional_parameters: written.regional_parameters,
+            allow_user_provided_configurations: written.allow_user_provided_configurations,
+            created_at: written.created_at,
+            updated_at: written.updated_at,
+            resource_configurations: written.resource_configurations,
+            provisioning_configurations: written.provisioning_configurations,
+        }
+    }
 }
 
 /// The resource configurations a write leaves the configuration holding: one

@@ -72,9 +72,10 @@ pub(super) fn tag_map_value_clause(path: &str) -> Option<String> {
 /// shape declares, in the order a clause lists them, read off this model's own schemas.
 ///
 /// The `@pattern` is quoted as the MODEL writes it, anchors included: a bracketed set lists
-/// the expressions the shape publishes, which is not the same rendering as the one a clause
-/// about a SCALAR member quotes (that one drops the whole-value anchors, since
-/// "must satisfy regular expression pattern" already says the match is of the whole value).
+/// the expressions the shape publishes, and this one — the character class the tag-style
+/// members of this model share — is among the expressions this service publishes as declared
+/// (`super::PUBLISHED_AS_DECLARED`), so a clause about a SCALAR member targeting it quotes
+/// exactly the same text.
 fn tag_value_requirement_set() -> Option<String> {
     let declared = element_constraint_set(&schemas_declaring_tags(), TAGS_MEMBER_PATH)?;
     let requirements: Vec<String> = declared.into_iter().map(requirement).collect();

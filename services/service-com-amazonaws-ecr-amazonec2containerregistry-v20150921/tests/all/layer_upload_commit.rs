@@ -122,18 +122,19 @@ fn absent_digest() -> String {
 /// byte count the registry received.
 ///
 /// The rows differ along what the rule generalises over: how many bytes the layer
-/// carries and how the client cut them into parts — a one-byte layer, the few-byte and
-/// few-hundred-byte layers a tiny image pushes, a layer sent in equal parts, in parts of
-/// unequal sizes, in many small parts, and one of tens of kilobytes. The part boundaries
-/// are not part of the content, so the digest and the size follow from the bytes alone.
+/// carries and how the client cut them into parts — the smallest layer one push sends, the
+/// few-byte and few-hundred-byte layers a tiny image pushes, a layer sent in equal parts, in
+/// parts of unequal sizes, in many small parts, and one of tens of kilobytes. The part
+/// boundaries are not part of the content, so the digest and the size follow from the bytes
+/// alone.
 #[tokio::test]
 async fn a_completed_upload_registers_its_layer_under_the_digest_of_its_bytes() {
     let cases: Vec<(&str, &str, Vec<usize>)> = vec![
-        ("a one-byte layer", "one-byte", vec![1]),
+        ("a two-byte layer", "two-bytes", vec![2]),
         ("a nineteen-byte layer", "nineteen-bytes", vec![19]),
         ("a 256-byte layer in one part", "small-layer", vec![256]),
         ("a layer in three equal parts", "equal-parts", vec![1024, 1024, 1024]),
-        ("a layer in parts of unequal sizes", "uneven-parts", vec![7, 1, 4095, 13]),
+        ("a layer in parts of unequal sizes", "uneven-parts", vec![7, 2, 4095, 13]),
         ("a layer in many small parts", "many-parts", vec![3; 32]),
         ("a layer of tens of kilobytes", "big-layer", vec![65_536, 17]),
     ];

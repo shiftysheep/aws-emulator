@@ -178,16 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // consulted: a value that is neither word is not a Boolean, and a
         // filter nobody can read is refused rather than reinterpreted as the
         // default. An absent member keeps that default.
+        //
+        // Such a value never became a value, so the refusal is the one the layer
+        // that READS a request states, not the modelled `ValidationException` a
+        // value that WAS read and then broke a rule earns.
         let only_associated = match input.only_associated.as_deref() {
             Some(asked) => match crate::state::boolean_query_value(asked) {
                 Ok(flag) => flag,
                 Err(refusal) => {
-                    return Err(ListMembersErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(refusal),
-                        },
-                    )
-                    .into())
+                    return Err(crate::scaffolded::Scaffolded::unreadable_request_value(
+                        refusal,
+                    ))
                 }
             },
             None => true,

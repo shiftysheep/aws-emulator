@@ -255,9 +255,9 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         one_second_window: true,
         counted_resource: None,
         throttled_api: None,
-        description: "The maximum number of GetMetricData datapoints that you can request, \
-                      per second, with a StartTime of more than three hours ago, in this \
-                      account in the current region.",
+        description: "The maximum number of GetMetricData datapoints that you can fetch, \
+                      per second, for a request with a StartTime of more than three hours in \
+                      this account in the current region.",
     },
     // The ALARM MUTE RULE plane: a COUNT of the rules one account holds rather than a rate,
     // so it publishes the `AWS/Usage` `ResourceCount` series of the rule resource and the

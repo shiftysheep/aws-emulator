@@ -44,9 +44,45 @@
 //! for a service whose model carries no client-input error. Delete the wrapper and the
 //! handler has no way to refuse a bad request at all.
 
+use aws_smithy_runtime_api::http::{Response as RtResponse, StatusCode};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
+use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::OperationError;
+
+/// The media type this restJson1 service renders an error in.
+const JSON_CONTENT_TYPE: &str = "application/json";
+
+/// The hand-built answer to a refusal this service took OUTSIDE an operation's own error
+/// channel — one of the pre-handler stages in `crate::service` — for the one case the
+/// protocol's serializer can fail: a value it cannot render.
+///
+/// It carries the same three things a client branches on as the serialized answer: the
+/// status, the error CLASS in the body's `__type` and its `type` member, and the modeled
+/// error SHAPE in the `x-amzn-errortype` header that restJson1 resolves the shape from.
+/// ONE copy of it, so the two stages cannot drift in the path no served request takes.
+#[must_use]
+pub fn refusal_fallback_response(
+    class: &str,
+    envelope: &'static str,
+    status: u16,
+    message: &str,
+) -> RtResponse {
+    let body = ::serde_json::json!({
+        "__type": class,
+        "message": message,
+        "type": class,
+    });
+    let mut response = RtResponse::new(
+        StatusCode::try_from(status).expect("the status is a constant of the refusal's own class"),
+        SdkBody::from(body.to_string()),
+    );
+    response
+        .headers_mut()
+        .insert("content-type", JSON_CONTENT_TYPE);
+    response.headers_mut().insert("x-amzn-errortype", envelope);
+    response
+}
 
 /// The `message` member of the synthetic `NotImplemented` error shape.
 ///
@@ -388,7 +424,12 @@ static CLASSIFIED_ERROR_TYPE_HEADER: Schema = Schema::new_member(
 
 /// Schema for a classified rejection: the modeled envelope's body members, plus the
 /// header binding above.
-static CLASSIFIED_ERROR_SCHEMA: Schema = Schema::new_struct(
+///
+/// Public so a rejection taken BEFORE a handler runs — one the request boundary
+/// would otherwise preempt — is serialized through the same schema a
+/// handler-returned one goes through, and is therefore indistinguishable from it on
+/// the wire ([`invalid_input_rejection`]).
+pub static CLASSIFIED_ERROR_SCHEMA: Schema = Schema::new_struct(
     ShapeId::from_static(
         "smithy.framework#ClassifiedError",
         "smithy.framework",
@@ -453,6 +494,17 @@ impl ClassifiedError {
     pub fn status(&self) -> u16 {
         self.status
     }
+
+    /// The modeled error SHAPE the class is enveloped in, which `x-amzn-errortype`
+    /// carries.
+    pub fn envelope(&self) -> &'static str {
+        self.envelope
+    }
+
+    /// Why the request was refused.
+    pub fn message(&self) -> &str {
+        self.message.as_str()
+    }
 }
 
 impl std::fmt::Display for ClassifiedError {
@@ -470,6 +522,25 @@ impl SerializableStruct for ClassifiedError {
         s.write_string(&CLASSIFIED_ERROR_TYPE_HEADER, self.envelope)?;
         Ok(())
     }
+}
+
+/// The client rejection [`Scaffolded::invalid_input`] answers with, on its own: HTTP
+/// 400 under the [`INVALID_INPUT_EXCEPTION`] class, in both the body's `__type` and
+/// its `type` member, enveloped in [`BAD_REQUEST_EXCEPTION`].
+///
+/// The one place this service builds that rejection, so a refusal taken before a
+/// handler runs — the request boundary's own order puts some of them there — carries
+/// the same class, status and body shape as the one the handler would have answered.
+pub fn invalid_input_rejection(message: impl Into<String>) -> ClassifiedError {
+    ClassifiedError::new(
+        INVALID_INPUT_EXCEPTION,
+        BAD_REQUEST_EXCEPTION,
+        // `BadRequestException` carries `httpError` 400
+        // (`smithy_query(shape="BadRequestException")`), and the class is one of the
+        // rejections it envelopes.
+        400,
+        message,
+    )
 }
 
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
@@ -533,15 +604,7 @@ impl<E> Scaffolded<E> {
     /// rule it broke — never from the store: GuardDuty does not echo a caller's
     /// resource id or the endpoint's Region back in a rejection.
     pub fn invalid_input(message: impl Into<String>) -> Self {
-        Self::Classified(ClassifiedError::new(
-            INVALID_INPUT_EXCEPTION,
-            BAD_REQUEST_EXCEPTION,
-            // `BadRequestException` carries `httpError` 400
-            // (`smithy_query(shape="BadRequestException")`), and the class is one
-            // of the rejections it envelopes.
-            400,
-            message,
-        ))
+        Self::Classified(invalid_input_rejection(message))
     }
 
     /// Refuse the request because the resource its identifier names is not there:

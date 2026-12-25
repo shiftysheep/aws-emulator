@@ -61,6 +61,11 @@ mod refusals_stated_from_request;
 /// framework's own walk cannot carry ([`list_element_refusals::quotable_lists`]).
 mod list_element_refusals;
 
+/// The modelled `@pattern`s this service's validator applies that the framework's own
+/// constraint walk does not — the expressions it cannot compile, and the class it measures an
+/// open expression by ([`declared_patterns::unstated_at_the_boundary`]).
+mod declared_patterns;
+
 /// Whether IAM lets a request perform the action it names, which the ML Lineage reads decide
 /// before they report anything ([`authorization::authorize`]).
 pub mod authorization;

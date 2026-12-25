@@ -29,10 +29,12 @@
 //! segment past a route's, and a method a route does not have all keep this API's own
 //! unknown-action answer, so the rule cannot turn every unrouted request into a 400.
 //!
-//! Sources for the values written by hand here: the member spelling and the absent-member
-//! sentence are the FRAMEWORK's own (`aws_smithy_schema_server::missing_member_message` and
-//! its member-path renderer), rendered through those functions rather than restated, so this
-//! suite cannot word the refusal differently from the boundary that raises it.
+//! Sources for the values written by hand here: the member SPELLING is the framework's own
+//! (`aws_smithy_schema_server::constraints::path::member`), rendered through that function
+//! rather than restated, so this suite cannot spell the member differently from the boundary
+//! that raises the refusal; the frame the sentence states it in is the one AWS words an absent
+//! member in, which the service's own envelope answers
+//! (`service::envelope`'s absent-member restatement).
 
 use serde_json::Value;
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::service::absent_required_header;
@@ -108,13 +110,18 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The sentence the request boundary states one absent member with, for the member every one
-/// of these routes requires in a header — rendered by the framework's own renderers rather
-/// than written out, so the spelling of the member and the shape of the report are the
-/// boundary's.
+/// The sentence this API states one absent member with, for the member every one of these
+/// routes requires in a header.
+///
+/// The member PATH is rendered by the framework's own path helper rather than written out, so
+/// its spelling is the boundary's; the frame around it is the one AWS words an absent member
+/// in — a clause states the value it is about before the member, and a member that is absent
+/// supplied no value to state, so nothing stands between `Value` and `at`.
 fn absent_if_match_sentence() -> String {
-    ::aws_smithy_schema_server::missing_member_message(
-        &::aws_smithy_schema_server::constraints::path::member("IfMatch"),
+    format!(
+        "1 validation error detected: Value at '{}' failed to satisfy constraint: Member must \
+         not be null",
+        ::aws_smithy_schema_server::constraints::path::member("IfMatch")
     )
 }
 

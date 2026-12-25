@@ -14,6 +14,16 @@
 //! A result's `PostalCodeDetails` are the details of the postal code the result's
 //! own address holds ([`crate::state::postal_code_details`]).
 //!
+//! `AdditionalFeatures` (TimeZone | Access | Intersections) reports the time zone
+//! and the access points the result's record holds, each only when the request
+//! named its value ([`crate::state::RequestedFeatures`]); `Intersections` asks for
+//! the streets crossing at the result (`Address.Intersection`), which this catalog
+//! holds no crossings for, so that member stays absent whether or not it is asked
+//! for. The result's `MainAddress` is asked for by the `SecondaryAddresses` value
+//! ([`crate::state::RelatedPlaces`]), which this operation's own enum does not
+//! declare — so no reverse-geocode request asks for the relation and the member
+//! stays absent, while GetPlace and Geocode, whose enums do declare it, report it.
+//!
 //! One request member this catalog cannot distinguish on:
 //!
 //! * `Heading` is "the heading in degrees from true north in a navigation

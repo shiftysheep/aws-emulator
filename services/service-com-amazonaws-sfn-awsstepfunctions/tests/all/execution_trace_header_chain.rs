@@ -2,15 +2,18 @@
 
 //! The TRACE HEADER an execution reports, over every form a caller can supply one in.
 //!
-//! The RULE under test: **an execution belongs to exactly one X-Ray trace chain, and the
-//! `traceHeader` every report of that execution carries is the tracing header of that
-//! chain — the caller's own value where the start supplied one that NAMES a chain in
-//! X-Ray's own form (a `Root` field holding a `1-<8 hex>-<24 hex>` trace id, taken from the
-//! `X-Amzn-Trace-Id` header in preference to the request body), and a header naming a chain
-//! STARTED for the run where the start named none: no header, the empty value the modelled
-//! `TraceHeader` (len 0..256) admits, or text that names no chain at all.** So the member is
-//! never empty and never absent, the sampling decision a client took travels the chain it
-//! named, and a chain this service started carries the decision the run is recorded under.
+//! The RULE under test: **an execution that belongs to an X-Ray trace belongs to exactly
+//! one chain, and the `traceHeader` every report of that execution carries is the tracing
+//! header of that chain — the caller's own value where the start supplied one that NAMES a
+//! chain in X-Ray's own form (a `Root` field holding a `1-<8 hex>-<24 hex>` trace id, taken
+//! from the `X-Amzn-Trace-Id` header in preference to the request body), and a header naming
+//! a chain STARTED for the run where the start named none: no header, the empty value the
+//! modelled `TraceHeader` (len 0..256) admits, or text that names no chain at all.** So the
+//! member is never empty for such a run, the sampling decision a client took travels the
+//! chain it named, and a chain this service started carries the decision the run is recorded
+//! under. WHICH runs have a trace at all is the rule the last test below pins: a state
+//! machine that is tracing records the runs it is asked about, and a run of one that is not
+//! is correlated by nothing unless its own start supplied a tracing context.
 //!
 //! The rows differ along what the rule generalises over: whether a value was supplied at
 //! all, whether it names a chain, which fields it carries beside the root, the decision it
@@ -458,44 +461,121 @@ async fn the_http_header_names_the_chain_in_preference_to_the_body() {
     }
 }
 
-/// A chain STARTED for a run carries the decision that run is recorded under: a state
-/// machine whose `tracingConfiguration` is enabled records the runs it is asked about, and
-/// one whose configuration is disabled records none.
+/// WHICH runs report a chain at all, and the decision a chain STARTED for one carries.
+///
+/// A run belongs to a trace when the state machine's `tracingConfiguration` is enabled —
+/// such a state machine records the runs it is asked about, so the run is correlated by
+/// the chain its segment is recorded under — or when the START supplied a tracing context
+/// of its own, which travels with the run whatever the state machine is configured for. A
+/// run of a state machine that is not tracing whose start supplied none is correlated by
+/// nothing, so it reports NO `traceHeader`: the member is optional, and naming a chain for
+/// such a run would tell a client every execution is traced.
+///
+/// The rows differ along both halves of that: whether the state machine is tracing, and
+/// whether the start supplied a context (none, the empty value the modelled bound admits,
+/// a chain of X-Ray's own form, and text naming no chain).
 #[tokio::test]
-async fn a_started_chain_carries_the_decision_the_run_is_recorded_under() {
-    // (case, tracing enabled, the decision the started chain carries)
-    let cases: [(&str, bool, &str); 2] = [
-        ("a state machine that is tracing", true, "1"),
-        ("a state machine that is not tracing", false, "0"),
+async fn only_a_run_that_belongs_to_a_trace_reports_a_chain() {
+    let sampled_chain = format!("Root={SUPPLIED_ROOT};Sampled=1");
+    // (case, tracing enabled, the traceHeader the start supplies, what the run reports —
+    // `None` for the member being absent altogether)
+    let cases: Vec<(&str, bool, Option<&str>, Option<Expected>)> = vec![
+        (
+            "a tracing state machine, nothing supplied",
+            true,
+            None,
+            Some(Expected::StartedChain { sampled: true }),
+        ),
+        (
+            "a tracing state machine, the empty value the bound admits",
+            true,
+            Some(""),
+            Some(Expected::StartedChain { sampled: true }),
+        ),
+        (
+            "a tracing state machine and a caller's own chain",
+            true,
+            Some(&sampled_chain),
+            Some(Expected::CarriedAsWritten),
+        ),
+        (
+            "a state machine that is not tracing, nothing supplied",
+            false,
+            None,
+            None,
+        ),
+        (
+            "a state machine that is not tracing, the empty value the bound admits",
+            false,
+            Some(""),
+            None,
+        ),
+        (
+            // The caller's own context travels with the run it was handed to, whatever
+            // the state machine records.
+            "a state machine that is not tracing and a caller's own chain",
+            false,
+            Some(&sampled_chain),
+            Some(Expected::CarriedAsWritten),
+        ),
+        (
+            // A context that names no chain is still a context: the run is correlated by
+            // the chain started for it, under the decision it is recorded with.
+            "a state machine that is not tracing and text naming no chain",
+            false,
+            Some("an-opaque-correlation-id"),
+            Some(Expected::StartedChain { sampled: false }),
+        ),
     ];
     let emulator = Emulator::new();
-    for (index, (case, enabled, decision)) in cases.into_iter().enumerate() {
+    for (index, (case, enabled, supplied, expected)) in cases.into_iter().enumerate() {
         let machine = emulator
             .given_state_machine(&format!("decision-{index}"), "STANDARD", enabled)
             .await;
         let started = emulator
             .sfn(
                 "StartExecution",
-                &json!({
-                    "stateMachineArn": machine,
-                    "name": "decision",
-                    "input": "{}",
-                }),
+                &with_supplied(
+                    json!({
+                        "stateMachineArn": machine,
+                        "name": "decision",
+                        "input": "{}",
+                    }),
+                    supplied,
+                ),
             )
             .await;
         let arn = text(&started, "executionArn");
         let described = emulator
             .sfn("DescribeExecution", &json!({ "executionArn": arn }))
             .await;
-        let reported = text(&described, "traceHeader");
-        assert!(
-            field_of(&reported, "Root").is_some_and(is_trace_id),
-            "case {case:?}: expected a chain started for the run, got {reported:?}"
-        );
-        assert_eq!(
-            field_of(&reported, "Sampled"),
-            Some(decision),
-            "case {case:?}: expected Sampled={decision}, got {reported:?}"
-        );
+        // And the SYNCHRONOUS report of the same rule: an Express run of a state machine
+        // configured the same way, whose own response is the only report its caller gets.
+        let express = emulator
+            .given_state_machine(&format!("decision-express-{index}"), "EXPRESS", enabled)
+            .await;
+        let answered = emulator
+            .sfn(
+                "StartSyncExecution",
+                &with_supplied(
+                    json!({ "stateMachineArn": express, "input": "{}" }),
+                    supplied,
+                ),
+            )
+            .await;
+        for (path, body) in [
+            ("DescribeExecution", &described),
+            ("StartSyncExecution", &answered),
+        ] {
+            match expected {
+                Some(expected) => assert_reported(case, path, supplied, expected, body),
+                None => assert_eq!(
+                    body.get("traceHeader"),
+                    None,
+                    "case {case:?} ({path}): a run that belongs to no trace reports no chain, \
+                     got {body}"
+                ),
+            }
+        }
     }
 }

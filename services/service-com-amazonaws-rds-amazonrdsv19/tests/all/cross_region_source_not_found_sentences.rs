@@ -13,10 +13,11 @@
 //! The operations the rule covers are the ones that look their source up BY ARN: the two legs
 //! of the automated-backups-replication pair, `StartDBInstanceAutomatedBackupsReplication` and
 //! `StopDBInstanceAutomatedBackupsReplication`, which each resolve the source DB instance their
-//! `SourceDBInstanceArn` names, and `CopyDBSnapshot` and `CopyDBClusterSnapshot` (the source
-//! snapshot), which word it through the same template. What the STOP leg asks of a source that
-//! DOES exist — whether the Region of the call holds a replication from it — is its state
-//! refusal, pinned over a wider table by `stop_backup_replication_source_resolution` and
+//! `SourceDBInstanceArn` names in the Region that ARN carries, and `CopyDBSnapshot` and
+//! `CopyDBClusterSnapshot` (the source snapshot), which word it through the same template. The
+//! stop makes that lookup only across Regions: an ARN naming the Region of the call asks for
+//! none, since that Region replicates nothing into itself, and is answered by the stop's own
+//! state refusal, pinned over a wider table by `stop_backup_replication_source_resolution` and
 //! `stop_db_instance_automated_backups_replication_region`.
 //!
 //! The table below spans what the rule generalises over: the Region the source ARN points at,
@@ -115,8 +116,9 @@ async fn stop_replication(
 
 /// The START leg of the automated-backups-replication pair words a source DB instance it
 /// cannot find with the Region-qualified sentence, naming the identifier and the Region the
-/// request's own `SourceDBInstanceArn` carries — and the STOP leg of the same pair resolves the
-/// same member the same way, so one and the same ARN earns both legs that sentence.
+/// request's own `SourceDBInstanceArn` carries — and the STOP leg of the same pair makes the
+/// same CROSS-REGION lookup, so one and the same ARN pointing at another Region earns both legs
+/// that sentence.
 #[tokio::test]
 async fn a_missing_replication_source_is_refused_with_its_arn_region() {
     let router = emulator_with_an_instance_in("us-west-2", "emu-xr-exists-west").await;
@@ -191,10 +193,28 @@ async fn a_missing_replication_source_is_refused_with_its_arn_region() {
             "case {case:?}: expected {expected:?}, got {refused}"
         );
 
-        // The STOP of the same ARN resolves the same source the same way, so it answers the
-        // same sentence: a member naming a resource that does not exist is a not-found refusal
-        // from either leg.
+        // The STOP of the same ARN makes the same CROSS-REGION lookup, so it answers the same
+        // sentence for an ARN pointing at another Region: a member naming a resource that does
+        // not exist there is a not-found refusal from either leg. An ARN naming the Region of
+        // the call asks for no such lookup — that Region replicates nothing into itself — so
+        // what the stop answers there is its own state refusal.
         let case = format!("StopDBInstanceAutomatedBackupsReplication: {}", row.case);
+        if row.source_region == row.request_region {
+            let refused = expect_error(
+                &case,
+                stop_replication(&router, row.request_region, &row.source_arn).await,
+                400,
+                INVALID_STATE,
+            );
+            let not_replicating =
+                format!("DB Instance {} is not replicating to the current region.", row.source_arn);
+            assert_eq!(
+                text(&refused, "Message"),
+                not_replicating,
+                "case {case:?}: expected {not_replicating:?}, got {refused}"
+            );
+            continue;
+        }
         let refused = expect_error(
             &case,
             stop_replication(&router, row.request_region, &row.source_arn).await,

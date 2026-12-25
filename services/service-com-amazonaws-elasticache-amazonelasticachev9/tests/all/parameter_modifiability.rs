@@ -84,6 +84,13 @@ fn settable_enumerations(family: &str) -> Vec<Settable> {
         if allowed.split(',').any(is_range) {
             continue;
         }
+        // The command-rename row's published set lists the COMMANDS its value
+        // may name rather than the values the value may be, so one term of that
+        // set is not a value to set; the suite for that row drives it with the
+        // pairs it takes.
+        if record.name == state::RENAME_COMMANDS_PARAMETER {
+            continue;
+        }
         let default = record.value.clone().unwrap_or_default();
         // A row has to move the value, or setting it would prove nothing.
         let Some(value) = allowed.split(',').find(|term| *term != default) else {

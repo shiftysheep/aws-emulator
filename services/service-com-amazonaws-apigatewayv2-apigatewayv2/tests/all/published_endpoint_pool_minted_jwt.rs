@@ -396,20 +396,21 @@ async fn the_published_route_serves_a_pool_minted_token_and_tells_its_refusals_a
     let unlisted_audience_token = granted_token(&emulator, &unlisted_client, &one_scope).await;
     let foreign_issuer_token = granted_token(&emulator, &foreign.client_id, &one_scope).await;
 
-    // The condition every row is about: the pool mints under its own provider name, which is
-    // the name the api's authorizer is configured from, and each pool mints under an issuer of
-    // its own, so the gate tells the two providers apart.
+    // The condition every row is about: the pool mints under the base its own documents are
+    // served at, while the DOCUMENTED name the api's authorizer is configured from is another
+    // name of that same provider, and each pool mints under an issuer of its own, so the gate
+    // tells the two providers apart.
     let issued_by_home = minted_issuer(&read_token);
     assert_eq!(
         issued_by_home,
-        home.documented_issuer(),
-        "a pool mints under its own provider name, got {issued_by_home:?}"
+        home.served_issuer(),
+        "a pool mints under the base its documents are served at, got {issued_by_home:?}"
     );
     assert_ne!(
         issued_by_home,
-        home.served_issuer(),
-        "the provider name a pool mints under and the address this emulator serves its \
-         documents at are two names of one provider"
+        home.documented_issuer(),
+        "the address this emulator serves a pool's documents at and the provider name a \
+         relying party composes are two names of one provider"
     );
     assert_ne!(
         minted_issuer(&foreign_issuer_token),

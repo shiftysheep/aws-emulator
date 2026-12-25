@@ -22,8 +22,10 @@
 //!
 //! The rows differ along exactly what the rule generalises over: what the launch says about the
 //! agent's own cluster (the documented `ECS_CLUSTER` line naming the cluster, no user data at
-//! all, and a line naming a cluster the account does not hold) and whether a capacity provider
-//! associates the group with a cluster at all.
+//! all, and a line naming a cluster the account does not hold), whether a capacity provider
+//! associates the group with a cluster at all, and which of the two forms
+//! `autoScalingGroupArn` admits the provider's binding is spelled in (the group's bare name and
+//! its full ARN).
 //!
 //! Three crates have to agree for this to hold, and this crate's harness mounts all three on one
 //! engine ([`emulator_with_ec2`]): Amazon EC2 holds the launch template and the machine, Amazon
@@ -73,6 +75,11 @@ enum AgentConfiguration {
 struct Row {
     case: &'static str,
     configuration: AgentConfiguration,
+    /// Whether the provider's binding names the group by its full ARN rather than by its bare
+    /// name — `AutoScalingGroupProvider$autoScalingGroupArn` is "the Amazon Resource Name (ARN)
+    /// that identifies the Auto Scaling group, or the Auto Scaling group name", so both forms
+    /// name the same group and bind the same capacity.
+    bind_by_arn: bool,
     /// `Some(provider)` for a row whose group a capacity provider binds and whose provider the
     /// cluster is associated with; `None` for a group no provider binds at all.
     provider: Option<&'static str>,
@@ -85,6 +92,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "the launch names the cluster, and a provider binds the group",
         configuration: AgentConfiguration::ItsOwn,
+        bind_by_arn: false,
         provider: Some("providedgroupnamedprovider"),
         cluster: "providedgroupnamedcluster",
         group: "providedgroup-named-asg",
@@ -93,6 +101,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "the launch names no cluster, so the association is the only word",
         configuration: AgentConfiguration::None,
+        bind_by_arn: false,
         provider: Some("providedgroupbareprovider"),
         cluster: "providedgroupbarecluster",
         group: "providedgroup-bare-asg",
@@ -101,6 +110,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "the launch names a cluster the account does not hold",
         configuration: AgentConfiguration::Absent,
+        bind_by_arn: false,
         provider: Some("providedgroupabsentprovider"),
         cluster: "providedgroupabsentowncluster",
         group: "providedgroup-absent-asg",
@@ -109,10 +119,20 @@ const ROWS: &[Row] = &[
     Row {
         case: "no provider binds the group, so nothing names the machine's cluster",
         configuration: AgentConfiguration::None,
+        bind_by_arn: false,
         provider: None,
         cluster: "providedgroupunboundcluster",
         group: "providedgroup-unbound-asg",
         launch_template: "providedgroup-unbound-lt",
+    },
+    Row {
+        case: "the provider binds the group by the group's own full ARN",
+        configuration: AgentConfiguration::None,
+        bind_by_arn: true,
+        provider: Some("providedgrouparnprovider"),
+        cluster: "providedgrouparncluster",
+        group: "providedgroup-arn-asg",
+        launch_template: "providedgroup-arn-lt",
     },
 ];
 
@@ -167,6 +187,22 @@ async fn create_group(router: &MultiServiceRouter, row: &Row, case: &str) {
     .await;
 }
 
+/// The ARN Amazon EC2 Auto Scaling minted for `group`, read through that service's own API — the
+/// other form `autoScalingGroupArn` admits for the same group.
+async fn group_arn(router: &MultiServiceRouter, group: &str, case: &str) -> String {
+    let payload = auto_scaling(
+        router,
+        "DescribeAutoScalingGroups",
+        &[("AutoScalingGroupNames.member.1", group)],
+        case,
+    )
+    .await;
+    crate::ecs_wire::xml_elements(&payload, "AutoScalingGroupARN")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: no ARN reported for {group} in {payload}"))
+}
+
 /// The instance ids Amazon EC2 Auto Scaling reports for `group`, read through that service's own
 /// API — what makes a registration BACKED by a machine the group really holds.
 async fn group_instances(router: &MultiServiceRouter, group: &str, case: &str) -> Vec<String> {
@@ -205,12 +241,16 @@ async fn a_provider_bound_group_is_the_capacity_of_the_cluster_it_is_associated_
         create_launch_template(&router, row, case).await;
         create_group(&router, row, case).await;
         if let Some(provider) = row.provider {
+            let reference = match row.bind_by_arn {
+                true => group_arn(&router, row.group, case).await,
+                false => row.group.to_string(),
+            };
             ok(
                 &router,
                 "CreateCapacityProvider",
                 json!({
                     "name": provider,
-                    "autoScalingGroupProvider": { "autoScalingGroupArn": row.group },
+                    "autoScalingGroupProvider": { "autoScalingGroupArn": reference },
                 }),
                 case,
             )

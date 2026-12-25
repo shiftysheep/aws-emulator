@@ -30,8 +30,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     api_key_data_bytes, decrypt_api_key, is_api_key_shaped, named_limit_exceeded_message,
     MAX_API_KEYS_PER_SCOPE, MAX_API_KEY_DATA_BYTES, MAX_TOKEN_DOMAINS_PER_API_KEY,
-    MIN_API_KEY_ENVELOPE_LEN, NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA, SCOPE_CLOUDFRONT,
-    SCOPE_REGIONAL,
+    API_KEY_ENVELOPE_LEN, NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::Waf;
@@ -70,16 +69,16 @@ const KEY_FORMAT_REASON: &str = "The parameter contains formatting that is not v
 /// grammatical slip included.
 const KEY_NOT_VALID_REASON: &str = "Your request in not valid.";
 
-/// A value carrying the form a minted key takes, so it RENDERS as an envelope, but
-/// that no mint ever answered: an envelope of the narrowest width a key can be
-/// rendered at, with every byte of it zero, so nothing this service sealed is behind
-/// it and its authentication cannot hold. Checked against [`is_api_key_shaped`] and
-/// [`decrypt_api_key`] wherever it is used, so the case keeps carrying the minted form
-/// and keeps being one the service cannot open.
+/// A value carrying the form a minted key takes, so it RENDERS as a published blob, but
+/// that no mint ever answered: a blob of the one width a key is published at, with every
+/// byte of it zero, so nothing this service sealed is behind it and its authentication
+/// cannot hold. Checked against [`is_api_key_shaped`] and [`decrypt_api_key`] wherever it
+/// is used, so the case keeps carrying the minted form and keeps being one the service
+/// cannot open.
 pub(crate) fn unsealed_envelope_value() -> String {
     use base64::Engine as _;
 
-    base64::engine::general_purpose::STANDARD_NO_PAD.encode(vec![0_u8; MIN_API_KEY_ENVELOPE_LEN])
+    base64::engine::general_purpose::STANDARD.encode(vec![0_u8; API_KEY_ENVELOPE_LEN])
 }
 
 /// A value of a width a key IS rendered at, written over the URL-SAFE base64 alphabet: the
@@ -95,8 +94,7 @@ pub(crate) fn url_safe_rendered_value() -> String {
     // Bytes whose six-bit groups land on the two code points the two alphabets disagree on,
     // so the rendering differs from the standard one in its characters and not only in
     // which coder wrote it.
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(vec![0xfb_u8; MIN_API_KEY_ENVELOPE_LEN])
+    base64::engine::general_purpose::URL_SAFE.encode(vec![0xfb_u8; API_KEY_ENVELOPE_LEN])
 }
 
 /// The awsJson error code of a refusal, as its `__type` carries it.

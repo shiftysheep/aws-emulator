@@ -140,9 +140,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // This operation is served from every Region ECR Public publishes an endpoint in,
-        // so nothing here reads the Region the request was signed for — see
-        // `crate::state::unsupported_in_region` for the one call that is Region-scoped.
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
         // Authorization comes first: the decision is made against the `resourceArn` the
         // request carried, before anything is resolved, so a refused call neither changes
         // the resource nor reports whether it exists.

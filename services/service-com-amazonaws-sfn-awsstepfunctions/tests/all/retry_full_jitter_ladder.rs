@@ -134,17 +134,28 @@ fn definition(row: &Row, function_arn: &str) -> Value {
     })
 }
 
-/// The seconds between consecutive `TaskScheduled` events, which is the gap the retrier
-/// put before each attempt after the first.
+/// The seconds between one attempt's `TaskFailed` and the NEXT attempt's `TaskScheduled`,
+/// which is the gap the retrier put before each attempt after the first.
+///
+/// It is measured from the FAILURE rather than from the previous hand-over because what
+/// sits between two hand-overs is the retrier's interval AND the span the attempt's work
+/// took: the work occupies the state from the instant it is handed over until the instant
+/// it answers, which the events of the attempt carry, so the interval the retrier computed
+/// is the gap that follows the failure.
 fn scheduled_gaps(events: &[Value]) -> Vec<f64> {
-    let scheduled: Vec<f64> = events
-        .iter()
-        .filter(|event| event.get("type").and_then(Value::as_str) == Some("TaskScheduled"))
-        .map(stamped_at)
-        .collect();
-    scheduled
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
+    let stamped_of = |wanted: &str| -> Vec<f64> {
+        events
+            .iter()
+            .filter(|event| event.get("type").and_then(Value::as_str) == Some(wanted))
+            .map(stamped_at)
+            .collect()
+    };
+    let failed = stamped_of("TaskFailed");
+    stamped_of("TaskScheduled")
+        .into_iter()
+        .skip(1)
+        .zip(failed)
+        .map(|(scheduled, failed)| scheduled - failed)
         .collect()
 }
 
@@ -214,7 +225,8 @@ async fn a_retry_ladder_ends_with_every_scheduled_gap_inside_its_computed_backof
         assert_eq!(
             gaps.len(),
             row.max_attempts,
-            "case {case:?}: expected {} gaps between the hand-overs, got {gaps:?} from {:?}",
+            "case {case:?}: expected {} gaps between a failure and the next hand-over, got \
+             {gaps:?} from {:?}",
             row.max_attempts,
             event_types(&events)
         );

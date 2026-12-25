@@ -2439,3 +2439,422 @@ fn set_ecs_desired_count<Eng: Send + Sync + 'static>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::StepAdjustment;
+    use crate::state::{
+        instant_of_epoch_secs, scalable_target_arn, scaling_policy_arn, InFlightMovement,
+        ScalableTargetRecord, ScalingPolicyRecord,
+    };
+
+    /// The Region every row's target is registered in.
+    const REGION: &str = "us-west-2";
+
+    /// The ONE alarm whose successive invocations drive every row.
+    ///
+    /// A breach that does not let up raises invocation after invocation of the same alarm's
+    /// actions, each identified by the instant it was raised at ([`Breach::invoked_secs`]) — so
+    /// one alarm name across every probe below is what a policy wired to an alarm that never
+    /// leaves `ALARM` is asked to decide.
+    const ALARM_NAME: &str = "web-load-high";
+
+    /// The policy those invocations execute.
+    const POLICY_NAME: &str = "step-policy";
+
+    /// The `Threshold` the row's alarm compares against, which the breach's difference is
+    /// measured from.
+    const THRESHOLD: f64 = 50.0;
+
+    /// One step adjustment of a row's policy: the bounds of the metric-to-threshold difference
+    /// it covers, and the adjustment it asks for.
+    struct Step {
+        lower: Option<f64>,
+        upper: Option<f64>,
+        adjustment: i32,
+    }
+
+    /// One continuing breach to pin: the movement a standing alarm's first invocation already
+    /// made, the wait that movement started, and the capacity the first invocation raised after
+    /// that wait asks for.
+    struct Row {
+        case: &'static str,
+        /// The namespace and resource the target scales, so the rule is pinned across the
+        /// services whose capacity this one moves rather than on one of them.
+        service_namespace: &'static str,
+        resource_id: &'static str,
+        scalable_dimension: &'static str,
+        min: i32,
+        max: i32,
+        adjustment_type: &'static str,
+        steps: &'static [Step],
+        /// The policy's `Cooldown`, and `None` for a policy that states none — which is given
+        /// the only default the model documents ([`DEFAULT_COOLDOWN_SECS`]).
+        cooldown: Option<i32>,
+        /// The wait that configuration comes to, in seconds.
+        wait_secs: u64,
+        /// The capacity the first invocation moved the target FROM, and the capacity it moved it
+        /// to — which is the capacity the target holds when the invocations below are raised.
+        moved_from: i32,
+        moved_to: i32,
+        /// How long after that movement the service owning the scaled resource realised the
+        /// capacity, which is when the activity recording it ENDED.
+        fulfilled_after_secs: u64,
+        /// How far past the threshold the standing alarm's breach is, signed in the direction of
+        /// the breach, and which side of the threshold that is.
+        difference: f64,
+        above: bool,
+        /// The capacity the first invocation raised after the wait asks for.
+        next_capacity: i32,
+    }
+
+    /// The rows differ along what the rule generalises over: the length of the wait (none, the
+    /// shortest, one longer than the cadence a standing alarm re-invokes at, and the documented
+    /// default), how the adjustment is interpreted, its magnitude and DIRECTION, the namespace
+    /// whose resource is scaled, how long the owning service took to realise the first movement,
+    /// and whether the next step lands inside the registered window or at its ceiling.
+    const CATALOG: &[Row] = &[
+        // The shape a client under a load that does not let up has: a wait longer than the
+        // roughly one-minute cadence at which a standing alarm goes on invoking the actions its
+        // state names, so invocations fall inside it as well as after it.
+        Row {
+            case: "one task per invocation, a wait longer than the re-invocation cadence",
+            service_namespace: "ecs",
+            resource_id: "service/web-cluster/web",
+            scalable_dimension: "ecs:service:DesiredCount",
+            min: 1,
+            max: 9,
+            adjustment_type: "ChangeInCapacity",
+            steps: &[Step { lower: Some(0.0), upper: None, adjustment: 1 }],
+            cooldown: Some(120),
+            wait_secs: 120,
+            moved_from: 1,
+            moved_to: 2,
+            fulfilled_after_secs: 3,
+            difference: 25.0,
+            above: true,
+            next_capacity: 3,
+        },
+        // A policy that states no wait at all is given the documented default.
+        Row {
+            case: "the documented default wait, stated by no member of the policy",
+            service_namespace: "ecs",
+            resource_id: "service/web-cluster/api",
+            scalable_dimension: "ecs:service:DesiredCount",
+            min: 1,
+            max: 9,
+            adjustment_type: "ChangeInCapacity",
+            steps: &[Step { lower: Some(0.0), upper: None, adjustment: 1 }],
+            cooldown: None,
+            wait_secs: 300,
+            moved_from: 2,
+            moved_to: 3,
+            fulfilled_after_secs: 3,
+            difference: 40.0,
+            above: true,
+            next_capacity: 4,
+        },
+        // The mirror of the first row, on another namespace's resource: a breach BELOW the
+        // threshold removes capacity, and the next removal waits on the first one's activity.
+        Row {
+            case: "write capacity removed per invocation, on a DynamoDB table",
+            service_namespace: "dynamodb",
+            resource_id: "table/orders",
+            scalable_dimension: "dynamodb:table:WriteCapacityUnits",
+            min: 1,
+            max: 20,
+            adjustment_type: "ChangeInCapacity",
+            steps: &[Step { lower: None, upper: Some(0.0), adjustment: -3 }],
+            cooldown: Some(90),
+            wait_secs: 90,
+            moved_from: 9,
+            moved_to: 6,
+            fulfilled_after_secs: 3,
+            difference: -25.0,
+            above: false,
+            next_capacity: 3,
+        },
+        // A percentage is a percentage of the capacity the invocation FINDS, and the owning
+        // service took its time realising the first movement — so the wait runs from an end well
+        // past the instant the capacity was set.
+        Row {
+            case: "a percentage of the capacity the next invocation finds",
+            service_namespace: "ecs",
+            resource_id: "service/web-cluster/worker",
+            scalable_dimension: "ecs:service:DesiredCount",
+            min: 1,
+            max: 20,
+            adjustment_type: "PercentChangeInCapacity",
+            steps: &[Step { lower: Some(0.0), upper: None, adjustment: 50 }],
+            cooldown: Some(45),
+            wait_secs: 45,
+            moved_from: 4,
+            moved_to: 6,
+            fulfilled_after_secs: 12,
+            difference: 25.0,
+            above: true,
+            next_capacity: 9,
+        },
+        // The shortest wait there is above none, with the next step asking PAST the registered
+        // ceiling: the movement is still performed, at the bound.
+        Row {
+            case: "the shortest wait, with the next step clamped to the registered ceiling",
+            service_namespace: "ecs",
+            resource_id: "service/web-cluster/edge",
+            scalable_dimension: "ecs:service:DesiredCount",
+            min: 1,
+            max: 4,
+            adjustment_type: "ChangeInCapacity",
+            steps: &[Step { lower: Some(0.0), upper: None, adjustment: 2 }],
+            cooldown: Some(1),
+            wait_secs: 1,
+            moved_from: 1,
+            moved_to: 3,
+            fulfilled_after_secs: 3,
+            difference: 25.0,
+            above: true,
+            next_capacity: 4,
+        },
+        // No wait at all: there is no window for an invocation to fall inside, so the next
+        // invocation the standing alarm raises is answered as soon as the previous activity has
+        // taken effect.
+        Row {
+            case: "no wait at all",
+            service_namespace: "ecs",
+            resource_id: "service/web-cluster/batch",
+            scalable_dimension: "ecs:service:DesiredCount",
+            min: 1,
+            max: 9,
+            adjustment_type: "ChangeInCapacity",
+            steps: &[Step { lower: Some(0.0), upper: None, adjustment: 1 }],
+            cooldown: Some(0),
+            wait_secs: 0,
+            moved_from: 1,
+            moved_to: 2,
+            fulfilled_after_secs: 3,
+            difference: 25.0,
+            above: true,
+            next_capacity: 3,
+        },
+    ];
+
+    /// The row's policy document, as `PutScalingPolicy` persisted it.
+    fn step_config(row: &Row) -> StepScalingPolicyConfiguration {
+        StepScalingPolicyConfiguration {
+            adjustment_type: Some(row.adjustment_type.to_string()),
+            step_adjustments: Some(
+                row.steps
+                    .iter()
+                    .map(|step| StepAdjustment {
+                        metric_interval_lower_bound: step.lower,
+                        metric_interval_upper_bound: step.upper,
+                        scaling_adjustment: step.adjustment,
+                    })
+                    .collect(),
+            ),
+            min_adjustment_magnitude: None,
+            cooldown: row.cooldown,
+            metric_aggregation_type: Some("Maximum".to_string()),
+        }
+    }
+
+    /// The invocation `invoked_secs` of the row's standing alarm, as a breach of it.
+    fn invocation(row: &Row, invoked_secs: f64) -> Breach {
+        Breach {
+            alarm_name: ALARM_NAME.to_string(),
+            invoked_secs,
+            measured_secs: invoked_secs,
+            threshold: THRESHOLD,
+            difference: row.difference,
+            above: row.above,
+            peak: Some(THRESHOLD + row.difference),
+            reading: None,
+        }
+    }
+
+    /// The store as it stands after the standing alarm's FIRST invocation moved the capacity and
+    /// the owning service realised it: the registered target, the policy with the movement it
+    /// made, and the activity that recorded it.
+    ///
+    /// Answers the store, the policy a pass fires, and the instant that activity ENDED.
+    fn given_first_movement(
+        row: &Row,
+        moved_at: SystemTime,
+    ) -> (
+        ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
+        FiringPolicy,
+        SystemTime,
+    ) {
+        let target = TargetKey {
+            region: REGION.to_string(),
+            service_namespace: row.service_namespace.to_string(),
+            resource_id: row.resource_id.to_string(),
+            scalable_dimension: row.scalable_dimension.to_string(),
+        };
+        let key = PolicyKey {
+            target: target.clone(),
+            policy_name: POLICY_NAME.to_string(),
+        };
+        let registered_at = moved_at - Duration::from_secs(600);
+        let config = step_config(row);
+        let policy = FiringPolicy {
+            key: key.clone(),
+            policy_arn: scaling_policy_arn(&key),
+            config: FiringConfig::Step(config.clone()),
+            executed: BTreeMap::from([(ALARM_NAME.to_string(), epoch_secs(moved_at))]),
+        };
+        let mut store = ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::default();
+        store.targets.insert(
+            target.clone(),
+            ScalableTargetRecord {
+                arn: scalable_target_arn(&target, registered_at),
+                min_capacity: row.min,
+                max_capacity: row.max,
+                // The capacity the first movement left the target on.
+                current_capacity: row.moved_to,
+                role_arn: String::new(),
+                creation_time: registered_at,
+                suspended_state: None,
+                tags: BTreeMap::new(),
+                settled_arbitration: None,
+            },
+        );
+        // The activity that first movement recorded, which is what the wait below is a wait on.
+        store.record_capacity_change(
+            &target,
+            row.moved_from,
+            row.moved_to,
+            breach_cause(&policy, &invocation(row, epoch_secs(moved_at))),
+            moved_at,
+        );
+        // And the owning service realising that capacity, which is what ENDS the activity — the
+        // instant a wait for a previous scaling activity to take effect is measured from.
+        let ends_at = moved_at + Duration::from_secs(row.fulfilled_after_secs);
+        for activity in &mut store.activities {
+            activity.awaiting_owner = false;
+            activity.fulfilled_at = Some(ends_at);
+        }
+        // Inserted after the movement was recorded, because recording one clears what every
+        // policy of the target has in flight.
+        store.policies.insert(
+            key,
+            ScalingPolicyRecord {
+                policy_arn: policy.policy_arn.clone(),
+                policy_type: STEP_SCALING_POLICY_TYPE.to_string(),
+                step_config: Some(config),
+                target_tracking_config: None,
+                predictive_config: None,
+                alarms: Vec::new(),
+                creation_time: registered_at,
+                executed_invocations: policy.executed.clone(),
+                last_executed: Some(moved_at),
+                last_movement: Some(InFlightMovement {
+                    from: row.moved_from,
+                    to: row.moved_to,
+                }),
+            },
+        );
+        (store, policy, ends_at)
+    }
+
+    /// What the policy does with the invocation the standing alarm raised at `invoked_secs`.
+    fn disposition_at(
+        row: &Row,
+        store: &ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
+        policy: &FiringPolicy,
+        invoked_secs: f64,
+    ) -> Disposition {
+        plan_breach(
+            store,
+            policy,
+            &invocation(row, invoked_secs),
+            &BTreeMap::new(),
+            instant_of_epoch_secs(invoked_secs),
+            &BTreeMap::new(),
+        )
+    }
+
+    /// RULE: while a policy's wait for its previous scaling activity to take effect — measured
+    /// from the instant the activity that recorded that movement ENDED — is still running, every
+    /// further invocation the same alarm raises moves no capacity and records nothing; the first
+    /// invocation raised at or after that wait has run applies the policy's step adjustment
+    /// afresh to the capacity the target then holds, clamped into the registered window, and
+    /// starts a wait of its own.
+    #[test]
+    fn a_standing_alarms_invocations_add_nothing_until_the_wait_from_the_activitys_end_has_run() {
+        // A fixed instant, so the decision is taken against the ledger rather than against the
+        // host's clock: nothing here waits for a wait to pass.
+        let moved_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for row in CATALOG {
+            let case = row.case;
+            let (store, policy, ends_at) = given_first_movement(row, moved_at);
+            let record = store
+                .policies
+                .get(&policy.key)
+                .unwrap_or_else(|| panic!("case {case:?}: the policy was just stored"));
+            let wait = cooldown_of(record, None);
+            assert_eq!(
+                wait.as_secs(),
+                row.wait_secs,
+                "case {case:?}: expected the policy's configuration to come to a {}s wait, \
+                 got {wait:?}",
+                row.wait_secs
+            );
+            let closes = epoch_secs(ends_at) + wait.as_secs_f64();
+
+            // INSIDE the wait, including at the instant it would have closed had it been
+            // measured from the movement rather than from the end of the activity that
+            // recorded it: the invocation is spent and nothing moves.
+            if row.wait_secs >= 1 {
+                for inside in [epoch_secs(moved_at) + wait.as_secs_f64(), closes - 1.0] {
+                    let actual = disposition_at(row, &store, &policy, inside);
+                    assert_eq!(
+                        actual,
+                        Disposition::Consume,
+                        "case {case:?}: expected the invocation raised at {inside} — inside the \
+                         {}s wait that closes at {closes} — to move no capacity and record \
+                         nothing, got {actual:?}",
+                        row.wait_secs
+                    );
+                }
+            }
+
+            // And at the instant the wait closes, and after it: the next step, applied to the
+            // capacity the target holds now and clamped into the registered window.
+            for after in [closes, closes + 45.0] {
+                let actual = disposition_at(row, &store, &policy, after);
+                let Disposition::Move(movement) = actual else {
+                    panic!(
+                        "case {case:?}: expected the invocation raised at {after} — at or after \
+                         the {}s wait that closed at {closes} — to move capacity to {}, \
+                         got {actual:?}",
+                        row.wait_secs, row.next_capacity
+                    )
+                };
+                assert_eq!(
+                    movement.capacity, row.next_capacity,
+                    "case {case:?}: expected the invocation raised at {after} to move the \
+                     capacity to {}, got {movement:?}",
+                    row.next_capacity
+                );
+                assert_eq!(
+                    movement.base, row.moved_to,
+                    "case {case:?}: expected the next step to be applied to the capacity the \
+                     target holds now ({}), got {movement:?}",
+                    row.moved_to
+                );
+                assert_eq!(
+                    movement.settled_for, wait,
+                    "case {case:?}: expected the movement to start a wait of {wait:?} of its \
+                     own, got {movement:?}"
+                );
+                assert_eq!(
+                    movement.continues_wait_from, None,
+                    "case {case:?}: expected the movement to start that wait rather than \
+                     continue the one that has run, got {movement:?}"
+                );
+            }
+        }
+    }
+}

@@ -303,7 +303,7 @@ fn rows() -> Vec<Row> {
                     external: true,
                     source_sent: true,
                     reference_by_arn: false,
-                    value: "ZXh0ZXJuYWwtYXBpLWtleQ==",
+                    value: CDP_API_KEY_SECRET,
                     json_key: "apiKeySecret",
                 },
                 Slot {
@@ -329,7 +329,7 @@ fn rows() -> Vec<Row> {
                     external: true,
                     source_sent: true,
                     reference_by_arn: true,
-                    value: "ZXh0ZXJuYWwtYnktYXJu",
+                    value: CDP_API_KEY_SECRET,
                     json_key: "key",
                 },
                 Slot {
@@ -369,9 +369,11 @@ fn rows() -> Vec<Row> {
                     source_sent: true,
                     reference_by_arn: false,
                     // `DefaultStripePrivyAuthorizationPrivateKeyType`'s pattern admits a
-                    // `wallet-auth:` prefix (`smithy_query
-                    // shape=StripePrivyConfigurationInput`).
-                    value: "wallet-auth:cHJpdmF0ZS1rZXk=",
+                    // `wallet-auth:` prefix in front of the key the vendor issues
+                    // (`smithy_query shape=StripePrivyConfigurationInput`), and that key is
+                    // held to the format that vendor issues it in
+                    // (`tests/all/payment_credential_key_material.rs`).
+                    value: crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY_PREFIXED.as_str(),
                     json_key: "",
                 },
             ],
@@ -400,7 +402,7 @@ fn rows() -> Vec<Row> {
                     external: false,
                     source_sent: false,
                     reference_by_arn: false,
-                    value: "bWl4ZWQtcHJpdmF0ZS1rZXk=",
+                    value: crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY,
                     json_key: "",
                 },
             ],
@@ -429,7 +431,7 @@ fn rows() -> Vec<Row> {
                     external: true,
                     source_sent: true,
                     reference_by_arn: true,
-                    value: "ZXh0ZXJuYWwtcHJpdnkta2V5",
+                    value: crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY,
                     json_key: "privateKey",
                 },
             ],
@@ -698,7 +700,7 @@ async fn a_name_already_held_is_refused_and_changes_nothing() {
                     "appId": "second-app",
                     "authorizationId": "second-authorization",
                     "appSecret": "c2Vjb25kLWFwcC1zZWNyZXQ=",
-                    "authorizationPrivateKey": "c2Vjb25kLWtleQ==",
+                    "authorizationPrivateKey": crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY,
                 }
             }),
         ),

@@ -13,8 +13,8 @@
 //! authorizer's `AuthorizerUri` names, so it is obtained by invoking it — over the
 //! in-process transport the api's socket was opened with — and never derived here.
 //!
-//! That invocation, the two response formats a decision can arrive in, the policy
-//! evaluation and the cache the decision is kept in are the HTTP data plane's own
+//! That invocation, WHO it is made as, the two response formats a decision can arrive in, the
+//! policy evaluation and the cache the decision is kept in are the HTTP data plane's own
 //! ([`crate::service::invoke::request_authorizer`]), shared verbatim: an authorizer behaves
 //! the same whichever protocol's route it fronts. What this module owns is what differs —
 //! the EVENT a WebSocket connection request's authorizer is called with
@@ -49,6 +49,7 @@
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
+use super::aws_service::IntegrationRole;
 use super::dispatch::CONNECT_ROUTE_KEY;
 use super::event::{self, Connection};
 use crate::service::invoke::request_authorizer::{self, About, Decided, Reading, Refused};
@@ -56,10 +57,15 @@ use crate::state::Authorizer;
 
 /// The decision `authorizer` makes about the handshake that offered `connection`.
 ///
+/// `role` is the handle a socket of this plane reaches the SHARED engine's records and this
+/// emulator's credential store through ([`IntegrationRole`]), which is what a session of the
+/// authorizer's `AuthorizerCredentialsArn` role is minted in.
+///
 /// `Err` is `(status, sentence)`: the refusal the handshake is answered with, in the same
 /// shape the steps before it answer theirs ([`super::connect_authorization`]).
 pub async fn decided(
     callback: &EmbeddedEmulator,
+    role: &IntegrationRole,
     connection: &Connection,
     authorizer: &Authorizer,
     identity: &[String],
@@ -71,6 +77,16 @@ pub async fn decided(
         CONNECT_ROUTE_KEY,
     );
     let event = event::authorizer_event(connection, CONNECT_ROUTE_KEY, &route_arn);
+    // WHO the invocation of the authorizer's own function is made as, resolved BEFORE the
+    // decision and through the one mint either half of this service reaches a role session
+    // through: "the required credentials as an IAM role for API Gateway to invoke the
+    // authorizer" (`Authorizer$AuthorizerCredentialsArn`) is "supported only for REQUEST
+    // authorizers" rather than only for an HTTP api's, so a `$connect` route's authorizer is
+    // invoked under a session of the role it names exactly as an HTTP api's route's is.
+    let credentials = role.signing_identity(
+        callback,
+        authorizer.authorizer_credentials_arn.as_deref(),
+    );
     let about = About {
         authorizer,
         api_id: &connection.api_id,
@@ -81,11 +97,7 @@ pub async fn decided(
         // declare a format, so the answer itself states which it is; see
         // [`request_authorizer::Reading`].
         reading: Reading::AsAnswered,
-        // As the gateway itself: a connection request is decided on a socket the core owns,
-        // which holds no engine handle and no request context — the same reason it caches
-        // nothing (see the module docs) — so no session of an `AuthorizerCredentialsArn` role
-        // can be minted for it here.
-        invoked_as: request_authorizer::InvokedAs::Gateway,
+        invoked_as: request_authorizer::InvokedAs::of(&credentials),
     };
     // No cache: see the module docs for why a connection request is decided by its own
     // invocation.

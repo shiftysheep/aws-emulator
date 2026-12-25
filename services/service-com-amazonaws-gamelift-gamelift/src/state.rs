@@ -671,8 +671,16 @@ pub fn to_date_time(instant: SystemTime) -> ::aws_smithy_types::DateTime {
 /// A request that bounds a set of records by an instant is comparing against the instants
 /// this service REPORTED for them, so the comparison is made on those rather than on the
 /// finer-grained clock reading each was taken at.
+///
+/// An instant the host clock reads so far from the epoch that the truncated one cannot be
+/// represented is reported as it was read: truncating it is a REFINEMENT of the instant,
+/// never a reason to fail the request it is reported on, so the arithmetic is checked and
+/// falls back to the instant itself.
 pub fn reported_instant(instant: SystemTime) -> SystemTime {
-    UNIX_EPOCH + Duration::from_millis(u64::try_from(epoch_millis(instant)).unwrap_or_default())
+    let millis = u64::try_from(epoch_millis(instant)).unwrap_or_default();
+    UNIX_EPOCH
+        .checked_add(Duration::from_millis(millis))
+        .unwrap_or(instant)
 }
 
 /// An instant a REQUEST carries, read at the resolution this service states its instants
@@ -683,10 +691,17 @@ pub fn reported_instant(instant: SystemTime) -> SystemTime {
 /// either side of it. Rounding reads the bound as the millisecond the caller named, so a
 /// range taken from the instants of an earlier read covers exactly the records that read
 /// reported.
+///
+/// An instant whose rounded value cannot be represented is read as the caller sent it,
+/// exactly as [`reported_instant`] falls back: a bound this service cannot round is still
+/// a bound, and rounding it is no reason to fail the request carrying it.
 pub fn requested_instant(instant: SystemTime) -> SystemTime {
     let since_epoch = instant.duration_since(UNIX_EPOCH).unwrap_or_default();
     let millis = (since_epoch.as_nanos() + 500_000) / 1_000_000;
-    UNIX_EPOCH + Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
+    u64::try_from(millis)
+        .ok()
+        .and_then(|millis| UNIX_EPOCH.checked_add(Duration::from_millis(millis)))
+        .unwrap_or(instant)
 }
 
 /// How many whole milliseconds `instant` is past the Unix epoch.
@@ -718,6 +733,10 @@ pub enum PageKind {
     Aliases,
     /// `DescribeFleetAttributes`.
     Fleets,
+    /// `ListFleets`, whose page walks the fleet IDENTIFIERS its build or script selector
+    /// narrows — a collection of its own, not the attribute records a describe pages
+    /// through, so neither reads the other's token as an offset into itself.
+    FleetIds,
     /// `DescribeFleetEvents`, whose page walks one fleet's event log.
     FleetEvents,
     /// `DescribeGameSessions`.
@@ -739,6 +758,8 @@ pub enum PageKind {
     Scripts,
     /// `ListBuilds`.
     Builds,
+    /// `ListGameServerGroups`.
+    GameServerGroups,
 }
 
 impl PageKind {
@@ -747,6 +768,7 @@ impl PageKind {
         match self {
             Self::Aliases => 'a',
             Self::Fleets => 'f',
+            Self::FleetIds => 'i',
             Self::FleetEvents => 'e',
             Self::GameSessions => 'g',
             Self::SearchedGameSessions => 'h',
@@ -757,6 +779,7 @@ impl PageKind {
             Self::MatchmakingConfigurations => 'c',
             Self::Scripts => 's',
             Self::Builds => 'b',
+            Self::GameServerGroups => 'p',
         }
     }
 }
@@ -4420,4 +4443,101 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsGameliftGameliftState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An instant whose millisecond count is past what the reading can carry, or `None` on a
+    /// host whose `SystemTime` cannot represent one at all.
+    ///
+    /// A millisecond count is read as a `u64`, so an instant more than `u64::MAX`
+    /// milliseconds past the epoch has no count — the case the readings below must still
+    /// answer rather than fail the request carrying it.
+    fn past_the_millisecond_range() -> Option<SystemTime> {
+        let seconds = Duration::from_secs(u64::MAX / 1_000 + 1_000_000);
+        UNIX_EPOCH.checked_add(seconds)
+    }
+
+    /// RULE: reading an instant at the millisecond this service states its timestamps in is
+    /// TOTAL — every instant has a reading, including one whose millisecond count is past
+    /// what that count can carry, which is read as the instant itself rather than failing
+    /// the request it is reported on.
+    #[test]
+    fn every_instant_has_a_millisecond_reading() {
+        // (case, the instant, the instant as this service REPORTS it — truncated to the
+        // millisecond)
+        let rows: [(&str, SystemTime, SystemTime); 4] = [
+            ("the epoch itself", UNIX_EPOCH, UNIX_EPOCH),
+            (
+                "an instant already on a millisecond",
+                UNIX_EPOCH + Duration::from_millis(1_469_498_468_057),
+                UNIX_EPOCH + Duration::from_millis(1_469_498_468_057),
+            ),
+            (
+                "a clock reading finer than a millisecond, truncated",
+                UNIX_EPOCH + Duration::from_nanos(1_469_498_468_057_900_001),
+                UNIX_EPOCH + Duration::from_millis(1_469_498_468_057),
+            ),
+            (
+                "an instant before the epoch",
+                UNIX_EPOCH - Duration::from_millis(1),
+                UNIX_EPOCH,
+            ),
+        ];
+        for (case, instant, expected) in rows {
+            let reported = reported_instant(instant);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the reported instant {expected:?}, got {reported:?}"
+            );
+        }
+
+        // (case, the instant, the bound a REQUEST carrying it states — rounded to the
+        // NEAREST millisecond, since the caller is naming a millisecond this service
+        // reported)
+        let rows: [(&str, SystemTime, SystemTime); 4] = [
+            ("the epoch itself", UNIX_EPOCH, UNIX_EPOCH),
+            (
+                "a hair under a millisecond, rounded up to it",
+                UNIX_EPOCH + Duration::from_nanos(1_999_501),
+                UNIX_EPOCH + Duration::from_millis(2),
+            ),
+            (
+                "a hair over a millisecond, rounded down to it",
+                UNIX_EPOCH + Duration::from_nanos(1_000_499),
+                UNIX_EPOCH + Duration::from_millis(1),
+            ),
+            (
+                "an instant before the epoch",
+                UNIX_EPOCH - Duration::from_millis(1),
+                UNIX_EPOCH,
+            ),
+        ];
+        for (case, instant, expected) in rows {
+            let read = requested_instant(instant);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected the requested bound {expected:?}, got {read:?}"
+            );
+        }
+
+        // The instant with no millisecond count at all: both readings answer it, with the
+        // instant as it was read, rather than overflowing the arithmetic behind them.
+        if let Some(instant) = past_the_millisecond_range() {
+            let read = requested_instant(instant);
+            assert_eq!(
+                read, instant,
+                "case \"past the millisecond range\": a bound whose millisecond count cannot \
+                 be carried must be read as the instant itself, got {read:?}"
+            );
+            let reported = reported_instant(instant);
+            assert!(
+                reported >= UNIX_EPOCH,
+                "case \"past the millisecond range\": every instant must have a reading at or \
+                 after the epoch, got {reported:?}"
+            );
+        }
+    }
 }

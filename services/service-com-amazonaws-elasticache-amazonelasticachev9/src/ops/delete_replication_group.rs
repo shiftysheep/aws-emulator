@@ -385,10 +385,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The group is leaving: it answers `deleting` from this call, and so
             // do the clusters it is made of, and the answer is read back out of
-            // the store rather than built beside it. The RECORD stays while the
+            // the store rather than built beside it. The RECORDS stay while the
             // teardown runs — the status the shape documents for exactly this —
-            // and is dropped by whichever later call finds its removal due
-            // (`crate::state::ComAmazonawsElasticacheAmazonelasticachev9State::purge_deleted_replication_groups`).
+            // and are dropped once the removal the clock owes them falls due
+            // (`crate::state::ComAmazonawsElasticacheAmazonelasticachev9State::purge_deleted_replication_groups`
+            // for the group, `::purge_deleted_cache_clusters` for the clusters).
             if let Some(group) = store.replication_groups.get_mut(&key) {
                 group.begin_deletion(now);
             }
@@ -400,6 +401,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     cluster.status = crate::state::STATUS_DELETING.to_string();
                     cluster.pending_status = None;
                     cluster.pending_event = None;
+                    // The member's own removal, at the instant the GROUP's falls
+                    // due: the cluster is going away with the group, so the
+                    // clock owes it to the record itself rather than only to the
+                    // group's teardown — a cluster this delete took stops
+                    // resolving for every call that resolves one by identity,
+                    // including those that read no group at all.
+                    cluster.pending_removal =
+                        Some(now + crate::state::REPLICATION_GROUP_TEARDOWN);
                     cluster.set_node_status(crate::state::STATUS_DELETING);
                 }
             }

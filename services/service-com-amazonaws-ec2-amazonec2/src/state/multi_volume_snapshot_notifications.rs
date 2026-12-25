@@ -157,7 +157,7 @@ impl MultiVolumeSnapshotsCompletion {
                 .map(|outcome| outcome.due_in)
                 .max()
                 .unwrap_or_default(),
-            request_id: ::service_common::query_error_envelope::new_request_id(),
+            request_id: super::answering_call_request_id(),
             snapshots,
         })
     }

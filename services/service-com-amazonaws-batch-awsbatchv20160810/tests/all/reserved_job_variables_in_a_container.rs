@@ -44,6 +44,19 @@ use crate::job_lifecycle::{job_definition, job_queue, until_status, Batch};
 /// wrong constant in the implementation cannot make this suite pass.
 const SUCCEEDED: &str = "SUCCEEDED";
 
+/// Every modelled `JobStatus`, spelled out for the same reason: a listing that names no status
+/// answers only the `RUNNING` jobs, so an enumeration of an array's children asks for each
+/// status in turn. Source: `smithy_query(query="shape",shape="JobStatus")`.
+const JOB_STATUSES: [&str; 7] = [
+    "SUBMITTED",
+    "PENDING",
+    "RUNNABLE",
+    "STARTING",
+    "RUNNING",
+    "SUCCEEDED",
+    "FAILED",
+];
+
 /// The reserved variables the container reads, spelled out here for the same reason. Source:
 /// the AWS Batch User Guide's reserved variables, under `ContainerProperties$environment`.
 const JOB_ID_VARIABLE: &str = "AWS_BATCH_JOB_ID";
@@ -247,6 +260,11 @@ async fn submit(
 /// minted for each one, keyed by the index it reports for that child
 /// (`ArrayPropertiesDetail$index`), so nothing below derives a child's id itself.
 ///
+/// Enumerated ACROSS EVERY `JobStatus`, because a listing that names none answers only the
+/// `RUNNING` jobs of the set it selected (`ListJobsRequest$jobStatus`: "If you don't specify a
+/// status, only RUNNING jobs are returned"), and these children are looked for whatever status
+/// each has reached.
+///
 /// A parent's children are spawned on the clock, so the listing is looked at again until it
 /// reports `wanted` of them; only that CONDITION ends the loop.
 async fn children_of(
@@ -257,22 +275,30 @@ async fn children_of(
 ) -> BTreeMap<i64, String> {
     let mut listed = Value::Null;
     for _ in 0..POLLS {
-        listed = batch
-            .ok("/v1/listjobs", json!({"arrayJobId": parent_id}))
-            .await;
-        let children: BTreeMap<i64, String> = listed["jobSummaryList"]
-            .as_array()
-            .map(|summaries| {
-                summaries
-                    .iter()
-                    .filter_map(|summary| {
-                        let index = summary["arrayProperties"]["index"].as_i64()?;
-                        let id = summary["jobId"].as_str()?.to_string();
-                        Some((index, id))
+        let mut children: BTreeMap<i64, String> = BTreeMap::new();
+        for status in JOB_STATUSES {
+            listed = batch
+                .ok(
+                    "/v1/listjobs",
+                    json!({"arrayJobId": parent_id, "jobStatus": status}),
+                )
+                .await;
+            children.extend(
+                listed["jobSummaryList"]
+                    .as_array()
+                    .map(|summaries| {
+                        summaries
+                            .iter()
+                            .filter_map(|summary| {
+                                let index = summary["arrayProperties"]["index"].as_i64()?;
+                                let id = summary["jobId"].as_str()?.to_string();
+                                Some((index, id))
+                            })
+                            .collect::<BTreeMap<i64, String>>()
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .unwrap_or_default(),
+            );
+        }
         if children.len() >= wanted {
             return children;
         }

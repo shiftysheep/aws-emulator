@@ -194,33 +194,35 @@ Outputs:
         Case {
             case: "a list-typed parameter is a list to every function that reads it",
             stack_name: "typed-parameters",
-            // `List<String>` rather than a list of an AWS-SPECIFIC type: what this row is
+            // `List<Number>` rather than a list of an AWS-SPECIFIC type: what this row is
             // about is the list-ness a `List<…>` type gives a value, and a parameter of an
             // AWS-specific type carries the identifier of a resource the account really has —
             // which is resolved against the service that owns it, and is covered where that
-            // resolution lives (`ec2_typed_parameter_resolution.rs`).
+            // resolution lives (`ec2_typed_parameter_resolution.rs`). `List<Number>` and
+            // `CommaDelimitedList` are the two list types the `Type` member publishes for a
+            // template's own values.
             template: r#"{"Transform":"AWS::LanguageExtensions","Parameters":{
-                   "SubnetIds":{"Type":"List<String>"},
+                   "Ports":{"Type":"List<Number>"},
                    "Stages":{"Type":"CommaDelimitedList"},
                    "Single":{"Type":"String"}},
                  "Outputs":{
-                   "FirstSubnet":{"Value":{"Fn::Select":["0",{"Ref":"SubnetIds"}]}},
-                   "SubnetCount":{"Value":{"Fn::Length":{"Ref":"SubnetIds"}}},
+                   "FirstPort":{"Value":{"Fn::Select":["0",{"Ref":"Ports"}]}},
+                   "PortCount":{"Value":{"Fn::Length":{"Ref":"Ports"}}},
                    "JoinedStages":{"Value":{"Fn::Join":["|",{"Ref":"Stages"}]}},
                    "SecondStage":{"Value":{"Fn::Select":["1",{"Ref":"Stages"}]}},
                    "Scalar":{"Value":{"Ref":"Single"}},
                    "ScalarAsList":{"Value":{"Fn::Join":[",",{"Ref":"Single"}]}}}}"#
                 .to_string(),
             parameters: params(&[
-                ("SubnetIds", "subnet-00000000000000001,subnet-00000000000000002"),
+                ("Ports", "8080,8443"),
                 // "An array of literal strings that are separated by commas": the
                 // spaces around an element are not part of it.
                 ("Stages", "dev, prod"),
                 ("Single", "one"),
             ]),
             expected: vec![
-                value("FirstSubnet", "subnet-00000000000000001"),
-                value("SubnetCount", "2"),
+                value("FirstPort", "8080"),
+                value("PortCount", "2"),
                 value("JoinedStages", "dev|prod"),
                 value("SecondStage", "prod"),
                 value("Scalar", "one"),

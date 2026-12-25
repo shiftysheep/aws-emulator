@@ -75,12 +75,19 @@ const IMAGES: &[Image] = &[
         platform: LINUX_UNIX,
         min_power: 0,
     },
-    // An application stack on the Linux/Unix platform: it installs an
-    // application, its runtime and a database beside the operating system, so
-    // its floor is the 2 GB plan's power rather than the `0` the bare operating
-    // system carries.
+    // An application stack on the Linux/Unix platform whose own entry publishes
+    // the floor `0`: a recorded answer reports this image running on every plan,
+    // so its floor is the image's own and not the `app` class's.
     Image {
         blueprint_id: "wordpress",
+        platform: LINUX_UNIX,
+        min_power: 0,
+    },
+    // An application stack the catalog publishes no floor of its own for, which
+    // carries the class floor: the 2 GB plan's power, since it installs an
+    // application, its runtime and a database beside the operating system.
+    Image {
+        blueprint_id: "nodejs",
         platform: LINUX_UNIX,
         min_power: 1_000,
     },

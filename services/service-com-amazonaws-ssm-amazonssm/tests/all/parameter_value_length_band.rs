@@ -53,10 +53,13 @@ fn envelope(clauses: &[String]) -> String {
     }
 }
 
-/// The clause a value short of a floor is refused with, quoting the value the put carried.
-fn floor_clause(value: &str, bound: usize) -> String {
+/// The clause a value short of a floor is refused with: the member and the requirement and NO
+/// value, because `PutParameter$Value` targets a `@sensitive` shape
+/// (`smithy_query(query="shape", shape="PSParameterValue")`) and no clause carries such a
+/// member's value.
+fn floor_clause(bound: usize) -> String {
     format!(
-        "Value '{value}' at 'value' {CLAUSE_SEPARATOR}Member must have length greater than or \
+        "Value at 'value' {CLAUSE_SEPARATOR}Member must have length greater than or \
          equal to {bound}"
     )
 }
@@ -135,7 +138,7 @@ async fn a_put_is_held_to_the_length_band_a_parameter_value_carries() {
         (
             "an empty value, which is the one value under the floor",
             String::new(),
-            Expected::RefusedByTheClause(envelope(&[floor_clause("", VALUE_MIN_LENGTH)])),
+            Expected::RefusedByTheClause(envelope(&[floor_clause(VALUE_MIN_LENGTH)])),
         ),
         (
             "a single ASCII character, which is the floor itself",
@@ -217,7 +220,7 @@ async fn an_overwrite_outside_the_band_leaves_the_parameter_as_it_was() {
         (
             "an overwrite to the empty value",
             String::new(),
-            Expected::RefusedByTheClause(envelope(&[floor_clause("", VALUE_MIN_LENGTH)])),
+            Expected::RefusedByTheClause(envelope(&[floor_clause(VALUE_MIN_LENGTH)])),
         ),
         (
             "an overwrite to a value one character past the ceiling",

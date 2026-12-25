@@ -91,6 +91,8 @@ fn inject_advisory(engine: &Arc<engine::InMemoryEngine>, id: &str, package_name:
         description: format!("{id} applies to {package_name}."),
         published: "2024-01-01T00:00:00Z".to_string(),
         modified: "2024-02-01T00:00:00Z".to_string(),
+        // The fixture's vendor publishes no advisory of its own for it.
+        vendor_advisory: None,
     });
     let rebuilt = build_index(&state.vulnerability_db);
     state.index = rebuilt;

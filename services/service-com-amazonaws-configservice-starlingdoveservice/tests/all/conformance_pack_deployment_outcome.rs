@@ -24,8 +24,8 @@
 use serde_json::json;
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
     conformance_pack_rule_name, CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
-    CONFORMANCE_PACK_STATE_CREATE_FAILED, CONFORMANCE_PACK_TYPE_CUSTOM,
-    GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
+    CONFORMANCE_PACK_STATE_CREATE_FAILED, CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
+    CONFORMANCE_PACK_TYPE_CUSTOM, GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
 };
 
 use crate::config_setup_and_rule_loop::{with_verdicts, Emulator};
@@ -231,7 +231,10 @@ async fn a_pack_whose_rule_config_cannot_name_settles_in_the_failed_state() {
         let redeployed = settled(case, &emulator, pack).await;
         assert_eq!(
             redeployed["ConformancePackState"].as_str(),
-            Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
+            // The pack is already there, so the deployment that repairs it is an UPDATE of
+            // it (`ConformancePackState`: "UPDATE_COMPLETE when a conformance pack has been
+            // successfully updated in your account").
+            Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
             "case {case:?}: the redeploy Config can name completes, got {redeployed}"
         );
         assert!(
@@ -294,7 +297,8 @@ async fn the_longest_name_the_pack_compliance_read_accepts_is_readable_through_i
     let detail = settled(case, &emulator, pack).await;
     assert_eq!(
         detail["ConformancePackState"].as_str(),
-        Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
+        // The seeding deployment already created this pack, so this one updates it.
+        Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
         "case {case:?}: the longest name that fits deploys, got {detail}"
     );
 

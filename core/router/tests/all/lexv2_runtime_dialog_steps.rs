@@ -49,8 +49,9 @@
 //!    slot has not been filled, the value is null", `Intent$slots`). A dialog Amazon Lex V2 is
 //!    conducting is proposed each next slot of that order in turn.
 //! 8. The intent's `dialogCodeHook` "determines whether Amazon Lex V2 invokes a Lambda function
-//!    during each turn of a conversation", so a turn invokes it ONCE, at the single point of
-//!    the dialog that turn stands at, whatever the utterance did — and the fulfilment code hook
+//!    during each turn of a conversation", so a turn of an intent that configures no step of
+//!    its own invokes it ONCE, at the point of the dialog that turn stands at, whatever the
+//!    utterance did — and the fulfilment code hook
 //!    once more where the turn leaves the intent ready to be fulfilled.
 //!
 //! Only these three services together can show any of it: the steps are the control plane's
@@ -1422,7 +1423,8 @@ const CAPTURED_ANSWER: &str = "7";
 /// See [`CAPTURED_ANSWER`].
 const UNREADABLE_ANSWER: &str = "gravel";
 
-/// RULE 8: ONE dialog invocation per turn. `dialogCodeHook` "determines whether Amazon Lex V2
+/// RULE 8: ONE dialog invocation per turn of a bot that configures no step of its own.
+/// `dialogCodeHook` "determines whether Amazon Lex V2
 /// invokes a Lambda function during each turn of a conversation", so a turn hands the function
 /// the turn once — whatever that utterance did with the dialog: activate the intent, miss the
 /// question it answered, capture it, answer the confirmation or leave it unread — and the

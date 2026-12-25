@@ -42,7 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // change as it was attached is `scheduled_change_confirmation`'s, and the two refusal
 // sentences are owned by the suites that pin them, so this suite adds no second copy of
 // any of them.
-use super::precondition_failure_is_one_mapping::ETAG_MISMATCH_MESSAGE;
+use super::precondition_failure_is_one_mapping::etag_mismatch_message;
 use super::scheduled_change_confirmation::hold_confirmation_off;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, poll_until_absent, poll_until_active, web_acl,
@@ -476,14 +476,14 @@ async fn a_request_that_is_not_a_remembered_retry_is_still_weighed_by_the_if_mat
             }
             let refused = call(&router, operation, body.clone(), Some(&if_match)).await;
             assert_eq!(
-                refused.status, 409,
+                refused.status, 400,
                 "case {case:?}: {operation} {body:?} is no remembered retry, so the stale \
                  tag must refuse it, got {} {:?}",
                 refused.status, refused.body
             );
             assert_eq!(
                 refused.message(&case),
-                ETAG_MISMATCH_MESSAGE,
+                etag_mismatch_message(&if_match),
                 "case {case:?}: unexpected message for {:?}",
                 refused.body
             );

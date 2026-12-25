@@ -360,7 +360,7 @@ fn redrive_documents_accepted(region: &str, desired: &DesiredModel) -> Result<()
     {
         return Err(NativeRefusal::Rejected(match refusal {
             sqs::RedriveAllowPolicyRefusal::Document(why) => why,
-            sqs::RedriveAllowPolicyRefusal::Permission(error) => detail(error.message),
+            sqs::RedriveAllowPolicyRefusal::Unreadable(error) => detail(error.message),
         }));
     }
     Ok(())

@@ -5,7 +5,9 @@
 //! one entry per report reporting its LATEST published version, in ascending report-id
 //! order. `@paginated(items: reports)`, so a page is cut at `maxResults` and `nextToken`
 //! carries an OPAQUE cursor the next page resumes at (`crate::state::reports_page_token`)
-//! rather than a report id. This handler only READS: the catalog is service-owned and is
+//! rather than a report id. A request that names no `maxResults` asked for no page at all
+//! and is answered with the WHOLE catalog, however many entries it holds, and no cursor
+//! (`crate::state::page_size`). This handler only READS: the catalog is service-owned and is
 //! built by the state's `Default`.
 //!
 //! The emulator models no IAM, so the modelled `AccessDeniedException` is never raised

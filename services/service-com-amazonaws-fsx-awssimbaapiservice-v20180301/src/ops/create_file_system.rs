@@ -7,12 +7,14 @@
 //! clock owing it a transition to `AVAILABLE`, which is what AWS documents: "The
 //! CreateFileSystem call returns while the file system's lifecycle state is still CREATING."
 //!
-//! Two guards run BEFORE anything is allocated, so a request AWS refuses outright stores
+//! Three guards run BEFORE anything is allocated, so a request AWS refuses outright stores
 //! nothing here either: the documented client request token must be present
-//! (`BadRequest`), and every subnet identifier the request names must name a subnet the
-//! account has in the signed Region (`InvalidNetworkSettings`, naming the offending id).
-//! Subnets are Amazon EC2's resources, so that second guard asks EC2 what the account has
-//! (`crate::state::resolve_requested_subnets`) rather than deciding it here.
+//! (`BadRequest`), every subnet identifier the request names must name a subnet the
+//! account has in the signed Region (`InvalidNetworkSettings`, naming the offending id), and
+//! the VPC those subnets belong to must not run dedicated instance tenancy (`BadRequest`).
+//! Subnets and VPCs are Amazon EC2's resources, so those guards ask EC2 what the account has
+//! (`crate::state::resolve_requested_subnets`,
+//! `crate::state::placement_has_dedicated_tenancy`) rather than deciding it here.
 //!
 //! The ONLY file to touch for this operation.
 //!
@@ -190,12 +192,12 @@ use sha2::{Digest, Sha256};
 
 use crate::state::{
     file_system_dns_name, file_system_type_version, fsx_arn, open_zfs_root_volume,
-    resolve_requested_subnets, root_volume_tags, stored_lustre_configuration,
-    stored_ontap_configuration, stored_open_zfs_configuration, stored_windows_configuration,
-    volume_count_limit_message, FileSystemRecord, IdempotentCreate, PendingTransition,
-    TransitionTarget, VolumeCountLimitReached, DEFAULT_NETWORK_TYPE, DEFAULT_STORAGE_TYPE,
-    FILE_SYSTEM_RESOURCE_TYPE, LIFECYCLE_CREATING, MAX_FILE_SYSTEMS,
-    SERVICE_LIMIT_FILE_SYSTEM_COUNT, SERVICE_LIMIT_VOLUMES_PER_FILE_SYSTEM,
+    placement_has_dedicated_tenancy, resolve_requested_subnets, root_volume_tags,
+    stored_lustre_configuration, stored_ontap_configuration, stored_open_zfs_configuration,
+    stored_windows_configuration, volume_count_limit_message, FileSystemRecord, IdempotentCreate,
+    PendingTransition, TransitionTarget, VolumeCountLimitReached, DEDICATED_TENANCY_MESSAGE,
+    DEFAULT_NETWORK_TYPE, DEFAULT_STORAGE_TYPE, FILE_SYSTEM_RESOURCE_TYPE, LIFECYCLE_CREATING,
+    MAX_FILE_SYSTEMS, SERVICE_LIMIT_FILE_SYSTEM_COUNT, SERVICE_LIMIT_VOLUMES_PER_FILE_SYSTEM,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -322,6 +324,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(resolved) => resolved,
                 Err(invalid) => return Err(subnet_does_not_exist(&invalid)),
             };
+
+        // Instance tenancy is an attribute of the VPC those subnets belong to, and AWS does
+        // not host a file system on single-tenant hardware: a placement in a VPC EC2 reports
+        // `dedicated` for is refused with the documented `BadRequest`, before anything is
+        // allocated, so such a create stores nothing here either.
+        if placement_has_dedicated_tenancy(ctx, &region, &resolved_subnets).await {
+            return Err(dedicated_tenancy_vpc());
+        }
 
         let fingerprint = create_parameter_fingerprint(&input);
 
@@ -525,6 +535,17 @@ fn subnet_does_not_exist(subnet_id: &str) -> CreateFileSystemError {
         message: Some(format!("The subnet ID '{subnet_id}' does not exist")),
         invalid_subnet_id: Some(subnet_id.to_string()),
         ..Default::default()
+    })
+    .into()
+}
+
+/// The modelled refusal for a create whose placement sits in a VPC running DEDICATED
+/// instance tenancy: `BadRequest` ("A generic error indicating a failure with a client
+/// request", HTTP 400), the error class AWS answers this restriction with, carrying the
+/// sentence it words it in.
+fn dedicated_tenancy_vpc() -> CreateFileSystemError {
+    CreateFileSystemErrorModeled::BadRequest(BadRequest {
+        message: Some(DEDICATED_TENANCY_MESSAGE.to_string()),
     })
     .into()
 }

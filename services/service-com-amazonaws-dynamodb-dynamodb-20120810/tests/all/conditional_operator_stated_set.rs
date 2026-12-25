@@ -54,12 +54,13 @@ fn requirement(set: &str) -> String {
     format!("Member must satisfy enum value set: {set}")
 }
 
-/// The set the clause of `operation` publishes: the single-item DELETE and the KEYED read name
-/// the member path and the rejected value, and every other surface states the requirement alone
+/// The set the clause of `operation` publishes: the single-item PUT and DELETE and the KEYED
+/// read name the member path and the rejected value, and every other surface states the
+/// requirement alone
 /// (`legacy_conditional_operator_refusals.rs` reads those forms back whole).
 fn stated_set(operation: &str) -> &'static str {
     match operation {
-        "DeleteItem" | "Query" => NAMED_VALUE_SET,
+        "DeleteItem" | "PutItem" | "Query" => NAMED_VALUE_SET,
         _ => REQUIREMENT_ALONE_SET,
     }
 }

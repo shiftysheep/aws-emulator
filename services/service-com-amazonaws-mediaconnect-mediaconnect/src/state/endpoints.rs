@@ -50,15 +50,16 @@ pub const DESTINATION_ENDPOINT_TYPE_ROUTER_INPUT: &str = "ROUTER_INPUT";
 /// `…shape="DestinationEndpointRegistrationState"` declare the same four values:
 /// REGISTERED | REGISTERING | DEREGISTERING | REGISTRATION_FAILED).
 ///
-/// A register call answers an endpoint in the non-terminal `REGISTERING`, which the clock
-/// settles into `REGISTERED` one [`TRANSITION_SPAN`] later, so a caller reading the endpoint
-/// straight after the call still sees the registration in flight. `REGISTRATION_FAILED` is
-/// not reached: nothing in this emulator fails a registration, so no call puts an endpoint
-/// there.
-pub const ENDPOINT_REGISTRATION_STATE_REGISTERING: &str = "REGISTERING";
-/// See [`ENDPOINT_REGISTRATION_STATE_REGISTERING`].
+/// A register call answers an endpoint that is already `REGISTERED` — "registered and ready
+/// to use" — because the registration completes within the call that performs it, so every
+/// later read of that endpoint answers the same state the register did. `REGISTERING`, "the
+/// service is registering the endpoint", is therefore reported for none of them, and
+/// `REGISTRATION_FAILED` is not reached either: nothing in this emulator fails a
+/// registration.
 pub const ENDPOINT_REGISTRATION_STATE_REGISTERED: &str = "REGISTERED";
-/// See [`ENDPOINT_REGISTRATION_STATE_REGISTERING`]. The state a deregistered endpoint is
+/// See [`ENDPOINT_REGISTRATION_STATE_REGISTERED`].
+pub const ENDPOINT_REGISTRATION_STATE_REGISTERING: &str = "REGISTERING";
+/// See [`ENDPOINT_REGISTRATION_STATE_REGISTERED`]. The state a deregistered endpoint is
 /// answered in while its deregistration is in progress; neither registration-state enum
 /// carries a terminal deregistered value, so the record LEAVES the store once the clock
 /// completes the deregistration — a hard delete, like a router input's
@@ -666,10 +667,8 @@ pub struct StoredSourceEndpoint {
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
     /// `SourceEndpoint$RegistrationState` — see
-    /// [`ENDPOINT_REGISTRATION_STATE_REGISTERING`].
+    /// [`ENDPOINT_REGISTRATION_STATE_REGISTERED`].
     pub registration_state: String,
-    /// The registration-state change the clock owes, if any.
-    pub pending_registration: Option<PendingStatus>,
     /// `SourceEndpoint$ConnectionState` — see [`ENDPOINT_CONNECTION_STATE_CONNECTED`].
     pub connection_state: String,
     /// The connection-state change the clock owes, if any. See
@@ -685,19 +684,12 @@ pub struct StoredSourceEndpoint {
 }
 
 impl StoredSourceEndpoint {
-    /// Materialise the registration and connection changes the clock already made due.
+    /// Materialise the connection changes the clock already made due.
     ///
     /// As for a router input (see [`StoredRouterInput::settle`]) these are the only writes a
     /// reporting operation performs: each was owed at its own instant whether or not anybody
     /// called.
     pub fn settle(&mut self, now: SystemTime) {
-        if let Some(pending) = self.pending_registration.take() {
-            if now >= pending.due_at {
-                self.registration_state = pending.status;
-            } else {
-                self.pending_registration = Some(pending);
-            }
-        }
         if let Some(pending) = self.pending_connection.take() {
             if now >= pending.due_at {
                 if let Some(released) = pending.release {
@@ -743,12 +735,10 @@ impl StoredSourceEndpoint {
 
     /// Enter `DEREGISTERING` now and owe the record's removal once [`TRANSITION_SPAN`] has
     /// passed — the deregistration counterpart of [`Self::begin_connection_change`], and the
-    /// endpoint spelling of [`StoredRouterInput::begin_deletion`]. The deregistration
-    /// supersedes the registration change that was owed before it, so the state the accepted
+    /// endpoint spelling of [`StoredRouterInput::begin_deletion`]. The state the accepted
     /// call reported is the state every later read answers until the record stops existing.
     pub fn begin_deregistration(&mut self, now: SystemTime) {
         self.registration_state = ENDPOINT_REGISTRATION_STATE_DEREGISTERING.to_string();
-        self.pending_registration = None;
         self.removal_due_at = Some(now + TRANSITION_SPAN);
         self.updated_at = now;
     }
@@ -795,7 +785,6 @@ pub struct StoredDestinationEndpoint {
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
     pub registration_state: String,
-    pub pending_registration: Option<PendingStatus>,
     pub connection_state: String,
     pub pending_connection: Option<PendingEndpointConnection>,
     /// `DestinationEndpoint$ConnectedSource`: "the ARN of the source endpoint that is
@@ -805,16 +794,9 @@ pub struct StoredDestinationEndpoint {
 }
 
 impl StoredDestinationEndpoint {
-    /// Materialise the registration and connection changes the clock already made due. See
+    /// Materialise the connection changes the clock already made due. See
     /// [`StoredSourceEndpoint::settle`].
     pub fn settle(&mut self, now: SystemTime) {
-        if let Some(pending) = self.pending_registration.take() {
-            if now >= pending.due_at {
-                self.registration_state = pending.status;
-            } else {
-                self.pending_registration = Some(pending);
-            }
-        }
         if let Some(pending) = self.pending_connection.take() {
             if now >= pending.due_at {
                 if let Some(released) = pending.release {
@@ -857,7 +839,6 @@ impl StoredDestinationEndpoint {
     /// See [`StoredSourceEndpoint::begin_deregistration`].
     pub fn begin_deregistration(&mut self, now: SystemTime) {
         self.registration_state = ENDPOINT_REGISTRATION_STATE_DEREGISTERING.to_string();
-        self.pending_registration = None;
         self.removal_due_at = Some(now + TRANSITION_SPAN);
         self.updated_at = now;
     }
@@ -1222,9 +1203,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
     /// A ROUTER OUTPUT endpoint is located where the router output it projects is, which that
     /// record reports for every output. A STANDARD endpoint is an external peer: no request
     /// member names a zone for one and this emulator resolves no subnet to a zone, so the
-    /// optional member stays absent rather than reporting a zone nothing placed it in. The
-    /// zone ID is absent for every endpoint, for the same reason: the account-specific
-    /// mapping from a zone name to its ID is not something this emulator holds.
+    /// optional member stays absent rather than reporting a zone nothing placed it in.
     fn source_endpoint_availability_zone(&self, stored: &StoredSourceEndpoint) -> Option<String> {
         let arn = source_endpoint_router_output_arn(&stored.configuration)?;
         self.router_outputs
@@ -1242,6 +1221,28 @@ impl ComAmazonawsMediaconnectMediaconnectState {
         self.router_inputs
             .get(arn)
             .map(|router_input| router_input.availability_zone.clone())
+    }
+
+    /// The ID of the Availability Zone the source endpoint `stored` is located in — the id of
+    /// the zone [`Self::source_endpoint_availability_zone`] reports, derived from that zone
+    /// ([`availability_zone_id`]).
+    ///
+    /// An endpoint the service places in no zone has no zone id either: the two members are
+    /// two spellings of ONE location, so neither is reported without the other.
+    fn source_endpoint_availability_zone_id(
+        &self,
+        stored: &StoredSourceEndpoint,
+    ) -> Option<String> {
+        availability_zone_id(&self.source_endpoint_availability_zone(stored)?)
+    }
+
+    /// The ID of the Availability Zone the destination endpoint `stored` is located in. See
+    /// [`Self::source_endpoint_availability_zone_id`].
+    fn destination_endpoint_availability_zone_id(
+        &self,
+        stored: &StoredDestinationEndpoint,
+    ) -> Option<String> {
+        availability_zone_id(&self.destination_endpoint_availability_zone(stored)?)
     }
 
     /// `SourceEndpoint$AssociatedResourceDetails`: "the details of the resource that is
@@ -1397,7 +1398,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
             description: stored.description.clone(),
             region_name: stored.region_name.clone(),
             availability_zone: self.source_endpoint_availability_zone(stored),
-            availability_zone_id: None,
+            availability_zone_id: self.source_endpoint_availability_zone_id(stored),
             created_at: ::aws_smithy_types::DateTime::from(stored.created_at),
             updated_at: ::aws_smithy_types::DateTime::from(stored.updated_at),
             lifecycle_management: self.source_endpoint_lifecycle(stored),
@@ -1440,7 +1441,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
             source_type: source_endpoint_type(&stored.configuration).to_string(),
             region_name: stored.region_name.clone(),
             availability_zone: self.source_endpoint_availability_zone(stored),
-            availability_zone_id: None,
+            availability_zone_id: self.source_endpoint_availability_zone_id(stored),
             created_at: ::aws_smithy_types::DateTime::from(stored.created_at),
             updated_at: ::aws_smithy_types::DateTime::from(stored.updated_at),
             lifecycle_management: self.source_endpoint_lifecycle(stored),
@@ -1477,7 +1478,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
             description: stored.description.clone(),
             region_name: stored.region_name.clone(),
             availability_zone: self.destination_endpoint_availability_zone(stored),
-            availability_zone_id: None,
+            availability_zone_id: self.destination_endpoint_availability_zone_id(stored),
             created_at: ::aws_smithy_types::DateTime::from(stored.created_at),
             updated_at: ::aws_smithy_types::DateTime::from(stored.updated_at),
             lifecycle_management: self.destination_endpoint_lifecycle(stored),
@@ -1517,7 +1518,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
             destination_type: destination_endpoint_type(&stored.configuration).to_string(),
             region_name: stored.region_name.clone(),
             availability_zone: self.destination_endpoint_availability_zone(stored),
-            availability_zone_id: None,
+            availability_zone_id: self.destination_endpoint_availability_zone_id(stored),
             created_at: ::aws_smithy_types::DateTime::from(stored.created_at),
             updated_at: ::aws_smithy_types::DateTime::from(stored.updated_at),
             lifecycle_management: self.destination_endpoint_lifecycle(stored),
@@ -1596,8 +1597,8 @@ impl ComAmazonawsMediaconnectMediaconnectState {
     /// (RegisterDestinationEndpoint), and an input configured any other way has no endpoint at
     /// all, which is what `None` reports.
     ///
-    /// The endpoint is minted exactly as RegisterDestinationEndpoint mints one — in
-    /// `REGISTERING`, disconnected, named after the resource it projects — and carries no
+    /// The endpoint is minted exactly as RegisterDestinationEndpoint mints one — `REGISTERED`,
+    /// disconnected, named after the resource it projects — and carries no
     /// `ClientToken`, because no request minted it. It is NOT counted against
     /// [`MAX_DESTINATION_ENDPOINTS`]: there is one managed endpoint per router input, so
     /// [`MAX_ROUTER_INPUTS`] already bounds how many this store can hold.
@@ -1644,11 +1645,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
                 client_token: None,
                 created_at: now,
                 updated_at: now,
-                registration_state: ENDPOINT_REGISTRATION_STATE_REGISTERING.to_string(),
-                pending_registration: Some(PendingStatus {
-                    status: ENDPOINT_REGISTRATION_STATE_REGISTERED.to_string(),
-                    due_at: now + TRANSITION_SPAN,
-                }),
+                registration_state: ENDPOINT_REGISTRATION_STATE_REGISTERED.to_string(),
                 connection_state: ENDPOINT_CONNECTION_STATE_DISCONNECTED.to_string(),
                 pending_connection: None,
                 connected_source: None,
@@ -1701,11 +1698,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
                 client_token: None,
                 created_at: now,
                 updated_at: now,
-                registration_state: ENDPOINT_REGISTRATION_STATE_REGISTERING.to_string(),
-                pending_registration: Some(PendingStatus {
-                    status: ENDPOINT_REGISTRATION_STATE_REGISTERED.to_string(),
-                    due_at: now + TRANSITION_SPAN,
-                }),
+                registration_state: ENDPOINT_REGISTRATION_STATE_REGISTERED.to_string(),
                 connection_state: ENDPOINT_CONNECTION_STATE_DISCONNECTED.to_string(),
                 pending_connection: None,
                 connected_destinations: BTreeSet::new(),

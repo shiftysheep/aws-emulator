@@ -532,6 +532,16 @@ pub fn resolve_path_variables(
 pub const CONNECTION_ID_MEMBER: &str = "connectionId";
 pub const REQUEST_ID_MEMBER: &str = "requestId";
 
+/// What [`CONNECTION_ID_MEMBER`] names in a gateway answer about a call NO CONNECTION was ever
+/// opened for: nothing.
+///
+/// The member is the connection the call belongs to, and a WEBSOCKET api opens one for the
+/// CONNECTION REQUEST a handshake places against a served stage of it. A handshake whose address
+/// resolved no served stage placed no such request — there was no stage to place it against — so
+/// the envelope still carries the member, as every gateway answer of this plane does, and the
+/// member names nothing.
+pub const NO_CONNECTION_ID: &str = "";
+
 /// The body a WEBSOCKET api's data plane words a GATEWAY answer in: its reason, the connection
 /// it is about and the id of the call ([`CONNECTION_ID_MEMBER`], [`REQUEST_ID_MEMBER`]).
 ///

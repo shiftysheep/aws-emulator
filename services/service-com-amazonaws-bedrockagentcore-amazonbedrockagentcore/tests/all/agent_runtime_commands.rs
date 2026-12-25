@@ -15,9 +15,10 @@
 //!
 //! The rows span what the rule generalises over: the FORM of the command (a write to
 //! standard output, a read of the deployment's environment, a pipeline, a command that
-//! fails, a command the environment provides no program for, one the runtime ends for
-//! time), WHICH stream it wrote to, whether the invocation named a session of its own, and
-//! which pre-condition a refused call broke.
+//! fails, an explicit `/bin/sh -c` script, one the runtime ends for time), WHICH stream it
+//! wrote to, whether the invocation named a session of its own, and which pre-condition a
+//! refused call broke — a command naming a program the runtime has none of and an allowance
+//! outside the published range among them.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves
 //! with, so the route, the status, the `vnd.amazon.eventstream` framing and the `restJson1`
@@ -406,9 +407,41 @@ async fn a_command_is_answered_from_what_performing_it_produced() {
             status: agentcore::state::COMMAND_COMPLETED,
         },
         Row {
-            case: "a command the runtime provides no program for",
-            command: "definitely-not-a-utility",
-            timeout: None,
+            case: "a command invoking the shell explicitly, which performs its script",
+            command: "/bin/sh -c 'printf out-probe; printf err-probe >&2; exit 7'",
+            timeout: Some(60),
+            stdout: "out-probe",
+            wrote_errors: true,
+            exit_code: 7,
+            status: agentcore::state::COMMAND_COMPLETED,
+        },
+        Row {
+            case: "a shell script sequencing two commands",
+            command: "/bin/sh -c 'echo first; echo second'",
+            timeout: Some(60),
+            stdout: "first\nsecond\n",
+            wrote_errors: false,
+            exit_code: 0,
+            status: agentcore::state::COMMAND_COMPLETED,
+        },
+        Row {
+            // A program the runtime DOES have, asking about a path it does not: the shell ran,
+            // so the invocation is served and its answer is that program's own status.
+            case: "a shell script asking about a path the deployment does not contain",
+            command: "/bin/sh -c 'test -x /opt/absent-probe/run'",
+            timeout: Some(60),
+            stdout: "",
+            wrote_errors: false,
+            exit_code: 1,
+            status: agentcore::state::COMMAND_COMPLETED,
+        },
+        Row {
+            // A command the session provides no program for, named INSIDE a script: the shell
+            // itself ran and reported its own command search, so the invocation is served with
+            // the status a shell answers for that.
+            case: "a shell script naming a program the runtime provides none of",
+            command: "/bin/sh -c 'definitely-not-a-utility'",
+            timeout: Some(60),
             stdout: "",
             wrote_errors: true,
             exit_code: 127,
@@ -810,4 +843,183 @@ async fn an_invocation_carrying_no_command_is_refused_with_400() {
         "expected the member path of the absent member, got {:?}",
         call.message()
     );
+}
+
+/// What a 424 says for a command the RUNTIME could not run: fixed text for this error class,
+/// with nothing of the request in it.
+const RUNTIME_FAULT: &str =
+    "Received error (500) from runtime. Please check your CloudWatch logs for more information.";
+
+/// RULE: a command whose own program the runtime provides nothing for does not run at all, so
+/// the invocation is refused in the modelled class for a runtime that answered the service with
+/// a fault — not served as a stream closing on some exit code. The session it was addressed to
+/// is untouched by it, so a later command of that session still runs.
+///
+/// The rows span the forms such a command is written in: an absolute path the deployment does
+/// not contain, one carrying operands, and a bare name nothing resolves.
+#[tokio::test]
+async fn a_command_naming_a_program_the_runtime_has_none_of_is_refused_with_424() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "missingProgramProbe", code_artifact()).await;
+    let session = "command-missing-program-session-01";
+
+    // The session holds a file of its own first, so what the refusals below leave it is
+    // observable.
+    let held = invoke_command(
+        &router,
+        &runtime,
+        None,
+        Some(session),
+        json!({"command": "echo held-by-the-session > notes.txt"}),
+    )
+    .await;
+    assert_eq!(
+        served("the command establishing the session", &held).exit_code,
+        0,
+        "setup: the command establishing the session must be served"
+    );
+
+    // (case, the command line the invocation sends)
+    let rows: [(&str, &str); 3] = [
+        (
+            "an absolute path the deployment does not contain",
+            "/opt/absent-probe/run",
+        ),
+        (
+            "the same path with operands after it",
+            "/opt/absent-probe/run --mode probe",
+        ),
+        ("a bare name nothing resolves", "definitely-not-a-utility"),
+    ];
+    for (case, command) in rows {
+        let call = invoke_command(
+            &router,
+            &runtime,
+            None,
+            Some(session),
+            json!({"command": command, "timeout": 30}),
+        )
+        .await;
+        assert_eq!(
+            call.status,
+            424,
+            "case {case:?}: expected the modelled 424, got {} with {:?}",
+            call.status,
+            call.json()
+        );
+        assert_eq!(
+            call.error_code(),
+            "RuntimeClientError",
+            "case {case:?}: expected RuntimeClientError, got {:?}",
+            call.error_code()
+        );
+        assert_eq!(
+            call.message(),
+            RUNTIME_FAULT,
+            "case {case:?}: expected the runtime's own fault wording, got {:?}",
+            call.message()
+        );
+        assert_eq!(
+            call.media_type(),
+            "application/json",
+            "case {case:?}: a refusal is the service's own error body, got {:?}",
+            call.media_type()
+        );
+    }
+
+    // The session stayed usable, holding exactly what the command before the refusals left.
+    let after = invoke_command(
+        &router,
+        &runtime,
+        None,
+        Some(session),
+        json!({"command": "cat notes.txt", "timeout": 30}),
+    )
+    .await;
+    let answered = served("a command after the refusals", &after);
+    assert_eq!(
+        (answered.exit_code, answered.stdout.as_str()),
+        (0, "held-by-the-session\n"),
+        "case \"a command after the refusals\": expected the session's own file, got exit {} \
+         with {:?}",
+        answered.exit_code,
+        answered.stdout
+    );
+}
+
+/// RULE: the time an invocation allows its command is held to the range that member publishes —
+/// 1 to 3600 seconds — and a value outside it refuses the call BEFORE anything runs, so the
+/// command it carried leaves nothing of itself in the session; the published bounds themselves
+/// are allowed.
+///
+/// The rows span the range: each published bound, one value past each of them, and one far
+/// outside.
+#[tokio::test]
+async fn a_command_timeout_outside_the_published_range_is_refused_before_anything_runs() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "timeoutProbe", code_artifact()).await;
+    let session = "command-timeout-session-0123456789";
+
+    // (case, the timeout the body states, whether the invocation is allowed)
+    let rows: [(&str, i64, bool); 6] = [
+        ("one below the published minimum", 0, false),
+        ("a negative allowance", -1, false),
+        ("one past the published maximum", 3_601, false),
+        ("far past the published maximum", 86_400, false),
+        ("the published minimum", 1, true),
+        ("the published maximum", 3_600, true),
+    ];
+    for (case, timeout, allowed) in rows {
+        // A side effect the command would leave if it ran, named for its own row.
+        let flag = format!("/tmp/flag-{}", timeout.rem_euclid(100_000));
+        let call = invoke_command(
+            &router,
+            &runtime,
+            None,
+            Some(session),
+            json!({"command": format!("touch {flag}"), "timeout": timeout}),
+        )
+        .await;
+        if allowed {
+            let answered = served(case, &call);
+            assert_eq!(
+                answered.exit_code, 0,
+                "case {case:?}: expected the command to be performed, got {:?}",
+                answered.exit_code
+            );
+        } else {
+            assert_eq!(
+                (call.status, call.error_code()),
+                (400, "ValidationException".to_string()),
+                "case {case:?}: expected the modelled 400, got {} with {:?}",
+                call.status,
+                call.json()
+            );
+            assert_eq!(
+                call.message(),
+                format!("Command timeout must be between 1 and 3600 seconds. Provided: {timeout}"),
+                "case {case:?}: expected the range wording, got {:?}",
+                call.message()
+            );
+        }
+
+        // What the refused command would have done never happened; what an allowed one did is
+        // there.
+        let probe = invoke_command(
+            &router,
+            &runtime,
+            None,
+            Some(session),
+            json!({"command": format!("test -e {flag}"), "timeout": 30}),
+        )
+        .await;
+        let answered = served(case, &probe);
+        assert_eq!(
+            answered.exit_code,
+            i64::from(!allowed),
+            "case {case:?}: expected the file to be {} the session, got exit {}",
+            if allowed { "in" } else { "absent from" },
+            answered.exit_code
+        );
+    }
 }

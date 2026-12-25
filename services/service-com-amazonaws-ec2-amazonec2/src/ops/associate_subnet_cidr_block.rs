@@ -217,12 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      This is not a valid IPv6 CIDR block."
                 )))
             }
-            // A block of a size this service does not permit is a RANGE violation, the
-            // same answer `CreateSubnet` gives an IPv6 block outside the published subnet
-            // block size — and it is worded at the one site for that code, which names the
-            // address family of the block it refused.
+            // A block of a size this service does not permit is a RANGE violation, and the
+            // refusal states WHICH sizes a subnet's IPv6 block comes in — a caller told only
+            // that the block "is invalid" cannot tell what to ask for instead
+            // ([`crate::state::invalid_subnet_ipv6_prefix_length`]).
             Err(state::CidrProblem::PrefixLength) => {
-                return Err(state::invalid_subnet_ipv6_range(requested_cidr))
+                return Err(state::invalid_subnet_ipv6_prefix_length(requested_cidr))
             }
         };
 

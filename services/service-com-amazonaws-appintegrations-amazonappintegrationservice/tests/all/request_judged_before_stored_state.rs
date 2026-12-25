@@ -9,8 +9,9 @@
 //!
 //! The application write paths carry that rule for their `AuthConfig` and are covered in
 //! `application_auth_config.rs`. This suite covers the other write paths of the crate
-//! that have both kinds of check: `CreateDataIntegration`, whose `SourceURI` rule meets
-//! the duplicate-name refusal and the store's ceiling, and
+//! that have both kinds of check: `CreateDataIntegration`, whose `SourceURI` and `KmsKey`
+//! rules meet the duplicate-name refusal, the resource a replayed `ClientToken` would be
+//! answered with and the store's ceiling, and
 //! `CreateDataIntegrationAssociation`, whose `ExecutionConfiguration` rule meets the
 //! integration that has already been associated and the association a replayed
 //! `ClientToken` would otherwise be answered with.
@@ -130,6 +131,137 @@ fn sources_beneath_the_bucket() -> Vec<(&'static str, &'static str)> {
             "S3://feed-bucket/accounts",
         ),
     ]
+}
+
+/// Every `KmsKey` KMS answers a definite negative about, by the FORM of the reference it
+/// was handed: a well-formed key ARN naming no key, an alias no key carries, a bare id no
+/// key carries, and a value that is not a KMS ARN at all. The forms a key reference may
+/// take are KMS's own (`smithy_query(query="doc", shape="DescribeKeyRequest",
+/// member="KeyId", model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+/// and the canonical account id every emulated ARN carries is `engine::EMULATOR_ACCOUNT_ID`.
+fn keys_kms_cannot_resolve() -> Vec<(&'static str, String)> {
+    let account = engine::EMULATOR_ACCOUNT_ID;
+    vec![
+        (
+            "a well-formed key ARN naming no key",
+            format!("arn:aws:kms:{REGION}:{account}:key/00000000-0000-0000-0000-000000000000"),
+        ),
+        (
+            "an alias no key carries",
+            "alias/no-such-key".to_string(),
+        ),
+        ("a bare id no key carries", "not-a-key-id".to_string()),
+        (
+            "a value that is not a KMS ARN",
+            format!("arn:aws:s3:{REGION}:{account}:bucket/keys"),
+        ),
+    ]
+}
+
+/// The start of the sentence `CreateDataIntegration` answers for a key KMS cannot resolve:
+/// the fixed text and the key the request carried. What KMS gave as the reason follows it
+/// and is the lookup's own wording, so a case does not restate it.
+fn expected_key_refusal_prefix(kms_key: &str) -> String {
+    format!("The KMS key {kms_key} could not be resolved")
+}
+
+/// RULE: the SAME precedence for the create's other request-grounded member — a `KmsKey`
+/// KMS cannot resolve is reported whatever stored state the request would collide with
+/// (the name another integration holds, the `ClientToken` that minted it), because a
+/// request that is invalid in itself is invalid whatever else is stored and an
+/// unresolvable key is the member the caller has to fix.
+#[tokio::test]
+async fn a_data_integration_create_is_judged_on_its_kms_key_before_the_stored_state() {
+    let emulator = Emulator::new();
+    let kms_key = emulator.create_kms_key(REGION).await;
+
+    for (index, (case, unresolvable)) in keys_kms_cannot_resolve().into_iter().enumerate() {
+        // The state the second create collides with: a stored integration holding the
+        // name, minted under the token a replay would otherwise be answered from.
+        let name = format!("taken-key-{index}");
+        let token = format!("token-key-{index}");
+        let taken = create_integration(
+            &emulator,
+            json!({
+                "Name": name,
+                "KmsKey": kms_key,
+                "ClientToken": token,
+                "SourceURI": BUCKET_SOURCE,
+            }),
+        )
+        .await;
+        assert_eq!(
+            taken.status, 200,
+            "case {case:?}: the integration holding the name must exist, got {} with {}",
+            taken.status, taken.body
+        );
+        let holder = taken.string("Id").expect("the create reported an Id");
+
+        let collisions: Vec<(&str, Value)> = vec![
+            (
+                "the name another integration holds",
+                json!({ "Name": name, "KmsKey": unresolvable }),
+            ),
+            (
+                "the ClientToken that minted that integration",
+                json!({ "Name": name, "KmsKey": unresolvable, "ClientToken": token }),
+            ),
+        ];
+        for (collision, body) in collisions {
+            let refused = create_integration(&emulator, body).await;
+            assert_eq!(
+                (refused.status, refused.error_type.as_str()),
+                (400, "InvalidRequestException"),
+                "case {case:?} against {collision:?}: expected the KmsKey rule's HTTP 400 \
+                 InvalidRequestException rather than the stored state's answer, got {} / \
+                 {:?} with body {}",
+                refused.status,
+                refused.error_type,
+                refused.body
+            );
+            let expected = expected_key_refusal_prefix(&unresolvable);
+            let message = refused.message().unwrap_or_default();
+            assert!(
+                message.starts_with(&expected),
+                "case {case:?} against {collision:?}: expected a refusal starting \
+                 {expected:?}, got {message:?}"
+            );
+        }
+
+        // The refused creates wrote nothing: the integration holding the name still
+        // carries the key it was created with, and no second one appeared under it.
+        let stored = get_integration(&emulator, &holder).await;
+        assert_eq!(
+            stored.string("KmsKey").as_deref(),
+            Some(kms_key.as_str()),
+            "case {case:?}: expected the stored integration to be untouched, got {:?}",
+            stored.field("KmsKey")
+        );
+    }
+
+    // The rule orders the checks, it does not drop one: a create that is valid in itself
+    // is still refused on the name another integration holds.
+    let duplicate = create_integration(
+        &emulator,
+        json!({ "Name": "taken-key-0", "KmsKey": kms_key, "SourceURI": BUCKET_SOURCE }),
+    )
+    .await;
+    assert_eq!(
+        (duplicate.status, duplicate.error_type.as_str()),
+        (409, "DuplicateResourceException"),
+        "case \"a valid create on a taken name\": expected the duplicate-name refusal, got \
+         {} / {:?} with body {}",
+        duplicate.status,
+        duplicate.error_type,
+        duplicate.body
+    );
+    assert_eq!(
+        duplicate.message().as_deref(),
+        Some("A data integration named taken-key-0 already exists."),
+        "case \"a valid create on a taken name\": expected the duplicate-name sentence, got \
+         {:?}",
+        duplicate.message()
+    );
 }
 
 /// Every `ExecutionConfiguration` the mode rule refuses: the named mode's own block
@@ -293,6 +425,36 @@ async fn a_data_integration_create_is_judged_before_the_stores_ceiling() {
             Some(expected.as_str()),
             "case {case:?} at the ceiling: expected {expected:?}, got {:?}",
             refused.message()
+        );
+    }
+
+    // ...and so is one whose `KmsKey` KMS cannot resolve: the same precedence for the
+    // create's other request-grounded member.
+    for (case, unresolvable) in keys_kms_cannot_resolve() {
+        let refused = create_integration(
+            &emulator,
+            json!({
+                "Name": "one-too-many",
+                "KmsKey": unresolvable,
+                "SourceURI": BUCKET_SOURCE,
+            }),
+        )
+        .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_str()),
+            (400, "InvalidRequestException"),
+            "case {case:?} at the ceiling: expected the KmsKey rule's HTTP 400 \
+             InvalidRequestException rather than the quota's 429, got {} / {:?} with body {}",
+            refused.status,
+            refused.error_type,
+            refused.body
+        );
+        let expected = expected_key_refusal_prefix(&unresolvable);
+        let message = refused.message().unwrap_or_default();
+        assert!(
+            message.starts_with(&expected),
+            "case {case:?} at the ceiling: expected a refusal starting {expected:?}, got \
+             {message:?}"
         );
     }
 }

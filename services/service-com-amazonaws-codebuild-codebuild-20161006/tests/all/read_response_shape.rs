@@ -513,8 +513,11 @@ async fn a_started_run_reports_the_configuration_it_runs_with() {
                 ("environment.privilegedMode", json!(true)),
                 ("environment.imagePullCredentialsType", json!("SERVICE_ROLE")),
                 (
+                    // A variable stating no type is read as one carrying its value in plain
+                    // text, which `EnvironmentVariable$type` documents as "the default value",
+                    // so the run reports that type.
                     "environment.environmentVariables",
-                    json!([{"name": "FOO", "value": "bar"}]),
+                    json!([{"name": "FOO", "value": "bar", "type": "PLAINTEXT"}]),
                 ),
             ],
         ),

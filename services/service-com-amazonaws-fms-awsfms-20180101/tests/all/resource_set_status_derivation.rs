@@ -25,6 +25,13 @@
 //! * it is derived on every read, so changing the scope moves a resource set out
 //!   of scope and back without the resource set itself being touched.
 //!
+//! A resource set in a Region the scope in force does NOT cover is one that
+//! scope would not have let the caller create
+//! ([`crate::resource_set_mutation_admin_scope`]), so the out-of-scope rows of
+//! the table are stored the way the service leaves such a set behind: created
+//! while the organisation's default administrator governs, then narrowed out of
+//! scope.
+//!
 //! The administrative scopes are the sibling suite's table
 //! ([`crate::policy_status_derivation::scope_cases`]: all-enabled and listed
 //! forms of the Region scope, and an absent Region scope), reused rather than
@@ -260,8 +267,14 @@ async fn a_requested_resource_set_status_is_ignored_and_the_derived_one_is_repor
 async fn the_resource_set_status_follows_the_region_scope_of_the_governing_administrator() {
     for scope_case in scope_cases() {
         let router = emulator_with_another_default_administrator().await;
-        put_admin_scope(&router, scope_case.name, &scope_case.scope).await;
 
+        // Created BEFORE the caller's own scope comes into force, which is how a
+        // resource set that scope does not cover comes to be stored at all: an
+        // administrator may not CREATE one in a Region its scope does not cover
+        // ([`crate::resource_set_mutation_admin_scope`]), so a stored
+        // out-of-scope set is one created while the organisation's default
+        // administrator governed and then left behind by a narrowing.
+        let mut created: Vec<(String, String, &'static str)> = Vec::new();
         for case in cases() {
             for region in [REGION, OTHER_REGION] {
                 let row = format!("{}/{}/{region}", scope_case.name, case.name);
@@ -276,16 +289,55 @@ async fn the_resource_set_status_follows_the_region_scope_of_the_governing_admin
                 };
                 let sent = document(&case, None);
                 let stored = put_new(&router, &row, &sent, region).await;
-                let id = stored["Id"].as_str().unwrap_or_default().to_string();
-
                 assert_eq!(
                     stored["ResourceSetStatus"],
-                    json!(want),
-                    "case {row:?}: expected PutResourceSet to report ResourceSetStatus {want}, \
+                    json!("ACTIVE"),
+                    "case {row:?}: with no scope of its own in force the caller's resource sets \
+                     are ACTIVE, got {}",
+                    stored["ResourceSetStatus"]
+                );
+                created.push((
+                    row,
+                    stored["Id"].as_str().unwrap_or_default().to_string(),
+                    want,
+                ));
+            }
+        }
+
+        put_admin_scope(&router, scope_case.name, &scope_case.scope).await;
+
+        for (row, id, want) in &created {
+            assert_every_reader_reports(&router, row, id, want).await;
+        }
+
+        // The WRITE reports the same derived value: a resource set in a Region
+        // the scope now in force covers is created and reported `ACTIVE`. One in
+        // a Region it does not cover is not created at all, which is the sibling
+        // mutation suite's rule.
+        for case in cases() {
+            for region in [REGION, OTHER_REGION] {
+                if !(scope_case.manages_region)(region) {
+                    continue;
+                }
+                let row = format!(
+                    "{}/{}/{region}/created-in-scope",
+                    scope_case.name, case.name
+                );
+                let stored = put_new(&router, &row, &document(&case, None), region).await;
+                assert_eq!(
+                    stored["ResourceSetStatus"],
+                    json!("ACTIVE"),
+                    "case {row:?}: expected PutResourceSet to report ResourceSetStatus ACTIVE, \
                      got {}",
                     stored["ResourceSetStatus"]
                 );
-                assert_every_reader_reports(&router, &row, &id, want).await;
+                assert_every_reader_reports(
+                    &router,
+                    &row,
+                    stored["Id"].as_str().unwrap_or_default(),
+                    "ACTIVE",
+                )
+                .await;
             }
         }
     }

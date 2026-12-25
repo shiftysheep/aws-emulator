@@ -38,7 +38,7 @@ use super::account_wide_read_authorization::{
     assert_read, ec2_as, element, emulator, iam_call, session_of, statement, Expect,
     ACCOUNT_KEY_ID, READS, REGION,
 };
-use super::ec2_query::{elements, error_code, error_message};
+use super::ec2_query::{assert_refusal_pointer, elements, error_code, error_message};
 
 /// An AWS-published managed policy whose document this emulator does not carry: its name is
 /// outside the catalog the IAM service holds documents for, so an attachment of it resolves
@@ -334,14 +334,15 @@ async fn an_explicit_deny_refuses_a_resource_level_write_whose_grant_cannot_be_r
                 "case {case:?}: expected {UNAUTHORIZED_OPERATION}, got {body}"
             );
             let resource = ::engine::emulator_arn("ec2", REGION, &format!("vpc/{vpc_id}"));
-            assert_eq!(
-                error_message(&body),
-                format!(
+            assert_refusal_pointer(
+                case,
+                &error_message(&body),
+                &format!(
                     "{NOT_AUTHORIZED_SENTENCE} User: {principal} is not authorized to \
                      perform: ec2:CreateTags on resource: {resource} with an explicit deny \
                      in an identity-based policy."
                 ),
-                "case {case:?}: expected IAM's refusal wording naming the resource, got {body}"
+                REGION,
             );
             let keys = tag_keys(&router, case, &vpc_id).await;
             assert!(

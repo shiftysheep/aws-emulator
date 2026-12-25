@@ -18,10 +18,12 @@
 //! all, or an execution this plan never started, is the modelled
 //! `ResourceNotFoundException` (HTTP 404).
 //!
-//! A plan that holds no ongoing execution at all has nothing to decide: that is the
-//! modelled `ResourceNotFoundException` too, and its message names the plan the request
-//! named — the same shape as the ongoing-execution refusals `StartPlanExecution` and
-//! `DeletePlan` answer with.
+//! The execution a decision is addressed at is the one the request's `(planArn,
+//! executionId)` pair names, whatever else the plan is running. One that has reached a
+//! state it never leaves leaves nothing to decide: that is the modelled
+//! `ResourceNotFoundException` too, and its message names the plan the request named —
+//! the same shape as the ongoing-execution refusals `StartPlanExecution` and `DeletePlan`
+//! answer with.
 //!
 //! ## Reaching this service's state
 //!
@@ -185,13 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             ),
-            crate::state::ApprovalOutcome::NoOngoingExecution => Err(
+            crate::state::ApprovalOutcome::ExecutionEnded => Err(
                 ApprovePlanExecutionStepErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: format!(
-                            "There is no active execution ongoing for plan {}",
-                            input.plan_arn
-                        ),
+                        message: crate::state::no_ongoing_execution_message(&input.plan_arn),
                     },
                 )
                 .into(),

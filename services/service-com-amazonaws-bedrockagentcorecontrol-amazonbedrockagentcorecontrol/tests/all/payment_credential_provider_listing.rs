@@ -193,7 +193,7 @@ fn managed_configuration(vendor: &str) -> Value {
                 "appId": "privy-app",
                 "authorizationId": "privy-authorization",
                 "appSecret": "cHJpdnktYXBwLXNlY3JldA==",
-                "authorizationPrivateKey": "cHJpdmF0ZS1rZXk=",
+                "authorizationPrivateKey": crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY,
             }
         }),
         other => panic!("the suite knows no vendor {other:?}"),

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMLEndpoints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMLEndpoints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMLEndpoints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the ids of the inference endpoints this engine HOLDS, from the ML registry in
+//! [`crate::state`]: the endpoints `CreateMLEndpoint` minted, newest first and at most
+//! `maxItems` of them. The page is computed from that registry alone, so an endpoint
+//! nothing created is never listed, an engine that holds none lists none, and a job id is
+//! not an endpoint id.
+//!
+//! Enumerating the endpoints is the ML read that reaches SageMaker for its answer rather
+//! than resolving one id, so it needs the IAM role that provides Neptune access to
+//! SageMaker and Amazon S3: a request naming none in `neptuneIamRoleArn` is refused as a
+//! missing parameter (see [`crate::state::required_ml_iam_role`]).
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +171,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMLEndpoints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMLEndpointsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMLEndpoints"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListMLEndpointsErrorModeled::BadRequestException(
+                crate::state::store_unavailable_bad_request(),
+            )
+            .into());
+        };
+
+        // The page this request asks for, decided by the parameter rule every ML list
+        // shares (see `crate::state::ml_list_page_limit`): the documented default when the
+        // request names no `maxItems`, and a modelled refusal for a page larger than the
+        // published maximum or a `neptuneIamRoleArn` that names no IAM role.
+        let limit = crate::state::ml_list_page_limit(
+            input.max_items,
+            input.neptune_iam_role_arn.as_deref(),
+        )
+        .map_err(ListMLEndpointsErrorModeled::InvalidParameterException)?;
+
+        // The role Neptune reaches SageMaker through, which this read enumerates the
+        // endpoints from: a request that names none is missing the parameter that names it.
+        let _role_arn = crate::state::required_ml_iam_role(input.neptune_iam_role_arn.as_deref())
+            .map_err(ListMLEndpointsErrorModeled::MissingParameterException)?;
+
+        // A @readonly operation: the registry is read and never written, so listing the
+        // endpoints changes nothing a later caller sees — an endpoint still being
+        // provisioned is listed, because the registry holds it.
+        let ids = state.lock().ml.endpoint_ids(limit);
+
+        Ok(ListMLEndpointsOutput { ids: Some(ids) })
     }
 }

@@ -49,11 +49,10 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// authority the pools it creates publish their documents on.
 const EMULATOR_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The ISSUER HOST a pool of the suite's Region names in the `iss` claim of its tokens: the
-/// pool's provider name, `cognito-idp.<region>.amazonaws.com`, which is the issuer form
-/// `IssuerConfigurationType.Type` documents and the name every caller that federates the pool
-/// presents. The documents under it are served on [`EMULATOR_ENDPOINT`].
-const ISSUER_HOST: &str = "cognito-idp.us-west-2.amazonaws.com";
+/// The ISSUER HOST a pool created through [`EMULATOR_ENDPOINT`] names in the `iss` claim of
+/// its tokens: the authority it publishes its OpenID Connect documents on, which is the URL a
+/// verifier dereferences after reading the claim.
+const ISSUER_HOST: &str = EMULATOR_ENDPOINT;
 
 /// A password satisfying a default pool's password policy.
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
@@ -513,8 +512,8 @@ async fn a_deactivated_user_cannot_refresh_until_it_is_re_enabled() {
     );
 
     // The refreshed token is the same pool's: it names the same subject and the same
-    // issuer the sign-in's own token named, which is the provider name a verifier resolves
-    // the pool by.
+    // issuer the sign-in's own token named, which is the base a verifier resolves the pool's
+    // documents under.
     let signed_in_claims = claims(case, &member(case, &re_signed_in, "IdToken"));
     let refreshed_claims = claims(case, &refreshed_id);
     for claim in ["sub", "iss", "aud"] {
@@ -528,7 +527,7 @@ async fn a_deactivated_user_cannot_refresh_until_it_is_re_enabled() {
     assert_eq!(
         issuer,
         format!("https://{ISSUER_HOST}/{user_pool_id}"),
-        "case {case:?}: the refreshed token names the pool's own issuer, its provider name, \
-         got {issuer:?}"
+        "case {case:?}: the refreshed token names the pool's own issuer, the base its \
+         documents are served under, got {issuer:?}"
     );
 }

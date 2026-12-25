@@ -541,19 +541,6 @@ pub fn name_already_exists(resource_label: &str, name: &str) -> String {
     format!("{resource_label} with name {name} already exists. Use another name.")
 }
 
-/// The message `CreateBot` is refused with when the account already holds a bot under the
-/// name the request asks for ("The bot name must be unique in the account that creates the
-/// bot").
-///
-/// Amazon Lex V2 words a name collision per CALL and per kind of resource, and this one is
-/// the whole sentence: it states what could not be done, why, and what to do about it, and
-/// interpolates NOTHING — the requested name is no part of it, so a client matching on this
-/// refusal sees the same constant text for every name. That is what sets it apart from the
-/// refusal the resources defined INSIDE a bot answer, which names the kind of resource and
-/// the requested name ([`name_already_exists`]).
-pub const BOT_NAME_TAKEN: &str = "Couldn't create the bot. A bot with the same name already \
-                                  exists. Use a different name and try your request again.";
-
 /// The largest page `ListBots` returns, which is the modelled `MaxResults` maximum
 /// (`smithy_query(query="operation",operation="ListBots")`: range 1..1000). It also
 /// caps a listing that asks for no page size, so no single response is unbounded; the
@@ -2199,7 +2186,19 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// Is `name` already the name of a stored bot? `CreateBot` refuses a duplicate:
     /// "The bot name must be unique in the account that creates the bot."
     pub fn bot_name_taken(&self, name: &str) -> bool {
-        self.bots.values().any(|bot| bot.bot_name == name)
+        self.bot_named(name).is_some()
+    }
+
+    /// The `botId` of the stored bot that carries `name`, or `None` when the account holds
+    /// no bot under it — the one place the uniqueness of a bot name is decided, so the
+    /// create's refusal and an import's conflict cannot come to disagree about which bot
+    /// holds a name.
+    #[must_use]
+    pub fn bot_named(&self, name: &str) -> Option<String> {
+        self.bots
+            .values()
+            .find(|bot| bot.bot_name == name)
+            .map(|bot| bot.bot_id.clone())
     }
 
     /// The stored bot `bot_id` names, with any due status transition applied first.

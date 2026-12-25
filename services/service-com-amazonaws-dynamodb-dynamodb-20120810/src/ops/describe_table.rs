@@ -7,32 +7,28 @@
 //! stored — so this is how a client polls a table to `ACTIVE`, and how it learns a
 //! deleted one is gone. An unknown table is `ResourceNotFoundException`.
 //!
-//! This is the operation an SDK waiter polls, at an interval far longer than the span
-//! this emulator compresses a table's creation — or its removal — into, so a poll that
-//! lands while the clock still owes the table either transition is answered once that
-//! transition has fallen due — never later than one
-//! [`crate::state::STATUS_TRANSITION`] — and reports what the clock holds at the instant
-//! it answers: the settled table for a creation, and the `ResourceNotFoundException` a
-//! completed delete is observed by for a removal ("the specified table is in the DELETING
-//! state until DynamoDB completes the deletion" — the `DeleteTable` doc — and the enum has
-//! no terminal deleted status, so the refusal IS the completed delete). Nothing else about
-//! the transient span changes: the call that starts each transition reports the status it
-//! opens (`CREATING`, `DELETING`), and every operation the state refuses while a table is
-//! not `ACTIVE` still refuses it ([`crate::ops::create_backup`],
-//! [`crate::ops::update_continuous_backups`], [`crate::ops::update_table`] and
-//! [`crate::ops::delete_table`] each answer the error its own model declares for a table
-//! that is not settled). A table an IMPORT is still filling is reported as it stands,
-//! because that table's readiness is the import task's rather than a transition the clock
-//! owes the table on its own.
+//! This is the operation an SDK waiter polls, and what it answers is the status the clock
+//! holds at the instant the request arrives — it never waits a transition out. "CreateTable
+//! ... returns a response with a TableStatus of CREATING. After the table is created,
+//! DynamoDB sets the TableStatus to ACTIVE. You can use the DescribeTable action to check
+//! the table status" (the `CreateTable` doc), and "the specified table is in the DELETING
+//! state until DynamoDB completes the deletion" (the `DeleteTable` doc): both transient
+//! statuses are reported here for as long as the clock owes the transition out of them, and
+//! a removal that has fallen due is the `ResourceNotFoundException` a completed delete is
+//! observed by (the enum has no terminal deleted status, so the refusal IS the completed
+//! delete). That window is the contract: it is where `CreateBackup`,
+//! `UpdateContinuousBackups`, `UpdateTable` and `DeleteTable` answer the refusal each of
+//! their models declares for a table that is not settled, and a client cannot exercise those
+//! refusals against a reader that reports a table settled before it is
+//! ([`crate::ops::create_backup`], [`crate::ops::update_continuous_backups`],
+//! [`crate::ops::update_table`], [`crate::ops::delete_table`]).
 //!
-//! One consequence, for a client that asserts on what it reads here: because the poll is
-//! answered once the transition has fallen due, this reader never reports a table
-//! `CREATING`, and (since the span is waited out) never reports one `DELETING` either —
-//! those two transient statuses are observed from the call that OPENS each transition and
-//! from the refusals other operations answer while it holds (`tests/all/transitional_status_span.rs`
-//! reads the delete's span off a retried `DeleteTable`). A table being UPDATED keeps its
-//! name and goes on serving, so nothing is gated on that span and it IS reported as it
-//! stands.
+//! The one wait left is for a table that is not there YET: an IMPORT creates its target
+//! table as the task's own work ([`crate::state::PendingImportTable`]), so a poll landing
+//! between the accepted `ImportTable` and that table coming into being is answered once it
+//! has — never later than one [`crate::state::STATUS_TRANSITION`] — rather than told the
+//! table is missing a fraction of a second before it is there. A table an import is still
+//! FILLING is reported as it stands, like every other.
 //!
 //! ## Shape of an operation
 //!
@@ -179,66 +175,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // items is ([`crate::state::authorization`]).
         let caller = crate::state::request_caller(&*self.engine, ctx);
 
-        // How much of the transition the clock still owes this table when this poll lands —
-        // its creation ([`crate::state::Table::creation_settles_in`]) or its removal
-        // ([`crate::state::Table::removal_settles_in`]), the two ends of the lifecycle a
-        // client WAITS on by polling this operation. The store guard is dropped with the
-        // block, so nothing else is held while this request waits below.
-        let still_owed = {
+        // Whether this request has to wait for the table to come into BEING at all: the
+        // table a running import's task is due to create is not there yet, and creating it is
+        // the task's own work ([`crate::state::PendingImportTable`]), so a poll landing
+        // inside that span is answered once the table has come into being rather than told it
+        // is missing a fraction of a second before it is there. Nothing else is waited for:
+        // the status of a table that IS there is reported as the clock holds it, transient
+        // statuses included. The store guard is dropped with the block, so nothing else is
+        // held while this request waits below.
+        let awaited = {
             let mut store = state.lock();
             // Finish any transition the clock already made due before reporting: a table
             // whose DeleteTable span has elapsed is gone, and this is a read, so that is
             // the only write it makes.
             store.apply_due_transitions(now);
             match store.table(&region, &name) {
-                Ok(table) => {
-                    // A delete this service has accepted is the transition a teardown
-                    // waiter polls for: the table "is in the DELETING state until DynamoDB
-                    // completes the deletion" and the completed delete is this operation
-                    // answering a not-found, so the removal the clock already owes is waited
-                    // out here rather than reported as still owed — otherwise a client whose
-                    // waiter looks again on its own cadence is told the table is still being
-                    // deleted for a removal already a fraction of a second away. It is read
-                    // FIRST, because a table being deleted is going whatever its creation
-                    // instant says.
-                    if let Some(left) = table.removal_settles_in(now) {
-                        Some(left)
-                    } else {
-                        let settles_in = table.creation_settles_in(now);
-                        // A table another TASK is still filling is reported AS IT STANDS
-                        // instead: an import CREATES its target table and loads it — "the table
-                        // is created ... while the import is in progress" — so that table is
-                        // `CREATING` for as long as the import runs, and a caller polling it is
-                        // asking whether the import has finished. Waiting that span out here
-                        // would report the table ready while the task that fills it is still
-                        // running, which is exactly what the poll is for. The job that OWNS the
-                        // table is the one that created it
-                        // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::import_creating_table`]):
-                        // another job running against the same name created nothing, so it is
-                        // not work this table waits for.
-                        settles_in.filter(|_| !store.import_creating_table(&region, &name, now))
-                    }
-                }
-                // The table a running import's task is due to create is not there YET, which
-                // is this same wait one step earlier: creating it is the task's own work
-                // ([`crate::state::PendingImportTable`]), so a poll landing inside that span
-                // is answered once the table has come into being rather than told it is
-                // missing a fraction of a second before it is there.
+                Ok(_) => None,
                 Err(missing) => match store.import_table_due_in(&region, &name, now) {
                     Some(left) => Some(left),
                     None => return Err(lift(missing)),
                 },
             }
         };
-        // A client confirms a new table is usable — and that a deleted one is gone — by
-        // polling THIS operation, at an interval orders of magnitude longer than the span the
-        // emulator compresses each transition into: answering "still creating" (or "still
-        // deleting") to a poll that lands inside that span leaves the caller waiting out its
-        // whole interval for a transition already a fraction of a second away. So the poll is
-        // answered once the transition has fallen due — never later than one span — and what
-        // is reported is still what the clock holds at the instant this answers, which for a
-        // completed delete is the not-found below.
-        if let Some(left) = still_owed {
+        if let Some(left) = awaited {
             ::tokio::time::sleep(left.min(crate::state::STATUS_TRANSITION)).await;
             now = ::std::time::SystemTime::now();
         }

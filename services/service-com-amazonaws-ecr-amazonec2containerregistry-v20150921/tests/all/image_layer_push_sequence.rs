@@ -267,9 +267,9 @@ struct Row {
 
 /// The rows differ along what the rule generalises over: how many parts the layer is cut
 /// into and how big each one is — one part carrying everything, equal parts, parts of
-/// unequal sizes, single-byte parts, a layer that is one byte, and a part of tens of
-/// kilobytes followed by a small one. Three of them cut the SAME 4096-byte layer, which is
-/// what makes "the boundaries are not part of the content" observable.
+/// unequal sizes, the smallest parts ECR admits, a layer that is one such part, and a part
+/// of tens of kilobytes followed by a small one. Three of them cut the SAME 4096-byte
+/// layer, which is what makes "the boundaries are not part of the content" observable.
 const ROWS: &[Row] = &[
     Row {
         case: "one part carrying the whole layer",
@@ -284,17 +284,17 @@ const ROWS: &[Row] = &[
     Row {
         case: "parts of unequal sizes",
         repository: "push-uneven-parts",
-        cuts: &[1, 7, 4080, 8],
+        cuts: &[2, 6, 4080, 8],
     },
     Row {
-        case: "a layer of a single byte",
-        repository: "push-single-byte",
-        cuts: &[1],
+        case: "a layer of the smallest part ECR admits",
+        repository: "push-smallest-part",
+        cuts: &[2],
     },
     Row {
-        case: "many single-byte parts",
-        repository: "push-byte-at-a-time",
-        cuts: &[1; 16],
+        case: "many parts of two bytes",
+        repository: "push-two-bytes-at-a-time",
+        cuts: &[2; 16],
     },
     Row {
         case: "a part of tens of kilobytes followed by a small one",
@@ -480,9 +480,9 @@ struct Refusal {
 ///
 /// The rows differ along how a part fails to continue the upload — a gap ahead of it, a
 /// replay of bytes already received, an overlap, a range longer than its blob, a range
-/// shorter than it, a range that ends before it begins — plus the two ways a part can
-/// address nothing at all: an upload id this registry never issued and a repository that
-/// does not exist.
+/// shorter than it, a range that ends before it begins (no part at all, so the invalid
+/// parameter it is) — plus the two ways a part can address nothing at all: an upload id
+/// this registry never issued and a repository that does not exist.
 #[tokio::test]
 async fn a_refused_part_keeps_nothing_and_the_sequence_still_completes() {
     let router = emulator();
@@ -552,7 +552,7 @@ async fn a_refused_part_keeps_nothing_and_the_sequence_still_completes() {
             part_first_byte: 14,
             part_last_byte: 13,
             blob_len: 0,
-            code: "InvalidLayerPartException",
+            code: "InvalidParameterException",
         },
     ];
 

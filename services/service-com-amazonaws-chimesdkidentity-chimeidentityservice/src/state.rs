@@ -61,6 +61,11 @@ pub mod tagging_arn;
 /// through rather than each stating it again.
 pub mod unresolved_arn;
 
+/// The one rule that decides how a call addressed by an `EndpointId` the live
+/// `AppInstanceUser` it names holds no endpoint under is refused, which all three
+/// endpoint-keyed handlers resolve through rather than each stating it again.
+pub mod endpoint_id;
+
 /// Whether the Amazon Pinpoint application an endpoint's `ResourceArn` names EXISTS, asked
 /// of the service that owns applications rather than answered from this store.
 pub mod pinpoint_application;
@@ -76,10 +81,13 @@ pub mod user_expiration;
 
 pub use tagging_arn::{
     absent_resource_refusal, create_time_tag_pairs, lock_store_and_tag_directory,
-    persisted_tag_pairs, publish_created_resource, tagged_request_fingerprint,
-    tagging_arn_refusal, too_many_tags_message, withdrawal_for, write_tags, TaggingArnRefusal,
-    TooManyTagsRefusal, RESOURCE_LIMIT_EXCEEDED_CODE,
+    owned_resource_kinds, persisted_tag_pairs, publish_created_resource,
+    publish_owned_resource_kinds, tagged_request_fingerprint, tagging_arn_refusal,
+    too_many_tags_message, withdrawal_for, write_tags, TaggingArnRefusal, TooManyTagsRefusal,
+    RESOURCE_LIMIT_EXCEEDED_CODE,
 };
+
+pub use endpoint_id::{unheld_endpoint_refusal, UnheldEndpointRefusal};
 
 pub use page_token::{
     listing_scope, page_position, unissued_page_token_refusal, UnissuedPageTokenRefusal,

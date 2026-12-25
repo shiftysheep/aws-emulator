@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateMemberFromJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateMemberFromJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Takes the membership a principal holds on a job away.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateMemberFromJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The call asks for the END STATE "the principal named holds no membership on the job
+//! named" — it is `@idempotent` (`DELETE .../jobs/{jobId}/members/{principalId}`) — so it
+//! succeeds wherever no such membership is stored and touches nothing else.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +144,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateMemberFromJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateMemberFromJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateMemberFromJob"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DisassociateMemberFromJobErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // This call asks for the END STATE "the principal named holds no membership on the
+        // job named", and the service reports that state reached rather than reporting on a
+        // resource. So it succeeds wherever no such membership is stored: for a principal
+        // that never held one, for one whose membership an earlier call already took away,
+        // and for a farm, queue or job this service holds nothing for at all — while the
+        // LIST of that same job's members is a 404, because a list reports a resource.
+        // Nothing but that one membership is touched: no other principal's, and no other
+        // job's.
+        if let Some(job) = store.job_mut(&input.farm_id, &input.queue_id, &input.job_id) {
+            job.members.remove(&input.principal_id);
+        }
+
+        Ok(DisassociateMemberFromJobOutput {})
     }
 }

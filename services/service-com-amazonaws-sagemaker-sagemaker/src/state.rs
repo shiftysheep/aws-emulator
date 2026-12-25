@@ -120,6 +120,12 @@ pub use pipeline_condition::*;
 pub mod pipeline_execution_parameters;
 pub use pipeline_execution_parameters::*;
 
+/// The EXECUTION IDENTITY slice of a pipeline run: whose role a run is performed as, and
+/// therefore whether a start may name one of its own. See
+/// `state/pipeline_execution_role.rs`.
+pub mod pipeline_execution_role;
+pub use pipeline_execution_role::*;
+
 /// The PARAMETER TYPE slice of a pipeline definition: the type each declared parameter
 /// holds its values to, and the refusals of a value that is not one of them. See
 /// `state/pipeline_parameter_types.rs`.
@@ -197,8 +203,10 @@ pub use ai_recommendation_job::{
 /// so a handler names them as `crate::state::…` like every other slice.
 pub mod job;
 pub use job::{
-    job_already_exists, Job, JOB_ARN_KIND, JOB_KIND_LABEL, JOB_QUOTA,
-    JOB_SECONDARY_STATUS_STARTING, JOB_STATUS_IN_PROGRESS,
+    job_already_exists, job_not_running, Job, JobSecondaryStatusPeriod, JOB_ARN_KIND,
+    JOB_KIND_LABEL, JOB_QUOTA, JOB_SECONDARY_STATUS_STARTING, JOB_SECONDARY_STATUS_STOPPED,
+    JOB_SECONDARY_STATUS_STOPPING, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED,
+    JOB_STATUS_STOPPING, JOB_STOPS_AFTER,
 };
 
 /// The job configuration SCHEMA slice: the schemas `DescribeJobSchemaVersion` reports and
@@ -351,6 +359,12 @@ pub use project_product::*;
 /// reason as the slice above.
 pub mod project_repository;
 pub use project_repository::*;
+
+/// The LEADERBOARD slice: the [`Leaderboard`] record `CreateLeaderboard` writes and
+/// `GetLeaderboard` replays, with its ARN kind, its bound and its refusal wording.
+/// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
+pub mod leaderboard;
+pub use leaderboard::*;
 
 /// The ARN service namespace (`arnNamespace` in the model's `aws.api#service` trait,
 /// also SageMaker's sigv4 signing name).
@@ -1814,6 +1828,7 @@ tag_accessors!(
     inference_components,
     inference_experiments,
     inference_recommendations_jobs,
+    leaderboards,
     mlflow_apps,
     mlflow_tracking_servers,
     model_cards,
@@ -3239,6 +3254,11 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub spaces: BTreeMap<(String, String), Space>,
     /// Keyed by `ModelPackageGroupName`.
     pub model_package_groups: BTreeMap<String, ModelPackageGroup>,
+    /// Leaderboards, keyed by `LeaderboardArn` — the identifier every operation of the
+    /// family addresses one by, which carries the Region and the account beside the name
+    /// the create holds unique within them. See [`Leaderboard`], whose slice lives in
+    /// [`leaderboard`].
+    pub leaderboards: BTreeMap<String, Leaderboard>,
     /// Keyed by `RecommendationJobName`, which AWS documents unique to the account in a
     /// Region. See [`InferenceRecommendationsJob`], with the rest of the Inference
     /// Recommender slice.

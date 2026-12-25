@@ -510,12 +510,12 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             METHOD_PING => jsonrpc_result_body(id, json!({})),
             METHOD_TOOLS_LIST => {
                 let projected = gateway.projected_tools(ctx).await;
-                let open_api = gateway.open_api_tools();
+                let open_api = gateway.open_api_tools(ctx).await;
                 jsonrpc_result_body(id, gateway.tools_list_result(&projected, &open_api))
             }
             METHOD_TOOLS_CALL => {
                 let projected = gateway.projected_tools(ctx).await;
-                let open_api = gateway.open_api_tools();
+                let open_api = gateway.open_api_tools(ctx).await;
                 // The call the gateway's policy engine decides, and its decision: taken
                 // BEFORE any target is reached, because it is the authorization boundary
                 // the call passes through, not a reading of what the target answered. WHO
@@ -1168,20 +1168,30 @@ impl ServingGateway {
     }
 
     /// The tools the gateway's OPENAPI-SCHEMA targets contribute at this instant, read from
-    /// the schema each of them carries.
+    /// the schema each of them carries — the document the configuration carries inline, or
+    /// the object of this emulator's own object storage it names
+    /// ([`open_api_schema::projected_tools`]).
     ///
-    /// A READ: it writes nothing, so listing and calling a tool leave what a later caller
-    /// sees unchanged. It runs with NO STORE GUARD HELD — the schema is a caller's document,
-    /// and reading one is bounded work this surface does on its own snapshot rather than work
-    /// every other request waits behind ([`open_api_schema`]).
-    fn open_api_tools(&self) -> Vec<open_api_schema::OpenApiTool> {
+    /// A READ: it writes nothing, here or in object storage, so listing and calling a tool
+    /// leave what a later caller sees unchanged. It runs with NO STORE GUARD HELD — the schema
+    /// is a caller's document, and reading one is bounded work this surface does on its own
+    /// snapshot rather than work every other request waits behind ([`open_api_schema`]).
+    async fn open_api_tools(
+        &self,
+        ctx: &OperationContext<'_>,
+    ) -> Vec<open_api_schema::OpenApiTool> {
         let mut projected = Vec::new();
         for target in &self.open_api_targets {
-            projected.extend(open_api_schema::projected_tools(
-                &target.name,
-                &target.schema,
-                &target.credential,
-            ));
+            projected.extend(
+                open_api_schema::projected_tools(
+                    ctx,
+                    &self.region,
+                    &target.name,
+                    &target.schema,
+                    &target.credential,
+                )
+                .await,
+            );
         }
         projected
     }

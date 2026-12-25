@@ -8,9 +8,11 @@
 //! declares it, with no parent structure and no preamble before it — then states the values
 //! that member accepts, in the order the model declares them, and echoes the rejected value
 //! nowhere. So one member earns one sentence whatever depth the request carries it at and
-//! whichever operation it was sent to. The ONE member this API words differently is a
+//! whichever operation it was sent to. The members this API words differently are a
 //! connector configuration's `provider`, whose own sentence carries a preamble and names the
-//! member at the PATH the request spelled it at.
+//! member at the PATH the request spelled it at, and the cluster-version catalog's
+//! support-status filter, whose own sentence names the rejected STATUS in either modelled
+//! spelling of that filter.
 //!
 //! The rows span what the rule generalises over: the DEPTH the member sits at (a member of
 //! the body, a member of a nested structure), which seam words it (the validating walk
@@ -45,6 +47,14 @@ const AUTHENTICATION_MODES: [&str; 3] = ["API", "API_AND_CONFIG_MAP", "CONFIG_MA
 /// The accepted set of the `versionStatus` filter of the cluster-version catalog, in the
 /// order the model declares it (`smithy_query(query="shape",shape="VersionStatus")`).
 const VERSION_STATUSES: [&str; 3] = ["UNSUPPORTED", "STANDARD_SUPPORT", "EXTENDED_SUPPORT"];
+
+/// The accepted set of the deprecated `status` spelling of that same filter, in the order
+/// the model declares it (`smithy_query(query="shape",shape="ClusterVersionStatus")`).
+const CLUSTER_VERSION_STATUSES: [&str; 3] = ["unsupported", "standard-support", "extended-support"];
+
+/// The accepted set of `UpgradePolicyRequest$supportType`, in the order the model declares
+/// it (`smithy_query(query="shape",shape="SupportType")`).
+const SUPPORT_TYPES: [&str; 2] = ["STANDARD", "EXTENDED"];
 
 /// The sentence the rule requires for `member`, written out here as the contract a client
 /// reads rather than read from the service's own helper.
@@ -134,33 +144,49 @@ async fn a_nested_member_is_named_by_itself_and_not_by_its_path() {
     }
 }
 
-/// The same sentence answers the other operations that judge a value against an enum's set:
-/// the cluster-version catalog's own `versionStatus` filter, which travels in the query
-/// string and is judged by the handler rather than by the validating walk.
+/// The cluster-version catalog's support-status filter is the other member this API words
+/// ITSELF: whichever of its two modelled spellings carried the value, the refusal names the
+/// rejected STATUS rather than the member and the set — so the sentence above is not what
+/// every value-set refusal of this API carries.
+///
+/// The rows span both spellings of the filter, which travels in the query string, and the
+/// ways a value can miss the set each is judged against: the wrong case, the OTHER
+/// spelling's own values, and a status nothing declares.
 #[tokio::test]
-async fn every_operation_that_judges_a_value_set_states_the_same_sentence() {
+async fn the_catalog_status_filter_states_its_own_sentence() {
     let router = emulator();
 
-    let statuses = expected("versionStatus", &VERSION_STATUSES);
-    for (case, query) in [
-        ("a status in the wrong case", "versionStatus=standard_support"),
-        ("a status nothing declares", "versionStatus=RETIRED"),
+    for (member, declared) in [
+        ("versionStatus", VERSION_STATUSES),
+        ("status", CLUSTER_VERSION_STATUSES),
     ] {
-        let answer = describe_versions(&router, query).await;
-        let actual = refusal(case, &answer);
-        assert_eq!(
-            actual, statuses,
-            "case {case:?}: expected {statuses:?}, got {actual:?}"
-        );
-    }
+        for value in [
+            "standard_support",
+            "STANDARD_SUPPORT",
+            "standard-support",
+            "RETIRED",
+        ] {
+            if declared.contains(&value) {
+                continue;
+            }
+            let case = format!("{member}={value}");
+            let answer = describe_versions(&router, &format!("{member}={value}")).await;
+            let actual = refusal(&case, &answer);
+            let want = format!("Provided Cluster Status is invalid: {value}");
+            assert_eq!(
+                actual, want,
+                "case {case:?}: expected {want:?}, got {actual:?}"
+            );
+        }
 
-    // The accepted side: a declared status is a filter the catalog serves.
-    for status in VERSION_STATUSES {
-        let answer = describe_versions(&router, &format!("versionStatus={status}")).await;
-        assert_eq!(
-            answer.status, 200,
-            "case {status:?}: a declared status filters the catalog, got {answer:?}"
-        );
+        // The accepted side: a declared status is a filter the catalog serves.
+        for status in declared {
+            let answer = describe_versions(&router, &format!("{member}={status}")).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {member}={status:?}: a declared status filters the catalog, got {answer:?}"
+            );
+        }
     }
 }
 
@@ -245,7 +271,7 @@ async fn the_connector_provider_is_named_at_its_path_after_the_preamble() {
 fn the_service_words_the_sentence_in_one_place() {
     for (member, accepted) in [
         ("authenticationMode", AUTHENTICATION_MODES.to_vec()),
-        ("versionStatus", VERSION_STATUSES.to_vec()),
+        ("supportType", SUPPORT_TYPES.to_vec()),
     ] {
         let values: Vec<String> = accepted.iter().map(|value| (*value).to_string()).collect();
         let stated = value_must_be_one_of_message(member, &values);

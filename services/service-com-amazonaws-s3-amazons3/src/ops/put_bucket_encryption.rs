@@ -318,21 +318,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The BODY has to be this operation's document at all: the payload IS the
-        // `ServerSideEncryptionConfiguration` container
+        // The BODY has to validate against the schema this API publishes for it: the payload IS
+        // the `ServerSideEncryptionConfiguration` container
         // (`PutBucketEncryptionRequest$ServerSideEncryptionConfiguration` is the
         // `@httpPayload`), so a body whose root element names another container of this API is
         // not a default-encryption configuration, whatever it happens to spell inside — the
         // codec binds the payload by the schema it is reading rather than by the root's name,
         // so a `<OwnershipControls>` carrying a `<Rule>` would otherwise read as a
-        // configuration of one empty rule. That is a document that does not validate against
-        // the published schema, which is what `MalformedXML` reports, and the root name is
-        // visible only in the bytes the request carried
-        // ([`crate::state::document_root_element`]).
+        // configuration of one empty rule — and an element the schema does not declare where it
+        // arrived, or a single member of a rule named twice, is ignored by that codec, so the
+        // configuration it parses to is MISSING what the element was meant to carry. That is a
+        // document that does not validate against the published schema, which is what
+        // `MalformedXML` reports, and it is visible only in the bytes the request carried
+        // ([`crate::state::encryption_document_is_malformed`], the walk every document of this
+        // service is judged by).
         if crate::service::wire::request_document()
             .as_deref()
-            .and_then(crate::state::document_root_element)
-            .is_some_and(|root| root != ENCRYPTION_DOCUMENT_ROOT)
+            .is_some_and(crate::state::encryption_document_is_malformed)
         {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_XML_CODE,
@@ -359,16 +361,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         if rules.len() > crate::state::MAX_SERVER_SIDE_ENCRYPTION_RULES {
-            // The emulator's own ceiling on what one bucket's record may hold (the model
-            // bounds the list at neither end), so it is a refusal rather than a modelled
-            // failure: 400 `ValidationException`, the channel `CreateBucket` answers its
-            // unmodelled bucket-quota refusal through.
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "ServerSideEncryptionConfiguration carries {} rules, more than the {} this \
-                 emulator records for one bucket",
-                rules.len(),
-                crate::state::MAX_SERVER_SIDE_ENCRYPTION_RULES
-            )));
+            // A bucket has ONE default encryption, and this container describes it, so a
+            // payload naming a second rule describes a second default the bucket could not be
+            // under — recorded behaviour: "a `ServerSideEncryptionConfiguration` carrying zero
+            // Rules, or two Rules, is refused HTTP 400 (one rule exactly)". That is a document
+            // that does not validate against the published schema, the same refusal a container
+            // naming NO rule earns above, carrying that code's own FIXED published sentence.
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
         }
 
         for rule in &rules {
@@ -402,6 +405,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     INVALID_ARGUMENT_STATUS,
                     KMS_KEY_WITHOUT_KMS_ALGORITHM_MESSAGE,
                 ));
+            }
+
+            // "A bucket-level setting … used to prevent the upload of new objects encrypted
+            // with the specified server-side encryption type"
+            // (`ServerSideEncryptionRule$BlockedEncryptionTypes`): the set names the types the
+            // bucket blocks, and the published value that blocks NOTHING
+            // ([`NO_BLOCKED_ENCRYPTION_TYPE`]) is the whole setting rather than one entry of it
+            // — a set naming it beside a type to block states both that nothing is blocked and
+            // that something is, which is no setting the bucket could be in. The VALUE in that
+            // list is what is wrong, so it is `InvalidArgument` (HTTP 400) under the sentence S3
+            // states the rule in, and not the schema refusal: every entry is a value the
+            // `EncryptionType` enum publishes.
+            if let Some(blocked) = rule.blocked_encryption_types.as_deref() {
+                if blocked.len() > 1
+                    && blocked
+                        .iter()
+                        .any(|blocked_type| blocked_type == NO_BLOCKED_ENCRYPTION_TYPE)
+                {
+                    // The refusal names the CONTAINER the list arrived in and writes no value
+                    // for it: what is wrong is the SET the container holds rather than any one
+                    // entry of it, so there is no scalar to echo
+                    // ([`crate::scaffolded::Scaffolded::invalid_argument`] on a container).
+                    return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                        BLOCKED_ENCRYPTION_TYPES_ARGUMENT,
+                        None,
+                        NONE_BESIDE_A_BLOCKED_TYPE_MESSAGE,
+                    ));
+                }
             }
 
             // NOTHING is required of the SET of members a rule names. The three a
@@ -444,11 +475,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// list carries for it.
 const MALFORMED_XML_STATUS: u16 = 400;
 
-/// The element a `PutBucketEncryption` body names as its root: the container the payload IS
-/// (`PutBucketEncryptionRequest$ServerSideEncryptionConfiguration` targets
-/// `ServerSideEncryptionConfiguration`, `smithy_query(query="operation",operation="PutBucketEncryption")`).
-const ENCRYPTION_DOCUMENT_ROOT: &str = "ServerSideEncryptionConfiguration";
-
 /// The HTTP status AWS answers `InvalidArgument` with: 400, the status S3's
 /// error-responses list carries for it.
 const INVALID_ARGUMENT_STATUS: u16 = 400;
@@ -465,6 +491,29 @@ const INVALID_ARGUMENT_STATUS: u16 = 400;
 const KMS_KEY_WITHOUT_KMS_ALGORITHM_MESSAGE: &str =
     "a KMSMasterKeyID is not applicable if the default sse algorithm is not aws:kms or \
      aws:kms:dsse";
+
+/// The `EncryptionType` value that blocks NOTHING: the published value a set names to say the
+/// bucket blocks no encryption type at all (`EncryptionType`'s own value list,
+/// `super::types::ENCRYPTION_TYPE_VALUES`, publishes it beside the customer-key type).
+const NO_BLOCKED_ENCRYPTION_TYPE: &str = "NONE";
+
+/// The `<Message>` S3 answers a blocked-type set that names [`NO_BLOCKED_ENCRYPTION_TYPE`]
+/// beside a type to block.
+///
+/// FIXED text — it names neither the other entries nor the rule they arrived on, so nothing of
+/// the request reaches it. It states the rule the value carries: the value that blocks nothing
+/// is the whole setting, so it is the only entry a set naming it may hold.
+const NONE_BESIDE_A_BLOCKED_TYPE_MESSAGE: &str =
+    "if NONE is specified as a blocked encryption type, it must be the only entry in the list";
+
+/// The `<ArgumentName>` that refusal names the refused set by: the element each entry of the
+/// list arrived in, as the API publishes it (`BlockedEncryptionTypes$EncryptionType`, whose
+/// `xmlName` is the element restXml writes each entry under).
+/// The `<ArgumentName>` that refusal names the refused set by: the element the list arrived in,
+/// as the API publishes it (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — the container
+/// the value was written in, which is how every other refusal of this service names a member of
+/// a request document (`crate::state::WebsiteConfigurationRejection::argument`).
+const BLOCKED_ENCRYPTION_TYPES_ARGUMENT: &str = "BlockedEncryptionTypes";
 
 /// The status `ExpectedBucketOwner` names for a mismatch: "the request fails with the HTTP
 /// status code 403 Forbidden (access denied)".

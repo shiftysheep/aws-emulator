@@ -133,8 +133,11 @@ fn rows() -> Vec<(String, Value)> {
             }),
         ),
         (
-            "a definition carrying nothing but its data source".to_string(),
-            json!({"dataSourceName": DATA_SOURCE}),
+            "a definition carrying its data source and the one template it runs".to_string(),
+            json!({
+                "dataSourceName": DATA_SOURCE,
+                "requestMappingTemplate": "{\"version\": \"2018-05-29\", \"bare\": true}",
+            }),
         ),
     ];
     // One row per conflict-resolution strategy crossed with each detection strategy: the

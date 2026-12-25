@@ -28,9 +28,11 @@
 //! window the signer wrote — before the serving route runs. WHICH image it then leads to is
 //! decided by the catalog: an asset no entry is published under is served nothing.
 
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
-use ::smithy_server_runtime::{http, SignedUrlRequest, UrlSigner};
+use ::smithy_server_runtime::{http, SignedUrl, SignedUrlRequest, UrlSigner};
 
 /// The signing name this service's requests are signed under, which an address on this
 /// emulator's base URL is signed with so the router resolves it back to this service (the
@@ -70,6 +72,44 @@ const ICON_FILE_NAME: &str = "default.png";
 /// response does not stay fetchable indefinitely.
 const ICON_URL_VALIDITY: Duration = Duration::from_secs(60 * 60);
 
+/// How much of [`ICON_URL_VALIDITY`] an address this emulator already published must have
+/// left for it to be published again: half of it, so a portal reading the catalog is always
+/// handed an address with a usable window ahead of it, and the address it is handed changes
+/// only once that window has been used up rather than once the clock has ticked.
+const ICON_URL_REPUBLISH_MARGIN: Duration = Duration::from_secs(60 * 30);
+
+/// The signed addresses this emulator has already published, keyed by the endpoint they were
+/// published on and the asset they address.
+///
+/// A SigV4 query signature covers the instant it was made at, so signing one address twice in
+/// two different seconds yields two different URLs — and a read must not change what a later
+/// caller sees: the two provider reads report one entry's icon at ONE address, not at a new
+/// one per call. So the address published for an asset is kept and published again while it
+/// stays usable ([`ICON_URL_REPUBLISH_MARGIN`]). This holds no catalog data and nothing a
+/// caller supplied — only the address this emulator has already handed out, which is what
+/// makes two reads agree.
+///
+/// Keyed by the endpoint as well, because the address has to lead back to the endpoint the
+/// caller is already talking to and one process can serve more than one emulator; and bounded
+/// by [`MAX_PUBLISHED_ICON_URLS`], so it cannot grow with the endpoints a process serves.
+static PUBLISHED_ICON_URLS: Mutex<BTreeMap<(String, String), PublishedIconUrl>> =
+    Mutex::new(BTreeMap::new());
+
+/// How many published addresses are held at once: one per catalog entry on each of a handful
+/// of endpoints, which is every address a single emulator ever publishes. Reaching it means a
+/// process has served more endpoints than that, and the held addresses are dropped — the next
+/// read then publishes freshly signed ones.
+const MAX_PUBLISHED_ICON_URLS: usize = super::BUILT_IN_APPLICATION_PROVIDERS.len() * 8;
+
+/// One address this emulator has published, and the instant its signature stops verifying.
+#[derive(Debug, Clone)]
+struct PublishedIconUrl {
+    /// The URL text, exactly as it was reported.
+    url: String,
+    /// When the signature on it stops verifying.
+    expires_at: SystemTime,
+}
+
 /// The path this emulator serves the icon of the catalog entry whose asset is `asset_id` at,
 /// decoded, as the signer takes it.
 ///
@@ -104,11 +144,14 @@ pub fn icon_asset_in_path(segments: &[String]) -> Option<&str> {
 /// `DisplayData$IconUrl` for the catalog entry whose icon asset id is `asset_id`: the signed
 /// address of [`provider_icon_path`] on this emulator's base URL.
 ///
-/// Signed per read rather than stored, because it is a TIME-LIMITED address
-/// ([`ICON_URL_VALIDITY`]) of the emulator that is serving it: the authority is the one this
-/// emulator is reached on when the read happens, which the catalog cannot know, and the window
-/// has to start at the read rather than at whenever the catalog was written. The icon the
-/// address leads to is the entry's own either way ([`provider_icon`]).
+/// The address is of the emulator that is SERVING the read — the authority is the one this
+/// emulator is reached on, which the catalog cannot know — and it is time-limited
+/// ([`ICON_URL_VALIDITY`]), so it is signed here rather than stored in the catalog. The
+/// address a read reports is nevertheless the SAME one the next read reports: the published
+/// address is held ([`PUBLISHED_ICON_URLS`]) and published again while it is still usable,
+/// because a signature covers the second it was made in and a read must not change what a
+/// later caller sees. The icon the address leads to is the entry's own either way
+/// ([`provider_icon`]).
 ///
 /// `None` when the address cannot be signed, which leaves the optional member absent rather
 /// than reporting a URL that leads nowhere.
@@ -116,10 +159,71 @@ pub fn icon_asset_in_path(segments: &[String]) -> Option<&str> {
 pub fn provider_icon_url(signer: &UrlSigner, asset_id: &str) -> Option<String> {
     let path = provider_icon_path(asset_id);
     let request = SignedUrlRequest::new(http::Method::GET, ICON_SIGNING_NAME, &path);
-    signer
-        .sign(request, ICON_URL_VALIDITY)
-        .ok()
-        .map(|url| url.as_str().to_string())
+    let signed = signer.sign(request, ICON_URL_VALIDITY).ok()?;
+    Some(published_icon_url(asset_id, &signed))
+}
+
+/// The address this emulator publishes for `asset_id` given `signed`, the address it has just
+/// signed for it: the one it published before, while that one has at least
+/// [`ICON_URL_REPUBLISH_MARGIN`] left, and otherwise `signed` itself, which becomes the
+/// published address from now on.
+///
+/// The endpoint comes from the freshly signed address, so an emulator reached on another
+/// authority publishes an address on ITS authority and never one the caller cannot fetch.
+fn published_icon_url(asset_id: &str, signed: &SignedUrl) -> String {
+    published_icon_url_at(
+        asset_id,
+        signed.as_str(),
+        signed.expires_at(),
+        SystemTime::now(),
+    )
+}
+
+/// The decision itself, with the instants it turns on given rather than read: `fresh` is the
+/// address just signed, `expires_at` when its signature stops verifying, and `now` the instant
+/// the read happens at.
+fn published_icon_url_at(
+    asset_id: &str,
+    fresh: &str,
+    expires_at: SystemTime,
+    now: SystemTime,
+) -> String {
+    let Some(endpoint) = signed_endpoint(fresh) else {
+        return fresh.to_string();
+    };
+    let key = (endpoint, asset_id.to_string());
+    let mut published = PUBLISHED_ICON_URLS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(held) = published.get(&key) {
+        let usable = held
+            .expires_at
+            .duration_since(now)
+            .is_ok_and(|left| left >= ICON_URL_REPUBLISH_MARGIN);
+        if usable {
+            return held.url.clone();
+        }
+    }
+    if published.len() >= MAX_PUBLISHED_ICON_URLS {
+        published.clear();
+    }
+    published.insert(
+        key,
+        PublishedIconUrl {
+            url: fresh.to_string(),
+            expires_at,
+        },
+    );
+    fresh.to_string()
+}
+
+/// The endpoint `url` addresses — its scheme and authority — or `None` for a URL that names
+/// neither, which is no endpoint a published address could be held under.
+fn signed_endpoint(url: &str) -> Option<String> {
+    let parsed = url.parse::<http::Uri>().ok()?;
+    let scheme = parsed.scheme_str()?;
+    let authority = parsed.authority()?;
+    Some(format!("{scheme}://{authority}"))
 }
 
 /// The asset id this emulator publishes the icon of the catalog entry `provider_id` under,
@@ -165,6 +269,117 @@ mod tests {
 
     /// The first eight bytes of every PNG file, which is what the `.png` address serves.
     const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+    /// RULE: the address published for one asset on one endpoint is the SAME address the next
+    /// read publishes, while that address is still usable — so a read does not change what a
+    /// later caller sees, even though each signature is made in the second it was made in.
+    ///
+    /// The rows differ along what the rule turns on: how far apart two reads are, which asset
+    /// is addressed, which endpoint the emulator is reached on, and how much of the published
+    /// address's window is left when it is read again — including each side of the
+    /// republishing margin.
+    #[test]
+    fn one_assets_address_is_published_again_while_it_stays_usable() {
+        // Assets of this test's own, because the published addresses are the process's: the
+        // rows must not be read against another test's.
+        let asset = "aaaa000000000001";
+        let other_asset = "aaaa000000000002";
+        let signed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let expires_at = signed_at + ICON_URL_VALIDITY;
+        let first = address_signed_as(TEST_ENDPOINT, asset, 1);
+        let published = published_icon_url_at(asset, &first, expires_at, signed_at);
+        assert_eq!(
+            published, first,
+            "case \"the first read\": the freshly signed address must be published, got \
+             {published:?}"
+        );
+
+        // Every row reads the SAME asset with a freshly signed address, at an instant inside
+        // the window the published address carries, and must be answered that address.
+        for (case, read_at) in [
+            ("the same second", signed_at),
+            ("a second later", signed_at + Duration::from_secs(1)),
+            ("a minute later", signed_at + Duration::from_secs(60)),
+            (
+                "with exactly the republishing margin left",
+                expires_at - ICON_URL_REPUBLISH_MARGIN,
+            ),
+        ] {
+            let fresh = address_signed_as(TEST_ENDPOINT, asset, 2);
+            let published = published_icon_url_at(asset, &fresh, expires_at, read_at);
+            assert_eq!(
+                published, first,
+                "case {case:?}: the address already published must be published again, got \
+                 {published:?}"
+            );
+        }
+
+        // Another asset is its own address, and so is the same asset on another endpoint:
+        // what is held is one address per asset per endpoint.
+        let other = address_signed_as(TEST_ENDPOINT, other_asset, 1);
+        let published = published_icon_url_at(other_asset, &other, expires_at, signed_at);
+        assert_eq!(
+            published, other,
+            "case \"another asset\": an asset must be published at its own address, got \
+             {published:?}"
+        );
+        let elsewhere = address_signed_as("https://127.0.0.1:4566", asset, 1);
+        let published = published_icon_url_at(asset, &elsewhere, expires_at, signed_at);
+        assert_eq!(
+            published, elsewhere,
+            "case \"another endpoint\": the address must lead back to the endpoint it was \
+             signed for, got {published:?}"
+        );
+
+        // And once the published address has less than the margin left, the freshly signed one
+        // is published instead, so a caller is never handed an address about to expire. A
+        // freshly signed address carries a fresh window, as the signer gives it.
+        let fresh = address_signed_as(TEST_ENDPOINT, asset, 3);
+        let read_at = expires_at - ICON_URL_REPUBLISH_MARGIN + Duration::from_secs(1);
+        let refreshed_expiry = read_at + ICON_URL_VALIDITY;
+        let published = published_icon_url_at(asset, &fresh, refreshed_expiry, read_at);
+        assert_eq!(
+            published, fresh,
+            "case \"one second past the republishing margin\": expected the freshly signed \
+             address, got {published:?}"
+        );
+        // Which is then the address published from then on.
+        let later = address_signed_as(TEST_ENDPOINT, asset, 4);
+        let published = published_icon_url_at(asset, &later, refreshed_expiry, read_at);
+        assert_eq!(
+            published, fresh,
+            "case \"after republishing\": the newly published address must be the one published \
+             again, got {published:?}"
+        );
+    }
+
+    /// The endpoint the rows above are published on.
+    const TEST_ENDPOINT: &str = "https://emulator.invalid";
+
+    /// One signed address of `asset_id` on `endpoint`, in the shape the signer writes: the
+    /// asset's own path with a signed query, whose signature differs per `signature` — which
+    /// is what makes two signings of one address two different URLs.
+    fn address_signed_as(endpoint: &str, asset_id: &str, signature: u8) -> String {
+        format!(
+            "{endpoint}{}?X-Amz-Signature={signature:064}",
+            provider_icon_path(asset_id)
+        )
+    }
+
+    /// RULE: a URL naming no endpoint is published as it is — nothing is held under an
+    /// endpoint that cannot be read, so no caller is handed another endpoint's address.
+    #[test]
+    fn an_address_naming_no_endpoint_is_published_as_it_is() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for case in ["/applicationProviders/app-x/icons/default.png", "", "::::"] {
+            let published =
+                published_icon_url_at("aaaa000000000003", case, now + ICON_URL_VALIDITY, now);
+            assert_eq!(
+                published, case,
+                "case {case:?}: expected the address itself, got {published:?}"
+            );
+        }
+    }
 
     /// RULE: every entry of the published catalog publishes an icon under an asset of its own,
     /// at the path this emulator serves that asset's icon at — and the fetch of that path is

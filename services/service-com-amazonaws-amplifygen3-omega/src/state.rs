@@ -18,7 +18,9 @@
 //!
 //! The Git provider accounts this account is connected to are a second root, beside the
 //! apps: they are addressed by the provider and the owner rather than by an app, and the
-//! operations that read a connected repository answer from [`git_connections`].
+//! operations that read a connected repository answer from [`git_connections`]. The
+//! network connectors are a third, addressed by their own names, and live in
+//! [`network_connectors`].
 
 pub mod access_control;
 pub mod access_log_delivery;
@@ -26,6 +28,8 @@ pub mod branches;
 pub mod environment_updates;
 pub mod git_connections;
 pub mod identity_provider;
+pub mod network_connectors;
+pub mod plan_violations;
 pub mod source_uploads;
 
 use std::collections::BTreeMap;
@@ -70,10 +74,20 @@ pub use identity_provider::{
     DEFAULT_REFRESH_TOKEN_STRATEGY, IDENTITY_PROVIDER_ACTIVATION_SPAN,
     IDENTITY_PROVIDER_STATUS_ACTIVE, IDENTITY_PROVIDER_STATUS_UPDATING,
 };
+pub use network_connectors::{
+    network_connector_arn, network_connector_exists_message,
+    network_connector_not_found_message, too_many_network_connectors_message, NetworkConnector,
+    MAX_NETWORK_CONNECTORS, NETWORK_CONNECTOR_SETTLE_SPAN, NETWORK_CONNECTOR_STATUS_ACTIVE,
+    NETWORK_CONNECTOR_STATUS_CREATING,
+};
 pub use environment_updates::{
     enables_access_log_delivery, enables_database_log_delivery, enables_waf_log_delivery,
     merge_environment_backend, merge_environment_network, merge_environment_web,
     only_turns_off_backend_logs, updated_environment_source, updated_waf_log_configs,
+};
+pub use plan_violations::{
+    plan_limits, plan_limits_unavailable_message, violation_code_rank, PlanLimits,
+    MAX_PLAN_VIOLATIONS, PLAN_TIER_BASIC, PLAN_TIER_PRO, VIOLATION_CODES,
 };
 
 use crate::ops::types::{
@@ -85,8 +99,8 @@ use crate::ops::types::{
     DatabaseConfig, DatabaseConfigRequest, EnvironmentBackend, EnvironmentBackendConfigRequest,
     EnvironmentAliasConfig, EnvironmentGitSource, EnvironmentNetworkConfig,
     EnvironmentNetworkConfigRequest, EnvironmentSourceConfig, EnvironmentWebConfig,
-    EnvironmentWebConfigRequest, GradualRolloutConfig, PresetConfig, SkewProtectionConfig,
-    WafConfig, WafLogConfig,
+    EnvironmentWebConfigRequest, GetEnvironmentOutput, GradualRolloutConfig, PresetConfig,
+    SkewProtectionConfig, WafConfig, WafLogConfig,
 };
 
 /// The ARN namespace and SigV4 signing name of this service (`OPERATIONS.md`, the
@@ -252,6 +266,12 @@ pub struct ComAmazonawsAmplifygen3OmegaState {
     /// Empty until a connection is made, which is what makes a read of a repository answer
     /// the modelled `GitConnectionDisconnectedException`.
     pub git_connections: BTreeMap<(String, String), GitConnection>,
+    /// Every network connector this account holds, keyed by the name it is addressed by
+    /// — the VPC access an app's environments reach their own resources through
+    /// ([`network_connectors`]). A third root beside the apps and the Git connections,
+    /// because a connector is addressed by its own name rather than through an app, and a
+    /// `BTreeMap` for the same reason as [`Self::apps`].
+    pub network_connectors: BTreeMap<String, NetworkConnector>,
     /// The secret this store's continuation tokens are authenticated under, drawn from
     /// the system's randomness when the store is created.
     page_tokens: PageTokenKey,
@@ -288,18 +308,31 @@ impl ComAmazonawsAmplifygen3OmegaState {
         self.page_tokens
     }
 
+    /// The network connector `network_connector_name` addresses, or `None` when this
+    /// account holds none under that name.
+    pub fn network_connector(&self, network_connector_name: &str) -> Option<&NetworkConnector> {
+        self.network_connectors.get(network_connector_name)
+    }
+
     /// The tags carried by the resource `resource_arn` addresses, or `None` when this
     /// store holds no resource under that ARN.
     ///
     /// The tagging surface addresses a resource by the ARN it was MINTED with
     /// (`ListTagsForResource`, `TagResource` and `UntagResource` all bind
     /// `resourceArn`), so the lookup matches the ARN each stored resource reports —
-    /// [`App::app_arn`] and [`Environment::environment_arn`], the two resource classes
-    /// this service stores tags on — rather than taking a name apart from the ARN's
-    /// text. An ARN of another service, another region or another account therefore
+    /// [`App::app_arn`], [`Environment::environment_arn`] and
+    /// [`NetworkConnector::network_connector_arn`], the resource classes this service
+    /// stores tags on — rather than taking a name apart from the ARN's text. An ARN of another service, another region or another account therefore
     /// resolves to nothing, exactly as one naming a resource that was never created or
     /// has been deleted does.
     pub fn resource_tags(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
+        if let Some(connector) = self
+            .network_connectors
+            .values()
+            .find(|connector| connector.network_connector_arn == resource_arn)
+        {
+            return Some(&connector.tags);
+        }
         self.apps.values().find_map(|app| {
             if app.app_arn == resource_arn {
                 return Some(&app.tags);
@@ -476,6 +509,35 @@ impl Environment {
     /// list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
     pub fn reported_waf_log_configs(&self) -> Option<Vec<WafLogConfig>> {
         (!self.waf_log_configs.is_empty()).then(|| self.waf_log_configs.clone())
+    }
+
+    /// This environment's REPRESENTATION: the member set `GetEnvironmentResponse` models
+    /// (`smithy_query query="operation" operation="GetEnvironment"`), built from what is
+    /// stored right now.
+    ///
+    /// Derived here rather than in each handler, so every operation that answers with an
+    /// environment — the read of it, and the update that has just changed it — reports one
+    /// stored environment identically.
+    pub fn reported(&self) -> GetEnvironmentOutput {
+        GetEnvironmentOutput {
+            app_name: self.app_name.clone(),
+            environment_name: self.environment_name.clone(),
+            environment_arn: self.environment_arn.clone(),
+            r#type: self.environment_type.clone(),
+            environment_role_arn: self.environment_role_arn.clone(),
+            environment_role_permission_mode: self.environment_role_permission_mode.clone(),
+            source_config: self.source_config.clone(),
+            // "Omitted when the environment has no WAF log configuration", which is every
+            // environment until `UpdateEnvironment` states one — and what keeps the
+            // reported list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
+            waf_log_configs: self.reported_waf_log_configs(),
+            gradual_rollout_config: Some(self.gradual_rollout_config.clone()),
+            web: Some(self.web.clone()),
+            backend: self.backend.clone(),
+            network_config: Some(self.network_config.clone()),
+            created_at: wire_timestamp(self.created_at),
+            updated_at: Some(wire_timestamp(self.updated_at)),
+        }
     }
 }
 
@@ -657,6 +719,17 @@ pub fn access_controls_sequence(app_name: &str) -> String {
 /// over a different collection.
 pub fn environments_sequence(app_name: &str) -> String {
     format!("apps/{app_name}/environments")
+}
+
+/// The sequence `ListPlanViolations` pages over: the violations the account's resources
+/// raise against ONE target plan.
+///
+/// The plan is part of the sequence, for the same reason an app's name is part of
+/// [`environments_sequence`]: the violations against one tier are a different listing from
+/// those against another, so a token issued while walking one tier names no position in the
+/// other and is refused there.
+pub fn plan_violations_sequence(target_plan: &str) -> String {
+    format!("plan-violations/{target_plan}")
 }
 
 /// The page size a listing serves: what the request asked for, or [`MAX_PAGE_SIZE`]

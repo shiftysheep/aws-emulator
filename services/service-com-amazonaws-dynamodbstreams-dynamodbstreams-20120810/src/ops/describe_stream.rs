@@ -6,6 +6,13 @@
 //! narrowed by `ShardFilter`. An ARN no stream is registered under is
 //! `ResourceNotFoundException`, never a success with an empty description.
 //!
+//! The report is served only to a caller the policies in force ADMIT: the stream's own
+//! resource-based policy and the caller's identity-based policies are evaluated for
+//! `dynamodb:DescribeStream` on the stream's ARN before anything about the stream is
+//! reported, and a caller neither admits is refused `AccessDeniedException`
+//! ([`crate::state::authorization`]). The decision is taken ahead of the lookup, as IAM
+//! takes it, so an unauthorized caller is told nothing about which streams exist.
+//!
 //! A `StreamArn` that is not WRITTEN as a stream's ARN is refused before that lookup
 //! runs (`ValidationException`): it names no stream anywhere, so reporting it as a
 //! resource that happens to be missing would tell a polling consumer to wait for
@@ -192,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at this instant whether or not anybody called — a stream past the
         // documented 24 hours of its disable is gone, so it is not described as if
         // it were still there.
-        let _ = ctx;
+        //
         // The SHAPE of the identifier this request names, decided before anything is
         // looked up: a value that is not written as a stream's ARN names no stream in
         // any account, so it is a permanent fault in the request rather than a
@@ -204,6 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::INVALID_STREAM_ARN,
             ));
         }
+        // WHO this request speaks for, resolved before this service's store is locked:
+        // the STS and IAM stores are never reached while this service's guard is held.
+        let caller = crate::state::authorization::request_caller(&*self.engine, ctx);
+        let action = crate::state::authorization::action(ctx, Self::NAME);
         let now = std::time::SystemTime::now();
         // The bound the service enforces on this request's parameters, which the model
         // does not express (`Limit` is declared 1.. with no maximum): a page wider than
@@ -223,6 +234,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut guard = state.lock();
         guard.materialize_due_expiries(now);
+
+        // Whether the policies in force let this caller describe the stream it named,
+        // decided BEFORE the stream is resolved: AWS authorizes at the IAM layer ahead of
+        // the service, so a caller nothing admits learns nothing about whether the stream
+        // is there. The stream's own document is the one it carries at this instant, and a
+        // stream this service does not hold carries none.
+        if let Some(denial) = crate::state::authorization::stream_denial(
+            &caller,
+            &action,
+            &input.stream_arn,
+            guard
+                .stream(&input.stream_arn)
+                .and_then(|stream| stream.resource_policy.as_ref()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
 
         let stream = guard.stream(&input.stream_arn).ok_or_else(|| {
             DescribeStreamErrorModeled::ResourceNotFoundException(ResourceNotFoundException {

@@ -17,7 +17,9 @@
 
 use serde_json::{json, Value};
 
-use super::report_definition_lifecycle::{error_code, minimal_definition, Cur};
+use super::report_definition_lifecycle::{
+    error_code, error_message_text, minimal_definition, Cur,
+};
 
 /// The per-report tag maximum, from the modelled `Tag` doc quoted in the module header.
 const LIMIT: usize = 50;
@@ -26,17 +28,6 @@ const LIMIT: usize = 50;
 /// it is about and the limit that was crossed.
 fn shared_prefix() -> String {
     format!("Tags: a report definition can hold at most {LIMIT} tags; ")
-}
-
-/// The `message` member of an error body, under either spelling: the model names the
-/// member `Message`, and the JSON protocols render an error message member lowercase.
-fn error_message(body: &Value) -> String {
-    ["Message", "message"]
-        .into_iter()
-        .find_map(|key| body.get(key))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
 }
 
 /// `count` tags whose keys all differ, prefixed so two sets can be made disjoint.
@@ -72,7 +63,7 @@ async fn the_create_path_refuses_tags_past_the_per_report_limit() {
             error_code(&body)
         );
         let expected = format!("{}the request supplies {supplied}.", shared_prefix());
-        let actual = error_message(&body);
+        let actual = error_message_text(&body);
         assert_eq!(
             actual, expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -131,7 +122,7 @@ async fn the_merge_path_refuses_tags_past_the_per_report_limit() {
             shared_prefix(),
             held + fresh
         );
-        let actual = error_message(&body);
+        let actual = error_message_text(&body);
         assert_eq!(
             actual, expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -188,7 +179,7 @@ async fn both_paths_state_the_limit_the_same_way() {
 
     let prefix = shared_prefix();
     for (path, body) in [("PutReportDefinition", created), ("TagResource", merged)] {
-        let actual = error_message(&body);
+        let actual = error_message_text(&body);
         assert!(
             actual.starts_with(&prefix),
             "path {path:?}: expected the refusal to open with {prefix:?}, got {actual:?}"

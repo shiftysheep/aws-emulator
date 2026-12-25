@@ -91,7 +91,17 @@ async fn start_build_batch_requires_the_project_to_carry_a_batch_configuration()
         ),
         (
             "a buildBatchConfig carrying every member",
-            json!({"buildBatchConfig": {
+            json!({
+                // `batchReportMode` says how the batch's build statuses are reported to the
+                // source provider, which CodeBuild accepts only for a project whose source
+                // reports them — so the row that carries every member carries such a source.
+                "source": {
+                    "type": "GITHUB",
+                    "location": "https://github.com/example/repo",
+                    "buildspec": "version: 0.2",
+                    "reportBuildStatus": true,
+                },
+                "buildBatchConfig": {
                 "serviceRole": "arn:aws:iam::000000000000:role/service-role/batch",
                 "combineArtifacts": true,
                 "timeoutInMins": 2160,

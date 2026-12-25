@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartDiscovery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartDiscovery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartDiscovery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: starts the API discovery process for the discovery configuration its `id`
+//! names — the account's singleton — by putting every source that configuration names
+//! into the non-terminal `PROVISIONING` state, from which the clock carries it to
+//! `RUNNING`. Refuses with `ResourceNotFoundException` while the account holds no such
+//! configuration, and with `BadRequestException` for an `id` that is not a discovery
+//! configuration ARN at all.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +167,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartDiscovery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartDiscoveryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartDiscovery"))
+        // The configuration a start reaches is the one `id` names; the request carries
+        // nothing else, so `ctx` is only metadata here.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(StartDiscoveryErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        // `id` is "the identifier of the discovery configuration to start … today this is
+        // the configuration ARN", so a value outside `DiscoveryConfigurationArn`'s form
+        // identifies no configuration of any account: the field failed validation rather
+        // than naming a resource that is missing.
+        if !crate::state::is_discovery_configuration_arn(&input.id) {
+            return Err(StartDiscoveryErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: crate::state::DISCOVERY_CONFIGURATION_ID_INVALID_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // The ARN carries the owner account id, so an id naming any configuration other
+        // than the one this account holds names a configuration this service holds none
+        // of — as does every id while no put has created one.
+        let Some(configuration) = store
+            .discovery_configuration
+            .as_mut()
+            .filter(|configuration| configuration.arn == input.id)
+        else {
+            return Err(StartDiscoveryErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::DISCOVERY_CONFIGURATION_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        configuration.start_discovery(now);
+        Ok(StartDiscoveryOutput)
     }
 }

@@ -104,6 +104,37 @@ fn rows() -> Vec<Row> {
                 20.0,
             )
         },
+        // The ORDER READ the same endpoint serves for a public CA, the row of that
+        // sub-class whose every published member the evidence states.
+        Row {
+            description: Some(
+                "The maximum number of GetOrder requests per second to an ACME endpoint \
+                 (Public CA).",
+            ),
+            period: PER_SECOND,
+            call_count: Some((ACM_USAGE_SERVICE, "GetOrder")),
+            ..row(
+                "acm",
+                "L-E5BD64C4",
+                "Rate of GetOrder requests (Public CA)",
+                25.0,
+            )
+        },
+        // The DOMAIN-VALIDATION delete, published at the figure the evidence states for its
+        // own code rather than at the one the endpoint's other writes carry.
+        Row {
+            description: Some(
+                "The maximum number of DeleteAcmeDomainValidation API requests per second.",
+            ),
+            period: PER_SECOND,
+            call_count: Some((ACM_USAGE_SERVICE, "DeleteAcmeDomainValidation")),
+            ..row(
+                "acm",
+                "L-A1BB525F",
+                "Rate of DeleteAcmeDomainValidation API requests",
+                5.0,
+            )
+        },
         // The NEW-ORDER request the same endpoint serves for a public CA: the second name
         // form of that class, whose sentence names the CA kind capitalised.
         Row {
@@ -225,6 +256,60 @@ fn rows() -> Vec<Row> {
                 50.0,
             )
         },
+        // The TAG-writing and REGISTRY-update rates, the two rows the registry publishes as
+        // hard limits at the rate of its record operations.
+        Row {
+            unit: "Count/Second",
+            adjustable: false,
+            description: Some(
+                "The maximum number of TagResource API requests per second per account per \
+                 Region",
+            ),
+            period: PER_SECOND,
+            call_count: Some((AGENT_REGISTRY_USAGE_SERVICE, "TagResource")),
+            ..row(
+                "agent-registry",
+                "L-51701B73",
+                "TagResource requests per second",
+                10.0,
+            )
+        },
+        Row {
+            unit: "Count/Second",
+            adjustable: false,
+            description: Some(
+                "The maximum number of UpdateRegistry API requests per second per account \
+                 per Region",
+            ),
+            period: PER_SECOND,
+            call_count: Some((AGENT_REGISTRY_USAGE_SERVICE, "UpdateRegistry")),
+            ..row(
+                "agent-registry",
+                "L-FA4ADD41",
+                "UpdateRegistry requests per second",
+                5.0,
+            )
+        },
+        // The KEYWORD share of the discoverable-record search rate, whose published sentence
+        // states the search type the counted requests carry.
+        Row {
+            unit: "Count/Second",
+            description: Some(
+                "The maximum number of SearchDiscoverableRegistryRecords API requests with \
+                 searchType KEYWORD per second per account per Region",
+            ),
+            period: PER_SECOND,
+            call_count: Some((
+                AGENT_REGISTRY_USAGE_SERVICE,
+                "SearchDiscoverableRegistryRecords KEYWORD",
+            )),
+            ..row(
+                "agent-registry",
+                "L-181BC0B0",
+                "SearchDiscoverableRegistryRecords KEYWORD requests per second",
+                50.0,
+            )
+        },
         // aidevops — the two ORGANIZATION planes of an agent space, counted in this
         // service's own `Count` unit, the second with the whole counting rule its sentence
         // states.
@@ -304,10 +389,14 @@ fn rows() -> Vec<Row> {
             )
         },
         // The ADAPTER-VERSION create, the one Textract row published as a hard limit and
-        // the smallest limit of this table; no source states its own sentence, so only the
-        // modelled bound is pinned on the text.
+        // the smallest limit of this table, whose published sentence names the operation
+        // with no article before it.
         Row {
             adjustable: false,
+            description: Some(
+                "The maximum number of transactions per second for CreateAdapterVersion API \
+                 that you can perform in this account in the current region.",
+            ),
             period: PER_SECOND,
             call_count: Some((TEXTRACT_USAGE_SERVICE, "CreateAdapterVersion")),
             ..row(
@@ -317,9 +406,45 @@ fn rows() -> Vec<Row> {
                 1.0,
             )
         },
+        // The asynchronous DOCUMENT-ANALYSIS start, the second row of the async class.
+        Row {
+            description: Some(
+                "The maximum number of transactions per second for the StartDocumentAnalysis \
+                 asynchronous API that you can perform in this account in the current \
+                 region.",
+            ),
+            period: PER_SECOND,
+            call_count: Some((TEXTRACT_USAGE_SERVICE, "StartDocumentAnalysis")),
+            ..row(
+                "textract",
+                "L-5E3A5D59",
+                "StartDocumentAnalysis throttle limit in transactions per second",
+                25.0,
+            )
+        },
         // trustedadvisor — the organization-recommendation plane: three hard rate limits,
         // each metered under the dimension value `AWS/Usage` publishes this service's call
-        // counts with.
+        // counts with, beside the recommendation-resource EXCLUSION update of the same
+        // class.
+        Row {
+            adjustable: false,
+            description: Some(
+                "The maximum number of BatchUpdateRecommendationResourceExclusion API \
+                 requests per second that you can perform in this account in the current \
+                 Region.",
+            ),
+            period: PER_SECOND,
+            call_count: Some((
+                TRUSTED_ADVISOR_USAGE_SERVICE,
+                "BatchUpdateRecommendationResourceExclusion",
+            )),
+            ..row(
+                "trustedadvisor",
+                "L-D3882A59",
+                "Rate of BatchUpdateRecommendationResourceExclusion API requests",
+                5.0,
+            )
+        },
         Row {
             adjustable: false,
             description: Some(
@@ -372,7 +497,7 @@ fn rows() -> Vec<Row> {
                 "trustedadvisor",
                 "L-F3925B4D",
                 "Rate of UpdateOrganizationRecommendationLifecycle API requests",
-                10.0,
+                2.0,
             )
         },
         // verifiedpermissions — the identity-source delete, whose own NAME states the Region
@@ -390,9 +515,10 @@ fn rows() -> Vec<Row> {
             )
         },
         // The POLICY-STORE create, the one row of this catalog counted for the ACCOUNT and
-        // published as a hard limit.
+        // published as a hard limit: its published sentence names no plane at all.
         Row {
             adjustable: false,
+            description: Some("The maximum number of CreatePolicyStore requests per second."),
             ..row(
                 "verifiedpermissions",
                 "L-3F1C6115",
@@ -414,16 +540,38 @@ fn rows() -> Vec<Row> {
             "UpdatePolicyTemplate requests per second per Region per policy store",
             10.0,
         ),
-        // The policy-store ALIAS read, the one row of this catalog whose name states the
-        // policy store without a Region.
+        // The policy-store ALIAS read, published for the same plane as the rest of this
+        // catalog's policy-store rows.
         row(
             "verifiedpermissions",
             "L-B45950D5",
-            "GetPolicyStoreAlias requests per second per policy store",
+            "GetPolicyStoreAlias requests per second per Region per policy store",
             10.0,
         ),
+        // The AUTHORIZATION decision, the largest rate this service publishes.
+        Row {
+            description: Some(
+                "The maximum number of IsAuthorized requests per second per policy store.",
+            ),
+            ..row(
+                "verifiedpermissions",
+                "L-771544C7",
+                "IsAuthorized requests per second per Region per policy store",
+                200.0,
+            )
+        },
         // voiceid — the three per-DOMAIN planes whose own sentence the evidence states,
         // each wording what a caller may do with what the plane counts.
+        Row {
+            description: Some(
+                "The maximum number of domains you can create in this account per region.",
+            ),
+            ..row("voiceid", "L-CF9F1A9B", "Domains per region", 3.0)
+        },
+        Row {
+            description: Some("The maximum number of fraudsters you can have per watchlist."),
+            ..row("voiceid", "L-6DD2993B", "Fraudsters per watchlist", 500.0)
+        },
         Row {
             description: Some("The maximum number of watchlists you can have per domain."),
             ..row("voiceid", "L-3790424B", "Watchlists per domain", 3.0)

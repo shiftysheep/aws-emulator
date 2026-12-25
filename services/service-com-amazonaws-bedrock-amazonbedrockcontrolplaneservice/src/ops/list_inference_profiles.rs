@@ -187,16 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // The listing is scoped to the project `projectIdentifier` names, so that scope has
-        // to resolve before anything is reported: an identifier naming no project of this
-        // account is a request this service cannot serve rather than a resource to report
-        // missing — and this operation models no `ResourceNotFoundException` at all — so it
-        // is the modelled `ValidationException` carrying the project family's own fixed
-        // sentence.
+        // to resolve AND be active before anything is reported: "a project that doesn't exist
+        // or is archived causes a `ValidationException`" — and this operation models no
+        // `ResourceNotFoundException` at all — so either half of that rule is the modelled
+        // `ValidationException` carrying the project family's own fixed sentence for the half
+        // it broke.
         if let Some(project) = input.project_identifier.as_deref() {
-            if !store.project_scope_exists(project, &region) {
+            if let Some(sentence) = store.project_scope_refusal(project, &region) {
                 return Err(
                     ListInferenceProfilesErrorModeled::ValidationException(ValidationException {
-                        message: Some(crate::state::project_not_found_message()),
+                        message: Some(sentence.to_string()),
                     })
                     .into(),
                 );

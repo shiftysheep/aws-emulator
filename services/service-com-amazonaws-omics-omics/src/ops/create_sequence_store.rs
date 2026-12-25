@@ -317,6 +317,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // addresses as a bucket, so it is assigned here, once, and both halves of the
         // store's S3 access metadata are read off that one alias from then on.
         let bucket_alias = crate::state::sequence_store_bucket_alias(&id);
+        // The ARN of the access point those objects are reached through is assigned
+        // beside the alias, in the region this create was signed for, so both halves
+        // of the store's S3 access metadata name one access point.
+        let access_point_arn = crate::state::sequence_store_access_point_arn(&region, &id);
         let store = crate::state::SequenceStore {
             arn: crate::state::sequence_store_arn(&region, &id),
             id: id.clone(),
@@ -342,7 +346,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The ARN of the access point those objects are reached through is assigned
             // beside the alias, in the region this create was signed for, so both halves
             // of the store's S3 access metadata name one access point.
-            s3_access_point_arn: crate::state::sequence_store_access_point_arn(&region, &id),
+            s3_access_point_arn: access_point_arn.clone(),
+            // That access point controls access through a resource policy from the moment
+            // it exists, so the store is created carrying the owner-access document this
+            // service attaches to a new access point: `GetS3AccessPolicy` reports it until
+            // a put replaces it or a delete removes it.
+            s3_access_policy: Some(crate::state::S3AccessPolicy {
+                document: crate::state::default_sequence_store_s3_access_policy(
+                    &access_point_arn,
+                ),
+                // Attaching the store's own policy is not an update of it, the same rule
+                // this store's own `updateTime` follows.
+                update_time_ms: None,
+            }),
             s3_access_point_alias: bucket_alias,
             // A sequence store is usable as soon as its create answers — the same caller
             // can initiate an upload into it straight away — so it is created in the

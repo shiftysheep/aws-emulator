@@ -26,6 +26,9 @@
 
 pub mod acm_certificate_issuance;
 pub mod authorizer_cache;
+// Which `AuthorizerPayloadFormatVersion` an authorizer may carry, and the sentence each refusal
+// of that member carries — one rule for every writer of an authorizer.
+pub mod authorizer_payload_format;
 // Which `AuthorizerType` an api of each `ProtocolType` admits, and the sentence a request
 // naming another is refused with — one rule for both writers of an authorizer.
 pub mod authorizer_type;
@@ -856,13 +859,12 @@ pub const AUTHORIZER_TYPE_JWT: &str = "JWT";
 /// incoming request parameters."
 pub const AUTHORIZER_TYPE_REQUEST: &str = "REQUEST";
 
-/// The `AuthorizerPayloadFormatVersion` values the service accepts.
-///
-/// `StringWithLengthBetween1And64` carries no pattern, so the catalog is the member's
-/// own documentation rather than a modelled constraint
-/// (`CreateAuthorizer$AuthorizerPayloadFormatVersion`: "Supported values are 1.0 and
-/// 2.0").
-pub const AUTHORIZER_PAYLOAD_FORMAT_VERSIONS: &[&str] = &["1.0", "2.0"];
+/// Which `AuthorizerPayloadFormatVersion` an authorizer may carry, and the sentence each
+/// refusal of that member carries — see [`authorizer_payload_format`].
+pub use authorizer_payload_format::{
+    unsupported_payload_format_version_message, validate_authorizer_payload_format_version,
+    AUTHORIZER_PAYLOAD_FORMAT_VERSIONS,
+};
 
 /// The most deployments one api may hold, after which CreateDeployment is refused.
 ///
@@ -2202,7 +2204,8 @@ pub const AUTHORIZER_URI_REQUIRED_MESSAGE: &str =
 ///   function URI": the Lambda to invoke, so that type cannot authorize without it.
 /// * `AuthorizerPayloadFormatVersion` — "Specifies the format of the payload sent to an
 ///   HTTP API Lambda authorizer. Required for HTTP API Lambda authorizers. Supported
-///   values are 1.0 and 2.0."
+///   values are 1.0 and 2.0" ([`authorizer_payload_format`], which owns both clauses and
+///   words each refusal).
 /// * `AuthorizerResultTtlInSeconds` — "The time to live (TTL) for cached authorizer results,
 ///   in seconds. If it equals 0, authorization caching is disabled. If it is greater than 0,
 ///   API Gateway caches authorizer responses … Supported only for HTTP API Lambda
@@ -2256,25 +2259,18 @@ pub fn validate_authorizer_config(
         // [`jwt_identity_source`] owns and words the refusal of.
         jwt_identity_source::validate_jwt_identity_source(identity_source)?;
     }
-    if authorizer_type == AUTHORIZER_TYPE_REQUEST {
-        if authorizer_uri.is_none_or(str::is_empty) {
-            return Err(AUTHORIZER_URI_REQUIRED_MESSAGE.to_string());
-        }
-        if !is_websocket && payload_format_version.is_none_or(str::is_empty) {
-            return Err(format!(
-                "AuthorizerPayloadFormatVersion is required for an authorizer of type \
-                 {AUTHORIZER_TYPE_REQUEST} on an API whose ProtocolType is {protocol_type}"
-            ));
-        }
+    if authorizer_type == AUTHORIZER_TYPE_REQUEST && authorizer_uri.is_none_or(str::is_empty) {
+        return Err(AUTHORIZER_URI_REQUIRED_MESSAGE.to_string());
     }
-    if let Some(version) = payload_format_version {
-        if !AUTHORIZER_PAYLOAD_FORMAT_VERSIONS.contains(&version) {
-            return Err(format!(
-                "AuthorizerPayloadFormatVersion must be one of {}, got {version}",
-                AUTHORIZER_PAYLOAD_FORMAT_VERSIONS.join(", ")
-            ));
-        }
-    }
+    // And the PAYLOAD FORMAT that type's authorizer is invoked under on an api of the one
+    // protocol whose Lambda authorizers take a payload format at all, beside the catalog every
+    // stated value has to name ([`authorizer_payload_format`] owns both and words each
+    // refusal).
+    validate_authorizer_payload_format_version(
+        protocol_type,
+        authorizer_type,
+        payload_format_version,
+    )?;
     Ok(())
 }
 
@@ -3471,21 +3467,20 @@ pub struct DomainName {
     /// The resource's ARN, built once at create time from the request's region so it
     /// stays stable for the life of the resource.
     pub domain_name_arn: String,
-    /// The ADDRESS this record publishes for the endpoint that serves it, settled by the
+    /// The NAME this record publishes for the endpoint that serves it, settled by the
     /// create and stable across every update: it is what a caller is handed to reach the
     /// domain name, so changing a certificate or a routing mode cannot move it.
     ///
-    /// The value is the `host:port` of the socket THIS RECORD is served on where this
-    /// emulator could open one ([`domain_name_transport`], which holds that address), and the
-    /// `d-{id}.execute-api.{region}` name minted for its endpoint where it could not
-    /// ([`published_regional_endpoint_host`]) — the one reading of that choice is
-    /// [`published_api_gateway_domain_name`], which the API Gateway (v1) surface makes the
-    /// same way for `DomainName$regionalDomainName`. What a client DOES with this member is
-    /// open a connection, and nothing on the machine a client runs on resolves a name of this
-    /// emulator's own, so a record that published only the name published an address no
-    /// client could reach while the control plane reported the domain name AVAILABLE. The
-    /// name is not lost: it is announced as one this emulator answers at, beside the address
-    /// it stands for ([`listener_registry::ListenerRegistry::announces`]).
+    /// The value is the `d-{id}.execute-api.{region}` name minted for the record's endpoint,
+    /// written over the zone this emulator may announce a name of its own in
+    /// ([`published_regional_endpoint_host`]): what a caller DOES with this member is point a
+    /// `CNAME` or a Route 53 ALIAS at it, or hand it to another service as the host of an
+    /// origin, and neither a DNS record's target nor an origin host may carry a port or an
+    /// address literal — so the member is a portless host name and never the `host:port` of a
+    /// socket. The ADDRESS that name stands for is the socket THIS RECORD is served on
+    /// ([`domain_name_transport`], which holds it); both are announced as ones this emulator
+    /// answers at ([`listener_registry::ListenerRegistry::announces`]), which is where a
+    /// resolver of this emulator reads what a record pointed at the name resolves to.
     pub api_gateway_domain_name: String,
     /// The Region the resource lives in, resolved from the request that CREATED it — the
     /// same Region its ARN and its regional host carry. Held because the hosted zone a
@@ -4253,36 +4248,16 @@ pub fn domain_name_arn(domain_name: &str, region: &str) -> String {
 ///
 /// `endpoint_id` is the id this store minted for the record ([`DomainName::domain_name_id`]) and
 /// `region` the Region it lives in, both stable for the record's life, so every later read reports
-/// the host its create composed. It is kept BESIDE the address the record publishes
-/// ([`published_api_gateway_domain_name`]): nothing outside this process resolves it, so it is
-/// what a resolver OF this emulator answers and what a request carrying it as its host is answered
-/// by ([`domain_name_transport`]) — not the value a client dials.
+/// the host its create composed. This IS the value the record publishes as its
+/// `DomainNameConfiguration$ApiGatewayDomainName` ([`DomainName::api_gateway_domain_name`]): it is
+/// what a resolver OF this emulator answers with the record's own socket and what a request
+/// carrying it as its host is answered by ([`domain_name_transport`]).
 pub fn published_regional_endpoint_host(endpoint_id: &str, region: &str, zone: &str) -> String {
     ::service_common::regional_custom_domain_host::minted_regional_endpoint_host(
         endpoint_id,
         region,
         zone,
     )
-}
-
-/// What a record PUBLISHES as its `DomainNameConfiguration$ApiGatewayDomainName`: the address
-/// this emulator SERVES it at where it has one, and the name minted for its endpoint where this
-/// emulator could open no socket at all.
-///
-/// Read by the tree's ONE reading of that choice
-/// ([`::service_common::regional_custom_domain_host::published_endpoint_address`], which states
-/// why the address is what a client is handed and is shared with the
-/// `DomainName$regionalDomainName` of
-/// `services/service-com-amazonaws-apigateway-backplanecontrolservice`), so the two API Gateway
-/// surfaces cannot drift on it.
-///
-/// `served` is the `host:port` of the record's own socket
-/// ([`listener_registry::authority_of`]) and `minted_host` the name composed for its
-/// endpoint ([`published_regional_endpoint_host`]), which is announced beside the published
-/// value either way.
-#[must_use]
-pub fn published_api_gateway_domain_name(served: Option<&str>, minted_host: &str) -> String {
-    ::service_common::regional_custom_domain_host::published_endpoint_address(served, minted_host)
 }
 
 /// Resolve a request's whole `DomainNameConfigurations` list into the records to store.

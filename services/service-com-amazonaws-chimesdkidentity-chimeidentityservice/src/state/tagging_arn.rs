@@ -54,6 +54,10 @@
 //! ([`unresolved_tagging_refusal`]), mapped onto the directory's vocabulary in one place
 //! ([`published_withdrawal`]):
 //!
+//! * the service states, as it is MOUNTED, which resource KINDS it mints at all
+//!   ([`publish_owned_resource_kinds`]) — a fact about the service rather than about what a
+//!   caller has done with it, and the half without which an ARN of a kind nothing has been
+//!   created at yet is still taken at its word;
 //! * a CREATE publishes the resource as a live one of its KIND, with the way this service
 //!   words the refusal for an ARN of that kind naming none of the resources it holds
 //!   ([`absent_resource_refusal`]) — without which the member serving a tagging call, which
@@ -76,7 +80,10 @@ use ::std::sync::MutexGuard;
 use ::service_common::chime_tags::{ChimeTagDirectory, Tagged, Withdrawal, WithdrawnClass};
 
 use super::unresolved_arn::{classify_unresolved_arn, UnresolvedClass, UnresolvedDecision};
-use super::{ComAmazonawsChimesdkidentityChimeidentityserviceState, UnresolvedArn};
+use super::{
+    ComAmazonawsChimesdkidentityChimeidentityserviceState, UnresolvedArn,
+    APP_INSTANCE_RESOURCE_TYPE, BOT_SEGMENT, USER_SEGMENT,
+};
 use crate::ops::types::Tag;
 
 /// The `Code` the modelled `ResourceLimitExceededException` (HTTP 400) carries.
@@ -322,6 +329,49 @@ pub fn publish_created_resource<R: FnOnce()>(
     };
     roll_back();
     Err(refusal)
+}
+
+/// The resource KINDS this service MINTS, as the family's shared directory keys a publication
+/// by: the resource TYPE each of this service's ARNs carries, with the child SEGMENT an
+/// identity hangs off its app instance under, and no part of any id.
+///
+/// Read off the crate's own statements of that space
+/// ([`super::names_identity_resource`] reads the same three tokens), so a kind published here
+/// and an ARN this service mints cannot spell the space differently: the app instance itself
+/// (`app-instance/<id>`) and its two identity children (`…/user/<id>`, `…/bot/<id>`). Nothing
+/// deeper is a kind of this service's — an `AppInstanceUserEndpoint` carries no ARN of its own
+/// and an administrator IS one of the two identities — and a child under any other segment
+/// belongs to a sibling member, which publishes its own kinds.
+pub fn owned_resource_kinds() -> [String; 3] {
+    [
+        APP_INSTANCE_RESOURCE_TYPE.to_string(),
+        format!("{APP_INSTANCE_RESOURCE_TYPE}/{USER_SEGMENT}"),
+        format!("{APP_INSTANCE_RESOURCE_TYPE}/{BOT_SEGMENT}"),
+    ]
+}
+
+/// State in `directory` that this service MINTS each of those kinds, with the refusal it
+/// serves for an ARN of one of them it holds no resource under ([`absent_resource_refusal`]) —
+/// the half of the owner-side protocol the service states as it is MOUNTED.
+///
+/// Which kinds this service mints is a fact about the SERVICE and not about what a caller has
+/// done with it, so it cannot be left to the first create: a publication made only by a create
+/// speaks for an absent ARN of its kind only once some other resource of that kind exists, so
+/// until then a family member serving the shared tagging routes — which cannot read this store
+/// — takes every ARN of the kind at its word and reports a resource nothing was ever created
+/// at as a live, untagged one, while this service's own endpoint refuses the very same ARN.
+/// Stating the kinds here is what makes "this service holds nothing under that ARN" an answer
+/// the serving member can give from the first call onwards, per kind: an emulator holding an
+/// `AppInstance` and no identities answers for an absent user and an absent bot too.
+///
+/// Stating a kind neither empties it nor publishes any ARN as live, so this is idempotent and
+/// orders freely against the creates and deletes that publish and withdraw the ARNs themselves
+/// ([`publish_created_resource`], [`withdrawal_for`]).
+pub fn publish_owned_resource_kinds(directory: &::engine::ServiceState<ChimeTagDirectory>) {
+    let mut directory = directory.lock();
+    for kind in owned_resource_kinds() {
+        directory.publish_resource_kind(&kind, absent_resource_refusal);
+    }
 }
 
 /// Which of the two client-error shapes every tagging operation of this model declares the

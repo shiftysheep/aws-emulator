@@ -166,6 +166,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(DeleteConnectionOutput {});
         };
 
+        // A refusal below names the connection by the same ARN every read of it
+        // reports, whichever identifier form the request addressed it with; the data
+        // source type decides what the deletion still has to remove.
+        let connection_arn = record.arn.clone();
+        let connection_type = record.data_source.r#type.clone();
+
         if record.is_deleting() {
             // "Deleting a connection that … is already being deleted succeeds", and
             // "If the connection stays DELETING, call DeleteConnection again to
@@ -181,17 +187,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let users = store.agent_contexts_mapping_connection(&id);
         if !users.is_empty() {
             return Err(
-                DeleteConnectionErrorModeled::ConflictException(still_in_use(&id, &users)).into(),
+                DeleteConnectionErrorModeled::ConflictException(still_in_use(
+                    &connection_arn,
+                    &users,
+                ))
+                .into(),
             );
         }
 
-        // Nothing maps it, so the deletion starts. `deletionMode` decides what happens
-        // to "the connectivity resources behind the connection: the AWS Glue
-        // connection", which this service holds no record of — it "doesn't affect
-        // agent context content" and "AWS Context never changes your source data", so
-        // every resource this store holds answers both modes alike.
-        if let Some(record) = store.connections.get_mut(&id) {
-            record.begin_deletion(now);
+        // Nothing maps it, so the deletion proceeds. What is left to remove is "the
+        // connectivity resources behind the connection: the AWS Glue connection", which
+        // AWS Context holds only behind a third-party connection — `deletionMode` "has
+        // no effect on GLUE_DATA_CATALOG and BEDROCK_KNOWLEDGE_BASE connections". With
+        // nothing behind it the removal is finished when the call is, so the record
+        // goes with the call; otherwise the connection reads DELETING while the
+        // connectivity resources are torn down. Either mode of `deletionMode` answers
+        // alike: it "doesn't affect agent context content" and "AWS Context never
+        // changes your source data", and the only connectivity resources this store
+        // records are the AWS Glue connections of `glueConnectionMappings`, which "AWS
+        // Context keeps" whatever the caller asked for.
+        if crate::state::fronts_connectivity_resources(&connection_type) {
+            if let Some(record) = store.connections.get_mut(&id) {
+                record.begin_deletion(now);
+            }
+        } else {
+            store.connections.remove(&id);
         }
         // A create token naming a connection that is on its way out can never return a
         // usable connection again.
@@ -208,21 +228,19 @@ const STORE_UNAVAILABLE: &str = "The connection store is unavailable.";
 
 /// The modelled 409 for deleting a connection an agent context still uses.
 ///
-/// The sentence states what still uses the connection and what to do about it, as the
-/// operation's own doc does: "Remove the connection from each agent context with
-/// UpdateAgentContext, and wait until AWS Context has removed the connection's data
-/// from the agent context, before you retry." The resources that CAUSED the conflict
-/// are those agent contexts, which `resourceId` reports as "a comma-separated list of
-/// their IDs" when several caused it.
-fn still_in_use(connection_id: &str, agent_context_ids: &[String]) -> ConflictException {
+/// The message is the service's own fixed sentence for this refusal, whose ONE variable
+/// part is the connection's ARN — the identifier the caller can re-address the
+/// connection with. What still uses it is not named in the text: the resources that
+/// CAUSED the conflict are those agent contexts, which `resourceId` reports as "a
+/// comma-separated list of their IDs" when several caused it, under the
+/// `resourceType` the enum spells for them.
+fn still_in_use(connection_arn: &str, agent_context_ids: &[String]) -> ConflictException {
     crate::state::conflict(
         crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
         &agent_context_ids.join(","),
         format!(
-            "Connection {connection_id} is used by agent context(s) {}. Remove the connection \
-             from each agent context with UpdateAgentContext, and wait until AWS Context has \
-             removed the connection's data from the agent context, before you retry.",
-            agent_context_ids.join(", ")
+            "Connection {connection_arn} is linked by one or more graphs; unlink via \
+             UpdateAgentContext first, then retry DeleteConnection"
         ),
     )
 }

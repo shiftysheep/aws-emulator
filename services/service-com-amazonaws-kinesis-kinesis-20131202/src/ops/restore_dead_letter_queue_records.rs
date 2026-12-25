@@ -237,22 +237,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?;
             for entry in &input.entries {
                 let handle = entry.receipt_handle.clone();
-                if queue.restore(&handle, now) {
-                    successful.push(RestoreDeadLetterQueueRecordsResultEntry {
-                        receipt_handle: handle,
-                    });
-                } else {
-                    // The ONE sentence the record surface states this fault in, whatever the
-                    // value the entry carried and whichever path the operation addressed
-                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): the entry reports the
-                    // handle it carried beside it, and the sentence echoes nothing of it.
-                    failed.push(RestoreDeadLetterQueueRecordsErrorEntry {
-                        receipt_handle: handle,
-                        error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
-                        error_message: Some(
-                            crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
-                        ),
-                    });
+                match queue.restore(&handle, now) {
+                    crate::state::RecordEntry::Done => {
+                        successful.push(RestoreDeadLetterQueueRecordsResultEntry {
+                            receipt_handle: handle,
+                        });
+                    }
+                    // The sentences the record surface states an unusable handle in, one place
+                    // for the whole surface
+                    // ([`crate::state::record_entry_failure_message`]): a value this queue holds
+                    // no record under, worded by the form that value takes, and a handle whose
+                    // record is not a dead-letter record at all — which this call leaves exactly
+                    // as it was. The entry reports the handle it carried beside the sentence.
+                    failure => {
+                        let message =
+                            crate::state::record_entry_failure_message(failure, &handle);
+                        failed.push(RestoreDeadLetterQueueRecordsErrorEntry {
+                            receipt_handle: handle,
+                            error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
+                                .to_string(),
+                            error_message: Some(message),
+                        });
+                    }
                 }
             }
         }

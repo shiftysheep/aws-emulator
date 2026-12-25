@@ -647,6 +647,9 @@ async fn the_inventory_catalog_publishes_the_patch_types() {
                 "SecurityNonCompliantCount",
                 "CriticalNonCompliantCount",
                 "OtherNonCompliantCount",
+                // The one attribute the roll-up reports that the patch state has no member
+                // for: whether the node's operating system still receives vendor updates.
+                "OperatingSystemEndOfLife",
             ],
             numeric: &[
                 "InstalledCount",

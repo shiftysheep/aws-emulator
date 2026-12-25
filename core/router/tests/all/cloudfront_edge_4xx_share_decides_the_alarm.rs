@@ -104,15 +104,17 @@ async fn within_one_window() {
 
 /// Drive one row's burst against its own distribution, asserting what each viewer request is
 /// answered with.
+///
+/// The requests answered 200 are driven FIRST and the ones answered 4xx last, so that every
+/// PREFIX of the burst carries a 4xx share no greater than the whole burst's: a reader of the
+/// series mid-burst — the alarm grading the window this burst is landing in — can therefore
+/// never see a share the finished burst does not have. Driven the other way round, a row whose
+/// own share is below the threshold passes through 100% while only its 4xx requests have been
+/// counted, and a host slow enough to leave the series in that state when the alarm looks moves
+/// an alarm that must never fire; the order is what removes that dependency on how fast the
+/// host serves the burst, and it changes nothing about what the finished burst counted.
 async fn burst(viewers: &MultiServiceRouter, row: &Row, wiring: &Wiring, missing_key: &str, present_key: &str) {
     let case = row.case;
-    for request in 0..row.missing {
-        let (status, _served) = view(viewers, &wiring.domain, &format!("/{missing_key}")).await;
-        assert!(
-            (400..500).contains(&status),
-            "case {case:?}: request {request} for a missing key must answer 4xx, got {status}"
-        );
-    }
     for request in 0..row.present {
         let (status, served) = view(viewers, &wiring.domain, &format!("/{present_key}")).await;
         assert_eq!(
@@ -122,6 +124,13 @@ async fn burst(viewers: &MultiServiceRouter, row: &Row, wiring: &Wiring, missing
         assert_eq!(
             served, ORIGIN_OBJECT_BODY,
             "case {case:?}: request {request} must be served the origin object's own bytes"
+        );
+    }
+    for request in 0..row.missing {
+        let (status, _served) = view(viewers, &wiring.domain, &format!("/{missing_key}")).await;
+        assert!(
+            (400..500).contains(&status),
+            "case {case:?}: request {request} for a missing key must answer 4xx, got {status}"
         );
     }
 }

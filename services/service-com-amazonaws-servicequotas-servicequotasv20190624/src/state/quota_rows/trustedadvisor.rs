@@ -59,16 +59,17 @@ fn trusted_advisor_rate_description(api_name: &str) -> String {
     )
 }
 
-/// The requests per second AWS Trusted Advisor publishes the rate of an
-/// ORGANIZATION-RECOMMENDATION operation at.
+/// The requests per second AWS Trusted Advisor publishes the rate of a RECOMMENDATION
+/// operation at.
 ///
 /// SOURCE: the recorded default-quota listing of `trustedadvisor`, which states this rate
-/// for the two rows of that plane whose own figure it states — the recommendation listing
-/// (`L-49DFB93E`) and the recommendation-resource listing (`L-851C195A`). It is the figure
-/// that plane is published at rather than one row's own limit, so a row of it whose own
-/// figure that evidence does not state carries it, marked where it is built, and is replaced
-/// the moment its own figure can be sourced.
-const ORGANIZATION_RECOMMENDATION_REQUEST_RATE: f64 = 10.0;
+/// for the rows whose own figure it states — the organization-recommendation listing
+/// (`L-49DFB93E`), the organization-recommendation-resource listing (`L-851C195A`) and the
+/// single recommendation read (`L-355F669C`). It is the figure that class is published at
+/// rather than one row's own limit, so a row of it whose own figure that evidence does not
+/// state carries it, marked where it is built, and is replaced the moment its own figure can
+/// be sourced.
+const TRUSTED_ADVISOR_REQUEST_RATE: f64 = 10.0;
 
 /// AWS Trusted Advisor's published default-quota catalog.
 ///
@@ -84,30 +85,40 @@ const ORGANIZATION_RECOMMENDATION_REQUEST_RATE: f64 = 10.0;
 /// operation guessed at here.
 pub(in crate::state) fn trusted_advisor_quotas() -> Vec<QuotaRow> {
     vec![
+        // The single RECOMMENDATION read, published under the code the recorded listing
+        // states the operation and its own rate of.
+        trusted_advisor_request_rate("GetRecommendation", TRUSTED_ADVISOR_REQUEST_RATE)
+            .code("L-355F669C"),
         // The ORGANIZATION-RECOMMENDATION listing, published under the code the recorded
         // listing states the operation, the one-second window, the rate, the metered call
         // count and the class's sentence of.
         trusted_advisor_request_rate(
             "ListOrganizationRecommendations",
-            ORGANIZATION_RECOMMENDATION_REQUEST_RATE,
+            TRUSTED_ADVISOR_REQUEST_RATE,
         )
         .code("L-49DFB93E"),
         // The RESOURCES of an organization recommendation, published under the code that
         // listing states the operation, the window, the adjustability and its own rate of.
         trusted_advisor_request_rate(
             "ListOrganizationRecommendationResources",
-            ORGANIZATION_RECOMMENDATION_REQUEST_RATE,
+            TRUSTED_ADVISOR_REQUEST_RATE,
         )
         .code("L-851C195A"),
+        // The recommendation-resource EXCLUSION update, published under the code that
+        // listing states the operation, the window, the metered call count and its own rate
+        // of.
+        trusted_advisor_request_rate("BatchUpdateRecommendationResourceExclusion", 5.0)
+            .code("L-D3882A59"),
+        // The CHECK listing, published under the code that listing states the operation of.
+        // It states no figure of its own for the row, so the row carries the rate of this
+        // service's rate class ([`TRUSTED_ADVISOR_REQUEST_RATE`]) rather than a number chosen
+        // here, and is replaced the moment this code's own figure can be sourced.
+        trusted_advisor_request_rate("ListChecks", TRUSTED_ADVISOR_REQUEST_RATE)
+            .code("L-EACA07A4"),
         // The LIFECYCLE update of an organization recommendation, published under the code
-        // that listing states the operation of. It states no figure of its own for the row,
-        // so the row carries the rate of its own plane
-        // ([`ORGANIZATION_RECOMMENDATION_REQUEST_RATE`]) rather than a number chosen here,
-        // and is replaced the moment this code's own figure can be sourced.
-        trusted_advisor_request_rate(
-            "UpdateOrganizationRecommendationLifecycle",
-            ORGANIZATION_RECOMMENDATION_REQUEST_RATE,
-        )
-        .code("L-F3925B4D"),
+        // and at the rate that listing states for it — a figure of its own rather than the
+        // one the rest of its plane carries.
+        trusted_advisor_request_rate("UpdateOrganizationRecommendationLifecycle", 2.0)
+            .code("L-F3925B4D"),
     ]
 }

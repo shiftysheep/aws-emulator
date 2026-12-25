@@ -157,14 +157,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what each job's ARN names (`crate::state::request_region`), read before the
         // store's guard is taken because it is a question about the request alone.
         let region = crate::state::request_region(ctx.parts());
-        // `principalId` asks for the jobs one Identity Center principal is a member of.
-        // Job memberships are not persisted yet (AssociateMemberToJob / ListJobMembers are
-        // still scaffolded), so that filter cannot be answered from state.
-        if input.principal_id.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "ListJobs with a principalId filter (job memberships are not persisted yet)",
-            ));
-        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListJobsErrorModeled::InternalServerErrorException(
@@ -187,10 +179,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Oldest first, with the id breaking a tie, so paging over the list is stable.
+        // Oldest first, with the id breaking a tie, so paging over the list is stable. A
+        // job is on the list only where it matches every filter the request carries, and
+        // `principalId` asks for the jobs that one Identity Center principal holds a
+        // membership on (`crate::state::JobMembership`).
         let mut ordered: Vec<(::std::time::SystemTime, String)> = queue
             .jobs
             .values()
+            .filter(|job| {
+                input
+                    .principal_id
+                    .as_deref()
+                    .is_none_or(|principal_id| job.members.contains_key(principal_id))
+            })
             .map(|job| (job.created_at, job.job_id.clone()))
             .collect();
         ordered.sort();

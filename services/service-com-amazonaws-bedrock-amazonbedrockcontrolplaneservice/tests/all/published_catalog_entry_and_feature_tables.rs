@@ -57,6 +57,15 @@ const PATH: &str = "/foundation-models";
 /// The schema an entry that documents no provider-specific request field states.
 const EMPTY_SCHEMA: &str = "{}";
 
+/// The field set the Anthropic Claude line publishes for every model it serves, bounded by the
+/// 64,000-token ceiling that line publishes: the sampling cut-off its API accepts and the
+/// reasoning budget a request may spend, which stops one token under the ceiling.
+const CLAUDE_LINE_SCHEMA: &str = concat!(
+    r#"{"top_k":{"type":"number","default":250,"minimum":0,"maximum":500},"#,
+    r#""reasoningConfig":{"enabled":{"type":"boolean","default":false},"#,
+    r#""budgetTokens":{"type":"integer","default":2048,"minimum":1024,"maximum":63999}}}"#
+);
+
 /// The clip formats a turn may carry to a model published with video understanding
 /// (`VideoFormat` of the Amazon Bedrock Runtime model), in the published order.
 const VIDEO_FORMATS: &[&str] = &[
@@ -167,21 +176,21 @@ const ENTRY_CASES: &[EntryCase] = &[
     },
     EntryCase {
         model_id: "anthropic.claude-haiku-4-5-20251001-v1:0",
-        note: "an entry that states the empty schema and NO halt set, on the one line that \
-               publishes both generation figures",
-        schema: Some(EMPTY_SCHEMA),
+        note: "a model whose entry states NO halt set, on the one line that publishes both \
+               generation figures and one field set for every model it serves",
+        schema: Some(CLAUDE_LINE_SCHEMA),
         states_a_halt_set: false,
-        max_tokens_default: Some(8192),
-        max_tokens_maximum: Some(65_536),
+        max_tokens_default: Some(64_000),
+        max_tokens_maximum: Some(64_000),
     },
     EntryCase {
         model_id: "anthropic.claude-opus-4-8",
-        note: "a model of that same line whose entry states the halt set and no schema, so \
-               the line's figures are the line's and the entry's answers are its own",
-        schema: None,
+        note: "a model of that same line whose entry states the halt set, so the line's \
+               figures and field set are the line's and the entry's answers are its own",
+        schema: Some(CLAUDE_LINE_SCHEMA),
         states_a_halt_set: true,
-        max_tokens_default: Some(8192),
-        max_tokens_maximum: Some(65_536),
+        max_tokens_default: Some(64_000),
+        max_tokens_maximum: Some(64_000),
     },
     EntryCase {
         model_id: "amazon.nova-micro-v1:0",
@@ -489,8 +498,8 @@ async fn a_batch_job_and_a_reasoning_block_answer_what_the_models_entry_publishe
     let listed = summaries("the whole catalogue", &list(&emu).await);
 
     // The rows differ along the two scopes a batch job is published per and along where the
-    // model's reasoning arrives: a model a job accepts in neither scope, one it accepts
-    // across regions alone, and one it accepts in both.
+    // model's reasoning arrives: a model published for the region it is offered in alone, one
+    // published across regions alone, and one of a line that publishes no reasoning.
     let cases = [
         (
             "minimax.minimax-m2",
@@ -501,16 +510,16 @@ async fn a_batch_job_and_a_reasoning_block_answer_what_the_models_entry_publishe
         ),
         (
             "anthropic.claude-sonnet-4-5-20250929-v1:0",
-            (true, true),
+            (false, true),
             Some(false),
-            "a model of the same line a job accepts in both scopes, whose reasoning arrives in \
-             a block of its own",
+            "a model of the same line a job accepts from another region alone, whose reasoning \
+             arrives in a block of its own",
         ),
         (
             "writer.palmyra-x5-v1:0",
-            (false, false),
+            (true, false),
             None,
-            "a model a job accepts in neither scope, whose line publishes no reasoning",
+            "a model a job accepts where it is offered, whose line publishes no reasoning",
         ),
     ];
 

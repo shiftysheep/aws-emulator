@@ -257,17 +257,6 @@ fn resume_key(
     }
 }
 
-/// An amount of minor units as the modeled `Amount` shape, in the currency the
-/// investment is denominated in: this service holds every amount in minor units
-/// of the record's own currency, and [`crate::state::amount`] is the one
-/// rendering of that scale as the modeled decimal string.
-fn amount(currency_code: &str, minor: i64) -> Amount {
-    Amount {
-        currency_code: currency_code.to_string(),
-        currency_amount: crate::state::amount(minor),
-    }
-}
-
 /// The investments of `investments` this walk has yet to report: the ones the
 /// summary lists AFTER the investment the previous page ended on, in the order
 /// the contract lists them.
@@ -304,7 +293,10 @@ fn investment(stored: &crate::state::ContractualInvestment) -> Investment {
         crate::state::ContractualInvestmentTerms::MilestoneBased(terms) => {
             Investment::milestoneBasedInvestment(MilestoneBasedInvestment {
                 investment_id: stored.investment_id.clone(),
-                investment_value: amount(&stored.currency_code, terms.investment_value_minor),
+                investment_value: crate::state::modeled_amount(
+                    &stored.currency_code,
+                    terms.investment_value_minor,
+                ),
                 investment_disbursed_at: crate::state::timestamp(terms.disbursed_at),
             })
         }
@@ -327,7 +319,7 @@ fn investment(stored: &crate::state::ContractualInvestment) -> Investment {
                         .restriction_caps_minor
                         .iter()
                         .map(|cap| InvestmentRestriction {
-                            amount: amount(&stored.currency_code, *cap),
+                            amount: crate::state::modeled_amount(&stored.currency_code, *cap),
                         })
                         .collect(),
                 ),
@@ -353,7 +345,10 @@ fn investment(stored: &crate::state::ContractualInvestment) -> Investment {
                         })
                         .collect(),
                 ),
-                disbursed_value: amount(&stored.currency_code, terms.disbursed_value_minor),
+                disbursed_value: crate::state::modeled_amount(
+                    &stored.currency_code,
+                    terms.disbursed_value_minor,
+                ),
             })
         }
     }

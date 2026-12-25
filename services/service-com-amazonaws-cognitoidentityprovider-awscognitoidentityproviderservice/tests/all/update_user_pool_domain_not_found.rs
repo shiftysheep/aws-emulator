@@ -7,23 +7,24 @@
 //! The rule under test: this operation reconfigures an EXISTING domain record
 //! ("This operation doesn't change the name of your user pool domain. To change
 //! your domain, delete it with DeleteUserPoolDomain and create a new domain
-//! with CreateUserPoolDomain"), so a pair that resolves no stored domain names a
+//! with CreateUserPoolDomain"), and it resolves that record THROUGH the pool the
+//! request names. So a name the STORED pool holds no domain under names a
 //! resource the service cannot find — `ResourceNotFoundException`, which the
 //! model gives HTTP 400
 //! (`smithy_query(query="operation",operation="UpdateUserPoolDomain")`) — and
-//! not a malformed parameter, whichever half of the pair is wrong and whatever
-//! else the request carries. The sentence it carries is fixed text in full: the
-//! pair is resolved as a unit, so the refusal names neither half.
+//! not a malformed parameter, whatever else the request carries; the sentence it
+//! carries is fixed text in full. A `UserPoolId` no stored pool answers to is
+//! reported as the POOL it is instead, quoting the id the request carried.
 //!
 //! A domain name is unique across pools, so ONE pairing resolves after all: a
 //! stored pool paired with a domain name ANOTHER stored pool holds. Nothing is
 //! missing there — the pool named is simply not the one configured with that
-//! domain — so both pair-addressed operations answer
-//! `InvalidParameterException` with the sentence for that mismatch.
+//! domain — so that one is `InvalidParameterException` with the sentence for the
+//! mismatch.
 //!
 //! The control that the two pair-addressed operations are NOT one refusal:
 //! `DeleteUserPoolDomain`, asked to remove the very same unresolvable pair,
-//! keeps answering `400 InvalidParameterException` with its own sentence.
+//! keeps answering `400 InvalidParameterException` with its own sentences.
 //!
 //! Note on the domain strings below: `DomainType`'s modelled pattern
 //! `^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$` admits no dots, so even the
@@ -48,18 +49,17 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 const CERTIFICATE: &str =
     "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
 
-/// The sentence `UpdateUserPoolDomain` answers when the pair it is addressed by
-/// holds no stored domain.
+/// The sentence `UpdateUserPoolDomain` answers when the pool it names holds no
+/// domain under the name it states.
 const DOMAIN_NOT_FOUND: &str = "User pool domain was not found.";
 
-/// The sentence `DeleteUserPoolDomain` answers for the same unresolvable pair,
-/// which is deliberately a different refusal.
+/// The sentence `DeleteUserPoolDomain` answers for a value no domain of a user
+/// pool could ever be named by, which is deliberately a different refusal.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
 
-/// The sentence both pair-addressed operations answer when the pair resolves — a
-/// stored pool and a domain name another stored pool holds — but names a pool
-/// that is not the one configured with that domain.
-const DOMAIN_OF_OTHER_POOL: &str = "The domain is not configured for this user pool.";
+/// The sentence both pair-addressed operations answer when the pool the pair
+/// names is not configured with the domain it names.
+const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
 
 /// A well-formed `UserPoolId` (pattern `^[\w-]+_[0-9a-zA-Z]+$`) that no
 /// `CreateUserPool` call minted.
@@ -166,10 +166,20 @@ struct PairCase {
     /// so the refusal is measured against an empty request, a request asking for
     /// a legal change, and a request whose other members are themselves illegal.
     members: Value,
+    /// Whether the `UserPoolId` half names a STORED pool. When it does not, the
+    /// update reports the pool itself rather than the domain it could not look up
+    /// inside it.
+    pool_stored: bool,
     /// Whether the pair RESOLVES to a stored pool and a domain name another
-    /// stored pool holds, which is the mismatch both operations refuse as a bad
-    /// parameter rather than an absent resource.
+    /// stored pool holds, which the update refuses as a bad parameter rather than
+    /// an absent resource.
     of_other_pool: bool,
+}
+
+/// The sentence `UpdateUserPoolDomain` answers a `UserPoolId` no stored pool answers
+/// to: it quotes that id and joins it to `does not exist.` with no separator.
+fn absent_pool_sentence(user_pool_id: &str) -> String {
+    format!("UserPool with ID: {user_pool_id}does not exist.")
 }
 
 #[tokio::test]
@@ -214,6 +224,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: holder.clone(),
             domain: "deleted-prefix".to_string(),
             members: json!({ "ManagedLoginVersion": 1 }),
+            pool_stored: true,
             of_other_pool: false,
         },
         PairCase {
@@ -221,6 +232,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: holder.clone(),
             domain: "deleted-custom".to_string(),
             members: json!({ "CustomDomainConfig": { "CertificateArn": CERTIFICATE } }),
+            pool_stored: true,
             of_other_pool: false,
         },
         PairCase {
@@ -228,6 +240,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: holder.clone(),
             domain: "never-created".to_string(),
             members: json!({}),
+            pool_stored: true,
             of_other_pool: false,
         },
         PairCase {
@@ -235,6 +248,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: holder.clone(),
             domain: "never-created".to_string(),
             members: json!({ "ManagedLoginVersion": 2 }),
+            pool_stored: true,
             of_other_pool: false,
         },
         PairCase {
@@ -242,6 +256,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: other.clone(),
             domain: "held-prefix".to_string(),
             members: json!({ "ManagedLoginVersion": 2 }),
+            pool_stored: true,
             of_other_pool: true,
         },
         PairCase {
@@ -249,6 +264,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: ABSENT_POOL.to_string(),
             domain: "held-prefix".to_string(),
             members: json!({ "ManagedLoginVersion": 1 }),
+            pool_stored: false,
             of_other_pool: false,
         },
         PairCase {
@@ -256,6 +272,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: ABSENT_POOL.to_string(),
             domain: "never-created".to_string(),
             members: json!({}),
+            pool_stored: false,
             of_other_pool: false,
         },
         PairCase {
@@ -263,6 +280,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: dropped.clone(),
             domain: "dropped-prefix".to_string(),
             members: json!({ "ManagedLoginVersion": 2 }),
+            pool_stored: false,
             of_other_pool: false,
         },
         PairCase {
@@ -270,6 +288,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             user_pool_id: holder.clone(),
             domain: "never-created".to_string(),
             members: json!({ "ManagedLoginVersion": 3 }),
+            pool_stored: true,
             of_other_pool: false,
         },
         PairCase {
@@ -284,6 +303,7 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
                     },
                 },
             }),
+            pool_stored: true,
             of_other_pool: false,
         },
     ];
@@ -299,13 +319,19 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
         body.insert("Domain".to_string(), json!(case.domain));
         let body = Value::Object(body);
 
-        // What this pairing owes: the mismatch refusal when it resolves to a
-        // stored pool and another stored pool's domain, and the not-found
-        // refusal when it resolves nothing.
-        let (expected_code, expected_message) = if case.of_other_pool {
-            ("InvalidParameterException", DOMAIN_OF_OTHER_POOL)
+        // What this pairing owes the update: the pool itself when the pool half
+        // names none, the mismatch refusal when it resolves to a stored pool and
+        // another stored pool's domain, and the not-found refusal when the stored
+        // pool holds no domain of that name.
+        let (expected_code, expected_message) = if !case.pool_stored {
+            (
+                "ResourceNotFoundException",
+                absent_pool_sentence(&case.user_pool_id),
+            )
+        } else if case.of_other_pool {
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string())
         } else {
-            ("ResourceNotFoundException", DOMAIN_NOT_FOUND)
+            ("ResourceNotFoundException", DOMAIN_NOT_FOUND.to_string())
         };
         let (status, payload) = call(&router, "UpdateUserPoolDomain", &body).await;
         assert_eq!(
@@ -315,19 +341,23 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
         );
         assert_eq!(
             error_message(&payload),
-            expected_message,
+            expected_message.as_str(),
             "case {label:?}: expected {expected_message:?}, got {payload}"
         );
-        // Fixed text in full: the sentence reports the pair and echoes neither
-        // half of it, so no row's own values can appear in it.
+        // Fixed text in full wherever the sentence is not the one that REPORTS
+        // the pool: it echoes neither half of the pair, so no row's own values can
+        // appear in it.
         let message = error_message(&payload).to_string();
-        assert!(
-            !message.contains(&case.user_pool_id) && !message.contains(&case.domain),
-            "case {label:?}: the sentence names neither half of the pair, got {message:?}"
-        );
+        if case.pool_stored {
+            assert!(
+                !message.contains(&case.user_pool_id) && !message.contains(&case.domain),
+                "case {label:?}: the sentence names neither half of the pair, got {message:?}"
+            );
+        }
 
-        // The control: removing the very same pair is a different refusal when
-        // the pair resolves nothing, so the two operations do not share one.
+        // The control: removing the very same pair is a different refusal, so the
+        // two operations do not share one. Every name here is one a domain CAN
+        // have, so the removal reports the configuration the pool does not have.
         let removal = json!({ "UserPoolId": case.user_pool_id, "Domain": case.domain });
         let (status, payload) = call(&router, "DeleteUserPoolDomain", &removal).await;
         assert_eq!(
@@ -336,15 +366,10 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             "case {label:?}: removing the same pair keeps its own refusal, got {status} \
              with {payload}"
         );
-        let expected_removal = if case.of_other_pool {
-            DOMAIN_OF_OTHER_POOL
-        } else {
-            NO_SUCH_DOMAIN
-        };
         assert_eq!(
             error_message(&payload),
-            expected_removal,
-            "case {label:?}: removing the same pair owes {expected_removal:?}, got {payload}"
+            DOMAIN_NOT_CONFIGURED,
+            "case {label:?}: removing the same pair owes {DOMAIN_NOT_CONFIGURED:?}, got {payload}"
         );
 
         // A refused update creates nothing: the name is still one the reader
@@ -366,6 +391,25 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
             "case {label:?}: a refused update neither stores nor moves a domain, got {read}"
         );
     }
+
+    // The other control: a value no domain name could ever be is a third
+    // sentence on the removal, where the update answers the same not-found
+    // refusal it answers every name the pool holds no domain under.
+    let unnameable = json!({ "UserPoolId": holder, "Domain": "never_created" });
+    let (status, payload) = call(&router, "DeleteUserPoolDomain", &unnameable).await;
+    assert_eq!(
+        (status, error_code(&payload), error_message(&payload)),
+        (400, "InvalidParameterException", NO_SUCH_DOMAIN),
+        "case \"removing a value no domain name could be\": expected {NO_SUCH_DOMAIN:?}, got \
+         {status} with {payload}"
+    );
+    let (status, payload) = call(&router, "UpdateUserPoolDomain", &unnameable).await;
+    assert_eq!(
+        (status, error_code(&payload), error_message(&payload)),
+        (400, "ResourceNotFoundException", DOMAIN_NOT_FOUND),
+        "case \"reconfiguring a value no domain name could be\": expected {DOMAIN_NOT_FOUND:?}, \
+         got {status} with {payload}"
+    );
 
     // The positive control: the pair the holder DOES hold resolves, and the
     // update it asks for round-trips through the reader.

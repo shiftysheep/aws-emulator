@@ -4,8 +4,9 @@
 //! over HTTP.
 //!
 //! A knowledge base's vector store holds, for every chunk it ingested, the chunk's vector
-//! and the fields Amazon Bedrock records with it: the chunk's text
-//! (`AMAZON_BEDROCK_TEXT_CHUNK`), the chunk's own id, the data source it came from and
+//! and the fields Amazon Bedrock records with it: the chunk's text (`AMAZON_BEDROCK_TEXT`,
+//! the key an S3 Vectors index holds a knowledge-base chunk's text under), the chunk's own
+//! id, the data source it came from and
 //! the modality of its source file. Those fields are what makes a retrieval possible —
 //! the Bedrock Agent RUNTIME plane serves `Retrieve` by reading them back (see that
 //! crate's `tests/all/knowledge_base_retrieval.rs`) — so this suite pins what this plane
@@ -27,9 +28,10 @@
 use aws_smithy_types::Document;
 use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state::ingestion_index::{
     chunk_id, leading_chunk, CHUNK_ID_METADATA_KEY, CHUNK_MAX_BYTES, CHUNK_MAX_TOKENS,
-    CHUNK_TEXT_METADATA_KEY, DATA_SOURCE_ID_METADATA_KEY, SOURCE_FILE_MODALITY_METADATA_KEY,
+    DATA_SOURCE_ID_METADATA_KEY, SOURCE_FILE_MODALITY_METADATA_KEY,
     SOURCE_FILE_MODALITY_TEXT,
 };
+use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state::S3_VECTORS_CHUNK_TEXT_METADATA_KEY;
 use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state::SOURCE_URI_METADATA_KEY;
 use service_com_amazonaws_s3vectors_s3vectors::state::{bucket_from_arn, service_state};
 
@@ -110,7 +112,7 @@ async fn an_ingestion_records_the_published_fields_with_every_vector() {
             }
             let fields = recorded_fields(&emulator, key);
             assert_eq!(
-                fields.get(CHUNK_TEXT_METADATA_KEY).map(String::as_str),
+                fields.get(S3_VECTORS_CHUNK_TEXT_METADATA_KEY).map(String::as_str),
                 Some(leading_chunk(body).as_str()),
                 "case {case:?}: expected the chunk of {key:?} to be the document's own \
                  text, got {fields:?}"
@@ -182,7 +184,7 @@ async fn the_recorded_chunk_is_the_leading_chunk_of_the_document() {
 
     let fields = recorded_fields(&emulator, "long.txt");
     let chunk = fields
-        .get(CHUNK_TEXT_METADATA_KEY)
+        .get(S3_VECTORS_CHUNK_TEXT_METADATA_KEY)
         .expect("the recorded chunk")
         .clone();
     let words: Vec<&str> = chunk.split_whitespace().collect();
@@ -204,7 +206,7 @@ async fn the_recorded_chunk_is_the_leading_chunk_of_the_document() {
 
     let unbroken_fields = recorded_fields(&emulator, "unbroken.txt");
     let unbroken_chunk = unbroken_fields
-        .get(CHUNK_TEXT_METADATA_KEY)
+        .get(S3_VECTORS_CHUNK_TEXT_METADATA_KEY)
         .expect("the recorded chunk")
         .clone();
     assert_eq!(
@@ -238,7 +240,7 @@ async fn what_was_recorded_moves_only_when_a_job_moves_it() {
 
     let recorded = recorded_fields(&emulator, "handbook.txt");
     assert_eq!(
-        recorded.get(CHUNK_TEXT_METADATA_KEY).map(String::as_str),
+        recorded.get(S3_VECTORS_CHUNK_TEXT_METADATA_KEY).map(String::as_str),
         Some(leading_chunk(HANDBOOK).as_str()),
         "case \"the first job\": expected the document's own text to be recorded"
     );
@@ -254,7 +256,7 @@ async fn what_was_recorded_moves_only_when_a_job_moves_it() {
     );
     let deleted = recorded_fields(&emulator, "menu.txt");
     assert_eq!(
-        deleted.get(CHUNK_TEXT_METADATA_KEY).map(String::as_str),
+        deleted.get(S3_VECTORS_CHUNK_TEXT_METADATA_KEY).map(String::as_str),
         Some(leading_chunk(MENU).as_str()),
         "case \"the source moved, no job yet\": expected the deleted document's chunk to \
          stand, got {deleted:?}"
@@ -267,7 +269,7 @@ async fn what_was_recorded_moves_only_when_a_job_moves_it() {
         .await;
     let moved = recorded_fields(&emulator, "handbook.txt");
     assert_eq!(
-        moved.get(CHUNK_TEXT_METADATA_KEY).map(String::as_str),
+        moved.get(S3_VECTORS_CHUNK_TEXT_METADATA_KEY).map(String::as_str),
         Some(leading_chunk("The handbook was rewritten today.").as_str()),
         "case \"after the next job\": expected the rewritten text to be recorded, got \
          {moved:?}"

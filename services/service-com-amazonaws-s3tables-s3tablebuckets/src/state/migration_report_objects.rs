@@ -647,6 +647,7 @@ mod tests {
                 .map(|(key, planned)| ScannedSourceObject {
                     key: (*key).to_string(),
                     planned: *planned,
+                    ..ScannedSourceObject::default()
                 })
                 .collect(),
             columns: columns

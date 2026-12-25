@@ -9,7 +9,10 @@
 //!
 //! * a record that states no value for a feature the group requires — its
 //!   `RecordIdentifierFeatureName` or its `EventTimeFeatureName` — is refused, and
-//! * so is a record naming a feature the group's schema does not declare, and
+//! * so is a record naming a feature the group's schema does not declare — stated, for one
+//!   ENTRY of the batched write, as the fixed phrase that names no feature at all, whatever
+//!   names the record posted, and by a write that states ONE record as the undeclared names
+//!   it posted, and
 //! * so is a value stated anywhere but in `ValueAsString` for a feature the group declares
 //!   with no `CollectionType` ("The value in string format associated with a feature. Used
 //!   when your CollectionType is None", `FeatureValue$ValueAsString`).
@@ -804,6 +807,199 @@ async fn a_batch_whose_every_entry_is_refused_answers_errors_and_no_unprocessed_
         emulator.record_is_served(GROUP, "E3").await,
         "case {case:?}: expected the corrected entry to be written"
     );
+}
+
+/// One row of the undefined-feature wording table: the case, the feature group the entry is
+/// written to, the record it posts, and the names that group's schema declares no feature
+/// under — in the order the record posted them, each listed once.
+type StrayCase<'a> = (&'a str, &'a str, Value, &'a [&'a str]);
+
+/// The record identifier every row of that table writes under.
+const STRAY_IDENTIFIER: &str = "X1";
+
+#[tokio::test]
+async fn an_entrys_undefined_feature_statement_names_none_of_the_features_it_posted() {
+    // One ENTRY of the batched write states the undefined-feature rule as a phrase that
+    // names no feature at all, so the statement is the SAME sentence however the record
+    // states the names the group does not declare. The class the rows span: how many stray
+    // names are posted, whether one is posted twice, which value member states it, what the
+    // name looks like beside the declared ones (a word, a near-miss, a difference in case,
+    // a name only ANOTHER group declares), what sound values stand beside it, and which
+    // feature group the entry is written to — the one variable part of the statement.
+    let rows: Vec<StrayCase> = vec![
+        (
+            "one stray name",
+            GROUP,
+            json!([
+                feature(IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                feature("colour", "teal")
+            ]),
+            &["colour"],
+        ),
+        (
+            "three stray names among sound values",
+            GROUP,
+            json!([
+                feature(IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                feature("units", "3"),
+                feature("colour", "teal"),
+                feature("size", "XL"),
+                feature("gift", "yes")
+            ]),
+            &["colour", "size", "gift"],
+        ),
+        (
+            // A record holds one value per feature name, so a name posted twice is ONE
+            // name the group does not declare.
+            "the same stray name posted twice",
+            GROUP,
+            json!([
+                feature(IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                feature("colour", "teal"),
+                feature("colour", "rust")
+            ]),
+            &["colour"],
+        ),
+        (
+            // The name is held against the schema whichever value member states it: a
+            // name no feature is declared under has no `CollectionType` to belong to.
+            "a stray name stated in ValueAsStringList",
+            GROUP,
+            json!([
+                feature(IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                list_feature("swatches", &["teal", "rust"])
+            ]),
+            &["swatches"],
+        ),
+        (
+            "a stray name one letter from a declared one",
+            GROUP,
+            json!([
+                feature(IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                feature("unit", "3")
+            ]),
+            &["unit"],
+        ),
+        (
+            "a stray name differing from a declared one only in case",
+            GROUP,
+            json!([
+                feature(IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                feature("Units", "3")
+            ]),
+            &["Units"],
+        ),
+        (
+            // A feature of the OTHER group's schema is no feature of this one: a record is
+            // held against the group it is written to.
+            "a name only the other group declares",
+            GROUP,
+            json!([
+                feature(IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                feature("weight", "70.5")
+            ]),
+            &["weight"],
+        ),
+        (
+            // …and the same holds the other way round, which is also the row that moves
+            // the one variable part of the statement.
+            "a stray name written to the other group",
+            OTHER_GROUP,
+            json!([
+                feature(OTHER_IDENTIFIER_FEATURE, STRAY_IDENTIFIER),
+                feature(OTHER_EVENT_TIME_FEATURE, EVENT_TIME_SECS),
+                feature("label", "gold")
+            ]),
+            &["label"],
+        ),
+    ];
+
+    for (case, group, record, strays) in rows {
+        let emulator = Emulator::new();
+
+        // The entry sits between two sound ones, so what the statement says is not a
+        // property of the batch's shape.
+        let refused = entry(group, &record);
+        let (status, reply) = emulator
+            .batch_write_record(json!({ "Entries": [
+                entry(GROUP, &sound_record("S1")),
+                refused.clone(),
+                entry(GROUP, &sound_record("S2"))
+            ] }))
+            .await;
+        assert_eq!(
+            (status, error_code(&reply).as_str()),
+            (200, ""),
+            "case {case:?}: expected HTTP 200 with the failure reported per entry, got \
+             {status} with body {reply:?}"
+        );
+        let errors = reported_errors(&reply);
+        assert_eq!(
+            errors,
+            vec![(
+                "ValidationError".to_owned(),
+                undefined_features(group),
+                refused.clone()
+            )],
+            "case {case:?}: expected one Errors row stating the fixed phrase for the group \
+             {group:?} and echoing the refused Entry, got {errors:?}"
+        );
+        assert_eq!(
+            reply["UnprocessedEntries"],
+            json!([]),
+            "case {case:?}: expected no unprocessed entry, got {reply:?}"
+        );
+        // The statement carries NONE of the names the record posted: the phrase stands
+        // where the posted names would be.
+        let stated = errors
+            .first()
+            .map(|(_, message, _)| message.clone())
+            .unwrap_or_default();
+        for stray in strays {
+            assert!(
+                !stated.contains(stray),
+                "case {case:?}: expected the statement to name no posted feature, got \
+                 {stated:?} carrying {stray:?}"
+            );
+        }
+        assert!(
+            !emulator.record_is_served(group, STRAY_IDENTIFIER).await,
+            "case {case:?}: expected the refused entry to store no record"
+        );
+        for sound in ["S1", "S2"] {
+            assert!(
+                emulator.record_is_served(GROUP, sound).await,
+                "case {case:?}: expected the sound entry {sound} beside the refused one to \
+                 be written"
+            );
+        }
+
+        // The same record through the single-record writer earns the same rule in THAT
+        // write's wording: one record is the whole request, so its refusal names the
+        // undeclared names it posted, in the order the record posted them.
+        let emulator = Emulator::new();
+        let expected = undefined_features_named(group, strays);
+        let (status, body) = emulator.put_record(group, &record).await;
+        let code = error_code(&body);
+        let text = error_message(&body);
+        assert_eq!(
+            (status, code.as_str(), text.as_str()),
+            (400, "ValidationError", expected.as_str()),
+            "case {case:?}: expected PutRecord to answer HTTP 400 ValidationError naming \
+             the posted names, got {status} {code:?} with message {text:?}"
+        );
+        assert!(
+            !emulator.record_is_served(group, STRAY_IDENTIFIER).await,
+            "case {case:?}: expected the refused PutRecord to store no record"
+        );
+    }
 }
 
 /// One row of the unparseable-value table: the case, the feature the value is stated for,

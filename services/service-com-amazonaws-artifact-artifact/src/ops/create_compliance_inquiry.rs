@@ -432,9 +432,20 @@ fn content_record(content: InquiryContent) -> crate::state::InquiryContentRecord
 /// carries ([`crate::state::InquiryContentRecord::work_units`]), numbered from 1 in the
 /// order they are processed ("[s]equential identifier of the query within the inquiry").
 ///
-/// Every query starts non-terminal, like the inquiry itself, and carries the review the
-/// one support mode the model admits asks for ([`crate::state::REVIEW_TYPE_AI`]); the clock
-/// moves them on (see [`crate::state::ComplianceInquiry::materialise`]).
+/// A query is ANSWERED WHERE IT IS SUBMITTED: the retrieval over the published compliance
+/// material runs on this call, for the text the submission carried, so the work that
+/// answers the query has been performed by the time the call returns and the query is
+/// created in its terminal status
+/// ([`crate::state::QUERY_STATUS_COMPLETED`]) carrying that answer. A query is not a
+/// resource any call of this API returns in a non-terminal status — the create returns the
+/// INQUIRY, and the first read of a query reports it with its generated response and the
+/// citations supporting it — so nothing is reported as still being worked on after the work
+/// is done. The inquiry that owns the queries keeps its own transition: it is returned
+/// `PROCESSING` and reaches a terminal status when the clock makes it due
+/// ([`crate::state::ComplianceInquiry::materialise`]).
+///
+/// Every query carries the review the one support mode the model admits asks for
+/// ([`crate::state::REVIEW_TYPE_AI`]).
 ///
 /// A unit whose handle cannot be reported inside the modelled bounds of
 /// `QuerySummary$query` ([`crate::state::reportable_query_text`]) yields no query, rather
@@ -445,9 +456,8 @@ fn content_record(content: InquiryContent) -> crate::state::InquiryContentRecord
 /// of it (see [`crate::state::ComplianceInquiry::materialise`]).
 ///
 /// Each query carries the ANSWER the retrieval over the published compliance material
-/// produced for its text ([`crate::state::answer_from_sources`]), which the query reports
-/// once the clock has made its processing due; a query the corpus holds nothing bearing on
-/// carries none.
+/// produced for its text ([`crate::state::answer_from_sources`]), which that retrieval
+/// produced on this very call; a query the corpus holds nothing bearing on carries none.
 fn enumerate_queries(
     title: &str,
     content: &crate::state::InquiryContentRecord,
@@ -467,8 +477,8 @@ fn enumerate_queries(
             answer: crate::state::answer_from_sources(&query, corpus),
             query,
             review_type: Some(review_type.to_string()),
-            status: crate::state::QUERY_STATUS_PROCESSING.to_string(),
-            status_message: crate::state::QUERY_MESSAGE_IN_PROGRESS.to_string(),
+            status: crate::state::QUERY_STATUS_COMPLETED.to_string(),
+            status_message: crate::state::QUERY_MESSAGE_COMPLETE.to_string(),
             created_at: now,
         })
         .collect()

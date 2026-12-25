@@ -264,9 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by: table.created_by.clone(),
             // The service that manages the table, as the record carries it: set on a
             // table a service provisioned in the bucket on the account's behalf, and
-            // nothing for a table a caller created through this API. No table here is a
-            // replica, so the member that reports a managed table's replication carries
-            // nothing.
+            // nothing for a table a caller created through this API.
             managed_by_service: table.managed_by_service.clone(),
             // WHEN the table was last modified and by WHICH account. The
             // INSTANT is answered on every read: a record that nothing has
@@ -285,7 +283,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             owner_account_id: table.owner_account_id.clone(),
             format: table.format.as_wire().to_string(),
             table_bucket_id: Some(table.table_bucket_id.clone()),
-            managed_table_information: None,
+            // "If this table is managed by S3 Tables, contains additional
+            // information such as replication details": the one thing the shape
+            // carries is the replication information of a REPLICA, "information
+            // about the source table from which it is replicated". So a table
+            // replication maintains as a copy of another reports the source it is
+            // fed from, read off the record
+            // ([`crate::state::Table::replication_source_table_arn`]), and every
+            // other table — a table a caller created, a table a service
+            // provisioned in its own right, and a table disassociated from
+            // replication — reports none, because there is no such source for it.
+            managed_table_information: table.replication_source_table_arn().map(|source| {
+                ManagedTableInformation {
+                    replication_information: Some(ReplicationInformation {
+                        source_table_arn: source.to_string(),
+                    }),
+                }
+            }),
         })
     }
 }

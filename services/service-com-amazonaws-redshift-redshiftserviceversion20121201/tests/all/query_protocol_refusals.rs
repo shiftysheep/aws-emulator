@@ -151,11 +151,16 @@ async fn max_records_is_enforced_only_below_the_published_minimum() {
     }
 
     // A `Marker` the service never handed out names no position in the sequence
-    // at all, so it is refused with the service's own invalid-marker sentence,
-    // which carries the value the request sent as its one variable part.
+    // at all. The reads that page under the family's own window refuse it with the
+    // service's own invalid-marker sentence, which carries the value the request
+    // sent as its one variable part; `DescribeClusters` pages under its own window,
+    // where such a cursor reaches the empty end of the sequence instead
+    // (`crate::describe_clusters_identifier_filter`).
     for cursor in ["not-a-cursor", "7", "20.deadbeef"] {
         let case = format!("a forged Marker {cursor:?}");
-        let answer = emulator.call("DescribeClusters", &[("Marker", cursor)]).await;
+        let answer = emulator
+            .call("DescribeClusterVersions", &[("Marker", cursor)])
+            .await;
         assert_refused(&case, &answer, 400, "InvalidParameterValue");
         let expected = invalid_marker_message(cursor);
         assert_eq!(

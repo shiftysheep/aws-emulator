@@ -6,7 +6,9 @@
 //! the CALLER follows — so every response that reports a task roots the object's own
 //! identity (the bucket the start call named and the key it derived) at the address THAT
 //! response's own caller reached this emulator at: the emulator's own endpoint the request
-//! arrived on, else the address this process is served at, over the scheme that address is
+//! arrived on, else this process's own host carrying the PORT a client that resolves one of
+//! AWS's own hostnames dialled it at, else the address this process is served at, over the
+//! scheme that address is
 //! dialled over, with the object addressed path-style beneath it. The pathway is therefore
 //! composed per response and never frozen at creation time, so a task started through one
 //! address and read through another is announced to each caller at the address IT is
@@ -16,7 +18,8 @@
 //! The rows differ along what the rule generalises over: the pair of addresses the start
 //! call and the later reads arrive on — a loopback literal, another spelling of the same
 //! socket, a bracketed IPv6 literal, a caller that resolves AWS's own hostnames and states
-//! no address of this emulator, a request a front end re-addressed to this process, and one
+//! no address of this emulator, a caller that DIALLED one of those hostnames at this
+//! emulator's own front door, a request a front end re-addressed to this process, and one
 //! whose front end states the client dialled it over plain HTTP.
 
 use std::time::Duration;
@@ -62,7 +65,7 @@ struct Reached {
 }
 
 /// The addresses the rows reach this emulator at.
-fn reached() -> [Reached; 6] {
+fn reached() -> [Reached; 7] {
     [
         Reached {
             case: "the emulator's own endpoint, as the client dialled it",
@@ -87,6 +90,12 @@ fn reached() -> [Reached; 6] {
             host: None,
             forwarded: &[],
             base: SERVED,
+        },
+        Reached {
+            case: "a caller that dialled one of AWS's own hostnames at this front door",
+            host: Some("s3.us-east-1.amazonaws.com:37623"),
+            forwarded: &[],
+            base: "https://127.0.0.1:37623",
         },
         Reached {
             case: "a request a front end re-addressed to this process",
@@ -154,9 +163,9 @@ async fn a_task_announces_its_output_at_the_address_each_reader_reached() {
     let addresses = reached();
 
     // The pairs: each row starts a task through one address and reads it back through
-    // another, so what each response announces can only come from its OWN request. The
-    // last pair starts and reads through the same address, which is the one location case.
-    let pairs: &[(usize, usize)] = &[(0, 1), (3, 0), (0, 4), (4, 3), (0, 5), (2, 2)];
+    // another, so what each response announces can only come from its OWN request. The two
+    // pairs that repeat one address start and read through it, which is the one-location case.
+    let pairs: &[(usize, usize)] = &[(0, 1), (3, 0), (0, 5), (5, 3), (0, 6), (4, 4), (2, 2)];
     for (starter, reader) in pairs.iter().copied() {
         let started_at = &addresses[starter];
         let read_at = &addresses[reader];

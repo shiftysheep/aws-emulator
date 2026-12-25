@@ -833,9 +833,12 @@ async fn the_zonal_surface_words_its_own_header_and_token_refusals() {
     directory_bucket(&router, name, "use1-az4").await;
 
     // `SessionMode` publishes `[ReadOnly, ReadWrite]`, so a value outside it names no session
-    // the surface could create — a request it cannot carry out, named by the HEADER alone.
+    // the surface could create — a request it cannot carry out, named by the HEADER alone. The
+    // CASE a client spells a published mode in is not such a value: the header names a MODE,
+    // which S3 reads however it is cased (`crate::service::wire`'s mode-header fold), so only
+    // text naming neither mode is refused here.
     let expected = "Invalid header: x-amz-create-session-mode";
-    for value in ["WriteOnly", "readonly", "Admin", "READWRITE"] {
+    for value in ["WriteOnly", "Admin", "Read Only", "ReadWriteOnly"] {
         let answer = send(
             &router,
             "GET",
@@ -853,8 +856,9 @@ async fn the_zonal_surface_words_its_own_header_and_token_refusals() {
         );
     }
 
-    // Both published modes are served, so the rows above are about the value.
-    for value in ["ReadOnly", "ReadWrite"] {
+    // Both published modes are served, in the case the model spells them and in another case,
+    // so the rows above are about the value and not about how it is cased.
+    for value in ["ReadOnly", "ReadWrite", "readonly", "READWRITE"] {
         let answer = send(
             &router,
             "GET",

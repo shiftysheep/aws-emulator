@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A growth step of a paced rollout falls due at the END of its interval, so the interval a
-//! strategy declares is the window a client watching the rollout actually has.
+//! Every growth step of a paced rollout has its share of targets in force for its OWN
+//! interval, so the interval a strategy declares is the window a client watching the rollout
+//! actually has.
 //!
 //! RULE: `DeploymentDurationInMinutes` is the "total amount of time for a deployment to last"
-//! and `GrowthFactor` is "the percentage of targets that received a deployed configuration
-//! during each interval" (`smithy_query(query="shape",shape="DeploymentStrategy")`), so one
-//! growth interval is the declared window divided across the steps the growth type takes to
-//! reach every target — `LINEAR` adding the factor per step and `EXPONENTIAL` reaching
-//! `G*(2^N)` at step `N` — and the share an interval adds has been received once that
-//! interval is OVER. Step `N` therefore falls due `(N + 1)` intervals after the deployment
-//! started: the first share one whole interval in, each later share one interval after the
-//! one before it, and the share that reaches every target exactly at the end of the declared
-//! window. Nothing of the rollout is reached before its first interval has run out.
+//! and `GrowthFactor` is "the percentage of targets to receive a deployed configuration
+//! during each interval" (`smithy_query(query="shape",shape="DeploymentStrategy")`,
+//! `smithy_query(query="doc",shape="CreateDeploymentStrategyRequest",member="GrowthFactor")`),
+//! so one growth interval is the declared window divided across the steps the growth type
+//! takes to reach every target — `LINEAR` adding the factor per step and `EXPONENTIAL`
+//! reaching `G*(2^N)` at step `N` — and the share of a step has received the configuration
+//! DURING that step's own interval. Step `N` therefore begins `N` intervals after the
+//! deployment started and its share is in force one delivery into that interval
+//! (`state::growth_delivery`), still in force when the interval ends and until the next step
+//! delivers: the first share within moments of the start, and the share that reaches every
+//! target inside the last interval of the declared window. Nothing of the rollout is in force
+//! before that first delivery.
 //!
 //! The rows span what the rule generalises over: both `GrowthType` values, growth factors
 //! from the smallest the model's `Percentage` (`@range 1..100`) admits to the largest that
@@ -161,9 +165,10 @@ impl Paced {
     }
 }
 
-/// RULE: every growth step falls due at the end of its own interval — the first one a whole
-/// interval after the deployment started and the last exactly at the end of the declared
-/// window — and nothing is reached before that first interval runs out.
+/// RULE: every growth step's share is in force for its own interval — delivered one owed
+/// transition into it, still in force when that interval ends and until the next step
+/// delivers — the first of them within moments of the start, and nothing at all before that
+/// first delivery.
 #[test]
 fn every_growth_step_falls_due_at_the_end_of_its_interval() {
     let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -172,32 +177,34 @@ fn every_growth_step_falls_due_at_the_end_of_its_interval() {
         let case = row.case;
         let paced_by = row.strategy();
         let interval = row.interval();
+        let delivery = state::growth_delivery::delivery_span(interval);
 
-        // Nothing is reached while the first interval is still running, the call that asked
-        // for the deployment included.
-        for inside in [Duration::ZERO, EITHER_SIDE, interval - EITHER_SIDE] {
+        // Nothing is in force before the first step has delivered, the call that asked for
+        // the deployment included.
+        for inside in [Duration::ZERO, EITHER_SIDE, delivery - EITHER_SIDE] {
             let mut deployment = Deployment::start(new_deployment(), &paced_by, started_at);
             deployment.materialize(started_at + inside);
             assert_eq!(
                 deployment.percentage_complete, 0.0,
-                "case {case:?}: {inside:?} in, inside the first interval of {interval:?}, no \
+                "case {case:?}: {inside:?} in, before the first delivery of {delivery:?}, no \
                  share has received the configuration yet, got {}",
                 deployment.percentage_complete
             );
         }
 
-        // Each step's share is there once its interval is over, and not one instant before.
+        // Each step's share is there one delivery into its own interval, and not one instant
+        // before — and it is still there when that interval ends.
         for (step, reached) in row.grid.iter().enumerate() {
-            let elapsed = u32::try_from(step + 1).expect("a step index fits");
-            let due = interval * elapsed;
+            let elapsed = u32::try_from(step).expect("a step index fits");
+            let due = interval * elapsed + delivery;
             let before = *row.grid.get(step.wrapping_sub(1)).unwrap_or(&0.0);
 
             let mut just_before = Deployment::start(new_deployment(), &paced_by, started_at);
             just_before.materialize(started_at + due - EITHER_SIDE);
             assert!(
                 (just_before.percentage_complete - before).abs() < SHARE_SLACK,
-                "case {case:?} step {step}: just before interval {elapsed} is over the \
-                 rollout has reached {before}% of its targets, got {}",
+                "case {case:?} step {step}: just before interval {step} delivers, the rollout \
+                 has reached {before}% of its targets, got {}",
                 just_before.percentage_complete
             );
 
@@ -205,13 +212,25 @@ fn every_growth_step_falls_due_at_the_end_of_its_interval() {
             just_after.materialize(started_at + due + EITHER_SIDE);
             assert!(
                 (just_after.percentage_complete - reached).abs() < SHARE_SLACK,
-                "case {case:?} step {step}: once interval {elapsed} is over the rollout has \
-                 reached {reached}% of its targets, got {}",
+                "case {case:?} step {step}: once interval {step} has delivered, the rollout \
+                 has reached {reached}% of its targets, got {}",
                 just_after.percentage_complete
+            );
+
+            // And the share stands for the rest of that interval: the next step delivers one
+            // interval after this one did, so the interval's own end still reports it.
+            let mut at_the_interval_end =
+                Deployment::start(new_deployment(), &paced_by, started_at);
+            at_the_interval_end.materialize(started_at + interval * (elapsed + 1));
+            assert!(
+                (at_the_interval_end.percentage_complete - reached).abs() < SHARE_SLACK,
+                "case {case:?} step {step}: the share holds to the end of interval {step}, \
+                 {reached}% of its targets, got {}",
+                at_the_interval_end.percentage_complete
             );
         }
 
-        // Which makes the LAST step the end of the declared window: the rollout lasts exactly
+        // Which keeps the LAST interval inside the declared window: the rollout lasts exactly
         // the window its strategy declares.
         let window = state::rollout_window(row.window_in_minutes);
         let steps = u32::try_from(row.grid.len()).expect("a grid length fits");

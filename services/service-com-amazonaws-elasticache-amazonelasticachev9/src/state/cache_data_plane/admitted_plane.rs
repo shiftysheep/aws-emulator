@@ -31,7 +31,7 @@ use ::std::sync::Arc;
 use ::emulator_server::ListenerConn;
 use ::service_common::dialable_data_planes::DialablePlane;
 
-use super::resp_wire::CacheSocket;
+use super::node_admission::NodeGate;
 
 /// What a client is told when no inbound rule of the cache's security groups admits it: the
 /// connection is not established.
@@ -42,10 +42,10 @@ const NOT_ADMITTED: &str = "no inbound rule of the cache's security groups admit
 
 /// One cache's data plane, with the gate on WHO may open a connection to it in front of it.
 struct AdmittedPlane {
-    /// The plane itself: the cache's own RESP server, served in process.
+    /// The plane itself: the cache's own server, served in process.
     served: Arc<dyn DialablePlane>,
     /// The cache, as the groups guarding it are read against it on every connection.
-    socket: CacheSocket,
+    gate: NodeGate,
 }
 
 impl DialablePlane for AdmittedPlane {
@@ -57,7 +57,7 @@ impl DialablePlane for AdmittedPlane {
         &self,
         from: Option<SocketAddr>,
     ) -> Pin<Box<dyn ::std::future::Future<Output = ::std::io::Result<ListenerConn>> + Send>> {
-        if !self.socket.admits(from) {
+        if !self.gate.admits(from) {
             return Box::pin(async {
                 Err(::std::io::Error::new(
                     ::std::io::ErrorKind::ConnectionRefused,
@@ -72,6 +72,6 @@ impl DialablePlane for AdmittedPlane {
 /// `served` behind the gate the cache's own security groups are: a connection no inbound rule of
 /// them admits is never established.
 #[must_use]
-pub(super) fn admitting(served: Arc<dyn DialablePlane>, socket: CacheSocket) -> Arc<dyn DialablePlane> {
-    Arc::new(AdmittedPlane { served, socket })
+pub(super) fn admitting(served: Arc<dyn DialablePlane>, gate: NodeGate) -> Arc<dyn DialablePlane> {
+    Arc::new(AdmittedPlane { served, gate })
 }

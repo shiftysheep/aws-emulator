@@ -44,8 +44,7 @@ use amq_protocol::protocol::{basic, channel, connection, queue, AMQPClass};
 use amq_protocol::types::{FieldTable, LongString, ShortString};
 use serde_json::{json, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::state::{
-    LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED, LAST_PROCESSING_RESULT_NO_RECORDS,
-    LAST_PROCESSING_RESULT_OK,
+    LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED, LAST_PROCESSING_RESULT_OK,
 };
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -269,10 +268,15 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// The readings a mapping that CONSUMED its queue settles on: `OK` for the batch it handed
-/// over, and that no record was processed as it keeps polling the queue it drained.
-const DRAINED_RESULTS: &[&str] =
-    &[LAST_PROCESSING_RESULT_OK, LAST_PROCESSING_RESULT_NO_RECORDS];
+/// The reading a mapping that CONSUMED its queue settles on: `OK`, the result of the attempt
+/// it made on the batch it handed over.
+///
+/// It is one reading and not two because `LastProcessingResult` is "the result of the event
+/// source mapping's last processing ATTEMPT": the passes the mapping keeps making over the
+/// queue it drained processed no record and attempted no batch, so they leave the reading of
+/// that attempt where it is
+/// (`state::EventSourceMappingRecord::record_processing_pass`).
+const DRAINED_RESULTS: &[&str] = &[LAST_PROCESSING_RESULT_OK];
 
 /// RULE: a mapping that reports `Enabled` on an Amazon MQ for RabbitMQ broker consumes the one
 /// queue its `Queues` names on that broker, hands its function exactly the messages its

@@ -37,7 +37,7 @@ use std::time::SystemTime;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     cluster_not_found_message, ComAmazonawsEksAwswesleyfrontendState, SupportStatus,
-    ACCESS_ENTRY_TYPES, ACCESS_ENTRY_TYPE_STANDARD,
+    ACCESS_ENTRY_NOT_STANDARD, ACCESS_ENTRY_TYPES, ACCESS_ENTRY_TYPE_STANDARD,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -906,10 +906,14 @@ async fn a_username_is_refused_on_every_access_entry_type_eks_specifies_it_for()
             renamed.status, 400,
             "case {case:?}: an update must not set a username either, got {renamed:?}"
         );
+        // The UPDATE states the sentence that operation words for an entry of any type
+        // but `STANDARD`: it changes the identity the entry confers, which for every
+        // other type is the server's altogether, so the refusal is the operation's
+        // rather than this member's.
         assert_eq!(
             message_of(&renamed),
-            expected,
-            "case {case:?}: expected message {expected:?}, got {:?}",
+            ACCESS_ENTRY_NOT_STANDARD,
+            "case {case:?}: expected message {ACCESS_ENTRY_NOT_STANDARD:?}, got {:?}",
             message_of(&renamed)
         );
         let after = describe_entry(&router, "entry-usernames", &principal).await;

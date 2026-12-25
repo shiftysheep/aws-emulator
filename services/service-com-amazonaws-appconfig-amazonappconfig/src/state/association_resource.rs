@@ -10,6 +10,11 @@
 //! of that kind and the sentence an identifier resolving to nothing earns belong together —
 //! the ARN itself travelled in the request, so naming the kind is the only thing the
 //! refusal adds.
+//!
+//! Being an ARN at all is the member's SHAPE rather than a question about state
+//! ([`is_resource_arn`] and [`not_a_valid_arn`]): a value that is no ARN addresses no
+//! resource to look up, so it is refused on the input — before any resource this request
+//! names is resolved — rather than reported as something missing.
 
 use super::*;
 
@@ -28,10 +33,8 @@ use super::*;
 ///
 /// `None` is every other identifier, and keeps the generic subject: an ARN whose resource
 /// portion names a kind no association binds (a deployment, a deployment strategy, an
-/// extension) addresses a resource that is not looked up here at all, and an identifier
-/// that is not an ARN — an application id or name, the one non-ARN form
-/// [`ComAmazonawsAppconfigAmazonappconfigState::resolve_association_resource`] resolves —
-/// states no kind to name.
+/// extension) addresses a resource that is not looked up here at all, and so states no kind
+/// to name.
 pub fn association_resource_kind(identifier: &str) -> Option<&'static str> {
     match parse_resource_arn(identifier)? {
         TaggedResource::Application { .. } => Some(KIND_APPLICATION),
@@ -55,4 +58,27 @@ pub fn association_resource_not_found(identifier: &str) -> String {
         AccountClause::Reported,
         NOT_FOUND_FULL_STOP,
     )
+}
+
+/// Whether `identifier` is an Amazon Resource Name at all.
+///
+/// Read through the ONE parse of a caller-supplied ARN this tree shares
+/// ([`::service_common::arn::parse`]), so what counts as an ARN here is what counts as one
+/// everywhere: all six colon-separated fields present, the first literally `arn`, and the
+/// partition, the vendor and the resource non-empty, with the region and the account allowed
+/// to be empty as a partition-global or account-less resource writes them. WHICH resource an
+/// ARN addresses is a separate question, asked of the store afterwards
+/// ([`ComAmazonawsAppconfigAmazonappconfigState::resolve_association_resource`]): a value
+/// that is not an ARN addresses none to ask about.
+pub fn is_resource_arn(identifier: &str) -> bool {
+    ::service_common::arn::parse(identifier).is_some()
+}
+
+/// `Message` for a member the model documents as an ARN whose submitted value is not one.
+///
+/// The sentence names the MEMBER, which is the whole of what the caller has to correct: the
+/// value travelled in the request, and no resource was looked up, so there is nothing about
+/// this service's state to report. `member` is the member name as the model spells it.
+pub fn not_a_valid_arn(member: &str) -> String {
+    format!("Supplied {member} is not a valid ARN.")
 }

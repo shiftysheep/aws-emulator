@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutProtectConfigurationRuleSetNumberOverride
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutProtectConfigurationRuleSetNumberOverride`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutProtectConfigurationRuleSetNumberOverride::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: creates or updates the rule override one destination phone number carries
+//! on a stored protect configuration ([`crate::state::RuleSetNumberOverride`]), and answers
+//! the record it persisted. The number is the override's identity within the
+//! configuration, so a put for a number the configuration already overrides updates that
+//! override rather than adding a second one.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +176,204 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutProtectConfigurationRuleSetNumberOverride` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutProtectConfigurationRuleSetNumberOverrideErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutProtectConfigurationRuleSetNumberOverride"))
+        // Every member of the answer is read off the stored records, so this handler needs
+        // nothing out of `ctx`: the configuration's ARN was stamped when it was created.
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                PutProtectConfigurationRuleSetNumberOverrideErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the protect-configuration store is unavailable".to_string(),
+                        ),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = store.lock();
+
+        // An override lives ON one protect configuration, so the configuration must be one
+        // this account holds. `ProtectConfigurationId` is an `…IdOrArn`, so either form
+        // names it; the store is keyed by the bare id.
+        let protect_configuration_id =
+            crate::state::name_from_name_or_arn(&input.protect_configuration_id).to_string();
+        if !state
+            .protect_configurations
+            .contains_key(&protect_configuration_id)
+        {
+            return Err(
+                PutProtectConfigurationRuleSetNumberOverrideErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::PROTECT_CONFIGURATION_RESOURCE,
+                            &protect_configuration_id,
+                        )),
+                        resource_type: Some(
+                            crate::state::PROTECT_CONFIGURATION_RESOURCE.to_string(),
+                        ),
+                        resource_id: Some(protect_configuration_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // One number is overridden once per configuration, however the request spells it.
+        let key = crate::state::destination_phone_number_key(&input.destination_phone_number);
+
+        // The request this `ClientToken` is scoped to: every member that shapes the rule,
+        // the configuration and the number it is put on included. The expiry is taken as it
+        // is STORED, so two requests naming one instant are one request.
+        let expiration = input.expiration_timestamp.map(crate::state::from_timestamp);
+        let expiration_key = expiration.map_or_else(String::new, |at| {
+            crate::state::to_timestamp(at).secs().to_string()
+        });
+        let fingerprint = crate::state::request_fingerprint(&[
+            &protect_configuration_id,
+            &key,
+            &input.action,
+            &expiration_key,
+        ]);
+
+        // Idempotency: a replayed `ClientToken` has NO second effect. What the first
+        // request under it answered is answered again, and nothing is written — so a put
+        // replayed after its rule was changed neither rewrites the rule nor reports the
+        // change. A token replayed with a DIFFERENT request is a different request, which
+        // AWS does not answer idempotently, so it is refused before anything is written.
+        if let Some(seen) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| state.client_token_record(Self::NAME, token))
+            .cloned()
+        {
+            if seen.fingerprint != fingerprint {
+                return Err(
+                    PutProtectConfigurationRuleSetNumberOverrideErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(crate::state::CLIENT_TOKEN_CONFLICT_MESSAGE.to_string()),
+                            reason: None,
+                            resource_type: None,
+                            resource_id: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // While the rule that token wrote is still there: one a later delete removed is
+            // written again, since a replay answers a rule the account holds and not one it
+            // does not.
+            if let Some(crate::state::ClientTokenAnswer::RuleSetNumberOverride(first)) =
+                seen.answer.as_ref()
+            {
+                if state.rule_set_number_override_at(&seen.resource).is_some() {
+                    let configuration = state
+                        .protect_configurations
+                        .get(&protect_configuration_id)
+                        .expect("the protect configuration found above is present");
+                    return Ok(rule_set_number_override_output(configuration, first));
+                }
+            }
+        }
+
+        let record = state
+            .protect_configurations
+            .get_mut(&protect_configuration_id)
+            .expect("the protect configuration found above is present");
+
+        // The per-configuration bound applies to a number the configuration holds no
+        // override for, since a put for one it already holds grows the record by nothing.
+        if !record.rule_set_number_overrides.contains_key(&key)
+            && record.rule_set_number_overrides.len()
+                >= crate::state::MAX_RULE_SET_NUMBER_OVERRIDES_PER_PROTECT_CONFIGURATION
+        {
+            return Err(
+                PutProtectConfigurationRuleSetNumberOverrideErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "protect configuration {protect_configuration_id} already holds {} \
+                             rule set number overrides",
+                            crate::state::MAX_RULE_SET_NUMBER_OVERRIDES_PER_PROTECT_CONFIGURATION
+                        )),
+                        // The model's `ServiceQuotaExceededExceptionReason` names no quota
+                        // for this resource, and a reason it does not declare is not one
+                        // this service can report.
+                        reason: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The write: the rule has to OUTLIVE this request, so every later read of the
+        // configuration reports it. A number the configuration ALREADY overrides keeps the
+        // instant its rule was created at and the spelling that created it, and carries the
+        // action and the expiry this put names.
+        match record.rule_set_number_overrides.get_mut(&key) {
+            Some(held) => {
+                held.action.clone_from(&input.action);
+                held.expiration_timestamp = expiration;
+            }
+            None => {
+                record.rule_set_number_overrides.insert(
+                    key.clone(),
+                    crate::state::RuleSetNumberOverride {
+                        // The country is the NUMBER's own, read off its E.164 country code,
+                        // which is the one reading this service takes of the country a
+                        // destination number is in.
+                        iso_country_code: crate::state::message_events::iso_country_code(
+                            &input.destination_phone_number,
+                        ),
+                        destination_phone_number: input.destination_phone_number,
+                        created_timestamp: ::std::time::SystemTime::now(),
+                        action: input.action,
+                        expiration_timestamp: expiration,
+                    },
+                );
+            }
+        }
+        if let Some(token) = input.client_token.as_deref() {
+            let resource =
+                crate::state::rule_set_number_override_resource(&protect_configuration_id, &key);
+            // The answer this put produced, so a replay of it answers the same rule even
+            // after a later put changed the rule this number carries.
+            let answer = state
+                .protect_configurations
+                .get(&protect_configuration_id)
+                .and_then(|configuration| configuration.rule_set_number_overrides.get(&key))
+                .cloned()
+                .map(crate::state::ClientTokenAnswer::RuleSetNumberOverride);
+            state.remember_client_token_answer(Self::NAME, token, &resource, fingerprint, answer);
+        }
+
+        // Read the response back out of the records that were written: what the caller sees
+        // is what was persisted, not what was passed in.
+        let configuration = state
+            .protect_configurations
+            .get(&protect_configuration_id)
+            .expect("the protect configuration found above is present");
+        let held = configuration
+            .rule_set_number_overrides
+            .get(&key)
+            .expect("the override just written is present");
+        Ok(rule_set_number_override_output(configuration, held))
+    }
+}
+
+/// The response for one stored rule override, every member read from the records that hold
+/// it: the configuration it lives on and the override itself.
+fn rule_set_number_override_output(
+    configuration: &crate::state::ProtectConfiguration,
+    held: &crate::state::RuleSetNumberOverride,
+) -> PutProtectConfigurationRuleSetNumberOverrideOutput {
+    PutProtectConfigurationRuleSetNumberOverrideOutput {
+        protect_configuration_arn: configuration.arn.clone(),
+        protect_configuration_id: configuration.id.clone(),
+        destination_phone_number: held.destination_phone_number.clone(),
+        created_timestamp: crate::state::to_timestamp(held.created_timestamp),
+        action: held.action.clone(),
+        iso_country_code: held.iso_country_code.clone(),
+        expiration_timestamp: held.expiration_timestamp.map(crate::state::to_timestamp),
     }
 }

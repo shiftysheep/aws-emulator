@@ -321,6 +321,36 @@
       },
       "traits": { "smithy.api#input": {} }
     },
+    "com.amazonaws.ssm#GetDocumentRequest": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.ssm#DocumentARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "VersionName": { "target": "com.amazonaws.ssm#DocumentVersionName" },
+        "DocumentVersion": { "target": "com.amazonaws.ssm#DocumentVersion" },
+        "DocumentFormat": { "target": "com.amazonaws.ssm#DocumentFormat" }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.ssm#DocumentFormat": {
+      "type": "enum",
+      "members": {
+        "YAML": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "YAML" }
+        },
+        "JSON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "JSON" }
+        },
+        "TEXT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TEXT" }
+        }
+      }
+    },
     "com.amazonaws.ssm#AssociationFilter": {
       "type": "structure",
       "members": {

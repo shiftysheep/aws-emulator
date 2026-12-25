@@ -16,7 +16,10 @@
 //! A `profileIdentifier` naming no profile of the request's region, or an
 //! `extensionIdentifier` the catalog does not publish, is the modelled
 //! `ResourceNotFoundException` and stores nothing. A name another entry of the profile
-//! holds, or a second entry for one extension, is the modelled `ConflictException`.
+//! holds, or a second entry for one extension, is the modelled `ConflictException` — the
+//! second of those names the ENTRY that already binds the extension, since no name can
+//! satisfy such a request. A binding that leaves a capability the release declares as
+//! mandatory out of `approve` is the modelled `ValidationException` and stores nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -430,6 +433,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The converse: a capability the release declares as mandatory ("Whether this
+        // capability is mandatory for the extension to function") has to be APPROVED, since
+        // "Capabilities must be explicitly approved by the deployer before the extension can
+        // use them". A binding that leaves one out would run an extension the deployer
+        // granted nothing it cannot work without, so the request is refused — once, naming
+        // every mandatory capability it left out.
+        let unapproved = release
+            .unapproved_required_capabilities(input.approve.as_deref().unwrap_or_default());
+        if !unapproved.is_empty() {
+            return Err(CreateProfileEntryErrorModeled::ValidationException(
+                crate::state::semantic_errors(
+                    crate::state::PROBLEM_REQUIRED_CAPABILITY_REQUIRES_APPROVAL,
+                    APPROVE_FIELD,
+                    unapproved.iter().map(String::as_str),
+                ),
+            )
+            .into());
+        }
+
         // `interfaces` is "keyed by the id of an interface the extension declares", and an
         // HTTP interface's `basePath` is "Set by the service; a request that sets it is
         // rejected."
@@ -464,20 +486,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both uniqueness rules of a profile's entries, checked against the profile the
         // entry is about to join.
         //
-        // A name another entry holds is a field whose value is taken, so the conflict names
-        // that field and the entry holding it. A second entry for one extension is not a
-        // field clash at all — "Each profile can have one entry per extension", so what
-        // blocks the request is the ENTRY the profile already has for it, which the
-        // conflict names as the dependency it is about with the problem it caused.
-        if let Some(held) = store
-            .profile(&region, &profile_id)
-            .and_then(|profile| profile.entry_by_name(&name))
-        {
-            return Err(CreateProfileEntryErrorModeled::ConflictException(
-                crate::state::duplicate_value(NAME_FIELD, &name, &held.id),
-            )
-            .into());
-        }
+        // A second entry for one extension is not a field clash at all — "the profile must
+        // not already have an entry for that extension", so what blocks the request is the
+        // ENTRY the profile already has for it, which the conflict names as the dependency
+        // it is about with the problem it caused. That rule is evaluated FIRST: a request
+        // for an already-bound extension is refused for the binding whatever name it asks
+        // for, including the name it takes by default from the extension's id, which the
+        // bound entry necessarily holds too. Reporting the name instead would tell the
+        // caller to retry under another name, and no name can satisfy this request.
         if let Some(held) = store
             .profile(&region, &profile_id)
             .and_then(|profile| profile.entry_for_extension(&extension_id))
@@ -488,6 +504,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &held.id,
                     crate::state::PROBLEM_EXTENSION_ALREADY_IN_PROFILE,
                 ),
+            )
+            .into());
+        }
+        // A name an entry of ANOTHER extension holds is a field whose value is taken ("The
+        // entry's name, unique within the profile"), so the conflict names that field and
+        // the entry holding it.
+        if let Some(held) = store
+            .profile(&region, &profile_id)
+            .and_then(|profile| profile.entry_by_name(&name))
+        {
+            return Err(CreateProfileEntryErrorModeled::ConflictException(
+                crate::state::duplicate_value(NAME_FIELD, &name, &held.id),
             )
             .into());
         }

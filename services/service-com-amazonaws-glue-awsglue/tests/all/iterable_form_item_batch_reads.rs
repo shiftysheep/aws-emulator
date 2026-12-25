@@ -18,10 +18,16 @@
 //!   identifier the request names comes back exactly once, in the order the request listed
 //!   them, and both collections are reported present — empty where they carry nothing, the way
 //!   this surface reports every collection of an asset.
+//! * An entry in `Errors` is a PER-ITEM outcome, so it carries the HTTP-style status of what
+//!   happened to that one item and the fixed sentence for it, with the echoed `ItemIdentifier`
+//!   as its only variable part — whatever the identifier, however many were asked for.
 //! * `ItemIdentifiers` is the set of items to retrieve ("each identifier can be an item ID or
 //!   item name", `smithy_query operation=BatchGetIterableForms`), so a list naming one item
 //!   twice asks twice for the same item: that is a property of the request, refused with the
 //!   modelled `InvalidInputException` before anything it addresses is resolved.
+//! * `IterableFormName` carries the member's own grammar, so a name past the maximum the model
+//!   publishes is refused with the constraint clause this surface states in the operation's
+//!   modelled error.
 //! * The read changes nothing a later caller sees.
 //!
 //! The rows differ along what the rules generalise over: how many identifiers one request
@@ -54,12 +60,27 @@ const MAX_ITEM_IDENTIFIER_LENGTH: usize = 1087;
 /// (`smithy_query operation=BatchGetIterableForms`).
 const MAX_ITEM_IDENTIFIERS: usize = 100;
 
-/// The `ItemError$Code` an identifier this catalog holds no item under is reported with.
-const ITEM_NOT_FOUND_CODE: &str = "EntityNotFoundException";
+/// The `ItemError$Code` an identifier this catalog holds no item under is reported with: a
+/// per-item outcome of a batch read carries the HTTP-style status of what happened to that one
+/// item, not the name of a top-level exception shape (`ItemErrorCode` is an open string the
+/// model puts no value set on, `smithy_query shape=ItemErrorCode`).
+const ITEM_NOT_FOUND_CODE: &str = "404";
+
+/// The `ItemError$Message` such an entry carries, in full: the entry names the item it is about
+/// in its own `ItemIdentifier` member, so the sentence has no variable part.
+const ITEM_NOT_FOUND_MESSAGE: &str = "Item not found";
 
 /// The iterable form name most rows read from — a plain, unnamespaced name, which
 /// `IterableFormName`'s pattern `^[a-zA-Z][a-zA-Z0-9_]*(::[a-zA-Z][a-zA-Z0-9_]*)?$` admits.
 const FORM_NAME: &str = "columns";
+
+/// The longest iterable form name the model accepts: "len 1..256" on `IterableFormName`
+/// (`smithy_query operation=BatchGetIterableForms`).
+const MAX_FORM_NAME_LENGTH: usize = 256;
+
+/// The `InvalidInputException$Message` a list that names one item twice is refused with, in
+/// full: the sentence reports that the request repeated an identifier and names none of them.
+const DUPLICATE_IDENTIFIERS_MESSAGE: &str = "Duplicate identifiers are not allowed";
 
 /// Store an asset under `identifier` so the reads below address a resource the catalog holds.
 async fn put_asset(router: &MultiServiceRouter, identifier: &str) {
@@ -134,9 +155,14 @@ fn assert_every_identifier_is_accounted_for(case: &str, body: &Value, identifier
         );
         assert_eq!(
             reported.get("Message").and_then(Value::as_str),
-            Some(format!("Item not found: {requested}").as_str()),
-            "case {case}: expected this surface's own miss wording for {requested:?}, got \
-             {reported}"
+            Some(ITEM_NOT_FOUND_MESSAGE),
+            "case {case}: expected the entry's fixed wording for {requested:?}, got {reported}"
+        );
+        assert_eq!(
+            reported.as_object().map(|entry| entry.len()),
+            Some(3),
+            "case {case}: the entry for {requested:?} carries ItemIdentifier, Code and Message \
+             and nothing else, got {reported}"
         );
     }
 }
@@ -158,9 +184,7 @@ async fn every_requested_item_is_reported_exactly_once() {
     let many: Vec<String> = (0..MAX_ITEM_IDENTIFIERS)
         .map(|index| format!("column_{index}"))
         .collect();
-    // The longest iterable form name the model accepts: "len 1..256" on `IterableFormName`
-    // (`smithy_query operation=BatchGetIterableForms`).
-    let longest_form = "f".repeat(256);
+    let longest_form = "f".repeat(MAX_FORM_NAME_LENGTH);
 
     // (case, the iterable form read from, the identifiers the request names)
     let cases: Vec<(&str, &str, Vec<String>)> = vec![
@@ -264,9 +288,9 @@ async fn the_items_of_the_named_form_are_what_the_read_retrieves() {
     let router = emulator_on(engine.clone());
     let asset = "batch-get-iterable-forms-seeded";
 
-    // One form, "columns", holding two items — each keyed under both identifiers that address
-    // it, its item id and its item name — and a second form holding none, so the two forms of
-    // one asset answer differently.
+    // One form holding two items — each keyed under both identifiers that address it, its item
+    // id and its item name — and a second form holding none, so the two forms of one asset
+    // answer differently.
     {
         let state = engine.state::<ComAmazonawsGlueAwsglueState>();
         let mut store = state.lock();
@@ -343,6 +367,16 @@ async fn the_items_of_the_named_form_are_what_the_read_retrieves() {
         Some("shipment_id"),
         "the unretrieved identifier must be the one reported, got {errors:?}"
     );
+    assert_eq!(
+        errors[0].get("Code").and_then(Value::as_str),
+        Some(ITEM_NOT_FOUND_CODE),
+        "an entry beside retrieved items must carry the same per-item status, got {errors:?}"
+    );
+    assert_eq!(
+        errors[0].get("Message").and_then(Value::as_str),
+        Some(ITEM_NOT_FOUND_MESSAGE),
+        "an entry beside retrieved items must carry the same fixed wording, got {errors:?}"
+    );
 
     // Another form of the SAME asset holds none of those items, so the read of it retrieves
     // nothing: the form name decides what is read.
@@ -373,6 +407,196 @@ async fn the_items_of_the_named_form_are_what_the_read_retrieves() {
         Some(&json!("ColumnForm")),
         "the asset read must report the form type of the iterable form it carries, got {read}"
     );
+}
+
+/// The per-item entry's text is FIXED: whatever the identifier and however many identifiers one
+/// request names, every entry of `Errors` carries the same HTTP-style status and the same
+/// sentence, and the identifier appears only in the entry's own `ItemIdentifier` member — so an
+/// exact-text comparison on the message holds across every row.
+///
+/// The rows differ along what the rule generalises over: the form of the identifier (a name, an
+/// id, a path-like value, a digit string, one character, the modelled length bound,
+/// `ItemIdentifier` "len 1..1087"), and how many of them one request names (one, several, and
+/// the modelled bound of `ItemIdentifierList`, "len 1..100").
+#[tokio::test]
+async fn a_missing_item_is_reported_with_the_same_fixed_text_whatever_the_identifier() {
+    let router = emulator();
+    let asset = "batch-get-iterable-forms-fixed-text";
+    put_asset(&router, asset).await;
+
+    let longest = "i".repeat(MAX_ITEM_IDENTIFIER_LENGTH);
+    let many: Vec<String> = (0..MAX_ITEM_IDENTIFIERS)
+        .map(|index| format!("col-{index}"))
+        .collect();
+
+    // (case, the identifiers one request names)
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        ("a plain item name", vec!["order_id".to_string()]),
+        ("an opaque item id", vec!["3f6c0b7e-9a11-4f2c-item".to_string()]),
+        ("a path-like identifier", vec!["orders/line_items.0".to_string()]),
+        ("a digit string", vec!["000123".to_string()]),
+        ("one character", vec!["x".to_string()]),
+        ("the modelled length bound", vec![longest.clone()]),
+        (
+            "several identifiers of differing form",
+            vec![
+                "amount".to_string(),
+                "item-2".to_string(),
+                longest.clone(),
+                "7".to_string(),
+            ],
+        ),
+        ("the most identifiers one request may name", many),
+    ];
+
+    let mut observed: BTreeMap<(String, String), &str> = BTreeMap::new();
+    for (case, identifiers) in &cases {
+        let (status, body) = batch_get(&router, asset, FORM_NAME, identifiers).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: a batch read of an asset the catalog holds must answer 200, got \
+             {status} with {body}"
+        );
+        assert_every_identifier_is_accounted_for(case, &body, identifiers);
+        for entry in reported_list(case, &body, "Errors") {
+            let code = entry
+                .get("Code")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("case {case}: an entry must carry Code, got {entry}"));
+            let message = entry
+                .get("Message")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("case {case}: an entry must carry Message, got {entry}"));
+            let identifier = entry
+                .get("ItemIdentifier")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!("case {case}: an entry must carry ItemIdentifier, got {entry}")
+                });
+            assert!(
+                !message.contains(identifier),
+                "case {case}: the message carries no identifier, got {entry}"
+            );
+            observed.insert((code.to_string(), message.to_string()), case);
+        }
+    }
+
+    let distinct: Vec<&(String, String)> = observed.keys().collect();
+    assert_eq!(
+        distinct,
+        vec![&(
+            ITEM_NOT_FOUND_CODE.to_string(),
+            ITEM_NOT_FOUND_MESSAGE.to_string()
+        )],
+        "every entry must carry the one fixed code and sentence, got {observed:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Where a refusal of a modelled constraint is stated
+// ---------------------------------------------------------------------------
+
+/// A value outside one of this operation's own modelled constraints is refused with the
+/// validator's clause — the member path, the requirement and the submitted value — carried in
+/// the operation's modelled `InvalidInputException` and its `Message`, the error class this
+/// surface states such a refusal in, rather than in the cross-service validator's
+/// `ValidationException` and its lowercase `message`. The clause itself is untouched.
+///
+/// The rows differ along the member (the form name, the identifier list), the bound the model
+/// publishes for it, and whether the value is a scalar or a collection. The asset identifier is
+/// NOT a row: how this surface answers an asset identifier outside `AssetId`'s own bounds is
+/// the subject of its own open issue, so no expectation for it is pinned here.
+#[tokio::test]
+async fn a_value_outside_a_modelled_constraint_is_refused_in_this_surfaces_own_error() {
+    let router = emulator();
+    let asset = "batch-get-iterable-forms-constrained";
+    put_asset(&router, asset).await;
+
+    let past_form_name = format!("c{}", "o".repeat(MAX_FORM_NAME_LENGTH));
+    let too_many: Vec<String> = (0..=MAX_ITEM_IDENTIFIERS)
+        .map(|index| format!("column_{index}"))
+        .collect();
+
+    // (case, the request, the member path the clause names, the requirement it states)
+    let rows: Vec<(&str, Value, &str, String)> = vec![
+        (
+            "an iterable form name one past its published maximum",
+            json!({
+                "AssetIdentifier": asset,
+                "IterableFormName": past_form_name,
+                "ItemIdentifiers": ["shipment_id"],
+            }),
+            "iterableFormName",
+            format!("Member must have length less than or equal to {MAX_FORM_NAME_LENGTH}"),
+        ),
+        (
+            "one identifier more than a request may name",
+            json!({
+                "AssetIdentifier": asset,
+                "IterableFormName": FORM_NAME,
+                "ItemIdentifiers": too_many,
+            }),
+            "itemIdentifiers",
+            format!("Member must have length less than or equal to {MAX_ITEM_IDENTIFIERS}"),
+        ),
+    ];
+
+    for (case, request, member_path, requirement) in &rows {
+        let (status, body) = call(&router, "BatchGetIterableForms", request).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: a value outside a modelled constraint is refused with 400, got \
+             {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case}: expected this surface's own error class, got {body}"
+        );
+        let stated = error_message(&body);
+        assert!(
+            stated.starts_with("1 validation error detected: Value "),
+            "case {case}: expected the validator's own clause, got {body}"
+        );
+        assert!(
+            stated.contains(&format!("at '{member_path}' failed to satisfy constraint: ")),
+            "case {case}: the clause must name {member_path:?}, got {body}"
+        );
+        assert!(
+            stated.ends_with(requirement.as_str()),
+            "case {case}: the clause must state {requirement:?}, got {body}"
+        );
+        assert!(
+            body.get("message").is_none(),
+            "case {case}: a refusal stated in the modelled error carries no lowercase message, \
+             got {body}"
+        );
+    }
+
+    // The control: each of those members AT its published bound is served, so the refusals above
+    // are about the bound and not about the member.
+    let at_bound_form = "f".repeat(MAX_FORM_NAME_LENGTH);
+    let at_bound_count: Vec<String> = (0..MAX_ITEM_IDENTIFIERS)
+        .map(|index| format!("column_{index}"))
+        .collect();
+    for (case, form, identifiers) in [
+        (
+            "a form name at its published maximum",
+            at_bound_form.as_str(),
+            vec!["shipment_id".to_string()],
+        ),
+        (
+            "as many identifiers as a request may name",
+            FORM_NAME,
+            at_bound_count,
+        ),
+    ] {
+        let (status, body) = batch_get(&router, asset, form, &identifiers).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: a value at its published bound must be served, got {status} with {body}"
+        );
+        assert_every_identifier_is_accounted_for(case, &body, &identifiers);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -426,10 +650,10 @@ async fn an_asset_the_catalog_does_not_hold_is_refused() {
 // The request's own shape
 // ---------------------------------------------------------------------------
 
-/// A list that names one item twice is refused with the modelled `InvalidInputException` over
-/// the FIRST identifier it repeats — and because that is a property of the request rather than
-/// of anything it addresses, it is refused before the asset is resolved, so a request whose
-/// asset is also absent still reports the repeat.
+/// A list that names one item twice is refused with the modelled `InvalidInputException`,
+/// whose sentence is fixed and names no identifier — and because a repeat is a property of the
+/// request rather than of anything it addresses, it is refused before the asset is resolved, so
+/// a request whose asset is also absent still reports the repeat.
 #[tokio::test]
 async fn a_repeated_item_identifier_is_refused() {
     let router = emulator();
@@ -438,13 +662,12 @@ async fn a_repeated_item_identifier_is_refused() {
 
     let longest = "i".repeat(MAX_ITEM_IDENTIFIER_LENGTH);
 
-    // (case, the asset the read addresses, the identifiers, the first repeated identifier)
-    let cases: Vec<(&str, &str, Vec<String>, &str)> = vec![
+    // (case, the asset the read addresses, the identifiers)
+    let cases: Vec<(&str, &str, Vec<String>)> = vec![
         (
             "the same identifier twice",
             asset,
             vec!["order_id".to_string(), "order_id".to_string()],
-            "order_id",
         ),
         (
             "a repeat at the end of a longer list",
@@ -454,10 +677,9 @@ async fn a_repeated_item_identifier_is_refused() {
                 "amount".to_string(),
                 "amount".to_string(),
             ],
-            "amount",
         ),
         (
-            "two repeated identifiers, the first one reported",
+            "two repeated identifiers",
             asset,
             vec![
                 "a".to_string(),
@@ -465,23 +687,20 @@ async fn a_repeated_item_identifier_is_refused() {
                 "a".to_string(),
                 "b".to_string(),
             ],
-            "a",
         ),
         (
             "a repeat of an identifier at the modelled length bound",
             asset,
             vec![longest.clone(), longest.clone()],
-            longest.as_str(),
         ),
         (
             "a repeat on an asset the catalog does not hold",
             "batch-get-iterable-forms-absent-for-duplicates",
             vec!["order_id".to_string(), "order_id".to_string()],
-            "order_id",
         ),
     ];
 
-    for (case, addressed, identifiers, repeated) in &cases {
+    for (case, addressed, identifiers) in &cases {
         let (status, body) = batch_get(&router, addressed, FORM_NAME, identifiers).await;
         assert_eq!(
             status, 400,
@@ -493,8 +712,8 @@ async fn a_repeated_item_identifier_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Duplicate item identifier: {repeated}"),
-            "case {case}: expected the repeat to be named, got {body}"
+            DUPLICATE_IDENTIFIERS_MESSAGE,
+            "case {case}: expected this surface's fixed wording for a repeat, got {body}"
         );
     }
 

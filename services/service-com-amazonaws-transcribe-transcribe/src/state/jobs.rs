@@ -241,9 +241,30 @@ impl TranscriptionJobRecord {
         }
     }
 
+    /// How one of this job's two transcript documents is written: the language the job
+    /// reports, the speaker partitioning its `Settings` asked for and, for the REDACTED
+    /// copy, the redaction its `ContentRedaction` asked for
+    /// ([`TranscriptRendering`]).
+    ///
+    /// `redacted` picks which of the two copies this is: the two locations a job with
+    /// redaction reports hold the redacted and the unredacted transcript of the same
+    /// speech, which is what "a redacted and an unredacted transcript (as two separate
+    /// files)" names.
+    pub(super) fn transcript_rendering(&self, redacted: bool) -> TranscriptRendering {
+        let settings = self.settings.as_ref();
+        TranscriptRendering {
+            language_code: self.language_code.clone(),
+            show_speaker_labels: settings
+                .is_some_and(|settings| settings.show_speaker_labels == Some(true)),
+            max_speaker_labels: settings.and_then(|settings| settings.max_speaker_labels),
+            redaction: redacted
+                .then(|| PiiRedaction::of(self.content_redaction.as_ref()))
+                .flatten(),
+        }
+    }
+
     /// The URI of one of this job's output files.
-    pub(super) fn output_uri(&self, extension: &str) -> String {
-        output_uri(
+    pub(super) fn output_uri(&self, extension: &str) -> String {        output_uri(
             self.output_bucket_name.as_deref(),
             self.output_key.as_deref(),
             &self.name,
@@ -454,9 +475,23 @@ impl MedicalTranscriptionJobRecord {
         });
     }
 
+    /// How this job's transcript document is written: the one language this family
+    /// transcribes and the speaker partitioning its `Settings` asked for, exactly as the
+    /// family beside it writes its own ([`TranscriptionJobRecord::transcript_rendering`]).
+    /// This family's start carries no `ContentRedaction`, so it has no redacted copy.
+    pub(super) fn transcript_rendering(&self) -> TranscriptRendering {
+        let settings = self.settings.as_ref();
+        TranscriptRendering {
+            language_code: Some(self.language_code.clone()),
+            show_speaker_labels: settings
+                .is_some_and(|settings| settings.show_speaker_labels == Some(true)),
+            max_speaker_labels: settings.and_then(|settings| settings.max_speaker_labels),
+            redaction: None,
+        }
+    }
+
     /// This record as the modelled `MedicalTranscriptionJob` shape, which is the whole
-    /// answer of `StartMedicalTranscriptionJob` and `GetMedicalTranscriptionJob`.
-    ///
+    /// answer of `StartMedicalTranscriptionJob` and `GetMedicalTranscriptionJob`.    ///
     /// `Tags` is left ABSENT for a job carrying none rather than reported as an empty
     /// list, for the reason [`CallAnalyticsCategoryRecord::to_properties`] gives:
     /// `TagList` is modelled `length {min 1, max 200}`, so an empty list is not a
@@ -599,6 +634,20 @@ impl MedicalScribeJobRecord {
         });
     }
 
+    /// How this job's transcript document is written: the one language this family
+    /// transcribes ([`MEDICAL_SCRIBE_LANGUAGE_CODE`]) and the speaker partitioning its
+    /// `Settings` asked for, exactly as the families beside it write their own
+    /// ([`TranscriptionJobRecord::transcript_rendering`]). This family's start carries no
+    /// `ContentRedaction`, so it has no redacted copy.
+    pub(super) fn transcript_rendering(&self) -> TranscriptRendering {
+        TranscriptRendering {
+            language_code: Some(MEDICAL_SCRIBE_LANGUAGE_CODE.to_string()),
+            show_speaker_labels: self.settings.show_speaker_labels == Some(true),
+            max_speaker_labels: self.settings.max_speaker_labels,
+            redaction: None,
+        }
+    }
+
     /// This record as the modelled `MedicalScribeJob` shape, which is the whole answer
     /// of `StartMedicalScribeJob` and `GetMedicalScribeJob`.
     ///
@@ -712,9 +761,9 @@ pub const REDACTED_OUTPUT_PREFIX: &str = "redacted-";
 /// live, beside the unredacted one at `transcript_uri`.
 ///
 /// Reported AND served, exactly as the unredacted location is (see this module's
-/// header): nothing here identifies what a transcript would be redacted FOR, so the
-/// document stored there is the same transcript as the unredacted one — at a location
-/// distinct from the unredacted one, as the model's two separate members require.
+/// header): the document stored there is the same speech with the personally identifiable
+/// information in it taken out ([`PiiRedaction`]), at a location distinct from the
+/// unredacted one, as the model's two separate members require.
 pub fn redacted_transcript_uri(transcript_uri: &str) -> String {
     match transcript_uri.rsplit_once('/') {
         Some((parent, file)) => format!("{parent}/{REDACTED_OUTPUT_PREFIX}{file}"),
@@ -1011,10 +1060,14 @@ pub async fn resolve_media_objects(
                 // object that resolved is the one a language is identified in and the one
                 // whose own header states the rate its audio is sampled at.
                 if resolved == 1 {
-                    language = media_language_evidence(head.content_language(), uri);
+                    // The audio itself first: the SPEECH in its samples is the recording's
+                    // own content, and what language it is spoken in is the strongest
+                    // evidence of the language of the media
+                    // ([`media_language_evidence`]).
                     let audio = media_audio_properties(&client, bucket, key).await;
                     sample_rate = audio.sample_rate;
                     speech = audio.speech;
+                    language = media_language_evidence(head.content_language(), uri, &speech);
                 }
             }
             Err(error) => {
@@ -1191,23 +1244,28 @@ struct MediaAudio {
     speech: Vec<SpokenUtterance>,
 }
 
-/// What the object store's answer about a stored media object says about the LANGUAGE
-/// of the audio in it — `None` for media that evidences none.
+/// What this emulator's read of a stored media object says about the LANGUAGE of the
+/// audio in it — `None` for media that evidences none.
 ///
-/// Nothing decodes the audio for this (the words a job transcribes are read from the
-/// samples themselves, [`speech_in_media`], which says nothing about a language), so
-/// identification reads what the stored object itself states about its language, most
-/// authoritative first: the `Content-Language` the store holds for it
-/// ([`declared_language_tag`]), which is where stored content declares its natural
-/// language, and failing that the language tag its own address carries
-/// ([`address_language_tag`]) — the same kind of evidence this service reads the FORMAT
-/// of a stored media object from ([`media_format_of`]).
+/// Three kinds of evidence, most authoritative first ([`super::language_identification`]):
+/// the language the SPEECH recovered from the samples is spoken in
+/// ([`spoken_language_tag`]), which is the recording's own content; failing that the
+/// `Content-Language` the store holds for it ([`declared_language_tag`]), which is where
+/// stored content declares its natural language; and failing that the language tag its own
+/// address carries ([`address_language_tag`]) — the same kind of evidence this service
+/// reads the FORMAT of a stored media object from ([`media_format_of`]).
 ///
 /// The result is a language TAG rather than a `LanguageCode`: which code a job reports
 /// for it also depends on what that job's request allowed identification to answer with
 /// ([`narrowed_identified_language`]), which is settled when the job finishes.
-pub fn media_language_evidence(content_language: Option<&str>, uri: &str) -> Option<String> {
-    declared_language_tag(content_language).or_else(|| address_language_tag(uri))
+pub fn media_language_evidence(
+    content_language: Option<&str>,
+    uri: &str,
+    speech: &[SpokenUtterance],
+) -> Option<String> {
+    spoken_language_tag(speech)
+        .or_else(|| declared_language_tag(content_language))
+        .or_else(|| address_language_tag(uri))
 }
 
 /// What resolving the media a start was pointed at against this emulator's own Amazon
@@ -1870,8 +1928,9 @@ pub(super) const WEBVTT_SIGNATURE: &str = "WEBVTT";
 /// Its envelope members are the facts the service itself owns: the job this is the output
 /// of, the account that ran it and the status it finished in. Its `results` are what the
 /// service recovered from the media the job processed — the spoken words, one item per
-/// token and one audio segment per utterance ([`transcript_results`], and
-/// [`speech_in_media`] for where those words come from).
+/// token and one audio segment per utterance, and the LANGUAGE they are written in
+/// ([`transcript_results`], and [`speech_in_media`] for where those words come from) —
+/// written as `rendering` asks.
 ///
 /// Every member of the `results` object is PRESENT whether or not a word was recovered:
 /// the breakdown of a result is `transcripts`, `items` — one entry per token — and
@@ -1880,12 +1939,17 @@ pub(super) const WEBVTT_SIGNATURE: &str = "WEBVTT";
 /// serves each of them EMPTY and never an absent member: a reader that indexes one of them
 /// finds a list it can walk to its end rather than nothing at all, and no word is invented
 /// for audio that carried none.
-pub fn transcript_document(job_name: &str, status: &str, speech: &[SpokenUtterance]) -> String {
+pub fn transcript_document(
+    job_name: &str,
+    status: &str,
+    speech: &[SpokenUtterance],
+    rendering: &TranscriptRendering,
+) -> String {
     ::serde_json::json!({
         "jobName": job_name,
         "accountId": ::engine::emulator_account_id(),
         "status": status,
-        "results": transcript_results(speech),
+        "results": transcript_results(speech, rendering),
     })
     .to_string()
 }
@@ -1904,16 +1968,19 @@ pub fn clinical_document() -> String {
 
 /// The subtitle file a finished job serves for one requested format.
 ///
-/// `SubtitleFormat` is `vtt | srt` ([`SUBTITLE_FORMAT_VALUES`]). A WebVTT file is
-/// identified by its own first line, so the one served carries that line and no cue; a
-/// SubRip file is a sequence of cues and nothing else, so one with no cue is empty.
-/// Either way it holds no caption, for the reason [`transcript_document`] gives.
-pub fn subtitle_document(format: &str) -> String {
+/// `SubtitleFormat` is `vtt | srt` ([`SUBTITLE_FORMAT_VALUES`]), and each file carries the
+/// captions of the same speech the transcript holds, cut into cues and numbered from the
+/// start index the request asked for ([`subtitle_cues`]): a SubRip file is that sequence of
+/// cues and nothing else, and a WebVTT file is the same sequence behind the signature line
+/// that identifies the format. A job whose media carried no speech this service could read
+/// serves a file with no cue in it, for the reason [`transcript_document`] gives.
+pub fn subtitle_document(format: &str, speech: &[SpokenUtterance], start_index: i64) -> String {
+    let cues = subtitle_cues(speech);
     if format.eq_ignore_ascii_case(SUBTITLE_FORMAT_SUBRIP) {
-        return String::new();
+        return subrip_document(&cues, start_index);
     }
     // The other of the two modelled formats, [`SUBTITLE_FORMAT_WEBVTT`].
-    format!("{WEBVTT_SIGNATURE}\n\n")
+    webvtt_document(&cues, start_index)
 }
 
 /// One output object at the address `uri` names, or `None` when that URI addresses no
@@ -1928,15 +1995,16 @@ pub(super) fn output_object(uri: &str, body: String) -> Option<OutputObject> {
 }
 
 /// The object a reported transcript location serves: the transcript document of the job
-/// named `job_name`, holding the speech `speech` that job's media carried, at the address
-/// `uri` names.
+/// named `job_name`, holding the speech `speech` that job's media carried, written as
+/// `rendering` asks, at the address `uri` names.
 pub(super) fn transcript_object(
     uri: &str,
     job_name: &str,
     status: &str,
     speech: &[SpokenUtterance],
+    rendering: &TranscriptRendering,
 ) -> Option<OutputObject> {
-    output_object(uri, transcript_document(job_name, status, speech))
+    output_object(uri, transcript_document(job_name, status, speech, rendering))
 }
 
 /// What a job family's record owes the output locations it REPORTS: the documents a
@@ -2225,17 +2293,32 @@ pub fn return_due_output_objects<R: JobOutputs>(record: Option<&mut R>) {
 impl JobOutputs for TranscriptionJobRecord {
     /// The transcript this job produced, at each location it reports one at
     /// ([`transcript_outputs`]), plus one subtitle file per requested format.
+    ///
+    /// The two transcript locations hold the two DOCUMENTS the request asked for: the
+    /// unredacted transcript at `TranscriptFileUri` and the redacted one at
+    /// `RedactedTranscriptFileUri` ("Amazon Transcribe creates a redacted and an
+    /// unredacted transcript ... two separate files"), so a client that follows either
+    /// address reads the document that address is named for
+    /// ([`Self::transcript_rendering`]).
     fn output_objects(&self) -> Vec<OutputObject> {
         let Some(transcript) = self.transcript.as_ref() else {
             return Vec::new();
         };
         let mut objects: Vec<OutputObject> = [
-            transcript.transcript_file_uri.as_deref(),
-            transcript.redacted_transcript_file_uri.as_deref(),
+            (transcript.transcript_file_uri.as_deref(), false),
+            (transcript.redacted_transcript_file_uri.as_deref(), true),
         ]
         .into_iter()
-        .flatten()
-        .filter_map(|uri| transcript_object(uri, &self.name, &self.status, &self.speech))
+        .filter_map(|(uri, redacted)| Some((uri?, redacted)))
+        .filter_map(|(uri, redacted)| {
+            transcript_object(
+                uri,
+                &self.name,
+                &self.status,
+                &self.speech,
+                &self.transcript_rendering(redacted),
+            )
+        })
         .collect();
         // "Your subtitle file is stored in the same location as your transcript. If you
         // specified both WebVTT and SubRip subtitle formats, two URIs are provided"
@@ -2245,11 +2328,12 @@ impl JobOutputs for TranscriptionJobRecord {
         if let Some(subtitles) = self.subtitles.as_ref() {
             let formats = subtitles.formats.iter().flatten();
             let uris = subtitles.subtitle_file_uris.iter().flatten();
-            objects.extend(
-                formats
-                    .zip(uris)
-                    .filter_map(|(format, uri)| output_object(uri, subtitle_document(format))),
-            );
+            // "The default start index for Amazon Transcribe is 0" (model doc for
+            // `Subtitles$OutputStartIndex`), which the stored record already settled.
+            let start_index = i64::from(subtitles.output_start_index.unwrap_or(0));
+            objects.extend(formats.zip(uris).filter_map(|(format, uri)| {
+                output_object(uri, subtitle_document(format, &self.speech, start_index))
+            }));
         }
         objects
     }
@@ -2265,7 +2349,15 @@ impl JobOutputs for MedicalTranscriptionJobRecord {
         self.transcript
             .as_ref()
             .and_then(|transcript| transcript.transcript_file_uri.as_deref())
-            .and_then(|uri| transcript_object(uri, &self.name, &self.status, &self.speech))
+            .and_then(|uri| {
+                transcript_object(
+                    uri,
+                    &self.name,
+                    &self.status,
+                    &self.speech,
+                    &self.transcript_rendering(),
+                )
+            })
             .into_iter()
             .collect()
     }
@@ -2312,7 +2404,13 @@ impl JobOutputs for MedicalScribeJobRecord {
             return Vec::new();
         };
         [
-            transcript_object(&output.transcript_file_uri, &self.name, &self.status, &self.speech),
+            transcript_object(
+                &output.transcript_file_uri,
+                &self.name,
+                &self.status,
+                &self.speech,
+                &self.transcript_rendering(),
+            ),
             output_object(&output.clinical_document_uri, clinical_document()),
         ]
         .into_iter()

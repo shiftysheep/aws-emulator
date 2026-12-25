@@ -102,7 +102,7 @@ pub fn mint_client_certificate_key_pair() -> Option<::rcgen::KeyPair> {
 /// ([`CERTIFICATE_PEM_TAG`], [`PEM_LINE_ENDING`]) rather than through the generator's own
 /// convenience encoder, which picks its line ending from the host it was compiled for: what
 /// `ClientCertificate$pemEncodedCertificate` carries is a property of the API, not of the
-/// machine the emulator runs on.
+/// machine the emulator runs on — the armour is framed with the one ending the service writes.
 ///
 /// The private half is generated here and dropped: API Gateway keeps it ("the generated
 /// certificate's private key is managed by API Gateway"), and the `ClientCertificate` shape
@@ -199,8 +199,10 @@ const PRIVATE_KEY_PEM_TAG: &str = "PRIVATE KEY";
 /// encapsulation boundaries and every base64 line of a reported
 /// `ClientCertificate$pemEncodedCertificate` are terminated by — so the text begins with
 /// `-----BEGIN CERTIFICATE-----\r\n`, the form API Gateway publishes a generated client
-/// certificate's material in (RFC 7468 section 2 admits either, and this is the one the
-/// service writes).
+/// certificate's material in (RFC 7468 section 2 admits either ending, and this is the one the
+/// service writes). A client that parses the member byte for byte, or digests it to pin the
+/// certificate, reads the same bytes the service hands out rather than an armour of the host
+/// this emulator was compiled for.
 const PEM_LINE_ENDING: ::pem::LineEnding = ::pem::LineEnding::CRLF;
 
 /// What `GenerateClientCertificate` answers when [`mint_client_certificate_pem`] issues no

@@ -6,8 +6,8 @@
 //! it states `computeType` — an environment that states none is stored with the compute
 //! CodeBuild resolves for it ([`DEFAULT_COMPUTE_TYPE`]), and one that states a value the
 //! type declares is stored with exactly that value. Only ABSENCE resolves: a stated value
-//! outside the declared set is still refused with 400 `InvalidInputException` naming the
-//! member, as every other value outside a declared set is.
+//! outside the declared set is still refused with 400 `InvalidInputException`, worded as
+//! CodeBuild words a compute it cannot read.
 //!
 //! The rule holds wherever a request carries a whole `ProjectEnvironment` — `CreateProject`
 //! and `UpdateProject`, the two operations whose input declares one — and the compute the
@@ -39,6 +39,11 @@ const DEFAULT_COMPUTE_TYPE: &str = "BUILD_GENERAL1_SMALL";
 
 /// The member a request carries the compute under, as the model names it.
 const COMPUTE_MEMBER: &str = "computeType";
+
+/// What CodeBuild answers a request that asked for a compute `ComputeType` does not declare:
+/// one fixed sentence naming the kind of value it could not read, quoting neither the rejected
+/// value, the member it arrived on nor the set the type admits (`service::refusal`).
+const INVALID_COMPUTE_TYPE_MESSAGE: &str = "Invalid compute type provided";
 
 /// A build environment of `environment_type`, carrying `compute` when one is stated and
 /// `extra`'s members merged in — so one table can span an environment that states a compute
@@ -266,7 +271,9 @@ async fn a_build_of_such_a_project_runs_on_the_resolved_compute() {
 }
 
 /// RULE: only an ABSENT compute resolves. A value the type does not declare is still refused
-/// with 400 `InvalidInputException` naming the member, wherever the environment is carried.
+/// with 400 `InvalidInputException`, carrying the one sentence CodeBuild states for a compute
+/// outside its type ([`INVALID_COMPUTE_TYPE_MESSAGE`]) — the same words wherever the
+/// environment is carried, with nothing of the request quoted back.
 ///
 /// The rows span the forms such a value takes — a token of the right shape naming no machine,
 /// a declared value in the wrong case, one with a trailing space, and the empty string —
@@ -304,12 +311,10 @@ async fn a_stated_compute_outside_the_declared_set_is_still_refused() {
                 "InvalidInputException",
                 "case {case:?}: expected InvalidInputException, got {answer}"
             );
-            assert!(
-                answer["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("environment.computeType"),
-                "case {case:?}: the refusal must name the member, got {answer}"
+            assert_eq!(
+                answer["message"].as_str().unwrap_or_default(),
+                INVALID_COMPUTE_TYPE_MESSAGE,
+                "case {case:?}: expected {INVALID_COMPUTE_TYPE_MESSAGE:?}, got {answer}"
             );
         }
     }

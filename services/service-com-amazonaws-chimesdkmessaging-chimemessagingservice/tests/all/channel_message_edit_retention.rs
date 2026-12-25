@@ -11,6 +11,12 @@
 //! write, exactly as they are for the send that appends a message and the channel-flow
 //! callback that rewrites one.
 //!
+//! RULE under test, second: a write this service REPORTS as applied leaves the record it
+//! wrote in the channel — re-applying a retention budget makes room by dropping the oldest
+//! OTHER messages, never the record the request just committed — so an accepted
+//! `UpdateChannelMessage` is always followed by a `GetChannelMessage` that answers the
+//! edited message, whatever position that message holds in the channel's retention order.
+//!
 //! Every case drives real HTTP through the production router — restJson1 request on the
 //! wire in, restJson1 response out — and the tables span what the rule generalises over:
 //! how much of the per-message footprint the edited message already keeps (none, some, so
@@ -20,7 +26,8 @@
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::state::{
-    MAX_MESSAGE_ATTRIBUTE_VALUES, MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES_PER_CHANNEL,
+    ComAmazonawsChimesdkmessagingChimemessagingserviceState, MAX_MESSAGE_ATTRIBUTE_VALUES,
+    MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES_PER_CHANNEL,
 };
 
 // ONE bearer-aware harness and ONE percent-encoder per test binary: this suite drives
@@ -94,6 +101,11 @@ async fn send(emulator: &Emulator, channel: &str, token: &str, request: Value) -
         .await
 }
 
+/// The `Metadata` and `ContentType` every edit below carries, named so a case can account
+/// for the bytes they ADD to the message they are written onto.
+const EDIT_METADATA: &str = "edited";
+const EDIT_CONTENT_TYPE: &str = "text/plain";
+
 /// `PUT /channels/{ChannelArn}/messages/{MessageId}` (`UpdateChannelMessage`) as
 /// [`CREATOR`].
 async fn edit(emulator: &Emulator, channel: &str, message_id: &str, content: &str) -> Reply {
@@ -106,7 +118,11 @@ async fn edit(emulator: &Emulator, channel: &str, message_id: &str, content: &st
                 encode(channel),
                 encode(message_id)
             ),
-            Some(&json!({ "Content": content, "Metadata": "edited", "ContentType": "text/plain" })),
+            Some(&json!({
+                "Content": content,
+                "Metadata": EDIT_METADATA,
+                "ContentType": EDIT_CONTENT_TYPE,
+            })),
         )
         .await
 }
@@ -465,4 +481,305 @@ async fn editing_messages_cannot_grow_a_channel_past_its_retention_budget() {
          no longer holds, got {} {:?}",
         evicted.status, evicted.body
     );
+}
+
+/// How many bytes of `Content` each message a channel is FILLED with carries — just inside
+/// the largest `STANDARD` body, so the edit under test grows the message it is applied to.
+const FILLER_CONTENT_BYTES: usize = 4000;
+
+/// How many padding values of [`PADDING_VALUE_BYTES`] bytes each filler carries, so one
+/// filler fills a large share of [`MAX_MESSAGE_BYTES_PER_CHANNEL`] while the record it
+/// stores — the padding plus the largest `STANDARD` body an edit can put on it — stays
+/// inside [`MAX_MESSAGE_BYTES`]. Filling a channel with few large messages rather than many
+/// small ones is what keeps these cases fast.
+const FILLER_PADDING_VALUES: usize = 96;
+
+/// What an edit under test ADDS to the footprint of the message it is applied to: the body
+/// grows from [`FILLER_CONTENT_BYTES`] to the largest `STANDARD` body, and the `Metadata`
+/// and `ContentType` [`edit`] carries are written onto a message sent with neither.
+const EDIT_GROWTH_BYTES: usize = MAX_STANDARD_MESSAGE_CONTENT_BYTES - FILLER_CONTENT_BYTES
+    + EDIT_METADATA.len()
+    + EDIT_CONTENT_TYPE.len();
+
+/// An upper bound on what one record's own `MessageId` can cost a channel's retained
+/// footprint: `MessageId`'s modelled maximum
+/// (`smithy_query(query="shape", shape="MessageId")`: `len 1..128`). A case sizes the last
+/// messages of a fill against this bound so no send of its own can tip the channel past its
+/// budget, whatever shape of id the service mints.
+const MESSAGE_ID_MAX_BYTES: usize = 128;
+
+/// The caller-supplied bytes `channel_arn` retains right now — the quantity
+/// [`MAX_MESSAGE_BYTES_PER_CHANNEL`] budgets.
+///
+/// No operation of the API reports it, so a case that has to fill a channel to the BRINK of
+/// that budget without tipping it over reads the store for its SETUP, the way
+/// `channel_expiry.rs` writes the store to drive an interval stated in days. Every
+/// assertion these cases make is still made over the wire.
+fn retained_bytes(emulator: &Emulator, case: &str, channel_arn: &str) -> usize {
+    let store = emulator
+        .engine()
+        .state::<ComAmazonawsChimesdkmessagingChimemessagingserviceState>();
+    let store = store.lock();
+    store
+        .channels
+        .get(channel_arn)
+        .unwrap_or_else(|| panic!("case {case:?}: the channel under test must be stored"))
+        .stored_bytes()
+}
+
+/// One message of a fill: the id the send minted for it, the `Content` it was sent with,
+/// and the `ClientRequestToken` and request body that produced it — so a case can replay
+/// that very send.
+#[derive(Debug, Clone)]
+struct Filler {
+    message_id: String,
+    content: String,
+    token: String,
+    request: Value,
+}
+
+/// Fill `channel` until its retained footprint is within [`EDIT_GROWTH_BYTES`] of
+/// [`MAX_MESSAGE_BYTES_PER_CHANNEL`] — close enough that ONE edit takes it past the budget —
+/// without any send of the fill itself evicting anything, answering the messages it stored
+/// OLDEST FIRST.
+///
+/// The bulk is stored as large messages (a `STANDARD` body plus [`FILLER_PADDING_VALUES`]
+/// padding values), each sent only while the channel's remaining room exceeds what any one
+/// record can cost; the last of them carry a body sized to land the channel just inside the
+/// budget, so a single edit of any message the channel holds tips it over.
+async fn fill_to_the_brink(emulator: &Emulator, case: &str, channel: &str) -> Vec<Filler> {
+    let mut stored: Vec<Filler> = Vec::new();
+    loop {
+        // Each send of the fill consumes at least its own body, so the budget is reached in
+        // far fewer than this many: a bound, so a changed accounting can only fail the case
+        // rather than loop forever.
+        assert!(
+            stored.len() < MAX_MESSAGE_BYTES_PER_CHANNEL / MAX_STANDARD_MESSAGE_CONTENT_BYTES,
+            "case {case:?}: the fill must reach the channel's byte budget, stored {} messages",
+            stored.len()
+        );
+        let headroom =
+            MAX_MESSAGE_BYTES_PER_CHANNEL.saturating_sub(retained_bytes(emulator, case, channel));
+        if headroom < EDIT_GROWTH_BYTES {
+            return stored;
+        }
+        let token = format!("{case}-fill-{}", stored.len());
+        // A large filler is stored only while the channel has room for the largest record
+        // this service accepts; closer in, the body is sized to what is left, against the
+        // largest a `MessageId` can cost on top of it.
+        let padded = headroom > MAX_MESSAGE_BYTES + MESSAGE_ID_MAX_BYTES;
+        let content_bytes = if padded {
+            FILLER_CONTENT_BYTES
+        } else {
+            headroom
+                .saturating_sub(MESSAGE_ID_MAX_BYTES + EDIT_GROWTH_BYTES - 1)
+                .clamp(1, MAX_STANDARD_MESSAGE_CONTENT_BYTES)
+        };
+        let content = format!(
+            "{:04}{}",
+            stored.len(),
+            "f".repeat(content_bytes.saturating_sub(4))
+        );
+        let mut request = json!({ "Content": content });
+        if padded {
+            request
+                .as_object_mut()
+                .expect("the overlay is an object")
+                .insert(
+                    "MessageAttributes".to_string(),
+                    padding_attributes(FILLER_PADDING_VALUES),
+                );
+        }
+        let reply = send(emulator, channel, &token, request.clone()).await;
+        assert_eq!(
+            reply.status, 201,
+            "case {case:?}: filler {} of the fill must be accepted, got {} {:?}",
+            stored.len(),
+            reply.status,
+            reply.body
+        );
+        stored.push(Filler {
+            message_id: reply.body["MessageId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: the send must return a MessageId"))
+                .to_string(),
+            content,
+            token,
+            request,
+        });
+    }
+}
+
+/// One row of the survival table: WHERE in the channel's retention order the edited message
+/// sits when the edit takes the channel past its byte budget.
+struct SurvivalCase {
+    label: &'static str,
+    /// A per-row suffix, so each row's channel and idempotency tokens are its own.
+    id: &'static str,
+    /// Which stored message the row edits, counted from the OLDEST, as a function of how
+    /// many messages the fill took.
+    target: fn(usize) -> usize,
+}
+
+/// RULE: a write the service REPORTS as applied leaves the record it wrote in the channel —
+/// re-applying a retention budget makes room by dropping the oldest OTHER messages, never
+/// the record the request just committed — so an accepted `UpdateChannelMessage` is always
+/// followed by a `GetChannelMessage` that answers the edited message, whatever position that
+/// message holds in the channel's retention order and however full the channel was.
+#[tokio::test]
+async fn an_accepted_edit_keeps_the_message_it_edited_however_full_the_channel_is() {
+    let cases = [
+        SurvivalCase {
+            label: "the channel's OLDEST message, the first candidate an eviction reaches",
+            id: "oldest",
+            target: |_| 0,
+        },
+        SurvivalCase {
+            label: "the message right after the oldest",
+            id: "second",
+            target: |_| 1,
+        },
+        SurvivalCase {
+            label: "a message in the middle of the channel",
+            id: "middle",
+            target: |stored| stored / 2,
+        },
+        SurvivalCase {
+            label: "the channel's NEWEST message",
+            id: "newest",
+            target: |stored| stored - 1,
+        },
+    ];
+
+    for case in cases {
+        let emulator = Emulator::new();
+        let channel = emulator
+            .channel(
+                &format!("edit-survives-{}", case.id),
+                &format!("edit-survives-{}-chan", case.id),
+                "UNRESTRICTED",
+                "PUBLIC",
+            )
+            .await;
+        let stored = fill_to_the_brink(&emulator, case.id, &channel).await;
+        assert!(
+            stored.len() > 2,
+            "case {:?}: the fill must store more than the message under test and its \
+             eviction candidate, stored {}",
+            case.label,
+            stored.len()
+        );
+        let target_index = (case.target)(stored.len());
+        let target = stored[target_index].clone();
+        // The oldest message the eviction may take: the channel's oldest, or the one after
+        // it where the row edits the oldest itself.
+        let candidate = stored[usize::from(target_index == 0)].clone();
+        let before = kept_contents(&emulator, &channel).await;
+        assert_eq!(
+            before.len(),
+            stored.len(),
+            "case {:?}: nothing may be evicted while the fill stays inside the budget, kept {}",
+            case.label,
+            before.len()
+        );
+
+        let new_content = "e".repeat(MAX_STANDARD_MESSAGE_CONTENT_BYTES);
+        let edited = edit(&emulator, &channel, &target.message_id, &new_content).await;
+        assert_eq!(
+            edited.status, 200,
+            "case {:?}: UpdateChannelMessage must answer 200, got {} {:?}",
+            case.label, edited.status, edited.body
+        );
+        assert_eq!(
+            edited.body["MessageId"].as_str(),
+            Some(target.message_id.as_str()),
+            "case {:?}: the edit must answer for the message it was addressed to, got {:?}",
+            case.label,
+            edited.body["MessageId"]
+        );
+
+        // What the 200 above claims: the edited message is there to be read, carrying what
+        // the edit wrote.
+        let read_back = emulator
+            .get_message(CREATOR, &channel, &target.message_id)
+            .await;
+        assert_eq!(
+            read_back.status, 200,
+            "case {:?}: the edited message must still be readable, got {} {:?}",
+            case.label, read_back.status, read_back.body
+        );
+        let message = &read_back.body["ChannelMessage"];
+        assert_eq!(
+            message["Content"].as_str(),
+            Some(new_content.as_str()),
+            "case {:?}: the edited Content must be readable back whole, got {:?} bytes",
+            case.label,
+            message["Content"].as_str().map(str::len)
+        );
+        assert_eq!(
+            message["Metadata"].as_str(),
+            Some(EDIT_METADATA),
+            "case {:?}: the edited Metadata must be readable back, got {:?}",
+            case.label,
+            message["Metadata"]
+        );
+        assert!(
+            message["LastEditedTimestamp"].is_number(),
+            "case {:?}: an edited message carries a LastEditedTimestamp, got {:?}",
+            case.label,
+            message["LastEditedTimestamp"]
+        );
+
+        // The edit grew the channel past its budget, so the budget did evict — the oldest
+        // message that is not the one the edit just wrote.
+        let kept = kept_contents(&emulator, &channel).await;
+        assert_eq!(
+            kept.len(),
+            before.len() - 1,
+            "case {:?}: the edit must evict exactly the one message its growth needs room \
+             for, kept {} of {}",
+            case.label,
+            kept.len(),
+            before.len()
+        );
+        assert!(
+            kept.iter().any(|content| content == &new_content),
+            "case {:?}: ListChannelMessages must still report the edited message, kept {:?}",
+            case.label,
+            kept.iter().map(|content| &content[..4]).collect::<Vec<_>>()
+        );
+        assert!(
+            !kept.iter().any(|content| content == &candidate.content),
+            "case {:?}: the oldest OTHER message is what the eviction owes, kept {:?}",
+            case.label,
+            kept.iter().map(|content| &content[..4]).collect::<Vec<_>>()
+        );
+        let gone = emulator
+            .get_message(CREATOR, &channel, &candidate.message_id)
+            .await;
+        assert_eq!(
+            gone.status, 403,
+            "case {:?}: GetChannelMessage must refuse the evicted message, got {} {:?}",
+            case.label, gone.status, gone.body
+        );
+
+        // The send that produced the edited message is still remembered by the token that
+        // produced it, because that record goes only where its message goes: a replay of it
+        // answers with the message the edit left in the channel.
+        let replay = send(&emulator, &channel, &target.token, target.request.clone()).await;
+        assert_eq!(
+            replay.status, 201,
+            "case {:?}: replaying the send that produced the edited message must answer 201, \
+             got {} {:?}",
+            case.label, replay.status, replay.body
+        );
+        assert_eq!(
+            replay.body["MessageId"].as_str(),
+            Some(target.message_id.as_str()),
+            "case {:?}: the replay must answer with the message the first send appended, got \
+             {:?}",
+            case.label,
+            replay.body["MessageId"]
+        );
+    }
 }

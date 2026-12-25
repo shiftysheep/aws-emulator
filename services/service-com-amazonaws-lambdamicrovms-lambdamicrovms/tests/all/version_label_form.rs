@@ -3,17 +3,19 @@
 //! What a call addressed AT a MicroVM image version answers for the `imageVersion` LABEL
 //! itself.
 //!
-//! RULE: the `imageVersion` label is an ADDRESS, not a form this service judges. Every value
-//! the member's own modelled constraints admit — `NonBlankString`, `@length(1..2048)` and
-//! `@pattern ^[^\s]+$` (`smithy_query(query="operation",
-//! operation="GetMicrovmImageVersion,UpdateMicrovmImageVersion")`), which the request boundary
-//! already enforces — is looked up under, so a call addressed at a version
+//! RULE: the `imageVersion` label is an ADDRESS, not a FORM this service judges. Every label
+//! naming a generation this service can hold — the `major.minor` pair it mints, and every
+//! other spelling the member's own modelled constraints admit (`NonBlankString`,
+//! `@length(1..2048)` and `@pattern ^[^\s]+$`; `smithy_query(query="operation",
+//! operation="GetMicrovmImageVersion,UpdateMicrovmImageVersion")`, which the request boundary
+//! already enforces) — is looked up under, so a call addressed at a version
 //! (`GetMicrovmImageVersion`, `UpdateMicrovmImageVersion`) answers about the RECORDS: the
 //! record for a generation the image holds, and the modelled 404 for every other label,
-//! whatever shape that label is written in and whatever width it runs to. The IMAGE half of
-//! the address is answered for FIRST, so a value that is no identifier of this API and one
-//! outside this account's namespace each keep their own verdict whatever the label beside them
-//! says.
+//! whatever shape that label is written in and whatever width it runs to. A label naming a
+//! generation number PAST the count this service holds is the one refusal of the label itself,
+//! which `version_label_constraints` owns. The IMAGE half of the address is answered for
+//! FIRST, so a value that is no identifier of this API and one outside this account's
+//! namespace each keep their own verdict whatever the label beside them says.
 //!
 //! Each test states that rule and exercises it over a SET of labels — the `major.minor` form
 //! every version this service mints carries, and every way a label departs from it — rather
@@ -80,7 +82,7 @@ fn labels_in_no_version_form() -> Vec<(&'static str, String)> {
         ("a bare generation counter", "9".to_string()),
         (
             "a run of digits at the width the member admits, with no minor",
-            "1".repeat(MAX_LABEL_LENGTH),
+            "0".repeat(MAX_LABEL_LENGTH),
         ),
         ("a word that is no version at all", "latest".to_string()),
         ("three components", "1.0.1".to_string()),
@@ -102,7 +104,7 @@ fn labels_in_version_form() -> Vec<(&'static str, String)> {
         ("a generation nothing built", "2.0".to_string()),
         ("the first generation written another way", "1.00".to_string()),
         ("a generation below the first", "0.9".to_string()),
-        ("wide counters either side", format!("{}.{}", "9".repeat(30), "8".repeat(30))),
+        ("wide counters either side", format!("{}.{}", u64::MAX, u64::MAX)),
         (
             "a minor run out to the width the member admits",
             format!("1.{}", "0".repeat(widest_minor)),
@@ -173,7 +175,7 @@ async fn a_label_in_no_version_form_is_answered_about_the_records() {
 
     // The not-found quotes the label WHOLE — a long one is echoed byte for byte, with none
     // of the framework's own elision of a long value in it.
-    let long = "1".repeat(MAX_LABEL_LENGTH);
+    let long = "0".repeat(MAX_LABEL_LENGTH);
     let (_, body) = get_version(&router, &held, &long).await;
     let message = body["message"].as_str().unwrap_or_default().to_string();
     assert!(

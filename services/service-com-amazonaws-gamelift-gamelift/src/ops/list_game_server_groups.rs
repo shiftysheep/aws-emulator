@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListGameServerGroups
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListGameServerGroups`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListGameServerGroups::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +137,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListGameServerGroups` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListGameServerGroupsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListGameServerGroupsErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // "Lists game server groups": every group this store holds for the account, each
+        // rendered from the one stored record `CreateGameServerGroup` wrote and
+        // `DescribeGameServerGroup` reports, so this list and a describe of the same group can
+        // only agree — including the Auto Scaling group ARN a group reports only once it is
+        // ACTIVE ([`crate::state::GameServerGroupRecord::to_modelled`]). The groups are walked
+        // in the stable order the store keeps them in
+        // ([`crate::state::ComAmazonawsGameliftGameliftState::game_server_groups_in_order`]).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListGameServerGroups"))
+        // The listing is not narrowed by the Region the request is served in: this store holds
+        // the one account's groups under their names, and `DescribeGameServerGroup` serves a
+        // group under its name whatever Region it is asked in, so narrowing here would hide
+        // groups a describe still reports.
+        let groups: Vec<GameServerGroup> = state
+            .game_server_groups_in_order()
+            .into_iter()
+            .map(crate::state::GameServerGroupRecord::to_modelled)
+            .collect();
+
+        // "Specify the pagination token from a previous request to retrieve the next page of
+        // results": the page resumes at the boundary the previous call's token names, and a
+        // token this collection did not issue is no offset into it — a parameter value the
+        // service cannot read, which is the modelled `InvalidRequestException`.
+        let Some((page, next_token)) = crate::state::paginate(
+            crate::state::PageKind::GameServerGroups,
+            &groups,
+            input.limit,
+            input.next_token.as_deref(),
+        ) else {
+            return Err(ListGameServerGroupsErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(
+                        "NextToken is not a pagination token this service issued.".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        Ok(ListGameServerGroupsOutput {
+            game_server_groups: Some(page),
+            next_token,
+        })
     }
 }

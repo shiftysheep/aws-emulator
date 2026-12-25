@@ -25,10 +25,13 @@
 //!    (`LaunchTemplateOverrides$WeightedCapacity`), so a partially weighted override list is
 //!    refused.
 //! 4. An `InstanceLifecyclePolicy` whose `TerminateHookAbandon` retention trigger is `retain`
-//!    needs a terminate lifecycle hook that can abandon a termination — one of the scale-in
-//!    transition whose `DefaultResult` is `ABANDON`, the documented default for that member —
-//!    so a request configuring none is refused with `InvalidQueryParameter` and leaves no
-//!    group.
+//!    and the terminate lifecycle hooks of the SAME request must agree: the policy and a
+//!    group's lifecycle hooks are independently mutable members, so a request that configures
+//!    no terminate hook is accepted and stores the policy (the hook that lets it fire may
+//!    follow in its own `PutLifecycleHook`), while a request that configures terminate hooks
+//!    of which NONE can abandon a termination — none of the scale-in transition whose
+//!    `DefaultResult` is `ABANDON`, the documented default for that member — contradicts
+//!    itself and is refused with `InvalidQueryParameter`, leaving no group.
 //!
 //! Each table spans what its rule generalises over: both preferences that take no target and
 //! the preferences that do, every published Spot allocation strategy, which overrides of a
@@ -103,6 +106,21 @@ async fn group_exists(router: &MultiServiceRouter, name: &str) -> bool {
         "DescribeAutoScalingGroups for {name:?} expected 200, got {status}: {body}"
     );
     !tag_value(&body, "AutoScalingGroupName").is_empty()
+}
+
+/// The `TerminateHookAbandon` retention trigger the group reports.
+async fn reported_retention_trigger(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let (status, body) = query(
+        router,
+        "DescribeAutoScalingGroups",
+        &[("AutoScalingGroupNames.member.1", name)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeAutoScalingGroups expected 200, got {status}: {body}"
+    );
+    tag_value(&body, "TerminateHookAbandon")
 }
 
 /// The `CapacityReservationSpecification` the group reports, as the XML inside that element.
@@ -700,16 +718,17 @@ struct RetentionRow {
     refused: bool,
 }
 
-/// A retention trigger of `retain` is stored only beside a terminate lifecycle hook whose
-/// default result abandons the termination it holds.
+/// A retention trigger of `retain` is refused only by the terminate lifecycle hooks the SAME
+/// request configures: a request configuring none of them stores the policy, and one whose
+/// terminate hooks can none of them abandon a termination contradicts itself.
 #[tokio::test]
-async fn a_retention_trigger_needs_a_hook_that_can_abandon_a_termination() {
+async fn a_retention_trigger_is_refused_only_by_the_hooks_of_its_own_request() {
     let rows: &[RetentionRow] = &[
         RetentionRow {
             case: "retain with no hook at all",
             trigger: Some("retain"),
             hooks: &[],
-            refused: true,
+            refused: false,
         },
         RetentionRow {
             case: "retain with a terminate hook that continues",
@@ -721,7 +740,13 @@ async fn a_retention_trigger_needs_a_hook_that_can_abandon_a_termination() {
             case: "retain with a launch hook that abandons",
             trigger: Some("retain"),
             hooks: &[(LAUNCH_TRANSITION, Some("ABANDON"))],
-            refused: true,
+            refused: false,
+        },
+        RetentionRow {
+            case: "retain with a launch hook that continues",
+            trigger: Some("retain"),
+            hooks: &[(LAUNCH_TRANSITION, Some("CONTINUE"))],
+            refused: false,
         },
         RetentionRow {
             case: "retain with a terminate hook that abandons",
@@ -736,7 +761,7 @@ async fn a_retention_trigger_needs_a_hook_that_can_abandon_a_termination() {
             refused: false,
         },
         RetentionRow {
-            case: "retain with a continuing hook beside an abandoning one",
+            case: "retain with a continuing terminate hook beside an abandoning launch one",
             trigger: Some("retain"),
             hooks: &[
                 (TERMINATE_TRANSITION, Some("CONTINUE")),
@@ -745,15 +770,36 @@ async fn a_retention_trigger_needs_a_hook_that_can_abandon_a_termination() {
             refused: true,
         },
         RetentionRow {
+            case: "retain with a continuing terminate hook beside an abandoning terminate one",
+            trigger: Some("retain"),
+            hooks: &[
+                (TERMINATE_TRANSITION, Some("CONTINUE")),
+                (TERMINATE_TRANSITION, Some("ABANDON")),
+            ],
+            refused: false,
+        },
+        RetentionRow {
             case: "terminate with no hook at all",
             trigger: Some("terminate"),
             hooks: &[],
             refused: false,
         },
         RetentionRow {
+            case: "terminate with a terminate hook that continues",
+            trigger: Some("terminate"),
+            hooks: &[(TERMINATE_TRANSITION, Some("CONTINUE"))],
+            refused: false,
+        },
+        RetentionRow {
             case: "no retention trigger stated at all",
             trigger: None,
             hooks: &[],
+            refused: false,
+        },
+        RetentionRow {
+            case: "no retention trigger stated beside a continuing terminate hook",
+            trigger: None,
+            hooks: &[(TERMINATE_TRANSITION, Some("CONTINUE"))],
             refused: false,
         },
     ];
@@ -816,5 +862,87 @@ async fn a_retention_trigger_needs_a_hook_that_can_abandon_a_termination() {
             group_exists(&router, &name).await,
             "case {case:?}: the served create must leave a group"
         );
+        // The served create STORES what it stated: the group reports the trigger the request
+        // carried, or the documented default (`terminate`) when it carried none.
+        let reported = reported_retention_trigger(&router, case, &name).await;
+        let expected = row.trigger.unwrap_or("terminate");
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the group to report TerminateHookAbandon {expected:?}, got \
+             {reported:?}"
+        );
     }
+}
+
+/// The retention policy and the terminate hook it needs in order to fire are INDEPENDENTLY
+/// mutable members of one group: a group created with the policy and no hooks takes that hook
+/// from a later `PutLifecycleHook`, and the policy it was created with survives the second
+/// write.
+#[tokio::test]
+async fn a_retention_policy_takes_its_terminate_hook_from_a_later_call() {
+    let (router, _engine) = emulator();
+    let name = "asg-retention-attached-later";
+    let mut params = base_create(name);
+    params.push(p(
+        "InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon",
+        "retain",
+    ));
+
+    let (status, code, message) = call(&router, "CreateAutoScalingGroup", &params).await;
+    assert_eq!(
+        status, 200,
+        "the create carrying only the retention policy must be served, got {status} {code:?}: \
+         {message:?}"
+    );
+    let reported = reported_retention_trigger(&router, "attached later", name).await;
+    assert_eq!(
+        reported, "retain",
+        "the created group must report the stated retention trigger, got {reported:?}"
+    );
+
+    // The hook the policy needs in order to fire, attached in its own call.
+    let hook = "terminate-abandon";
+    let (status, code, message) = call(
+        &router,
+        "PutLifecycleHook",
+        &[
+            p("AutoScalingGroupName", name),
+            p("LifecycleHookName", hook),
+            p("LifecycleTransition", TERMINATE_TRANSITION),
+            p("DefaultResult", "ABANDON"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "PutLifecycleHook on the retaining group must be served, got {status} {code:?}: \
+         {message:?}"
+    );
+
+    let (status, body) = query(
+        &router,
+        "DescribeLifecycleHooks",
+        &[("AutoScalingGroupName", name)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "DescribeLifecycleHooks expected 200, got {status}: {body}"
+    );
+    let reported_hook = tag_value(&body, "LifecycleHookName");
+    assert_eq!(
+        reported_hook, hook,
+        "the attached hook must be read back, got {reported_hook:?}: {body}"
+    );
+    let reported_result = tag_value(&body, "DefaultResult");
+    assert_eq!(
+        reported_result, "ABANDON",
+        "the attached hook must keep its ABANDON default result, got {reported_result:?}: {body}"
+    );
+    let reported = reported_retention_trigger(&router, "attached later", name).await;
+    assert_eq!(
+        reported, "retain",
+        "the retention trigger must survive the hook that was put onto the group, got \
+         {reported:?}"
+    );
 }

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetJobUpgradeAnalysis
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetJobUpgradeAnalysis`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetJobUpgradeAnalysis::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE auto-upgrade assessment of a job: the analysis the job named carries under the
+//! `AnalysisId` asked for, with the release it would move the job to, the release it came
+//! from and where in its lifecycle it is ([`crate::state::job_upgrade_analysis`]).
+//!
+//! An assessment exists for exactly as long as the job sits on the automatic release channel,
+//! and an ENDED one is still reported — a client that pinned a release or stopped the analysis
+//! reads back the status that ended it. An `AnalysisId` the named job holds no analysis under,
+//! including one another job holds, is the modelled miss.
+//!
+//! This operation REPORTS: it writes nothing of its own.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +172,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetJobUpgradeAnalysis` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetJobUpgradeAnalysisErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetJobUpgradeAnalysis"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // An unreachable store is an internal mounting fault, reported through this
+            // operation's own server error, the same way `GetJob` reports it.
+            return Err(GetJobUpgradeAnalysisErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue job store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let mut store = state.lock();
+        // The assessment this job was owed became due a span after the write that put the job
+        // on the automatic release channel, whether or not anybody called, so what the clock
+        // had already reached is materialised before the read
+        // ([`crate::state::JobEntry::begin_due_upgrade_analysis`]).
+        store.begin_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
+        // The analysis OUTLIVES the definition it observed: a delete ends it, and this read
+        // then reports the status that end left.
+        let Some(job) = store.job_upgrade_analyses_mut(&region, &input.job_name) else {
+            return Err(GetJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::JOB_NOT_FOUND.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        // The analysis is addressed BY THE JOB it belongs to, so an id another job's analysis
+        // carries names no analysis of this one.
+        let Some(analysis) = job.upgrade_analysis(&input.analysis_id) else {
+            return Err(GetJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::job_upgrade_analysis_not_found(
+                        &input.job_name,
+                        &input.analysis_id,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        Ok(GetJobUpgradeAnalysisOutput {
+            // Read off the stored record rather than echoed from the request, so the answer
+            // names what the store holds.
+            job_name: job.name.clone(),
+            analysis_id: analysis.analysis_id.clone(),
+            status: analysis.status.clone(),
+            source_version: analysis.source_version.clone(),
+            target_version: analysis.target_version.clone(),
+            // "The type of upgrade analysis. For auto-upgrade jobs, this value is
+            // `AUTO_UPGRADE`" (`AnalysisType`), which is the only kind the automatic release
+            // channel produces.
+            analysis_type: Some(crate::state::ANALYSIS_TYPE_AUTO_UPGRADE.to_string()),
+            // The two SUMMARIES are what an evaluation of the job's own scripts produced, and
+            // the error message what an upgrade that failed ended on. This emulator runs no
+            // such evaluation and no analysis here has failed, so none of the three is
+            // reported rather than a summary nothing produced.
+            auto_upgrade_evaluation_summary: None,
+            error_message: None,
+            auto_upgrade_eligibility_summary: None,
+        })
     }
 }

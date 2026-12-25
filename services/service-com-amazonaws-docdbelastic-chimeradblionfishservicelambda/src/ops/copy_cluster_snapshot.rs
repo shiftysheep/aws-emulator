@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state;
+        use crate::state::{self, SettlingRecord};
 
         let Some(store) = state::service_state(&*self.engine) else {
             return Err(CopyClusterSnapshotErrorModeled::InternalServerException(

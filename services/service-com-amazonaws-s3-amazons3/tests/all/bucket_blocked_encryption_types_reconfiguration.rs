@@ -152,17 +152,13 @@ fn steps() -> Vec<Step> {
             key_seed: 7,
         },
         Step {
-            case: "two rules, the SECOND of which names the set that blocks nothing",
-            change: Change::Put(vec![
-                Rule::bucket_key_only(true),
-                Rule::by_default(SSE_S3).blocking(&[PERMITTED_TYPE]),
-            ]),
-            reported: vec![
-                Rule::bucket_key_only(true),
-                Rule::by_default(SSE_S3)
-                    .with_bucket_key(BUCKET_KEY_OFF)
-                    .blocking(&[PERMITTED_TYPE]),
-            ],
+            case: "a rule naming the set that blocks nothing beside a Bucket Key setting",
+            change: Change::Put(vec![Rule::by_default(SSE_S3)
+                .with_bucket_key(true)
+                .blocking(&[PERMITTED_TYPE])]),
+            reported: vec![Rule::by_default(SSE_S3)
+                .with_bucket_key(true)
+                .blocking(&[PERMITTED_TYPE])],
             slot: "set-on-second-rule",
             key_seed: 11,
         },

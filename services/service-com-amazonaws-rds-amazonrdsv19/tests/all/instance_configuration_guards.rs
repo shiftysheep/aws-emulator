@@ -733,14 +733,16 @@ async fn a_point_in_time_restore_returns_the_data_of_the_instant_it_names() {
          follows from, got {message:?}"
     );
     // An instant INSIDE that window but before the instance's own continuous backup covers
-    // anything — the instance was created seconds ago — is refused too, with the instant the
-    // backup does cover from: a restore must never serve the data of a later commit for an
-    // earlier instant.
+    // anything — the instance was created seconds ago — is a legal restore target: the window
+    // the retention period states reaches back a whole day, and the data of an instant nothing
+    // older covers is the data the instance CAME UP with, which its backup recorded when the
+    // engine opened. The data that restore serves is pinned end to end beside this one, in
+    // `point_in_time_restore_window`.
     let before_the_instance = ::aws_smithy_types::DateTime::from_secs(
         ::aws_smithy_types::DateTime::from(std::time::SystemTime::now()).secs() - 3_600,
     );
-    let refused = expect_error(
-        "an instant the backup does not cover",
+    expect_ok(
+        "an instant the backup holds nothing older than",
         call(
             &router,
             "RestoreDBInstanceToPointInTime",
@@ -753,14 +755,6 @@ async fn a_point_in_time_restore_returns_the_data_of_the_instant_it_names() {
             ],
         )
         .await,
-        400,
-        INVALID_PARAMETER_VALUE,
-    );
-    let message = text(&refused, "Message");
-    assert!(
-        message.starts_with("The specified instance cannot be restored to a time earlier than ")
-            && message.ends_with("because its backup retention period is set to 1 days."),
-        "the refusal must state the instant the backup covers from, got {message:?}"
     );
 
     // The restore itself: a new instance holding the data of the instant it names.

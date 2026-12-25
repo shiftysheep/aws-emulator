@@ -26,8 +26,8 @@
 //! states the clause about `ConditionalOperator` BARE and as the requirement ALONE — outside
 //! the `<N> validation error(s) detected: ` envelope — while the KEYED read states it bare and
 //! names the member path and the rejected value; the three single-item writes count it in that
-//! envelope, and the single-item DELETE is the one write whose clause names the member path
-//! and the rejected value where the other two state the requirement alone.
+//! envelope, and the single-item PUT and DELETE are the two writes whose clause names the member
+//! path and the rejected value where the UPDATE states the requirement alone.
 //! The operand-count sentence a write earns about the map beside it stands on its own: what
 //! one legacy condition map earns is this service's own refusal of a parameter rather than a
 //! finding of the request validator that envelope counts.
@@ -60,9 +60,9 @@ const NAMED_VALUE_SET: &str = "[AND, OR]";
 /// from the other.
 const REQUIREMENT_ALONE_SET: &str = "[ALL, OR]";
 
-/// The clause the single-item DELETE's and the KEYED read's refusals of that member state:
-/// the member path and the value the request carried, so a caller can read out of the message
-/// which value of which member was refused.
+/// The clause the single-item PUT's and DELETE's and the KEYED read's refusals of that member
+/// state: the member path and the value the request carried, so a caller can read out of the
+/// message which value of which member was refused.
 fn requirement_clause(value: &str) -> String {
     format!(
         "Value '{value}' at 'conditionalOperator' failed to satisfy constraint: Member must \
@@ -130,14 +130,13 @@ fn keyed_read_refusal(value: &str) -> String {
     requirement_clause(value)
 }
 
-/// The message the single-item DELETE states: the member path and the value, counted in the
-/// envelope.
-fn delete_refusal(value: &str) -> String {
+/// The message the single-item PUT and DELETE state: the member path and the value, counted in
+/// the envelope.
+fn named_write_refusal(value: &str) -> String {
     format!("{ENVELOPE}{}", requirement_clause(value))
 }
 
-/// The message the other two single-item writes state: the requirement alone, counted in
-/// the envelope.
+/// The message the single-item UPDATE states: the requirement alone, counted in the envelope.
 fn write_refusal(_value: &str) -> String {
     format!("{ENVELOPE}{}", requirement_alone())
 }
@@ -197,7 +196,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
-            write_refusal,
+            named_write_refusal,
         ),
         (
             "DeleteItem",
@@ -212,7 +211,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
-            delete_refusal,
+            named_write_refusal,
         ),
         (
             "UpdateItem",
@@ -282,7 +281,7 @@ async fn the_conditional_operator_defect_is_reported_before_the_handler_reads_th
                     "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
                 },
             }),
-            write_refusal,
+            named_write_refusal,
         ),
     ];
 

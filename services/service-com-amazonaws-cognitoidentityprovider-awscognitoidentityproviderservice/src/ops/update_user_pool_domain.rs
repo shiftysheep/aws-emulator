@@ -207,35 +207,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
 
-        // The NAME the request states, judged against the form of the kind of domain it is
-        // about before the pair is resolved: a request carrying a `CustomDomainConfig` is
-        // about a custom domain, whose name is "the fully-qualified domain name, such as
-        // auth.example.com" (`UpdateUserPoolDomain.Domain`), and one carrying none is about a
-        // prefix domain, whose name is the prefix alone. The model's pattern states the prefix
-        // form alone, so this member is not decided by the constraint walk for this operation
-        // (`crate::service`'s `served_despite`).
-        if let Some(defect) = crate::state::domain_name_form_defect(
-            &input.domain,
-            input.custom_domain_config.is_some(),
-        ) {
-            return Err(invalid_parameter(defect));
-        }
+        // The NAME this request addresses a domain by is RESOLVED, not judged: this operation
+        // "doesn't change the name of your user pool domain", so `Domain` names an EXISTING
+        // record rather than asking the pool for a name, and a name no stored domain of the
+        // pool answers to is a lookup that resolves nothing whatever it is spelled like —
+        // including a name outside the form either kind of domain takes. The model's pattern
+        // states the prefix form alone and so does not decide this request either
+        // (`crate::service`'s `served_despite`); the create, which DOES ask the pool for a
+        // name, is the operation that judges its form
+        // ([`crate::state::domain_name_form_defect`]).
 
         // This operation addresses the domain by the PAIR `UserPoolId` +
-        // `Domain` (`UserPoolId` is **required** here), and the pair is
-        // resolved as a unit: a pool that is not stored holds no domain,
-        // exactly as a stored pool holds none under a name it never took.
-        // A domain name is unique across pools, so the `Domain` half resolving
-        // to a domain of another pool is a pool that is not configured with it
-        // rather than a pair that names nothing.
-        if guard.domain_of_other_pool(&input.user_pool_id, &input.domain) {
-            return Err(domain_of_other_pool());
-        }
-
+        // `Domain` (`UserPoolId` is **required** here), and the domain is
+        // resolved THROUGH the pool the request names: the pool half is looked
+        // up first and reported as the pool it is
+        // ([`crate::state::user_pool_with_id_not_found_message`]), so a pool
+        // nothing answers to is never reported as a missing domain.
         let Some(pool) = guard.pool(&input.user_pool_id) else {
-            return Err(user_pool_domain_not_found());
+            return Err(user_pool_not_found(&input.user_pool_id));
         };
         let user_pool_tier = pool.user_pool_tier.clone();
+
+        // A domain name is unique across pools, so the `Domain` half resolving
+        // to a domain of another stored pool is a pool that is not configured
+        // with it rather than a name that resolves nothing.
+        if guard.domain_of_other_pool(&input.user_pool_id, &input.domain) {
+            return Err(domain_not_configured_for_pool());
+        }
 
         // "This operation doesn't change the name of your user pool domain. To
         // change your domain, delete it with DeleteUserPoolDomain and create a
@@ -271,6 +269,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ) {
                     return Err(feature_unavailable_in_tier(message));
                 }
+            }
+
+            // Server-side session tracking is part of the managed login stack, so
+            // a pool that tracks its users' sessions serves sign-in on managed
+            // login alone: an update that would leave this pool's domain on
+            // hosted UI (classic) asks for a configuration the pool cannot hold
+            // ([`crate::state::UserPool::domain_branding_breaks_session_tracking`]),
+            // the same coupling `SetUserPoolSessionConfiguration` asks of the
+            // pool's stored domains when tracking is switched on. An update that
+            // carries no branding version asks for no such move, so it is not
+            // held to this.
+            if pool.domain_branding_breaks_session_tracking(version) {
+                return Err(invalid_parameter(
+                    crate::state::DOMAIN_CANNOT_LEAVE_MANAGED_LOGIN_MESSAGE.to_string(),
+                ));
             }
         }
 
@@ -365,24 +378,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The one sentence this operation's `ResourceNotFoundException` carries.
+/// The one sentence this operation's `ResourceNotFoundException` carries for a
+/// `Domain` the pool is not configured with.
 ///
-/// Fixed text in full, with no variable part: the pair `UserPoolId` + `Domain`
-/// is resolved as a UNIT, so the refusal reports that the pair holds no domain
-/// and names neither half, whichever of the two the caller got wrong.
+/// Fixed text in full, with no variable part: the pool half of the pair resolved
+/// and the domain half did not, so the refusal reports the domain the request
+/// asked for without quoting it.
 const USER_POOL_DOMAIN_NOT_FOUND_MESSAGE: &str = "User pool domain was not found.";
 
-/// This operation's refusal of a request whose `UserPoolId` + `Domain` pair
-/// holds no stored domain — a pool that is not stored, or one that holds no
-/// domain of that name (including a name another pool holds).
+/// This operation's refusal of a request whose STORED pool holds no domain under
+/// the name it states.
 ///
 /// The pair names an EXISTING domain record for this operation to reconfigure
 /// ("This operation doesn't change the name of your user pool domain"), so a
-/// pair that resolves none names a resource that is gone, not a malformed
+/// name that resolves none names a resource that is gone, not a malformed
 /// parameter: `ResourceNotFoundException` is "thrown when the Amazon Cognito
 /// service can't find the requested resource" (this service's model) and the
 /// model gives it HTTP 404, which is the signal a client keys its "recreate the
-/// resource" path on. `DeleteUserPoolDomain` refuses the same unresolvable pair
+/// resource" path on. `DeleteUserPoolDomain` refuses the same unresolvable name
 /// differently, so the two operations deliberately share no refusal helper.
 fn user_pool_domain_not_found() -> UpdateUserPoolDomainError {
     UpdateUserPoolDomainErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
@@ -391,17 +404,35 @@ fn user_pool_domain_not_found() -> UpdateUserPoolDomainError {
     .into()
 }
 
+/// This operation's refusal of a `UserPoolId` no stored pool answers to, worded
+/// as [`crate::state::user_pool_with_id_not_found_message`] — the sentence this
+/// operation answers a pool lookup with, which quotes the `UserPoolId` the
+/// request carried and joins it to `does not exist.` with no separator.
+///
+/// The pool is the resource the domain is resolved through, so a pool that is
+/// not stored is reported as the pool it is rather than as the domain that could
+/// not be looked up inside it.
+fn user_pool_not_found(user_pool_id: &str) -> UpdateUserPoolDomainError {
+    UpdateUserPoolDomainErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::user_pool_with_id_not_found_message(
+            user_pool_id,
+        )),
+    })
+    .into()
+}
+
 /// This operation's refusal of a request whose `Domain` is a stored domain of a
-/// DIFFERENT pool, worded as [`crate::state::DOMAIN_OF_OTHER_POOL_MESSAGE`].
+/// DIFFERENT pool, worded as
+/// [`crate::state::DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE`].
 ///
 /// The name resolves, so nothing is missing: the pool the request named is not
 /// the one configured with it, so this is a bad pairing of the two parameters —
 /// `InvalidParameterException` is "thrown when the Amazon Cognito service
 /// encounters an invalid parameter" (this service's model) and the model gives
-/// it HTTP 400, unlike the 404 a pair that resolves nothing answers.
-fn domain_of_other_pool() -> UpdateUserPoolDomainError {
+/// it HTTP 400, unlike the 404 a name that resolves nothing answers.
+fn domain_not_configured_for_pool() -> UpdateUserPoolDomainError {
     UpdateUserPoolDomainErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(crate::state::DOMAIN_OF_OTHER_POOL_MESSAGE.to_string()),
+        message: Some(crate::state::DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE.to_string()),
         reason_code: None,
     })
     .into()

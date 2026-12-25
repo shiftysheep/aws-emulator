@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSegmentEstimate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSegmentEstimate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSegmentEstimate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a segment estimate query: the criteria the request states are read against the
+//! profiles the addressed domain holds, the profiles they select are COUNTED, and the query
+//! is stored under the `EstimateId` this call mints so `GetSegmentEstimate` can report what
+//! it came to ([`crate::state::segment_estimates`]).
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +149,132 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSegmentEstimate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSegmentEstimateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSegmentEstimate"))
+        // A domain is a regional resource, so it — and the profiles the query is counted
+        // over — are reached only through the Region it was created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // An estimate is the count of the profiles ONE segment query selects, so the request
+        // states its criteria exactly one way: as the segment-group structure this service
+        // reads, or as a SQL query it does not run. Neither leaves nothing to count, and both
+        // leave no single query to count.
+        let criteria = match (&input.segment_query, &input.segment_sql_query) {
+            (Some(query), None) => Some(crate::state::segment_query_criteria(query)),
+            (None, Some(_)) => None,
+            (Some(_), Some(_)) => {
+                return Err(bad_request(crate::state::estimate_criteria_ambiguous(
+                    &input.domain_name,
+                )))
+            }
+            (None, None) => {
+                return Err(bad_request(crate::state::estimate_criteria_required(
+                    &input.domain_name,
+                )))
+            }
+        };
+
+        // What the query is run over is taken under ONE hold of the store lock, and the
+        // guard is released before the reading below: the profiles of the domain, and the
+        // definitions a group's `SourceSegments` reference is resolved in.
+        let (definitions, profiles) = {
+            let store = state.lock();
+            let domain = store
+                .domain(&region, &input.domain_name)
+                .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            if domain.segment_estimates.len() >= crate::state::MAX_SEGMENT_ESTIMATES_PER_DOMAIN {
+                return Err(bad_request(format!(
+                    "The maximum number of segment estimates for domain {} has been reached: {}",
+                    input.domain_name,
+                    crate::state::MAX_SEGMENT_ESTIMATES_PER_DOMAIN
+                )));
+            }
+            let profiles: Vec<Profile> = domain
+                .profiles
+                .values()
+                .map(|stored| stored.profile.clone())
+                .collect();
+            (domain.segment_definitions.clone(), profiles)
+        };
+
+        // "The estimated number of profiles contained in the segment": the segment IS its
+        // criteria, so the count is the number of the domain's profiles those criteria hold
+        // of — the same reading `GetSegmentMembership` answers one profile from
+        // ([`crate::state::segment_group_membership`]). Criteria that say something this
+        // service cannot read off a stored profile count nothing: the query is reported as
+        // one whose answer was not computed rather than as a count of the profiles that could
+        // be read, and a SQL query is criteria for an engine this service does not run, so it
+        // is such a query from the start.
+        let outcome = match &criteria {
+            None => crate::state::EstimateOutcome::not_computed(),
+            Some(groups) => {
+                let mut counted = 0usize;
+                let mut readable = true;
+                for profile in &profiles {
+                    // One profile's reading is bounded, and the next starts at a point the
+                    // runtime can cancel the request at or run another one from. No lock is
+                    // held here.
+                    ::tokio::task::yield_now().await;
+                    match crate::state::segment_group_membership(&definitions, groups, profile) {
+                        Some(true) => counted += 1,
+                        Some(false) => {}
+                        None => {
+                            readable = false;
+                            break;
+                        }
+                    }
+                }
+                if readable {
+                    crate::state::EstimateOutcome::counted(counted)
+                } else {
+                    crate::state::EstimateOutcome::not_computed()
+                }
+            }
+        };
+
+        let estimate_id = crate::state::new_estimate_id();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Resolved again under the lock this write is made under: the reading happened
+        // between, so nothing read before it still holds.
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        domain.segment_estimates.insert(
+            estimate_id.clone(),
+            crate::state::StoredSegmentEstimate::new(estimate_id.clone(), now, outcome),
+        );
+
+        Ok(CreateSegmentEstimateOutput {
+            // The domain is echoed as the request addressed it, so a caller reads which
+            // domain the query it just started belongs to off the response itself.
+            domain_name: Some(input.domain_name),
+            estimate_id: Some(estimate_id),
+            // `StatusCode` is this response's `@httpResponseCode`, so it carries the status
+            // this operation succeeds with rather than a status of its own.
+            status_code: i32::from(Self::SUCCESS_STATUS),
+        })
     }
+}
+
+/// The domain the request addressed is not stored.
+fn not_found(message: String) -> CreateSegmentEstimateError {
+    CreateSegmentEstimateErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on to learn that the
+/// estimate it asked for cannot be made as asked.
+fn bad_request(message: String) -> CreateSegmentEstimateError {
+    CreateSegmentEstimateErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> CreateSegmentEstimateError {
+    CreateSegmentEstimateErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

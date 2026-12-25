@@ -17,6 +17,8 @@
 //!   ([`instance_fleet_instance_type_count_refusal`]);
 //! * a launch describes its capacity in ONE of the three forms `JobFlowInstancesConfig`
 //!   offers ([`multiple_capacity_forms_refusal`]);
+//! * a cluster whose capacity is not stated as instance fleets is launched into ONE subnet
+//!   ([`instance_group_subnet_refusal`]);
 //! * a placement group is a placement group of the PRIMARY nodes of a multi-primary
 //!   cluster, spread across the hardware ([`placement_group_refusal`]);
 //! * a cluster with more than one primary node keeps its file system on core nodes
@@ -107,6 +109,20 @@ pub const INSTANCE_CAPACITY_SINGLE_FORM_MESSAGE: &str =
     "Please configure instances using one and only one of the following: instance groups; \
      instance fleets; instance count, master and slave instance type.";
 
+/// Whether `instances` states its capacity as instance FLEETS: "describes the Amazon EC2
+/// instances and instance configurations for clusters that use the instance fleet
+/// configuration" (`JobFlowInstancesConfig$InstanceFleets` doc). A collection the request
+/// carried EMPTY describes no capacity in that vocabulary, so it is not that form.
+///
+/// One reading, because every rule that turns on the fleet form asks the same question of the
+/// same member ([`stated_capacity_forms`], [`instance_group_subnet_refusal`]).
+pub fn states_instance_fleets(instances: &JobFlowInstancesConfig) -> bool {
+    instances
+        .instance_fleets
+        .as_ref()
+        .is_some_and(|fleets| !fleets.is_empty())
+}
+
 /// How many of the three capacity forms `instances` describes the cluster with.
 ///
 /// A `JobFlowInstancesConfig` states a cluster's capacity in one of three vocabularies:
@@ -131,10 +147,7 @@ fn stated_capacity_forms(instances: &JobFlowInstancesConfig) -> usize {
             .instance_groups
             .as_ref()
             .is_some_and(|groups| !groups.is_empty()),
-        instances
-            .instance_fleets
-            .as_ref()
-            .is_some_and(|fleets| !fleets.is_empty()),
+        states_instance_fleets(instances),
         named(&instances.master_instance_type) || named(&instances.slave_instance_type),
     ];
     forms.into_iter().filter(|stated| *stated).count()
@@ -155,6 +168,47 @@ pub fn multiple_capacity_forms_refusal(
     instances: &JobFlowInstancesConfig,
 ) -> Option<&'static str> {
     (stated_capacity_forms(instances) > 1).then_some(INSTANCE_CAPACITY_SINGLE_FORM_MESSAGE)
+}
+
+/// How Amazon EMR refuses a launch that names a CHOICE of subnets for a cluster whose
+/// capacity is not stated as instance fleets.
+///
+/// Recorded behavior for the text, which is entirely fixed: it states the rule and the two
+/// capacity forms it holds for, and echoes neither the subnets the request named nor how many
+/// of them it named.
+pub const SINGLE_SUBNET_MESSAGE: &str =
+    "Only one subnet may be specified for clusters configured with instance groups or \
+     instance count, master and slave instance type. Revise the configuration and resubmit.";
+
+/// The refusal a cluster launch earns for naming more than one `Ec2SubnetId` without
+/// configuring instance fleets, or `None` when the subnets it named are ones Amazon EMR
+/// launches that cluster into.
+///
+/// `Ec2SubnetIds` "applies to clusters that use the instance fleet configuration. When
+/// multiple Amazon EC2 subnet IDs are specified, Amazon EMR evaluates them and launches
+/// instances in the optimal subnet" (`JobFlowInstancesConfig$Ec2SubnetIds` doc): the LIST is a
+/// set of candidates to choose between, and choosing is what Amazon EMR does for an instance
+/// FLEET — the member it reports the candidates back under is the fleet vocabulary's
+/// (`Ec2InstanceAttributes$RequestedEc2SubnetIds`, "Amazon EMR chooses the Amazon EC2 subnet
+/// with the best fit from among the list"). A cluster whose capacity is stated as instance
+/// groups, or in the uniform instance-count-and-node-types form, is launched into the ONE
+/// subnet its configuration names, so a launch of either kind that names several names more
+/// placements than such a cluster has, and no cluster is created for it.
+///
+/// One subnet is one placement whichever form the member spelled it in, so a list of exactly
+/// one is the single subnet and is accepted; a launch that uses the instance fleet form is
+/// given the choice the member documents and is not judged here.
+pub fn instance_group_subnet_refusal(
+    instances: &JobFlowInstancesConfig,
+) -> Option<&'static str> {
+    if states_instance_fleets(instances) {
+        return None;
+    }
+    let named = instances
+        .ec2_subnet_ids
+        .as_deref()
+        .map_or(0, <[String]>::len);
+    (named > 1).then_some(SINGLE_SUBNET_MESSAGE)
 }
 
 /// The refusal one instance fleet of a cluster launch earns for the capacity it targets, or

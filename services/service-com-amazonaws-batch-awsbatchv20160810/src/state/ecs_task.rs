@@ -27,6 +27,24 @@
 //! [`super::container_run`]'s own sentences): no status is
 //! claimed for work nothing performed.
 //!
+//! # What ENDS a job: its container's exit, not the task's own stop
+//!
+//! The job's end is the EXIT of its container and nothing else: `ContainerDetail$exitCode` is
+//! "the exit code returned upon completion" and the terminal status is the one that code
+//! decides, so a job settles as soon as the task reports a status for its container
+//! ([`ComAmazonawsBatchAwsbatchv20160810State::record_task_report`]) — whatever the task then
+//! does with itself. What a standalone task does after its container has exited is that
+//! service's own bookkeeping: it goes on being reported `RUNNING` for the span a task's work is
+//! performed in and then carries out its own stop, under its own stop code and reason. None of
+//! that span is the job's work, and waiting it out would charge it to the job once per JOB —
+//! which a client whose array a capacity cap divides into waves pays once per WAVE, because the
+//! capacity a child holds is given back where that child ENDS
+//! ([`super::compute_capacity`]). The end still falls no earlier than one span of this
+//! service's clock after the job started running ([`JOB_PHASE_MILLIS`]), so `RUNNING` stays a
+//! status a client polling the job observes, and never before the read that found the
+//! container over, so no job claims to have stopped at an instant it was still reported
+//! running at.
+//!
 //! # Which jobs run as a task
 //!
 //! The ones whose capacity can TAKE one. Fargate capacity is not an instance of this
@@ -794,6 +812,74 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                     return;
                 }
             }
+            // The container EXITED, so the job's WORK IS OVER whatever the task does with
+            // itself from here. `ContainerDetail$exitCode` is "the exit code returned upon
+            // completion" and the job's terminal status is the one that code decides, so the
+            // exit is the whole of what the job was waiting for: a task that goes on being
+            // reported `RUNNING` after it is one performing bookkeeping of its own — a
+            // standalone task is reported running for the span its work is performed in and
+            // stops itself when that span is over — and nothing of that span is the job's
+            // work. Waiting it out would charge a client that span once per JOB, which is
+            // wall clock paid once per WAVE by the client whose array a capacity cap divides
+            // into waves ([`super::compute_capacity`]): the capacity a child holds is given
+            // back when the child ends, so every span added to a child's end is added to each
+            // of the waves behind it.
+            //
+            // The end falls no earlier than one span of THIS service's clock after the instant
+            // the job started running ([`JOB_PHASE_MILLIS`], the span every transition this
+            // service owes takes), so `RUNNING` is a status a client polling the job OBSERVES
+            // rather than one only the event stream carries: the instant is STORED and the end
+            // is written when it falls due. A program that ran for LONGER than that span ended
+            // when the task said so, and no earlier: the job's `stoppedAt` is "when the job
+            // transitioned from the `RUNNING` state to a terminal state", so it is never put
+            // before the read that found the container over — a job reported running at an
+            // instant may not claim afterwards to have stopped before it.
+            if let Some(exit_code) = report.exit_code {
+                let ends_at = self
+                    .jobs
+                    .get(job_id)
+                    .and_then(|job| job.started_at)
+                    .map_or(now, |started_at| {
+                        started_at.saturating_add(JOB_PHASE_MILLIS).max(now)
+                    });
+                if ends_at > now {
+                    self.set_job_due_bounded_by_attempt_deadline(job_id, ends_at);
+                    return;
+                }
+                // The task is still RUNNING, so nothing more is owed to Amazon ECS for this
+                // job: the task stops itself on the account of the container that exited,
+                // under that service's own stop code and reason, rather than being stopped
+                // with the job ([`Self::take_task_steps`]'s `Stop` step, which is for a job
+                // ENDED while its container was still running). A retry runs nothing twice
+                // either — the container of this attempt has exited.
+                self.record_container_exit(job_id, report, Some(exit_code));
+                match exit_code {
+                    0 => self.finish_job(
+                        job_id,
+                        JOB_SUCCEEDED,
+                        Some(ESSENTIAL_CONTAINER_EXITED_REASON),
+                        ends_at,
+                    ),
+                    // The attempt FAILED, and whether that ends the job is its retry
+                    // strategy's to decide ([`super::job_retries`]), exactly as it is for an
+                    // exit a stopped task reported.
+                    _ => {
+                        self.end_job_attempt(
+                            job_id,
+                            JOB_FAILED,
+                            Some(
+                                report
+                                    .container_reason
+                                    .as_deref()
+                                    .filter(|detail| !detail.is_empty())
+                                    .unwrap_or(ESSENTIAL_CONTAINER_EXITED_REASON),
+                            ),
+                            ends_at,
+                        );
+                    }
+                }
+                return;
+            }
             // The task is still going, so the next read is owed — or the job's own attempt
             // deadline is, when that falls first ([`super::attempt_timeout`]).
             self.set_job_due_bounded_by_attempt_deadline(job_id, now + JOB_TASK_POLL_MILLIS);
@@ -802,17 +888,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         // The task has stopped: what its container produced is final, so it is recorded on the
         // attempt the placement started before the job's own end is written.
         let ended_at = report.stopped_at.unwrap_or(now);
-        if let Some(job) = self.jobs.get_mut(job_id) {
-            job.task_dispatch = JobTaskDispatch::Waiting;
-            if let Some(attempt) = job.attempts.last_mut() {
-                attempt.exit_code = report.exit_code;
-                attempt.network_interfaces = report.network_interfaces.clone();
-            }
-            if let Some(container) = job.container.as_mut() {
-                container.exit_code = report.exit_code;
-                container.network_interfaces = Some(report.network_interfaces.clone());
-            }
-        }
+        self.record_container_exit(job_id, report, report.exit_code);
         match report.exit_code {
             Some(0) => self.finish_job(
                 job_id,
@@ -855,6 +931,29 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                     _ => nothing_performed_reason(declared.as_ref()),
                 };
                 self.end_job_attempt(job_id, JOB_FAILED, Some(&reason), ended_at);
+            }
+        }
+    }
+
+    /// Record what the task says the job's container PRODUCED, on the attempt the placement
+    /// started and on the job's container detail, and take the job out of Amazon ECS's hands.
+    ///
+    /// Shared by the two readings that write a job's end from an exit: a task that has STOPPED,
+    /// and a task still running whose container has already exited. The exit is the same fact
+    /// about the job either way — `AttemptContainerDetail$exitCode` is "the exit code returned
+    /// from the container" and `ContainerDetail$networkInterfaces` is what the container was
+    /// reached on — so it is written in ONE place and the terminal status it decides is written
+    /// by the caller, which is where the two readings differ.
+    fn record_container_exit(&mut self, job_id: &str, report: &TaskReport, exit_code: Option<i32>) {
+        if let Some(job) = self.jobs.get_mut(job_id) {
+            job.task_dispatch = JobTaskDispatch::Waiting;
+            if let Some(attempt) = job.attempts.last_mut() {
+                attempt.exit_code = exit_code;
+                attempt.network_interfaces = report.network_interfaces.clone();
+            }
+            if let Some(container) = job.container.as_mut() {
+                container.exit_code = exit_code;
+                container.network_interfaces = Some(report.network_interfaces.clone());
             }
         }
     }
@@ -1474,10 +1573,10 @@ mod tests {
         }
     }
 
-    /// RULE: a job whose task is still RUNNING settles as soon as that task reports a container
-    /// DETAIL with no exit status beside it — such a container has produced the only account of
-    /// its run there will be — and goes on being read while the task has an outcome still to
-    /// produce.
+    /// RULE: a job whose task is still RUNNING settles as soon as that task reports what its
+    /// container came to — the exit status it ended with, or a DETAIL with no exit status beside
+    /// it, which is the only account of a run that produced none — and goes on being read while
+    /// the task has an outcome still to produce.
     #[test]
     fn a_container_detail_with_no_exit_status_ends_the_job() {
         /// What one row's read of the task found, and what the job must report after it.
@@ -1493,8 +1592,8 @@ mod tests {
         }
         // The rows differ along what the RUNNING task reports of its container: a detail with
         // no status (the run produced nothing), no detail at all (the run is still to answer),
-        // and a detail beside a status the container really produced, which the stop of the
-        // task is what finalises.
+        // and a detail beside a status the container really produced, which is the job's own
+        // end whatever the task then does with itself.
         let nothing_performed = "This emulator performs a container's declared program itself \
                                  and provides no program named \"simparity-worker\".";
         let rows: &[Row] = &[
@@ -1520,7 +1619,7 @@ mod tests {
                 case: "a detail beside an exit status the container produced",
                 exit_code: Some(0),
                 container_reason: Some("what the agent saw"),
-                settled: None,
+                settled: Some((JOB_SUCCEEDED, ESSENTIAL_CONTAINER_EXITED_REASON)),
             },
         ];
         for row in rows {

@@ -531,7 +531,14 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         redacted_in_cause: &["input", "inputDetails"],
         // The report says what the nested EXECUTION did; the X-Ray header its own trace is
         // correlated by says how the run is observed, so the report carries none of it.
-        absent_from_report: &["traceHeader"],
+        // Neither does it carry `billingDetails`, which belongs to the SYNCHRONOUS start
+        // alone (`smithy_query(query="operation",operation="DescribeExecution,
+        // StartSyncExecution")`: `billingDetails` is a member of `StartSyncExecutionOutput`
+        // and of no report of an execution): what the pattern reports is the
+        // `DescribeExecution`-shaped report of the child whichever workflow type it is, and
+        // an EXPRESS child is RUN by the synchronous start ([`run_child_synchronously`]),
+        // whose answer therefore carries one member that report does not.
+        absent_from_report: &["traceHeader", "billingDetails"],
         // Both of those calls are taken on the EXECUTION the start minted, whose ARN
         // is the identifier it answered.
         acts_on: Some(JobTarget::Identifier),

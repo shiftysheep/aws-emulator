@@ -451,57 +451,53 @@ pub fn iterable_form_name_required_message() -> String {
     "IterableFormName is required when ItemIdentifier is specified".to_string()
 }
 
-/// The first identifier `identifiers` lists more than once, or `None` when it names each
-/// item at most once.
+/// Whether `identifiers` lists any identifier more than once.
 ///
 /// "The list of item identifiers to retrieve. Each identifier can be an item ID or item name"
 /// (`BatchGetIterableFormsRequest$ItemIdentifiers`): one identifier names one item, so a list
-/// naming one twice asks twice for the same item and names no second one. The FIRST repeat in
-/// the order the request listed them is what a refusal names, so one request is always refused
-/// over the same identifier. Compared byte for byte, because an item identifier is an opaque
-/// id or name the model gives no case folding.
+/// naming one twice asks twice for the same item and names no second one. Compared byte for
+/// byte, because an item identifier is an opaque id or name the model gives no case folding.
 ///
 /// Bounded by the list's own modelled `length 1..100`, so the walk is over at most that many
 /// entries.
-pub fn first_repeated_item_identifier(identifiers: &[String]) -> Option<&str> {
+pub fn repeats_an_item_identifier(identifiers: &[String]) -> bool {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     identifiers
         .iter()
-        .find(|identifier| !seen.insert(identifier.as_str()))
-        .map(String::as_str)
+        .any(|identifier| !seen.insert(identifier.as_str()))
 }
 
 /// The message this surface refuses a request whose item identifier list names one item twice
 /// with: the value of that refusal's `InvalidInputException$Message`.
 ///
-/// NOT recorded: no recording states the sentence, so it is worded like the other request-shape
-/// refusals of this surface ([`item_identifier_required_message`]), because what it reports
-/// is the request's own shape and not an entity that could not be found. Its one variable part
-/// is the repeated identifier ([`first_repeated_item_identifier`]), taken from the request.
-pub fn duplicate_item_identifier_message(identifier: &str) -> String {
-    format!("Duplicate item identifier: {identifier}")
+/// The sentence is FIXED in full and names no identifier: what it reports is that the request
+/// repeated one, a property of the request's own shape rather than of anything it addresses,
+/// so it is worded as a statement about what such a list may not carry — the way this surface
+/// words its other request-shape refusals ([`item_identifier_required_message`]).
+pub fn duplicate_item_identifier_message() -> String {
+    "Duplicate identifiers are not allowed".to_string()
 }
 
 /// The `ItemError$Code` a batch read of iterable form items reports an identifier this catalog
 /// holds no item under with.
 ///
 /// `ItemErrorCode` is an open string the model puts no value set on
-/// (`smithy_query shape=ItemErrorCode`), and no recording of this surface discloses the value,
-/// so the code names the CLASS the per-item failure belongs to — the entity miss — exactly as
-/// the Data Catalog's other batch operations name the class of a per-item failure
-/// (`src/ops/batch_delete_table.rs`, whose per-item code is recorded).
-pub const ITEM_NOT_FOUND_ERROR_CODE: &str = "EntityNotFoundException";
+/// (`smithy_query shape=ItemErrorCode`), so the value is the one the recordings of this surface
+/// disclose: a PER-ITEM outcome of a batch read is reported as the HTTP-style status of what
+/// happened to that item, not as the name of a top-level exception shape — an item the form
+/// holds nothing under is the status a miss carries. So a client branching on the per-item
+/// outcome matches a status, exactly as it would on the call's own.
+pub const ITEM_NOT_FOUND_ERROR_CODE: &str = "404";
 
-/// The `ItemError$Message` such an item carries.
+/// The `ItemError$Message` such an item carries: the entry's fixed text IN FULL.
 ///
-/// NOT recorded: no recording of this surface states the sentence, so it is worded the way this
-/// surface words every miss of a thing a request named — the kind of thing that was looked for,
-/// then the identifier that resolved to nothing ([`asset_not_found_message`],
-/// [`glossary_term_not_found_message`]) — with the item identifier, taken from the request, as
-/// its one variable part. It is reported per ITEM rather than as a refusal of the call, because
-/// a batch read answers with what it could not retrieve instead of failing.
-pub fn item_not_found_message(item_identifier: &str) -> String {
-    format!("Item not found: {item_identifier}")
+/// The entry already names the item it is about in its own `ItemIdentifier` member, so the
+/// sentence carries no identifier and has no variable part — the recordings of this surface
+/// state it exactly, and appending the identifier would break an exact-text comparison on it.
+/// It is reported per ITEM rather than as a refusal of the call, because a batch read answers
+/// with what it could not retrieve instead of failing.
+pub fn item_not_found_message() -> String {
+    "Item not found".to_string()
 }
 
 /// The message this surface refuses a `PutAsset` that names no asset type with: the value of

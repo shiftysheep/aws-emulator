@@ -46,12 +46,16 @@ fn stated_glue_version_requirement() -> String {
 }
 
 /// A `CreateJob` body carrying `glue_version`.
+///
+/// Every body states a retry budget, because the automatic release channel serves only a job
+/// that can be retried (`Job$GlueVersion`, "before you start") and the rows below include it.
 fn create_body(name: &str, glue_version: &str) -> Value {
     json!({
         "Name": name,
         "Role": ROLE_ARN,
         "Command": { "Name": "glueetl", "ScriptLocation": "s3://etl/x.py" },
         "GlueVersion": glue_version,
+        "MaxRetries": 1,
     })
 }
 
@@ -63,6 +67,7 @@ fn update_body(name: &str, glue_version: &str) -> Value {
             "Role": ROLE_ARN,
             "Command": { "Name": "glueetl", "ScriptLocation": "s3://etl/x.py" },
             "GlueVersion": glue_version,
+            "MaxRetries": 1,
         },
     })
 }

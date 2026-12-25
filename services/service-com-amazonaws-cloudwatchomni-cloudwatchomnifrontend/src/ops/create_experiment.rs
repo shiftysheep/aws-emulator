@@ -265,9 +265,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target: input.target.clone(),
             experiment_type: input.experiment_type.clone(),
             experiment_config: input.experiment_config.clone(),
-            // No run has been started for a fresh experiment, so it counts none.
-            run_count: crate::state::EXPERIMENT_RUNS_AT_CREATION,
-            target_run_count: crate::state::EXPERIMENT_RUNS_AT_CREATION,
+            // No run has been reported for a fresh experiment and nothing has chosen a
+            // baseline, so the record holds neither — and the members that report them
+            // (`runCount`, `targetRunCount`, `latestRun`) are read off these runs.
+            baseline_run_id: None,
+            deleted_run_ids: ::std::collections::VecDeque::new(),
+            runs: ::std::collections::HashMap::new(),
             created_at,
             // Nothing has changed the experiment since, so it was last updated when it was
             // created.

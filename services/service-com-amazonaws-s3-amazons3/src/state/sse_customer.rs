@@ -526,6 +526,15 @@ pub enum KeyUse {
     /// that reason ([`PART_CHECKSUM_PARAMETERS_MESSAGE`]), whether the request presented no key
     /// or another one.
     CompletionWithPartChecksums,
+    /// Completing a multipart upload that needs no checksum of any part: the same member is
+    /// "required ONLY when the object was created using a checksum algorithm or if your bucket
+    /// policy requires the use of SSE-C" (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`),
+    /// so such a completion needs nothing of the caller's key — the parts it assembles are
+    /// already stored — and one presenting NO parameters is carried out rather than refused.
+    /// Parameters it DOES present are still the upload's own or the request cannot be carried
+    /// out, under the sentence a completion states that by
+    /// ([`PART_CHECKSUM_PARAMETERS_MESSAGE`], recorded response).
+    Completion,
 }
 
 /// Why a request's customer-provided key cannot be used: its own PARAMETERS, or what they are
@@ -601,7 +610,10 @@ pub fn checked_against(
         // The copy's own source parameters, whose digest member states a check rather than a
         // value S3 keeps ([`PresentedCustomerKey::with_any_stated_digest`]).
         KeyUse::CopySource => presented.with_any_stated_digest(),
-        KeyUse::Read | KeyUse::Part | KeyUse::CompletionWithPartChecksums => presented.checked(),
+        KeyUse::Read
+        | KeyUse::Part
+        | KeyUse::CompletionWithPartChecksums
+        | KeyUse::Completion => presented.checked(),
     }
     .map_err(CustomerKeyUseRefusal::Parameters)?;
     match mismatch_refusal(stored, &key, key_use) {
@@ -629,11 +641,14 @@ fn applicability_refusal(
     };
     match (stored.sse_customer_key_md5.is_some(), presented) {
         (false, true) => refused(KEY_NOT_APPLICABLE_MESSAGE),
-        (true, false) => refused(match key_use {
-            KeyUse::Part => INITIATE_ENCRYPTED_MESSAGE,
-            KeyUse::CompletionWithPartChecksums => PART_CHECKSUM_PARAMETERS_MESSAGE,
-            KeyUse::Read | KeyUse::CopySource => KEY_REQUIRED_MESSAGE,
-        }),
+        // A completion that needs no checksum of any part is the one call here that is carried
+        // out without the key the record was sealed under (see [`KeyUse::Completion`]).
+        (true, false) => match key_use {
+            KeyUse::Part => refused(INITIATE_ENCRYPTED_MESSAGE),
+            KeyUse::CompletionWithPartChecksums => refused(PART_CHECKSUM_PARAMETERS_MESSAGE),
+            KeyUse::Completion => None,
+            KeyUse::Read | KeyUse::CopySource => refused(KEY_REQUIRED_MESSAGE),
+        },
         _ => None,
     }
 }
@@ -656,7 +671,9 @@ fn mismatch_refusal(
             status: super::ACCESS_DENIED_STATUS,
             message: WRONG_KEY_MESSAGE,
         },
-        KeyUse::CompletionWithPartChecksums => ReadRefusal {
+        // What a COMPLETION states a key that is not the upload's own with, whether or not it
+        // needs a checksum of any part (recorded response).
+        KeyUse::CompletionWithPartChecksums | KeyUse::Completion => ReadRefusal {
             code: super::INVALID_REQUEST_CODE,
             status: super::INVALID_REQUEST_STATUS,
             message: PART_CHECKSUM_PARAMETERS_MESSAGE,

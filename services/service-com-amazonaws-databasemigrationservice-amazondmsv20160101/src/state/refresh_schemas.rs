@@ -13,8 +13,13 @@
 //!
 //! * an endpoint that has never been refreshed has NO record, which is a different answer
 //!   from an endpoint that was refreshed and holds no schema
-//!   ([`schemas_never_refreshed_message`]), and an ARN naming no endpoint at all is a
-//!   different answer again ([`refresh_endpoint_not_found_message`]);
+//!   ([`refresh_schemas_status_never_refreshed_message`],
+//!   [`describe_schemas_never_refreshed_message`]), and an ARN naming no endpoint at all is a
+//!   different answer again ([`refresh_endpoint_not_found_message`],
+//!   [`refresh_schemas_status_endpoint_not_found_message`],
+//!   [`describe_schemas_endpoint_not_found_message`]) — and each operation words the fault it
+//!   answers with its OWN punctuation between the literal member name and the ARN, so every
+//!   wording is templated per operation rather than shared;
 //! * the record does not outlive the endpoint: one whose endpoint has left the account is
 //!   about a resource that is no longer there, so the store drops it when the endpoint goes
 //!   ([`settle_refresh_schemas`]).
@@ -45,27 +50,67 @@ pub const REFRESH_SCHEMAS_REFRESHING: &str = "refreshing";
 /// refusal this emulator can establish is answered to the call itself.
 pub const REFRESH_SCHEMAS_SUCCESSFUL: &str = "successful";
 
-/// What DMS answers an endpoint ARN that is written as one but names no endpoint the account
-/// holds, for the operations that introspect an endpoint's schemas.
+/// The fixed phrase every one of these faults opens with when the ARN names no endpoint the
+/// account holds, up to and including the literal member name the ARN follows.
+const ENDPOINT_NOT_FOUND_PHRASE: &str = "No endpoint found for endpointArn";
+
+/// The fixed phrase every one of these faults opens with when the endpoint is there and its
+/// schemas have never been read, up to and including that same literal member name.
+const NEVER_REFRESHED_PHRASE: &str = "Schemas were never refreshed for endpointArn";
+
+/// The punctuation `DescribeRefreshSchemasStatus` writes between the literal member name and
+/// the ARN value in every fault it answers an endpoint it cannot report on: a space, a colon
+/// and a space.
+const REFRESH_SCHEMAS_STATUS_SEPARATOR: &str = " : ";
+
+/// The punctuation `DescribeSchemas` writes there instead, in every fault it answers an
+/// endpoint it cannot read the schemas of: a space, an equals sign and a space.
+const DESCRIBE_SCHEMAS_SEPARATOR: &str = " = ";
+
+/// What `RefreshSchemas` answers an endpoint ARN that is written as one but names no endpoint
+/// the account holds — including one the account has deleted.
 ///
 /// Fixed text — "No endpoint found for endpointArn " — around one variable part, the
-/// `EndpointArn` the request carried, exactly as carried. One wording for the one fact, so
-/// `RefreshSchemas`, `DescribeSchemas` and `DescribeRefreshSchemasStatus` report it
-/// identically, including for an endpoint the account has deleted.
+/// `EndpointArn` the request carried, exactly as carried. The reads of the introspection word
+/// the same fact with a separator of their own
+/// ([`refresh_schemas_status_endpoint_not_found_message`],
+/// [`describe_schemas_endpoint_not_found_message`]), so each wording is templated where the
+/// operation that answers it is, and changing one cannot change another.
 pub fn refresh_endpoint_not_found_message(arn: &str) -> String {
-    format!("No endpoint found for endpointArn {arn}")
+    format!("{ENDPOINT_NOT_FOUND_PHRASE} {arn}")
 }
 
-/// What DMS answers a read of the schemas of an endpoint the account holds and nobody has
-/// refreshed yet.
+/// What `DescribeRefreshSchemasStatus` answers an endpoint ARN naming no endpoint the account
+/// holds: the fixed phrase, this operation's own separator, then the `EndpointArn` the
+/// request carried, exactly as carried.
+pub fn refresh_schemas_status_endpoint_not_found_message(arn: &str) -> String {
+    format!("{ENDPOINT_NOT_FOUND_PHRASE}{REFRESH_SCHEMAS_STATUS_SEPARATOR}{arn}")
+}
+
+/// What `DescribeSchemas` answers the same absent endpoint: the same fixed phrase, worded
+/// with THIS operation's separator rather than the one
+/// [`refresh_schemas_status_endpoint_not_found_message`] writes.
+pub fn describe_schemas_endpoint_not_found_message(arn: &str) -> String {
+    format!("{ENDPOINT_NOT_FOUND_PHRASE}{DESCRIBE_SCHEMAS_SEPARATOR}{arn}")
+}
+
+/// What `DescribeRefreshSchemasStatus` answers a report on the schemas of an endpoint the
+/// account holds and nobody has refreshed yet.
 ///
 /// The schemas of an endpoint are populated by `RefreshSchemas` and by nothing else, so
 /// until one has run there is no reading of them to report — a state the caller fixes by
 /// asking for that refresh, which is why it is the modelled resource-state fault rather than
-/// an absent resource or an empty answer. Fixed text — "Schemas were never refreshed for
-/// endpointArn " — around the one variable part, the `EndpointArn` the request carried.
-pub fn schemas_never_refreshed_message(arn: &str) -> String {
-    format!("Schemas were never refreshed for endpointArn {arn}")
+/// an absent resource or an empty answer. The fixed phrase, this operation's own separator,
+/// then the one variable part, the `EndpointArn` the request carried.
+pub fn refresh_schemas_status_never_refreshed_message(arn: &str) -> String {
+    format!("{NEVER_REFRESHED_PHRASE}{REFRESH_SCHEMAS_STATUS_SEPARATOR}{arn}")
+}
+
+/// What `DescribeSchemas` answers a read of the schemas of an endpoint the account holds and
+/// nobody has refreshed yet: the fact [`refresh_schemas_status_never_refreshed_message`]
+/// reports, worded with THIS operation's separator.
+pub fn describe_schemas_never_refreshed_message(arn: &str) -> String {
+    format!("{NEVER_REFRESHED_PHRASE}{DESCRIBE_SCHEMAS_SEPARATOR}{arn}")
 }
 
 /// One endpoint's schema introspection: the refresh that was asked for, the replication

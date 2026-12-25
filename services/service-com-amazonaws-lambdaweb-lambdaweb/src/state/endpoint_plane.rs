@@ -120,6 +120,23 @@ const NO_ENDPOINT_AT_THIS_ADDRESS: &str = "No web function endpoint is published
 /// be unattributable.
 const REQUEST_ID_HEADER: &str = "lambda-web-request-id";
 
+/// The id ONE answer of a published endpoint address names itself by: a 26-character
+/// uppercase base32 value, which is the form a client reads off this header and out of the
+/// `Request ID:` line of the pages this address serves.
+///
+/// Minted as a ULID — 48 bits of the instant it was minted at and 80 bits of entropy,
+/// rendered in the 26 characters of that encoding — by the maintained implementation of it
+/// this crate links rather than by a hand-rolled coding, so two answers are distinguishable
+/// and neither is derived from anything of the request.
+///
+/// It is NOT the request id of a modelled operation
+/// ([`::service_common::query_error_envelope::new_request_id`], the `x-amzn-RequestId` a
+/// client reads off an API call): a published endpoint is a plain HTTP data plane, and this
+/// is the id that plane names its own answers by.
+fn new_endpoint_request_id() -> String {
+    ::ulid::Ulid::new().to_string()
+}
+
 /// What an `IamAuth` endpoint answers a request that presents no SigV4 credential: the
 /// `403 Forbidden` page an unauthorized request to an IAM-authorized endpoint earns, whose
 /// only variable part is `request_id` — the id of THIS response, reported in
@@ -153,6 +170,32 @@ const NO_HANDLER_RESPONSE: &str = "The web function did not produce a response.\
 
 /// What it answers a request whose run was stopped by one of the engine's bounds.
 const HANDLER_TIMED_OUT: &str = "The web function did not answer within its timeout.\n";
+
+/// The response header an answer that NAMES the class of an upstream failure reports it in:
+/// a client reading a `502` from a published address cannot otherwise tell a deployment whose
+/// code failed to load from any other failure between the address and the code, so the class
+/// is reported here rather than left to be inferred.
+const ERROR_TYPE_HEADER: &str = "lambda-web-error-type";
+
+/// What a request whose revision's code raised while it was being LOADED is answered with:
+/// the `502 Bad Gateway` page such a request earns, whose only variable part is `request_id`
+/// — the id of THIS response, reported in [`REQUEST_ID_HEADER`] as well, so the page and the
+/// header name one response.
+fn bad_gateway_document(request_id: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n\
+         <html>\n\
+         <head>\n    \
+         <title>HTTP Error 502</title>\n\
+         </head>\n\
+         <body>\n    \
+         <h1>502 Bad Gateway</h1>\n    \
+         <p>Request failed due to an application error.</p>\n    \
+         <p>Request ID: {request_id}</p>\n\
+         </body>\n\
+         </html>"
+    )
+}
 
 /// The status a request whose run produced no response of its own earns: the endpoint
 /// reached the web function and the function answered nothing.
@@ -249,13 +292,20 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     state: &::engine::ServiceState<ServiceState>,
     function: &super::FunctionKey,
     endpoint_name: &str,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
 ) -> Option<EndpointPlane> {
     let listeners = super::shared_engine(engine)?.listeners();
     // What a request SERVED here will need of the shared engine, stated while the engine is
     // in hand: a published address answers long after this call returns, and the handler
     // below is handed this service's own store alone — see
-    // [`super::revision_key::KeyLeg`].
-    state.lock().key_leg.establish(engine);
+    // [`super::revision_key::KeyLeg`]. The transport a run's log records are delivered over
+    // is stated here for the same reason ([`super::function_logs::LogTransport`]): the
+    // address has no request context of its own.
+    {
+        let mut store = state.lock();
+        store.key_leg.establish(engine);
+        store.log_transport.establish(callback);
+    }
     let handler = EndpointFrontDoor {
         state: state.clone(),
         function: function.clone(),
@@ -544,7 +594,7 @@ pub async fn serve_request(
     // One id per RESPONSE, minted before the decision and reported by whichever answer this
     // request earns: two answers are then distinguishable, which is what a client logging
     // or reporting a refusal correlates on.
-    let request_id = ::service_common::query_error_envelope::new_request_id();
+    let request_id = new_endpoint_request_id();
 
     // What the STORE says about this request, taken under the guard and released before any
     // of the revision's code runs: the endpoint's own decision, and the revision one
@@ -618,7 +668,7 @@ pub async fn serve_request(
 
     // The revision's OWN code answers from here on: it is handed the request the client
     // sent and run under the engine's own bounds, with no store guard held.
-    let outcome = web_runtime::serve_handler(
+    let report = web_runtime::serve_handler(
         serving.package,
         serving.environment,
         serving.timeout_seconds,
@@ -626,7 +676,51 @@ pub async fn serve_request(
         handler_request(req),
     )
     .await;
-    let answer = match outcome {
+    // What the run LEFT, in the log groups the revision's logging configuration names: the
+    // code's own output and the record of what its initialization came to
+    // ([`super::function_logs`]), so a client reads the run's own account of itself where
+    // `LoggingConfig$logGroup` says it sends its logs. Delivered before the answer is
+    // written, with no store guard held, so a client that reads the groups on being answered
+    // finds the records of the run it was answered by.
+    //
+    // ONLY for a request that started the revision's code: one that reached no run at all —
+    // this emulator was already serving as many as it serves at once, or no engine could be
+    // started for it — produced nothing for those groups to hold, and a record of an
+    // initialization that never happened would report work nothing performed.
+    if report.started {
+        super::function_logs::delivered(
+            &addressed.log_transport,
+            &function.region,
+            &serving.log_group,
+            &super::function_logs::RunLog {
+                revision_id: &serving.revision_id,
+                request_id: &request_id,
+                output: &report.output,
+                initialization: match &report.outcome {
+                    // The code raised while it was being loaded: the phase failed, and the
+                    // message its own error worded is what the record carries.
+                    HandlerOutcome::InitFailed(raised) => {
+                        super::function_logs::Initialization::Failed(raised)
+                    }
+                    // The code got past loading — it answered, registered no server, or
+                    // raised while answering — so the phase itself completed.
+                    HandlerOutcome::Answered(_) | HandlerOutcome::NoResponse(_) => {
+                        super::function_logs::Initialization::Completed
+                    }
+                    // A bound ended the run, which may have ended it while the code was
+                    // still loading: what the phase came to is not known, so no record of it
+                    // states one.
+                    HandlerOutcome::Stopped(_)
+                    | HandlerOutcome::Busy(_)
+                    | HandlerOutcome::Unavailable(_) => {
+                        super::function_logs::Initialization::Unsettled
+                    }
+                },
+            },
+        )
+        .await;
+    }
+    let answer = match report.outcome {
         HandlerOutcome::Answered(answer) => {
             ::tracing::info!(
                 audit = true,
@@ -639,6 +733,28 @@ pub async fn serve_request(
                 "web function endpoint request answered by the revision's code"
             );
             handler_answer(head, &answer)
+        }
+        HandlerOutcome::InitFailed(raised) => {
+            // The revision's code raised while it was being LOADED, so this request reached
+            // no server at all: the client is answered the page such a failure earns, naming
+            // the class of it in [`ERROR_TYPE_HEADER`] — so a client can tell a deployment
+            // whose code will not load from any other upstream failure — and the message the
+            // code worded reaches the function's own log groups rather than the client.
+            ::tracing::info!(
+                audit = true,
+                operation = "WebFunctionEndpointRequest",
+                outcome = "init-failed",
+                error_type = %super::function_logs::INIT_CODE_ERROR,
+                endpoint_arn = %addressed.endpoint_arn,
+                revision_id = %serving.revision_id,
+                reason = ?raised,
+                request_id = %request_id,
+                "web function endpoint request reached a revision whose code failed to load"
+            );
+            error_typed(
+                html(head, BAD_GATEWAY, &bad_gateway_document(&request_id)),
+                super::function_logs::INIT_CODE_ERROR,
+            )
         }
         HandlerOutcome::NoResponse(reason) => {
             // What the RUN came to, in its escaped form so a message the guest's code
@@ -770,6 +886,9 @@ struct Addressed {
     /// The shared stores a revision's key leg is performed against, as this store holds
     /// them ([`super::revision_key::KeyLeg`]).
     key_leg: super::revision_key::KeyLeg,
+    /// The transport a run's log records are delivered over, as this store holds it
+    /// ([`super::function_logs::LogTransport`]).
+    log_transport: super::function_logs::LogTransport,
     /// The revision this request routes to, and everything running it needs — `None` when
     /// the endpoint serves no revision whose code this emulator holds.
     serving: Option<Serving>,
@@ -793,6 +912,10 @@ struct Serving {
     /// encrypted under a customer managed key: the material this request has to OPEN
     /// before the code can run ([`super::revision_key::open_revision_material`]).
     sealed_code_key: Option<super::revision_key::SealedRevisionKey>,
+    /// The log group this revision "sends logs to" (`LoggingConfig$logGroup`), which is
+    /// where the run this request is served by reports itself
+    /// ([`super::function_logs::delivered`]).
+    log_group: String,
 }
 
 /// Resolve the endpoint this address publishes and the revision this request routes to, and
@@ -836,21 +959,48 @@ fn addressed(
                 timeout_seconds: revision.service_config.timeout_seconds,
                 runtime: revision.build_config.runtime_config.runtime.clone(),
                 sealed_code_key: revision.sealed_code_key.clone(),
+                // The group this revision's logging configuration names, which is where the
+                // run it serves reports itself. The configuration carries the documented
+                // default already (`crate::state::adopt_service_config`), so a revision
+                // created without one still names the function's own group.
+                log_group: revision
+                    .service_config
+                    .telemetry_config
+                    .as_ref()
+                    .and_then(|telemetry| telemetry.logging_config.as_ref())
+                    .and_then(|logging| logging.log_group.clone())
+                    .unwrap_or_else(|| super::default_log_group(&function.function_name)),
             })
         });
     Some(Addressed {
         auth_type: endpoint.auth_type.clone(),
         endpoint_arn: endpoint.endpoint_arn.clone(),
         key_leg: store.key_leg.clone(),
+        log_transport: store.log_transport.clone(),
         serving,
     })
 }
 
+/// `response` with the class of the upstream failure it reports named on it
+/// ([`ERROR_TYPE_HEADER`]).
+///
+/// The value is a constant of this module, so it is always a legal header value; one that
+/// somehow is not is dropped rather than failing the answer the client is owed.
+fn error_typed(
+    mut response: ::http::Response<Vec<u8>>,
+    error_type: &str,
+) -> ::http::Response<Vec<u8>> {
+    if let Ok(value) = ::http::HeaderValue::from_str(error_type) {
+        response.headers_mut().insert(ERROR_TYPE_HEADER, value);
+    }
+    response
+}
+
 /// `response` with the id of the response it is named on it ([`REQUEST_ID_HEADER`]).
 ///
-/// The id is this module's own minting ([`::service_common::query_error_envelope::
-/// new_request_id`]), so it is always a legal header value; a value that somehow is not is
-/// dropped rather than failing the answer the client is owed.
+/// The id is this module's own minting ([`new_endpoint_request_id`]), so it is always a
+/// legal header value; a value that somehow is not is dropped rather than failing the answer
+/// the client is owed.
 fn attributed(
     mut response: ::http::Response<Vec<u8>>,
     request_id: &str,
@@ -1056,7 +1206,6 @@ fn text_answer(
 mod tests {
     use super::*;
 
-    use ::service_common::query_error_envelope::new_request_id;
     use ::service_common::sigv4_presentation::{presigned_signing_instant, SIGV4_ALGORITHM};
     use std::time::Duration;
 
@@ -1301,6 +1450,38 @@ mod tests {
         }
     }
 
+    /// RULE: every answer a published endpoint address serves names itself by a 26-character
+    /// uppercase base32 id — the form a client reads off [`REQUEST_ID_HEADER`] and out of
+    /// the `Request ID:` line of the pages this address serves — and two answers are named
+    /// by two different ids.
+    ///
+    /// Many ids rather than one: the value is minted per response, so the rule is about
+    /// every id the mint produces and not about any one of them.
+    #[test]
+    fn a_published_addresss_answer_is_named_by_a_twenty_six_character_uppercase_id() {
+        let mut minted = ::std::collections::BTreeSet::new();
+        for round in 0..64 {
+            let id = new_endpoint_request_id();
+            assert_eq!(
+                id.chars().count(),
+                26,
+                "round {round}: expected a 26-character id, got {id:?}"
+            );
+            assert!(
+                id.chars()
+                    .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit()),
+                "round {round}: expected uppercase letters and digits only, got {id:?}"
+            );
+            minted.insert(id);
+        }
+        assert_eq!(
+            minted.len(),
+            64,
+            "expected every answer to be named by an id of its own, got {} of 64",
+            minted.len()
+        );
+    }
+
     /// The `Forbidden` page's text is fixed but for the id of the response serving it: the
     /// whole document is written out here, independently of the one the code builds, so a
     /// drift in a tag, a sentence or a line break is caught.
@@ -1310,8 +1491,8 @@ mod tests {
     #[test]
     fn the_forbidden_page_states_only_the_responses_own_id() {
         for (case, request_id) in [
-            ("a minted id", new_request_id()),
-            ("another minted id", new_request_id()),
+            ("a minted id", new_endpoint_request_id()),
+            ("another minted id", new_endpoint_request_id()),
             ("a short id", "r-1".to_string()),
             ("an upper-cased id", "A1B2C3D4".to_string()),
         ] {
@@ -1332,7 +1513,7 @@ mod tests {
     /// the answer as well as in the page.
     #[test]
     fn the_forbidden_answer_carries_the_page_and_its_id() {
-        let request_id = new_request_id();
+        let request_id = new_endpoint_request_id();
         let answered = attributed(
             html(false, FORBIDDEN, &forbidden_document(&request_id)),
             &request_id,

@@ -1062,7 +1062,7 @@ async fn a_definition_appsync_could_not_run_is_refused() {
                 "dataSourceName": DATA_SOURCE,
                 "code": "export function request(ctx) { return {}; }",
             }),
-            "Invalid runtime given. A runtime is required when code is specified.",
+            "Runtime must be supplied.",
         ),
         (
             "a UNIT resolver whose runtime comes with no code",
@@ -1071,7 +1071,7 @@ async fn a_definition_appsync_could_not_run_is_refused() {
                 "dataSourceName": DATA_SOURCE,
                 "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
             }),
-            "Invalid code given. Code is required when a runtime is specified.",
+            "Code must be provided for the provided runtime.",
         ),
     ];
 

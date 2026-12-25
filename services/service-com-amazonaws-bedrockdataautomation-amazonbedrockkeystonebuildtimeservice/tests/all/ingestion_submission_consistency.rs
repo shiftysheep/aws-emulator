@@ -264,10 +264,20 @@ fn source_document() -> Value {
 
 /// A submission body: the four required members, with the input source and the output
 /// location the case names.
+///
+/// The `operationType` is the one the input's own payload arm performs — `deleteEntitiesInfo`
+/// is what a `DELETE` does and `upsertEntitiesInfo` what an `UPSERT` does — because the service
+/// holds every submission to that pairing (`tests/all/ingestion_payload_arm_admission.rs`), so
+/// a row of this suite varies the Amazon S3 locations it is about and nothing else.
 fn submission(input: Value, output_s3_uri: &str) -> Value {
+    let operation_type = if input.pointer("/inlinePayload/deleteEntitiesInfo").is_some() {
+        "DELETE"
+    } else {
+        "UPSERT"
+    };
     json!({
         "entityType": "VOCABULARY",
-        "operationType": "UPSERT",
+        "operationType": operation_type,
         "inputConfiguration": input,
         "outputConfiguration": { "s3Uri": output_s3_uri },
     })

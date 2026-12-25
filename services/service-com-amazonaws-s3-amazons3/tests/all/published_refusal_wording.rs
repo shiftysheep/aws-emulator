@@ -261,16 +261,14 @@ async fn a_kms_key_beside_a_non_kms_algorithm_carries_the_published_sentence() {
         );
     }
 
-    // The sentence is the SAME however many rules the container carries and wherever the
-    // offending rule sits in it, because the cause carries nothing of the request.
+    // The sentence is the SAME wherever the offending key sits in the rule, because the cause
+    // carries nothing of the request: here it arrives in a rule that also names the S3 Bucket
+    // Key setting, which the rule may carry beside its default.
     let payload = format!(
         "<ServerSideEncryptionConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
          <Rule><ApplyServerSideEncryptionByDefault>\
-         <SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>{KMS_KEY_ARN}</KMSMasterKeyID>\
-         </ApplyServerSideEncryptionByDefault></Rule>\
-         <Rule><ApplyServerSideEncryptionByDefault>\
          <SSEAlgorithm>AES256</SSEAlgorithm><KMSMasterKeyID>{KMS_KEY_ARN}</KMSMasterKeyID>\
-         </ApplyServerSideEncryptionByDefault></Rule>\
+         </ApplyServerSideEncryptionByDefault><BucketKeyEnabled>true</BucketKeyEnabled></Rule>\
          </ServerSideEncryptionConfiguration>"
     );
     let refused: Answer = send(
@@ -284,7 +282,7 @@ async fn a_kms_key_beside_a_non_kms_algorithm_carries_the_published_sentence() {
     assert_eq!(
         refused.error_message(),
         KMS_KEY_WITHOUT_KMS_ALGORITHM_MESSAGE,
-        "case \"the second rule of two\": expected the published sentence, got {:?}",
+        "case \"a key beside the Bucket Key setting\": expected the published sentence, got {:?}",
         refused.error_message()
     );
 }

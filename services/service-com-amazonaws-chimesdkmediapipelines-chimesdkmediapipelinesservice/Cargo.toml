@@ -25,6 +25,9 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
+# `hex`: the rendering of this service's authenticated pagination cursors, which travel in an
+# `@httpQuery` parameter and so carry no character a query string gives a meaning of its own.
+hex = { workspace = true }
 tokio = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
@@ -38,7 +41,6 @@ emulator-core-build-support = { workspace = true }
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
 automod = { workspace = true }
 sha2 = { workspace = true }
-hex = { workspace = true }
 
 [lints]
 workspace = true

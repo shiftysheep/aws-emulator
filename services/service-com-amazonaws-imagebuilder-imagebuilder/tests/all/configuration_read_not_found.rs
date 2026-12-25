@@ -12,13 +12,13 @@
 //! (`ResourceNotFoundException`, HTTP 404), and the message that refusal carries is the one
 //! the ROUTE's own recorded contract gives it:
 //!
-//! * a CONFIGURATION's own read — either family's, whose whole subject is the one ARN it is
-//!   given — and the infrastructure configuration's own delete
+//! * the INFRASTRUCTURE configuration's own read — whose whole subject is the one ARN it is
+//!   given — and that same family's own delete
 //!   report the ARN the request carried,
 //!   quoted, naming no kind: "The resource ARN '<arn>' was not found.";
 //! * every other report names the resource KIND the ARN identifies — "The following required
 //!   resource '<Kind>' cannot be found: '<arn>'." — whether the call reads one of the
-//!   versioned families, deletes or updates a distribution configuration, updates an
+//!   versioned families, reads, deletes or updates a distribution configuration, updates an
 //!   infrastructure configuration, tags one or resolves a reference to one.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names,
@@ -153,7 +153,7 @@ fn assert_ok(case: &str, status: u16, body: Value) -> Value {
 /// Which of this service's two missing-resource sentences an answer has to carry.
 #[derive(Clone, Copy)]
 enum Sentence {
-    /// The one a CONFIGURATION's OWN read carries, and the infrastructure family's delete:
+    /// The one the INFRASTRUCTURE configuration's OWN read carries, and that family's delete:
     /// the ARN the request named, quoted.
     Arn,
     /// The one every other report carries: the kind the ARN identifies, and the ARN.
@@ -311,7 +311,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    sentence: Sentence::Arn,
+    sentence: Sentence::Kind("DistributionConfiguration"),
 };
 
 /// The ARN a configuration of `family` named `name` carries in `region`, as the modelled

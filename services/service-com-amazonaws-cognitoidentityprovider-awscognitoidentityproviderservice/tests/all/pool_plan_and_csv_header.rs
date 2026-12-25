@@ -249,7 +249,7 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
         feature: "Choice Based Authentication",
         members: || {
             json!({
-                "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["WEB_AUTHN"] } },
+                "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "WEB_AUTHN"] } },
             })
         },
     },

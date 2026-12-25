@@ -21,12 +21,86 @@ use crate::ops::types::{InstanceIpv6Address, Ipv6PrefixSpecificationRequest};
 use crate::scaffolded::Scaffolded;
 
 use super::{
-    canonical_ipv6_address, canonical_ipv6_cidr, efa_only_interface_has_no_ip_addresses,
-    free_subnet_ipv6_addresses, free_subnet_ipv6_prefixes, insufficient_free_ipv6_addresses,
-    invalid_parameter_combination, invalid_parameter_value, ipv6_address_is_taken,
-    ipv6_cidr_block_contains, ipv6_prefix_is_free, is_assignable_subnet_ipv6_address,
-    missing_parameter, ComAmazonawsEc2Amazonec2State, MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE,
+    canonical_ipv6_address, canonical_ipv6_cidr, echoed_resource_id,
+    efa_only_interface_has_no_ip_addresses, free_subnet_ipv6_addresses, free_subnet_ipv6_prefixes,
+    insufficient_free_ipv6_addresses, invalid_parameter_combination, invalid_parameter_value,
+    ipv6_address_is_taken, ipv6_cidr_block_contains, ipv6_prefix_is_free,
+    is_assignable_subnet_ipv6_address, missing_parameter, private_ips_not_assigned_to_interface,
+    ComAmazonawsEc2Amazonec2State, MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE,
 };
+
+/// How the ec2Query wire spells the member that carries the IPv6 ADDRESSES of a request about
+/// one interface's IPv6 space: `ipv6Addresses`, the `@xmlName` of
+/// `AssignIpv6AddressesRequest$Ipv6Addresses` and of
+/// `UnassignIpv6AddressesRequest$Ipv6Addresses`
+/// (`smithy_query(query="operation",operation="UnassignIpv6Addresses")`).
+///
+/// EC2's value template names the parameter as the WIRE carries it, so the refusals that quote
+/// one of those addresses name it this way — the assignment's and the unassignment's alike, so
+/// the two cannot name one wire parameter two ways.
+pub const IPV6_ADDRESSES_PARAMETER: &str = "ipv6Addresses";
+
+/// How this service names the member that carries the IPv6 PREFIXES of such a request, on the
+/// same terms as [`IPV6_ADDRESSES_PARAMETER`].
+pub const IPV6_PREFIXES_PARAMETER: &str = "ipv6Prefixes";
+
+/// Refuse a value the IPv6 address member cannot take because it is not an IPv6 address at
+/// all: HTTP 400 `InvalidParameterValue`.
+///
+/// Worded in EC2's own template for a member's VALUE — the value, the parameter as the wire
+/// spells it ([`IPV6_ADDRESSES_PARAMETER`]) and the sentence stating what is wrong with it. The
+/// ONE wording site for that class, read by every path that reads an IPv6 address out of a
+/// request, so an assignment and an unassignment cannot refuse the same text two ways. The
+/// value is the REQUEST's, bounded by [`echoed_resource_id`] like every caller-chosen value
+/// this crate quotes back.
+pub fn invalid_ipv6_address_value<E>(address: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Value ({}) for parameter {IPV6_ADDRESSES_PARAMETER} is invalid. \
+         This is not a valid IPv6 address.",
+        echoed_resource_id(address)
+    ))
+}
+
+/// Refuse a value the IPv6 prefix member cannot take because it is not an IPv6 CIDR block at
+/// all: HTTP 400 `InvalidParameterValue`, on the same terms as
+/// [`invalid_ipv6_address_value`].
+pub fn invalid_ipv6_prefix_value<E>(prefix: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Value ({}) for parameter {IPV6_PREFIXES_PARAMETER} is invalid. \
+         This is not a valid IPv6 CIDR block.",
+        echoed_resource_id(prefix)
+    ))
+}
+
+/// Refuse an UNASSIGNMENT naming an IPv6 address or prefix the named interface does not hold
+/// at all: HTTP 400 `InvalidParameterValue`.
+///
+/// The same class the IPv4 side answers for an address an interface never held, one an earlier
+/// call already took off and one another resource holds — stated about the request as a WHOLE,
+/// "some of" the values it named, with the interface it asked about as the sentence's only
+/// variable part — so it answers through that one wording site
+/// ([`private_ips_not_assigned_to_interface`]) rather than wording the sentence a second time.
+pub fn ipv6_not_assigned_to_interface<E>(network_interface_id: &str) -> Scaffolded<E> {
+    private_ips_not_assigned_to_interface(network_interface_id)
+}
+
+/// Refuse an UNASSIGNMENT naming the PRIMARY IPv6 address of the interface: HTTP 400
+/// `InvalidParameterValue`.
+///
+/// "When you enable an IPv6 GUA address to be a primary IPv6, the first IPv6 GUA will be made
+/// the primary IPv6 address until the instance is terminated or the network interface is
+/// detached" (`ModifyNetworkInterfaceAttributeRequest$EnablePrimaryIpv6`): the address holds
+/// that place until one of those two ends it, so an unassignment is not what takes it off —
+/// exactly as the primary private IPv4 address is not an address an unassignment can take
+/// ([`super::primary_private_ip_is_not_unassignable`]), and worded in the same value template
+/// that one is, so the two cannot state one class two ways.
+pub fn primary_ipv6_is_not_unassignable<E>(address: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Value ({}) for parameter {IPV6_ADDRESSES_PARAMETER} is invalid. The primary IPv6 \
+         address of an interface cannot be unassigned.",
+        echoed_resource_id(address)
+    ))
+}
 
 /// What one interface's IPv6 members resolved to.
 #[derive(Debug, Clone, Default)]
@@ -236,16 +310,14 @@ impl ComAmazonawsEc2Amazonec2State {
         let mut addresses: Vec<String> = Vec::new();
         for address in &requested.named_addresses {
             let Some(canonical) = canonical_ipv6_address(address) else {
-                return Err(invalid_parameter_value(format!(
-                    "Value ({address}) for parameter ipv6Addresses is invalid. \
-                     This is not a valid IPv6 address."
-                )));
+                return Err(invalid_ipv6_address_value(address));
             };
             if !is_assignable_subnet_ipv6_address(block, &canonical) {
                 return Err(invalid_parameter_value(format!(
-                    "Value ({address}) for parameter ipv6Addresses is invalid. \
+                    "Value ({address}) for parameter {IPV6_ADDRESSES_PARAMETER} is invalid. \
                      Address does not fall within the subnet's assignable address range \
-                     {block}"
+                     {block}",
+                    address = echoed_resource_id(address),
                 )));
             }
             if ipv6_address_is_taken(&canonical, &taken_addresses, &taken_prefixes) {
@@ -273,10 +345,7 @@ impl ComAmazonawsEc2Amazonec2State {
         let mut prefixes: Vec<String> = Vec::new();
         for prefix in &requested.named_prefixes {
             let Ok(canonical) = canonical_ipv6_cidr(prefix) else {
-                return Err(invalid_parameter_value(format!(
-                    "Value ({prefix}) for parameter ipv6Prefixes is invalid. \
-                     This is not a valid IPv6 CIDR block."
-                )));
+                return Err(invalid_ipv6_prefix_value(prefix));
             };
             // The block is canonical, so the text before the `/` is its LOWEST address: a
             // prefix inside the subnet's block whose lowest address is assignable holds no
@@ -286,9 +355,10 @@ impl ComAmazonawsEc2Amazonec2State {
                 || !is_assignable_subnet_ipv6_address(block, &lowest)
             {
                 return Err(invalid_parameter_value(format!(
-                    "Value ({prefix}) for parameter ipv6Prefixes is invalid. \
+                    "Value ({prefix}) for parameter {IPV6_PREFIXES_PARAMETER} is invalid. \
                      Prefix does not fall within the subnet's assignable address range \
-                     {block}"
+                     {block}",
+                    prefix = echoed_resource_id(prefix),
                 )));
             }
             if !ipv6_prefix_is_free(&canonical, &taken_addresses, &taken_prefixes) {
@@ -313,5 +383,109 @@ impl ComAmazonawsEc2Amazonec2State {
             addresses,
             prefixes,
         })
+    }
+
+    /// The IPv6 addresses the interface `network_interface_id` holds, in the order the record
+    /// carries them.
+    ///
+    /// A READ ONLY, and the ONE definition of "an IPv6 address this interface holds": the
+    /// addresses live on the interface record itself (`NetworkInterface$Ipv6Addresses`), which
+    /// is the same reading [`Self::assigned_ipv6_addresses`] takes across the account — so what
+    /// an unassignment may take off and what the account holds cannot disagree. Empty for an
+    /// interface this store does not hold and for one that holds no IPv6 address.
+    pub fn ipv6_addresses_of_interface(&self, network_interface_id: &str) -> Vec<String> {
+        self.network_interfaces
+            .get(network_interface_id)
+            .into_iter()
+            .flat_map(|interface| interface.ipv6_addresses.iter().flatten())
+            .filter_map(|entry| entry.ipv6_address.clone())
+            .collect()
+    }
+
+    /// The IPv6 prefixes delegated to the interface `network_interface_id`, read off
+    /// `NetworkInterface$Ipv6Prefixes` for the same reason as
+    /// [`Self::ipv6_addresses_of_interface`].
+    pub fn ipv6_prefixes_of_interface(&self, network_interface_id: &str) -> Vec<String> {
+        self.network_interfaces
+            .get(network_interface_id)
+            .into_iter()
+            .flat_map(|interface| interface.ipv6_prefixes.iter().flatten())
+            .filter_map(|entry| entry.ipv6_prefix.clone())
+            .collect()
+    }
+
+    /// The PRIMARY IPv6 address of the interface `network_interface_id`, when it has one.
+    ///
+    /// A READ ONLY. "Determines if an IPv6 address associated with a network interface is the
+    /// primary IPv6 address" (`NetworkInterfaceIpv6Address$IsPrimaryIpv6`): an interface has
+    /// one only once something enabled it, so `None` is the answer for every interface whose
+    /// addresses were simply assigned to it.
+    pub fn primary_ipv6_of_interface(&self, network_interface_id: &str) -> Option<String> {
+        self.network_interfaces
+            .get(network_interface_id)?
+            .ipv6_addresses
+            .iter()
+            .flatten()
+            .find(|entry| entry.is_primary_ipv6 == Some(true))
+            .and_then(|entry| entry.ipv6_address.clone())
+    }
+
+    /// Take the IPv6 address `address` off the interface `network_interface_id`, and answer
+    /// whether it held it as an address an unassignment may take.
+    ///
+    /// The exact reverse of what `crate::ops::assign_ipv6_addresses` writes: the entry leaves
+    /// the interface record, which is the in-use pool as well
+    /// ([`Self::assigned_ipv6_addresses`] reads it), so the address becomes one something else
+    /// of the account can be given. An IPv6 address costs the store's byte budget nothing on
+    /// the way in — it is chosen out of the subnet's own block rather than retained as
+    /// caller-supplied text — so nothing is refunded here either.
+    ///
+    /// `false` — and NOTHING changed — when this store holds no such interface, when the
+    /// interface does not hold the address, or when it holds it as its PRIMARY IPv6 address,
+    /// which stays until the interface is detached or the instance terminated
+    /// ([`primary_ipv6_is_not_unassignable`] words that refusal).
+    pub fn unassign_ipv6_address(&mut self, network_interface_id: &str, address: &str) -> bool {
+        let Some(interface) = self.network_interfaces.get_mut(network_interface_id) else {
+            return false;
+        };
+        let Some(entries) = interface.ipv6_addresses.as_mut() else {
+            return false;
+        };
+        let Some((position, primary)) = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.ipv6_address.as_deref() == Some(address))
+            .map(|(position, entry)| (position, entry.is_primary_ipv6 == Some(true)))
+        else {
+            return false;
+        };
+        if primary {
+            return false;
+        }
+        entries.remove(position);
+        true
+    }
+
+    /// Take the IPv6 prefix `prefix` off the interface `network_interface_id`, and answer
+    /// whether it held it.
+    ///
+    /// The prefix counterpart of [`Self::unassign_ipv6_address`], on the same terms: the whole
+    /// range goes back to the subnet's block, so another interface of the account can be
+    /// delegated it or given an address inside it.
+    pub fn unassign_ipv6_prefix(&mut self, network_interface_id: &str, prefix: &str) -> bool {
+        let Some(interface) = self.network_interfaces.get_mut(network_interface_id) else {
+            return false;
+        };
+        let Some(entries) = interface.ipv6_prefixes.as_mut() else {
+            return false;
+        };
+        let Some(position) = entries
+            .iter()
+            .position(|entry| entry.ipv6_prefix.as_deref() == Some(prefix))
+        else {
+            return false;
+        };
+        entries.remove(position);
+        true
     }
 }

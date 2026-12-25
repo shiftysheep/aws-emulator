@@ -326,9 +326,15 @@ async fn a_send_to_an_elastic_channel_is_kept_in_the_senders_sub_channel() {
     );
 }
 
-/// Every request this slice serves over a channel's messages that names no `SubChannelId`,
-/// addressed to `channel` and to the message `message_id` names: the operation's name, HTTP
-/// method, URI and body, with every member bound exactly as the model binds it.
+/// Every request this slice serves over a channel's messages that a channel MEMBER makes and
+/// that names no `SubChannelId`, addressed to `channel` and to the message `message_id`
+/// names: the operation's name, HTTP method, URI and body, with every member bound exactly as
+/// the model binds it.
+///
+/// The one message operation made by NO member of the channel — the channel flow processor's
+/// `ChannelFlowCallback`, which carries no `x-amz-chime-bearer` — obeys the same rule from the
+/// same place and is pinned in `elastic_channel_flow_callback.rs`, the suite whose whole
+/// subject it is.
 fn message_requests(
     channel: &str,
     message_id: &str,

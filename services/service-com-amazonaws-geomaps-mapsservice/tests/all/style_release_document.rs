@@ -271,11 +271,24 @@ async fn every_layer_filters_through_an_all_rooted_clause_list() {
                 "case {case:?}: layer {id} must state a clause per condition it applies, got {}",
                 layer["filter"]
             );
-            // Clause 1: the attribute values the layer draws, in the operator
-            // form a published filter states that selection with — an `==`
-            // comparison against the ONE value it draws, and a `match` over
-            // the value list with its true/false arms where it draws several.
-            let selector = &clauses[1];
+            // The clause that selects the attribute VALUES the layer draws, in
+            // the operator form a published filter states that selection with —
+            // an `==` comparison against the ONE value it draws, and a `match`
+            // over the value list with its true/false arms where it draws
+            // several. It follows whatever clauses the layer's OWN published
+            // definition states before it (a `step` over zoom, say).
+            let selector = clauses[1..]
+                .iter()
+                .find(|clause| {
+                    matches!(clause[0].as_str(), Some("==" | "match"))
+                        && clause[1][0].as_str() == Some("get")
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: layer {id} must select the values it draws, got {}",
+                        layer["filter"]
+                    )
+                });
             let operator = selector[0].as_str().unwrap_or_default().to_string();
             assert!(
                 operator == "==" || operator == "match",

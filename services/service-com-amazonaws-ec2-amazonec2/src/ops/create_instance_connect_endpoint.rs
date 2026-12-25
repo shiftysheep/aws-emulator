@@ -160,7 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invalid_group_not_found, invalid_subnet_id_not_found, request_region,
             require_service_state, same_tags, security_group_id_is_well_formed,
             subnet_serves_ip_address_type,
-            system_time_to_date_time, tags_from_specifications, InstanceConnectEndpointRecord,
+            system_time_to_date_time, InstanceConnectEndpointRecord,
             DEFAULT_SECURITY_GROUP_NAME, INSTANCE_CONNECT_ENDPOINT_ID_PREFIX,
             IP_ADDRESS_TYPE_IPV4, MAX_CLIENT_TOKEN_CHARS, MAX_STORED_BYTES,
             RESOURCE_TYPE_INSTANCE_CONNECT_ENDPOINT, TRANSITION_DELAY,
@@ -173,8 +173,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The tags to apply to the EC2 Instance Connect Endpoint during creation"
         // (`CreateInstanceConnectEndpointRequest$TagSpecifications`) — the shared reader
         // refuses a specification naming any other resource type and holds the payload to
-        // the documented bounds.
-        let tags: Vec<Tag> = tags_from_specifications(
+        // the documented bounds. A create reached over this emulator's own in-process
+        // callback may set the reserved `aws:` namespace, the same allowance `CreateTags`
+        // makes on that path: the service provisioning the endpoint for a caller — a
+        // CloudFormation stack that declares one — is what sets those tags on it.
+        let tags: Vec<Tag> = crate::state::cross_service_tags_from_specifications(
+            ctx.parts(),
             input.tag_specifications.as_deref(),
             RESOURCE_TYPE_INSTANCE_CONNECT_ENDPOINT,
             Self::NAME,

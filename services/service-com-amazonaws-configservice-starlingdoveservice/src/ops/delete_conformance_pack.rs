@@ -221,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request again later" (`ResourceInUseException`): a pack whose deployment has
         // not settled is held by that workflow, so this call refuses rather than
         // removing resources the deployment is still creating.
-        if pack.state_at(now) == crate::state::CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS {
+        if !pack.deployment_finished(now) {
             return Err(DeleteConformancePackErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     message: Some(crate::state::conformance_pack_workflow_in_progress_message(

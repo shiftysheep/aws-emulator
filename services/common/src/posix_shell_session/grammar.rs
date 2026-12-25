@@ -1501,9 +1501,10 @@ pub(super) enum BinaryTest {
 ///
 /// The predicates read are the ones the `test` utility answers over this session's tree and
 /// its values ([`ShellSession::test_answer`]): a path the tree holds, a regular file, a
-/// directory, a file with something in it, and whether a string is empty or not. A predicate
-/// about an attribute this environment's files do not carry — a mode, an owner, a
-/// descriptor — is one no session here can answer, so the test carrying it did not run.
+/// directory, a file with something in it, a file this environment can RUN, and whether a
+/// string is empty or not. A predicate about an attribute this environment's files do not carry
+/// — an owner, a descriptor — is one no session here can answer, so the test carrying it did not
+/// run.
 pub(super) fn unary_test_operator(
     predicate: &::brush_parser::ast::UnaryPredicate,
 ) -> Option<&'static str> {
@@ -1513,6 +1514,7 @@ pub(super) fn unary_test_operator(
         Predicate::FileExistsAndIsRegularFile => Some("-f"),
         Predicate::FileExistsAndIsDir => Some("-d"),
         Predicate::FileExistsAndIsNotZeroLength => Some("-s"),
+        Predicate::FileExistsAndIsExecutable => Some("-x"),
         Predicate::StringHasNonZeroLength => Some("-n"),
         Predicate::StringHasZeroLength => Some("-z"),
         _ => None,
@@ -1633,6 +1635,23 @@ pub(super) const SEARCH_PATH_VARIABLE: &str = "PATH";
 /// Shared with the callers that resolve a program before handing a line to a session, for the
 /// reason [`command_base_name`] is.
 pub const NESTED_SHELL_NAMES: &[&str] = &["sh", "bash"];
+
+/// The directories an environment installs its UTILITIES in, which are the directories the
+/// default `PATH` of a POSIX environment names ("the value of PATH … is the default path for
+/// the implementation", and the standard utilities live in them).
+///
+/// A command that names a program by its full path under one of these names the SAME program a
+/// command search of that name would find, so both readings are the one utility
+/// ([`ShellSession::performed_standard_path_program`]). A path under any other directory names
+/// a file of the tree alone.
+pub const STANDARD_PROGRAM_DIRECTORIES: &[&str] = &[
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+];
 
 /// The last component of `path`, which is the name a program is known by.
 ///

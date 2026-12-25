@@ -5,7 +5,10 @@
 //! into: the layer is the concatenation of the parts the upload accepted, the digest is
 //! the one computed over those bytes, and the blob joins the repository under it so a
 //! later `PutImage` can reference it, `BatchCheckLayerAvailability` reports it available
-//! and `GetDownloadUrlForLayer` serves its bytes.
+//! and `GetDownloadUrlForLayer` serves its bytes. The request asserts ONE layer digest,
+//! however many times it writes it: a list naming two or more different digests is refused
+//! as the invalid parameter it is, ahead of the upload being resolved
+//! (`crate::state::check_asserted_layer_digests`).
 //!
 //! ## Shape of an operation
 //!
@@ -255,6 +258,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Request metadata is used for the audit record below; the Region it was signed
         // for is what names the registry the upload and its repository belong to.
         let caller_akid = ::engine::extract_akid(&ctx.parts().headers);
+
+        // What the completion ASSERTS is judged before anything of the registry is
+        // resolved: the digests it carries have to be one digest, and the refusal of a
+        // list naming several leaves the upload exactly as it was — nothing committed,
+        // nothing closed — so the client completes the same upload id with the corrected
+        // assertion (`crate::state::check_asserted_layer_digests`).
+        crate::state::check_asserted_layer_digests(&input.layer_digests).map_err(|fault| {
+            refusal(
+                "asserted layer digests are not one digest",
+                &caller_akid,
+                fault_error(fault),
+            )
+        })?;
 
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();

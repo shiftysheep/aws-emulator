@@ -33,7 +33,7 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{elements, error_code, error_message};
+use super::ec2_query::{assert_refusal_pointer, elements, error_code, error_message};
 
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
@@ -477,10 +477,11 @@ async fn assert_answer(
                 "case {case:?} / {name}: expected {UNAUTHORIZED_OPERATION}, got {body}"
             );
             let iam_action = format!("ec2:{name}");
-            assert_eq!(
-                error_message(&body),
-                refusal_message(principal, &iam_action, action.judged_on.as_ref(), refused),
-                "case {case:?} / {name}: expected IAM's refusal wording, got {body}"
+            assert_refusal_pointer(
+                &format!("{case} / {name}"),
+                &error_message(&body),
+                &refusal_message(principal, &iam_action, action.judged_on.as_ref(), refused),
+                REGION,
             );
         }
     }
@@ -769,15 +770,16 @@ async fn a_refused_create_writes_nothing_and_a_permitted_one_is_read_back() {
         status, 403,
         "case {case:?}: the unauthorized create must be refused, got {status} {refused}"
     );
-    assert_eq!(
-        error_message(&refused),
-        refusal_message(
+    assert_refusal_pointer(
+        case,
+        &error_message(&refused),
+        &refusal_message(
             &denied_arn,
             "ec2:CreateNetworkInterface",
             Some(&subnet_arn),
-            Expect::NoAllow
+            Expect::NoAllow,
         ),
-        "case {case:?}: expected IAM's refusal wording, got {refused}"
+        REGION,
     );
     let held_after = elements(
         &ec2_as_account(&router, case, "DescribeNetworkInterfaces", &[]).await,

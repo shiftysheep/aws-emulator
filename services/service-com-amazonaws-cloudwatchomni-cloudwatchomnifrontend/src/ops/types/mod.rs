@@ -15,6 +15,7 @@
 //! ambiguous inside `ops` (`E0659`).
 
 pub mod batch_get_omni_slo_report_types;
+pub mod complete_experiment_run_types;
 pub mod create_access_grant_types;
 pub mod create_access_profile_types;
 pub mod create_alert_types;
@@ -44,6 +45,7 @@ pub mod delete_omni_dashboard_types;
 pub mod delete_omni_slo_types;
 pub mod delete_space_types;
 pub mod delete_view_types;
+pub mod experiment_run_types;
 pub mod get_access_grant_types;
 pub mod get_access_profile_types;
 pub mod get_alert_types;
@@ -51,6 +53,7 @@ pub mod get_context_graph_types;
 pub mod get_domain_access_grant_for_organization_types;
 pub mod get_domain_for_organization_types;
 pub mod get_domain_types;
+pub mod get_experiment_run_types;
 pub mod get_experiment_types;
 pub mod get_integration_types;
 pub mod get_intelligence_configuration_types;
@@ -81,10 +84,12 @@ pub mod list_spaces_types;
 pub mod list_telemetry_fields_types;
 pub mod list_telemetry_query_sessions_types;
 pub mod list_views_types;
+pub mod put_experiment_run_results_types;
 pub mod put_intelligence_configuration_types;
 pub mod search_principals_types;
 pub mod shared_types;
 pub mod start_telemetry_query_session_types;
+pub mod stop_experiment_run_types;
 pub mod start_telemetry_query_types;
 pub mod stop_telemetry_query_session_types;
 pub mod stop_telemetry_query_types;
@@ -93,6 +98,7 @@ pub mod update_access_profile_types;
 pub mod update_alert_types;
 pub mod update_domain_for_organization_types;
 pub mod update_domain_types;
+pub mod update_experiment_types;
 pub mod update_integration_types;
 pub mod update_lookup_types;
 pub mod update_omni_dashboard_types;
@@ -102,6 +108,8 @@ pub mod update_view_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_omni_slo_report_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use complete_experiment_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_access_grant_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -161,6 +169,8 @@ pub use delete_space_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_view_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use experiment_run_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_access_grant_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_access_profile_types::*;
@@ -174,6 +184,8 @@ pub use get_domain_access_grant_for_organization_types::*;
 pub use get_domain_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_domain_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_experiment_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_experiment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -235,6 +247,8 @@ pub use list_telemetry_query_sessions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_views_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_experiment_run_results_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_intelligence_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_principals_types::*;
@@ -244,6 +258,8 @@ pub use shared_types::*;
 pub use start_telemetry_query_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_telemetry_query_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use stop_experiment_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use stop_telemetry_query_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -258,6 +274,8 @@ pub use update_alert_types::*;
 pub use update_domain_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_domain_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_experiment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

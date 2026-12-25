@@ -125,6 +125,22 @@ pub fn paginate<T>(
     Ok((page, next))
 }
 
+/// The list member a reported page is carried ON: the page itself, and NOTHING AT ALL where
+/// the page holds no item.
+///
+/// A list member set to an EMPTY list and one left unset are two different documents on the
+/// wire — the first serializes as an empty wrapper element, the second as no element at all —
+/// so `Certificates` present and empty is not the answer `Certificates` absent is, and a
+/// client that diffs the response or reads it by path sees a member the service never sent.
+/// This API's recorded answer for a page that yields nothing is the result element with no such
+/// child, so a page holding nothing is reported by leaving its member out.
+///
+/// Stated here, beside the walk that produces the page, so no read of this service words an
+/// empty page differently from another.
+pub fn reported_page<T>(page: Vec<T>) -> Option<Vec<T>> {
+    (!page.is_empty()).then_some(page)
+}
+
 /// The `NextMarker` that resumes at `offset` of `collection`: the authenticated bytes of
 /// that position, hex-encoded.
 ///

@@ -557,7 +557,7 @@ async fn an_absent_payload_is_malformed_xml_naming_the_payload_member() {
                 answer.raw
             );
             let expected = format!(
-                "1 validation error detected: Value null at '{payload}' failed to satisfy \
+                "1 validation error detected: Value at '{payload}' failed to satisfy \
                  constraint: Member must not be null"
             );
             assert_eq!(
@@ -600,7 +600,7 @@ async fn a_body_that_is_present_but_incomplete_is_not_an_absent_payload() {
         "an incomplete configuration is refused: {}",
         answer.raw
     );
-    let expected = "1 validation error detected: Value null at \
+    let expected = "1 validation error detected: Value at \
                     'distributionConfig.callerReference' failed to satisfy constraint: Member \
                     must not be null";
     assert_eq!(

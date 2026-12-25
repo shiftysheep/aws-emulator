@@ -324,6 +324,19 @@ pub fn hub_content_update_incomplete() -> String {
     )
 }
 
+/// How an operation that works on a REFERENCE refuses a `HubContentType` that is not one:
+/// the fact is about the value the request PROVIDED, so the sentence states that value's
+/// kind rather than anything about what the hub holds.
+///
+/// `HubContentType`'s own doc on `DeleteHubContentReference` says "the only supported type
+/// of hub content reference to delete is ModelReference"
+/// ([`HUB_CONTENT_TYPE_MODEL_REFERENCE`]), so a request naming any other member addresses
+/// content the reference operations do not work on — the content family's own operations
+/// (`DeleteHubContent`) are the ones that address it — whatever the hub holds under the name
+/// beside it. Fixed text, carrying nothing from the request.
+pub const HUB_CONTENT_TYPE_NOT_A_REFERENCE: &str =
+    "Provided HubContentType is not a Reference type.";
+
 /// How the tag operations refuse a `ResourceArn` that names hub content in a form they do
 /// not address — an ARN of one VERSION of a content ([`hub_content_arn`]) rather than of
 /// the content itself ([`hub_content_arn_of_name`]).

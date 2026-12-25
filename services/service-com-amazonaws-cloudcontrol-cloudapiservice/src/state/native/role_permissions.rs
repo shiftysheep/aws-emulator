@@ -19,8 +19,9 @@
 //! of that answer and classifies neither: the CALL that did not happen
 //! ([`WithheldCall::call`]), and the sentence the owning service refuses such a call with
 //! ([`WithheldCall::refusal`], worded by [`authz::not_authorized_by_identity_policy`]), named
-//! after the SESSION of the role the call was made as
-//! ([`::service_common::iam_role::assumed_role_session_arn`]) and stating which of IAM's
+//! after the SESSION of the role the call was made as — one minted for THIS request
+//! ([`session_name`], rendered by
+//! [`::service_common::iam_role::assumed_role_session_arn`]) — and stating which of IAM's
 //! rules withheld the grant, so this service and the owning service cannot word one decision
 //! two ways.
 //!
@@ -62,14 +63,26 @@ use ::service_common::iam_authorization::{self as authz, Decision};
 
 use super::{IamState, NativeResourceProvider};
 
-/// The name of the SESSION this service's handler calls are made under.
+/// The name of the SESSION this service's handler calls are made under, minted for the
+/// request the calls belong to.
 ///
-/// A role is never acted AS: a service handed one assumes it and makes its calls as a
-/// session of it, and the permissions in force on that session are the role's. So the
-/// identity an authorization refusal of such a call is about is
+/// A role is never acted AS: a service handed one ASSUMES it and makes its calls as a session
+/// of it, and the permissions in force on that session are the role's. So the identity an
+/// authorization refusal of such a call is about is
 /// `arn:<partition>:sts::<account>:assumed-role/<role name>/<this name>`, which is what the
 /// sentence below names rather than the role's own ARN.
-const SESSION_NAME: &str = "AWSCloudControlAPI";
+///
+/// The role is assumed where its calls are JUDGED — the one decision below, which a request's
+/// handler path reaches once and leaves at the first call the role may not make — so the
+/// session name is one of that request's own ([`crate::state::mint_token`], the one minting of
+/// a fresh name this crate has) and not a constant: a caller correlating the identity a denial
+/// names can tell one Cloud Control request's session from another's, which a literal shared by
+/// every request of every caller cannot express. A request whose work falls due later carries
+/// the sentence it was refused with on its own record, so the session it names is stable across
+/// every later read of that request.
+fn session_name() -> String {
+    crate::state::mint_token()
+}
 
 /// A call the role a request named may not make: the owning service's API action the type's
 /// handler had to call, and that service's own refusal of it.
@@ -233,7 +246,7 @@ impl RolePermissions {
             };
             // The identity the call was made as is what its refusal is about.
             let principal =
-                ::service_common::iam_role::assumed_role_session_arn(role_arn, SESSION_NAME);
+                ::service_common::iam_role::assumed_role_session_arn(role_arn, &session_name());
             return Some(WithheldCall {
                 call,
                 refusal: authz::not_authorized_by_identity_policy(

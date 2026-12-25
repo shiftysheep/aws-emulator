@@ -228,9 +228,8 @@ async fn an_operation_requiring_a_non_empty_identifier_refuses_the_parameter() {
 
 /// `BatchGetRepositoryScanningConfiguration` states its own requirement that the list of
 /// names it batches over name something: an empty list is refused as EMPTY, naming the list
-/// ECR publishes and stating no bound — while the list's modelled MAXIMUM is the ceiling ECR
-/// states against that same published list, and a read whose refusal is the model's own keeps
-/// the modelled minimum against its member.
+/// ECR publishes and stating no bound — while the list's modelled MAXIMUM and MINIMUM are the
+/// model's, stated by the walk about the `Member` at the member the request spells.
 ///
 /// The rows differ along what the rule generalises over: how many names the list carries
 /// (none, one, the most it admits, one past that) crossed with which read is called.
@@ -289,12 +288,12 @@ async fn an_empty_batch_name_list_is_refused_as_empty() {
         );
     }
 
-    // One name past the maximum is the CEILING on how many names one call may carry, which
-    // ECR polices itself: it is stated against that same published list, in ECR's own voice,
-    // over this read's own modelled maximum.
+    // One name past the maximum is the MODEL's bound on this read's own list of names, which
+    // ECR publishes no name for: the walk states it about the `Member` whose value broke it,
+    // at the wire member the request spells.
     let over = clause(
-        "RepositoryNameList",
-        &format!("Must have length less than or equal to {MAX_NAMES}"),
+        "repositoryNames",
+        &format!("Member must have length less than or equal to {MAX_NAMES}"),
     );
     let body = refused(
         &router,

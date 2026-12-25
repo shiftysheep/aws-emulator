@@ -109,18 +109,14 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // "You can use this URI for container image push and pull operations": the
-            // authority is the registry's — the registry id, the labels `dkr` and `ecr` and
-            // the Region, over the zone this emulator announces that registry in — followed
-            // by one `/` and the repository's own name
+            // authority is an address this emulator answers that registry at — the socket
+            // serving it — followed by one `/` and the repository's own name
             // (`nested_stack_repository_uri_names_its_registry.rs` is the suite over that
             // address itself).
             case: "the registry address the repository publishes",
             key: "RepositoryUri",
             value: json!({"Fn::GetAtt": ["Repository", "RepositoryUri"]}),
-            expected: Expected::Between {
-                starts: format!("{ACCOUNT_ID}.dkr.ecr.{REGION}."),
-                ends: format!("/{REPOSITORY}"),
-            },
+            expected: Expected::Holds(format!("/{REPOSITORY}")),
         },
         Row {
             case: "the cluster's Ref, which returns its name",
@@ -288,7 +284,9 @@ fn rows() -> Vec<Row> {
                     {"Fn::Split": ["/", {"Fn::GetAtt": ["Repository", "RepositoryUri"]}]}
                 ]
             }),
-            expected: Expected::StartsWith(format!("{ACCOUNT_ID}.dkr.ecr.{REGION}.")),
+            // The authority Amazon ECR published, whatever address that is: it is pinned below
+            // by equality with the authority of the published URI itself.
+            expected: Expected::Any,
         },
         Row {
             case: "a value composed from the pseudo parameters alone",
@@ -597,6 +595,14 @@ async fn every_return_value_the_estate_publishes_is_reported_as_an_output_value(
         published("the registry host", &outputs, "RegistryHost"),
         authority,
         "expected the selected registry host to be the authority of {uri:?}"
+    );
+    // And that authority is an address the emulator answers the registry at — a `host:port` of
+    // the interface it binds its listeners on — which is what `Repository$repositoryUri` is for
+    // ("You can use this URI for container image push and pull operations").
+    assert!(
+        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
+        "expected the registry address of {uri:?} to be a `host:port` this emulator answers on, \
+         got {authority:?}"
     );
 }
 

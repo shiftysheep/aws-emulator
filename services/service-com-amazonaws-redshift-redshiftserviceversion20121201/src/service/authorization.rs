@@ -49,7 +49,7 @@
 //! and only when the routing table SERVES that key — so it is always a modelled operation's
 //! name, never a value the body carried.
 //!
-//! The resource is the one the REQUEST ADDRESSES ([`addressed_resource`]): the ARN this crate
+//! The resource is the one the REQUEST ADDRESSES ([`addressed_in_pairs`]): the ARN this crate
 //! gives the resource a request names at the members this model binds a resource identifier
 //! to. Taking it from the request rather than from a stored record is what lets the decision
 //! be taken BEFORE the resource is resolved — the ARN of a cluster that does not exist is
@@ -60,15 +60,21 @@
 //! the resource IAM writes for such a request, and the refusal names none: there is nothing to
 //! name.
 //!
-//! The GRANT question is the weaker one `iam_authorization` states for a gate that may not
-//! know which resource TYPE IAM publishes an action over
+//! Not every action of this service is published over the resource its request NAMES: a
+//! get-credentials call names a cluster and is published over the database and the database
+//! user it asks credentials for. Where this gate can spell the ARN of the resource the action
+//! IS published over, it asks IAM about that ARN and about nothing else
+//! ([`published_resources`]), because that is the resource a policy's `Resource` element
+//! scopes such a grant by — so a grant naming one database user refuses a request for another,
+//! and the refusal names the resource the request was really made on.
+//!
+//! Everywhere else the GRANT question is the weaker one `iam_authorization` states for a gate
+//! that may not know which resource TYPE IAM publishes an action over
 //! ([`::service_common::iam_authorization::identity_may_allow_action`]): whether any readable
-//! `Allow` covers the action at all. This service's actions are not all published over the
-//! resource their request names — a get-credentials call names a cluster and is published over
-//! the database, the database user and the database group it asks for — so refusing such a
-//! call on the resource element read here would deny a call AWS permits. The DENY half is
-//! always decided against the ARN, so a `Deny` scoped to the resource a request does name
-//! still refuses it.
+//! `Allow` covers the action at all — so refusing a call whose published resource type this
+//! gate cannot spell on the resource element read here would deny a call AWS permits. The DENY
+//! half is always decided against the ARN, so a `Deny` scoped to the resource a request does
+//! name still refuses it.
 //!
 //! This service's own resource policies (`PutResourcePolicy`) are not part of this decision:
 //! such a document grants principals OUTSIDE this account — a data share's consumer, another
@@ -180,8 +186,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 ) -> Option<RtResponse> {
     let operation = svc.definition().protocol().routing_key(req).ok()?;
     svc.definition().routing_table().get(operation)?;
-    let resource = addressed_resource(req, ctx);
-    let refused = authorize(engine, ctx, operation, resource.as_deref()).err()?;
+    let refused = authorize(engine, ctx, operation, req).err()?;
     Some(super::query_error_envelope::with_request_id(
         ::smithy_server_runtime::protocol_error_response_with(
             ::smithy_server_runtime::PreDispatchProtocol::Query { ec2: false },
@@ -198,17 +203,20 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 }
 
 /// Whether IAM lets this request perform the action of `operation` — the operation's own name,
-/// which is the routing key the request named — over `resource`, the ARN of the resource the
-/// request addressed, or over every resource when it addressed none
-/// ([`addressed_resource`]).
+/// which is the routing key the request named — over every resource that request is judged
+/// over ([`requirements`]): the ARN of the resource the action is PUBLISHED over when this
+/// gate can spell it, else the ARN of the resource the request addresses, or every resource
+/// when it addresses none.
 ///
 /// `Ok(())` for a request IAM permits and for every caller this gate does not bound (see the
-/// module docs); `Err` carries the refusal this service answers as [`ACCESS_DENIED`].
+/// module docs); `Err` carries the refusal this service answers as [`ACCESS_DENIED`], naming
+/// the FIRST resource the policies in force do not cover — which is the resource such a caller
+/// has to widen its policy to.
 pub fn authorize<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
-    resource: Option<&str>,
+    req: &RtRequest,
 ) -> Result<(), Denied> {
     let action = iam::iam_action(ctx.identity().signing_name(), operation);
     let caller = caller(engine, ctx);
@@ -217,18 +225,137 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         .boundary
         .as_ref()
         .map(|boundary| iam::prepare_documents(::std::slice::from_ref(boundary)));
-    decide(&caller, &documents, boundary.as_deref(), &action, resource)
+    for requirement in requirements(&action, operation, req, ctx) {
+        decide(&caller, &documents, boundary.as_deref(), &requirement)?;
+    }
+    Ok(())
 }
 
-/// IAM's decision about `action` over `resource` — the ARN the request addressed, or every
-/// resource when `resource` is `None`.
+/// One question IAM is asked about a request: whether the caller may perform `action` over
+/// `resource`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Requirement {
+    /// The IAM action the question is about.
+    action: String,
+    /// The ARN the question is asked over, or `None` for a request judged over every resource.
+    resource: Option<String>,
+    /// Whether `resource` is the resource type IAM PUBLISHES this action over, so a grant
+    /// whose `Resource` element does not cover that very ARN withholds the permission.
+    published: bool,
+}
+
+/// Every question IAM is asked about this request, in order.
+///
+/// The body is read through the Query wire's own reading of it, so each question rests on what
+/// the request STATED and on nothing looked up — which is what lets the decision be taken
+/// before the resource is resolved.
+fn requirements(
+    action: &str,
+    operation: &str,
+    req: &RtRequest,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Vec<Requirement> {
+    let region = crate::state::request_region(ctx);
+    let vendor = ctx.identity().signing_name();
+    let body = req.body().bytes().unwrap_or_default();
+    requirements_in_body(action, operation, vendor, &region, body)
+}
+
+/// The whole of the reading above over the bytes alone.
+fn requirements_in_body(
+    action: &str,
+    operation: &str,
+    vendor: &str,
+    region: &str,
+    body: &[u8],
+) -> Vec<Requirement> {
+    let pairs = ::aws_smithy_schema_server::parse_form_urlencoded(body);
+    let published = published_resources(operation, region, &pairs);
+    if published.is_empty() {
+        return vec![Requirement {
+            action: action.to_string(),
+            resource: addressed_in_pairs(vendor, region, &pairs),
+            published: false,
+        }];
+    }
+    published
+        .into_iter()
+        .map(|resource| Requirement {
+            action: action.to_string(),
+            resource: Some(resource),
+            published: true,
+        })
+        .collect()
+}
+
+/// The ARNs of the resources IAM publishes `operation`'s action over, when they are resources
+/// this gate can spell from the request's own members and are NOT the resource the request
+/// addresses — empty for every other request, which is judged over what it addresses.
+///
+/// The credential-vending calls are the ones this holds for. The model states their
+/// permissions itself: the identity running `GetClusterCredentials` "must have an IAM policy
+/// attached that allows access to all necessary actions and resources"
+/// (`smithy_query(query="doc", operation="GetClusterCredentials")`) — the database user the
+/// credentials are for — and both operations state the database rule, "If the `DbName`
+/// parameter is specified, the IAM policy must allow access to the resource `dbname` for the
+/// specified database name" (and, for the IAM-identity variant, "If the database name is not
+/// specified, access to all databases is allowed", which is why a request naming none is
+/// judged over no database at all).
+///
+/// The cluster the database and the user belong to is read from `ClusterIdentifier`, both
+/// halves of such an ARN needing it: a request naming its cluster by `CustomDomainName` alone
+/// names a cluster only a stored record resolves, so this gate can spell no ARN for it and it
+/// falls through to the resource it addresses.
+fn published_resources(operation: &str, region: &str, pairs: &[(String, String)]) -> Vec<String> {
+    if !matches!(
+        operation,
+        GET_CLUSTER_CREDENTIALS | GET_CLUSTER_CREDENTIALS_WITH_IAM
+    ) {
+        return Vec::new();
+    }
+    let Some(cluster) = stated(pairs, "ClusterIdentifier") else {
+        return Vec::new();
+    };
+    let mut resources = Vec::new();
+    // The database USER is named by the request only for the operation that takes one; the
+    // IAM-identity variant maps its user 1:1 to the caller and takes no such member.
+    if operation == GET_CLUSTER_CREDENTIALS {
+        if let Some(db_user) = stated(pairs, "DbUser") {
+            resources.push(crate::state::db_user_arn(cluster, db_user, region));
+        }
+    }
+    if let Some(db_name) = stated(pairs, "DbName") {
+        resources.push(crate::state::db_name_arn(cluster, db_name, region));
+    }
+    resources
+}
+
+/// The operation that vends temporary database credentials for the database user its request
+/// names.
+const GET_CLUSTER_CREDENTIALS: &str = "GetClusterCredentials";
+
+/// The operation that vends them for the IAM identity the request is signed by.
+const GET_CLUSTER_CREDENTIALS_WITH_IAM: &str = "GetClusterCredentialsWithIAM";
+
+/// The value the request STATED for `member`, or `None` when it carried the member with no
+/// value at all — which names nothing.
+fn stated<'p>(pairs: &'p [(String, String)], member: &str) -> Option<&'p str> {
+    pairs
+        .iter()
+        .find(|(name, value)| name == member && !value.is_empty())
+        .map(|(_, value)| value.as_str())
+}
+
+/// IAM's decision about one [`Requirement`]: its action over the ARN it names, or over every
+/// resource when it names none.
 fn decide(
     caller: &Caller,
     documents: &[iam::PreparedDocument],
     boundary: Option<&[iam::PreparedDocument]>,
-    action: &str,
-    resource: Option<&str>,
+    requirement: &Requirement,
 ) -> Result<(), Denied> {
+    let action = requirement.action.as_str();
+    let resource = requirement.resource.as_deref();
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no such
     // element, so the decision below rests on the action and the resource.
@@ -242,8 +369,12 @@ fn decide(
     if identity_said == Decision::Denied {
         return Err(caller.refused(action, resource, iam::IDENTITY_POLICY_EXPLICIT_DENY));
     }
+    // The weaker grant question is asked only where the resource is not the one IAM publishes
+    // the action over: there, a grant scoped to the very ARN the action IS published over is
+    // what the permission consists of, so a grant that names another resource of that type is
+    // no grant for this request.
     let granted = iam::is_allowed(identity_said, Decision::NotStated)
-        || iam::identity_may_allow_action(documents, action)
+        || (!requirement.published && iam::identity_may_allow_action(documents, action))
         || caller.unbounded;
     if !granted {
         return Err(caller.refused(action, resource, &iam::no_identity_policy_allows(action)));
@@ -259,7 +390,7 @@ fn decide(
             // policies gave.
             Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
             Decision::NotStated => {
-                if iam::identity_may_allow_action(boundary, action) {
+                if !requirement.published && iam::identity_may_allow_action(boundary, action) {
                     return Ok(());
                 }
                 iam::no_permissions_boundary_allows(action)
@@ -270,23 +401,7 @@ fn decide(
     Ok(())
 }
 
-/// The ARN of the resource `req` addresses, or `None` for a request that addresses none of this
-/// service's resources.
-///
-/// Read off the request's own form-encoded body through the Query wire's own reading of it, so
-/// the decision rests on what the request STATED and on nothing looked up — which is what lets
-/// it be taken before the resource is resolved.
-fn addressed_resource(
-    req: &RtRequest,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> Option<String> {
-    let body = req.body().bytes()?;
-    let region = crate::state::request_region(ctx);
-    let vendor = ctx.identity().signing_name();
-    addressed_in_body(vendor, &region, body)
-}
-
-/// The whole of the reading above over the bytes alone.
+/// The resource a request addresses, over the members it stated.
 ///
 /// The members are the ones this model names a resource of this service by, each with this
 /// crate's own spelling of that resource's ARN
@@ -298,18 +413,11 @@ fn addressed_resource(
 /// A request naming none of them addresses no resource of this service — an account-wide read,
 /// a report over every cluster, a create whose resource has no name yet — and is judged over
 /// every resource.
-fn addressed_in_body(vendor: &str, region: &str, body: &[u8]) -> Option<String> {
-    let pairs = ::aws_smithy_schema_server::parse_form_urlencoded(body);
-    let stated = |member: &str| -> Option<&str> {
-        pairs
-            .iter()
-            .find(|(name, value)| name == member && !value.is_empty())
-            .map(|(_, value)| value.as_str())
-    };
+fn addressed_in_pairs(vendor: &str, region: &str, pairs: &[(String, String)]) -> Option<String> {
     // The tag calls name the resource they act on by its ARN outright
     // (`smithy_query(query="doc", shape="CreateTagsMessage", member="ResourceName")`), so the
     // value IS the resource — whichever of this service's resource types it names.
-    if let Some(named) = stated("ResourceName") {
+    if let Some(named) = stated(pairs, "ResourceName") {
         if ::service_common::arn::is_resource_arn_of(named, vendor) {
             return Some(named.to_string());
         }
@@ -317,22 +425,23 @@ fn addressed_in_body(vendor: &str, region: &str, body: &[u8]) -> Option<String> 
     // A snapshot is named by its own identifier beside the cluster it was taken of, which both
     // halves of its ARN need; a request that names only the snapshot addresses no ARN this
     // gate can spell, and falls through.
-    if let Some(snapshot) = stated("SnapshotIdentifier") {
-        if let Some(cluster) = stated("SnapshotClusterIdentifier").or_else(|| stated("ClusterIdentifier"))
+    if let Some(snapshot) = stated(pairs, "SnapshotIdentifier") {
+        if let Some(cluster) = stated(pairs, "SnapshotClusterIdentifier")
+            .or_else(|| stated(pairs, "ClusterIdentifier"))
         {
             return Some(crate::state::snapshot_arn(cluster, snapshot, region));
         }
     }
-    if let Some(cluster) = stated("ClusterIdentifier") {
+    if let Some(cluster) = stated(pairs, "ClusterIdentifier") {
         return Some(crate::state::cluster_arn(cluster, region));
     }
-    if let Some(group) = stated("ParameterGroupName") {
+    if let Some(group) = stated(pairs, "ParameterGroupName") {
         return Some(crate::state::parameter_group_arn(group, region));
     }
-    if let Some(group) = stated("ClusterSubnetGroupName") {
+    if let Some(group) = stated(pairs, "ClusterSubnetGroupName") {
         return Some(crate::state::subnet_group_arn(group, region));
     }
-    if let Some(configuration) = stated("HsmConfigurationIdentifier") {
+    if let Some(configuration) = stated(pairs, "HsmConfigurationIdentifier") {
         return Some(crate::state::hsm_configuration_arn(configuration, region));
     }
     None
@@ -553,7 +662,8 @@ mod tests {
             ),
         ];
         for (case, body, expected) in rows {
-            let actual = addressed_in_body(VENDOR, REGION, body.as_bytes());
+            let pairs = ::aws_smithy_schema_server::parse_form_urlencoded(body.as_bytes());
+            let actual = addressed_in_pairs(VENDOR, REGION, &pairs);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected the judged resource {expected:?}, got {actual:?}"
@@ -593,13 +703,108 @@ mod tests {
                 &caller,
                 &prepared,
                 None,
-                "redshift:FailoverPrimaryCompute",
-                Some(&cluster),
+                &Requirement {
+                    action: "redshift:FailoverPrimaryCompute".to_string(),
+                    resource: Some(cluster.clone()),
+                    published: false,
+                },
             );
             assert_eq!(
                 decided.is_ok(),
                 *permitted,
                 "case {case:?}: expected permitted={permitted}, got {decided:?}"
+            );
+        }
+    }
+
+    /// One question IAM is asked, as a row states it.
+    fn question(action: &str, resource: Option<&str>, published: bool) -> Requirement {
+        Requirement {
+            action: action.to_string(),
+            resource: resource.map(str::to_string),
+            published,
+        }
+    }
+
+    /// RULE: a credential-vending call is judged over the ARN of the database resource it
+    /// vends for — the database user it names and, when it names one, the database — rather
+    /// than over the cluster that holds them, and over the cluster when this gate can spell no
+    /// such ARN.
+    #[test]
+    fn the_credential_calls_are_judged_over_the_database_resources() {
+        let account = ::engine::emulator_account_id();
+        let credentials = format!("{VENDOR}:GetClusterCredentials");
+        let with_iam = format!("{VENDOR}:GetClusterCredentialsWithIAM");
+        let arn = |resource: &str| format!("arn:aws:redshift:{REGION}:{account}:{resource}");
+        // (case, the operation, the form-encoded body, the questions IAM is asked)
+        let rows: Vec<(&str, &str, &str, Vec<Requirement>)> = vec![
+            (
+                "a credential mint for one database user",
+                "GetClusterCredentials",
+                "Action=GetClusterCredentials&ClusterIdentifier=warehouse&DbUser=audit_viewer",
+                vec![question(
+                    &credentials,
+                    Some(&arn("dbuser:warehouse/audit_viewer")),
+                    true,
+                )],
+            ),
+            (
+                "a mint that names a database too is judged over both",
+                "GetClusterCredentials",
+                "Action=GetClusterCredentials&ClusterIdentifier=warehouse&DbUser=audit_viewer\
+                 &DbName=finance",
+                vec![
+                    question(
+                        &credentials,
+                        Some(&arn("dbuser:warehouse/audit_viewer")),
+                        true,
+                    ),
+                    question(&credentials, Some(&arn("dbname:warehouse/finance")), true),
+                ],
+            ),
+            (
+                "an IAM-identity mint naming a database is judged over that database",
+                "GetClusterCredentialsWithIAM",
+                "Action=GetClusterCredentialsWithIAM&ClusterIdentifier=warehouse&DbName=finance",
+                vec![question(
+                    &with_iam,
+                    Some(&arn("dbname:warehouse/finance")),
+                    true,
+                )],
+            ),
+            (
+                "an IAM-identity mint naming no database is judged over no database",
+                "GetClusterCredentialsWithIAM",
+                "Action=GetClusterCredentialsWithIAM&ClusterIdentifier=warehouse",
+                vec![question(
+                    &with_iam,
+                    Some(&arn("cluster:warehouse")),
+                    false,
+                )],
+            ),
+            (
+                "a mint naming its cluster by custom domain spells no database ARN",
+                "GetClusterCredentials",
+                "Action=GetClusterCredentials&CustomDomainName=db.example.com&DbUser=audit_viewer",
+                vec![question(&credentials, None, false)],
+            ),
+            (
+                "every other operation is judged over the resource it addresses",
+                "FailoverPrimaryCompute",
+                "Action=FailoverPrimaryCompute&ClusterIdentifier=warehouse",
+                vec![question(
+                    &format!("{VENDOR}:FailoverPrimaryCompute"),
+                    Some(&arn("cluster:warehouse")),
+                    false,
+                )],
+            ),
+        ];
+        for (case, operation, body, expected) in rows {
+            let action = iam::iam_action(VENDOR, operation);
+            let actual = requirements_in_body(&action, operation, VENDOR, REGION, body.as_bytes());
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the questions {expected:?}, got {actual:?}"
             );
         }
     }

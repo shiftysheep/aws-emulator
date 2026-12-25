@@ -236,6 +236,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A cursor already names the listing it resumes, filter and all: "The NextToken returned
+        // by a previous ListQueues request. Use it to retrieve the next page of queue summaries"
+        // (`ListQueuesInput$NextToken`) against "Lists only the queues created on the specified
+        // data stream" (`ListQueuesInput$StreamFilter`). The two are alternatives rather than a
+        // pair, so a request carrying both is refused before anything is listed rather than
+        // served a page under one of them
+        // ([`crate::state::next_token_and_stream_filter_message`]).
+        if input.next_token.is_some() && input.stream_filter.is_some() {
+            return Err(ListQueuesErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::next_token_and_stream_filter_message()),
+            })
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListQueuesError::from(ListQueuesErrorModeled::InternalFailureException(
                 InternalFailureException {

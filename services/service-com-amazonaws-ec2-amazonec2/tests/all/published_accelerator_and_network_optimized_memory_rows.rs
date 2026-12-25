@@ -255,7 +255,7 @@ const ROWS: &[Row] = &[
         memory_gib: 32,
         ebs: (5_000, 16_250, 20_000, 65_000),
         ebs_attachments: (25, "shared"),
-        instance_store: (1, 475),
+        instance_store: (1, 474),
         network_performance: "Up to 12.5 Gigabit",
         processor: ("Intel", 3.5),
     },

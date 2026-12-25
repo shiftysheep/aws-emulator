@@ -36,7 +36,7 @@ use crate::wire::{error_code, ACCOUNT_ID, REGION};
 /// The role the configuration's evaluations assume. It is created in IAM trusting the Glue
 /// service principal, because a create is refused for a role this service cannot assume
 /// whatever Lake Formation says about the tables in scope.
-const EVALUATION_ROLE: &str = "dq-evaluation-role";
+pub(crate) const EVALUATION_ROLE: &str = "dq-evaluation-role";
 
 /// The service principal that role has to admit, as the create's own documentation names it:
 /// "the role must allow the glue.amazonaws.com service principal to assume it"
@@ -69,13 +69,20 @@ impl Held {
         } = self
         {
             grant(router, case, &reader_arn(), resource(), permissions).await;
+            // The configuration's own role is granted the same thing. These rows are about
+            // what the CALLER holds, and the create is decided on what the configuration's
+            // ROLE holds as well — every evaluation reads the resource in scope as that role
+            // ([`crate::data_quality_evaluation_config_role_governance`] is the suite about
+            // that decision) — so the role is held at the row's own grant and the caller is
+            // the only principal that varies.
+            grant(router, case, &evaluation_role_arn(), resource(), permissions).await;
         }
     }
 }
 
 /// Create the role the configurations below run their evaluations as, trusting the Glue
 /// service principal so the create is not refused for the role.
-async fn given_evaluation_role(router: &MultiServiceRouter) {
+pub(crate) async fn given_evaluation_role(router: &MultiServiceRouter) {
     let trust = json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -98,6 +105,11 @@ async fn given_evaluation_role(router: &MultiServiceRouter) {
     .await;
 }
 
+/// That role's ARN, the identity a Lake Formation grant to the configuration's role names.
+pub(crate) fn evaluation_role_arn() -> String {
+    format!("arn:aws:iam::{ACCOUNT_ID}:role/{EVALUATION_ROLE}")
+}
+
 /// The `CreateDataQualityEvaluationConfig` body for a configuration at `level` over the
 /// tables `pattern` selects in `database`.
 fn configuration(name: &str, level: &str, database: Option<&str>, pattern: Option<&str>) -> Value {
@@ -112,7 +124,7 @@ fn configuration(name: &str, level: &str, database: Option<&str>, pattern: Optio
         "Name": name,
         "Level": level,
         "DataSource": { "GlueTables": tables },
-        "Role": format!("arn:aws:iam::{ACCOUNT_ID}:role/{EVALUATION_ROLE}"),
+        "Role": evaluation_role_arn(),
     })
 }
 

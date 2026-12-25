@@ -154,7 +154,7 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     /// The cluster is projected from the STORED record, exactly as the call being retried
     /// projected it, and no status is moved and nothing is written: a retry is the first
     /// call's answer repeated, and materialising a transition the clock owes is the
-    /// reporting operations' job ([`ClusterRecord::settle_reported`]).
+    /// reporting operations' job ([`super::SettlingRecord::settle_reported`]).
     pub fn replayed_cluster(
         &self,
         operation: &str,

@@ -559,8 +559,8 @@ const INSTANCE_ROLE_TAG: &str = "aws:elasticmapreduce:instance-group-role";
 const AUTOMATIC_PRIMARY_PLACEMENT_STRATEGY: &str = "SPREAD";
 
 /// The `PlacementGroupStrategy` value that asks for NO placement group at all, which is why
-/// a configuration naming it places nothing ([`super::created_placement_groups`] already
-/// drops those entries before a cluster is stored).
+/// a configuration naming it places nothing: the role it names joins no group, and the group
+/// itself is never created ([`super::created_placement_groups`]).
 const NO_PLACEMENT_STRATEGY: &str = "NONE";
 
 impl LaunchPlacement {
@@ -600,10 +600,20 @@ impl LaunchPlacement {
     /// A configuration is a strategy PER ROLE — "role of the instance in the cluster"
     /// (`PlacementGroupConfig$InstanceRole`) — so one role is placed under one strategy and
     /// the first configuration for a role is the one that holds.
+    ///
+    /// A role the launch configured is placed as THAT configuration says and gets no
+    /// automatic strategy, the `NONE` strategy included: `NONE` is the request's opt-out
+    /// from placement, so its role joins no placement group at all rather than the one the
+    /// service would otherwise have applied to it.
     fn effective_placement_groups(cluster: &ClusterRecord) -> Vec<(String, String)> {
         let mut placed: Vec<(String, String)> = Vec::new();
+        let mut configured: Vec<&str> = Vec::new();
         for config in &cluster.placement_groups {
-            let role = config.instance_role.clone();
+            let role = config.instance_role.as_str();
+            if configured.contains(&role) {
+                continue;
+            }
+            configured.push(role);
             let Some(strategy) = config
                 .placement_strategy
                 .clone()
@@ -611,10 +621,7 @@ impl LaunchPlacement {
             else {
                 continue;
             };
-            if placed.iter().any(|(held, _)| *held == role) {
-                continue;
-            }
-            placed.push((role, strategy));
+            placed.push((role.to_string(), strategy));
         }
         let primaries = cluster
             .groups
@@ -639,9 +646,7 @@ impl LaunchPlacement {
                     }),
             );
         if primaries >= MIN_HIGHLY_AVAILABLE_PRIMARY_NODES
-            && !placed
-                .iter()
-                .any(|(role, _)| role == instance_group_type::MASTER)
+            && !configured.contains(&instance_group_type::MASTER)
         {
             placed.push((
                 instance_group_type::MASTER.to_string(),

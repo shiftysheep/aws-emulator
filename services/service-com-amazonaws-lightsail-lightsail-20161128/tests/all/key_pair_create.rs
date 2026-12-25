@@ -371,7 +371,7 @@ fn assert_real_key_material(case: &str, body: &Value) -> String {
         .to_string();
 
     // The public half: the `ssh-rsa` public key the model documents, as the
-    // key's own OpenSSH line, checked where that rule lives.
+    // key's base64 alone, checked where that rule lives.
     let public = crate::key_pair_public_key_encoding::assert_reported_ssh_public_key(
         case,
         &public_key,
@@ -773,9 +773,9 @@ mod importing {
     /// key ([`crate::key_pair_import_fingerprint`]), computed from the key the
     /// value carries rather than read back out of the service.
     struct MintedKey {
-        /// The key's BODY: the base64 of its own `ssh-rsa` encoding, cut out of
-        /// the OpenSSH line the reporting members carry, so each rendering a row
-        /// submits is built from the key material alone.
+        /// The key's BODY: the base64 of its own `ssh-rsa` encoding, which is
+        /// what the reporting members carry, so each rendering a row submits is
+        /// built from the key material alone.
         body: String,
         /// The `fingerprint` an account publishes for this key once it is
         /// IMPORTED: the MD5 of its DER public half in colon-separated hex.
@@ -798,9 +798,9 @@ mod importing {
                 status, 200,
                 "case {case}: the source key pair must be created, got {created:?}"
             );
-            // The create reports the key as its whole OpenSSH line, and a row
-            // chooses which published rendering of that key to submit, so the
-            // BODY is cut out here and each rendering is built from it.
+            // The create reports the key as its base64 alone, and a row chooses
+            // which published rendering of that key to submit, so the BODY is
+            // read here and each rendering is built from it.
             let reported = created["publicKeyBase64"]
                 .as_str()
                 .unwrap_or_else(|| {

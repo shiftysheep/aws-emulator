@@ -122,13 +122,40 @@ pub(super) const NOT_NUMERIC_MESSAGE: &str = "The parameter cannot be converted 
 /// The whole sentence a text that denotes no number earns: [`NOT_NUMERIC_MESSAGE`], then the
 /// separator and the text it could not convert.
 ///
-/// The separator belongs to the FIXED half of the sentence, so it is written whatever the text
-/// it introduces: a request that carried no characters at all is named behind it as the nothing
-/// it is, and the sentence ends with the separator rather than losing it.
+/// The separator introduces the text behind it, so the item API writes it whatever that text is:
+/// a request that carried no characters at all is named behind it as the nothing it is, and the
+/// sentence ends with the separator rather than losing it. The statement surface, which names a
+/// text only where the request carried one, ends the sentence at its fixed half instead
+/// ([`naming_only_a_text_the_request_carried`]).
 ///
 /// One writer for the two halves, so every surface that states this class states it alike.
 pub(super) fn not_numeric_message(text: &str) -> String {
     format!("{NOT_NUMERIC_MESSAGE}: {text}")
+}
+
+/// That same clause as a surface which names the text only where the request carried one states
+/// it: the sentence introduces a text, so where there is none the sentence ENDS, with no
+/// separator behind it.
+///
+/// The separator introduces the text it precedes, and the two surfaces differ in what they do
+/// when there is nothing to introduce: the item API names the nothing behind the separator
+/// ([`not_numeric_message`]), while the statement surface — which echoes a value as the
+/// statement would spell it, and a text of no characters spells nothing — ends the sentence at
+/// its fixed half. The decision is made from the REJECTED TEXT, per value, so a text that has
+/// characters is named behind the separator on both.
+///
+/// Recognised through the one writer of that sentence rather than a second spelling of it, so
+/// the two cannot drift.
+pub(crate) fn naming_only_a_text_the_request_carried(error: RequestError) -> RequestError {
+    match error {
+        RequestError::Validation(message) => {
+            RequestError::Validation(match message.strip_suffix(&not_numeric_message("")) {
+                Some(head) => format!("{head}{NOT_NUMERIC_MESSAGE}"),
+                None => message,
+            })
+        }
+        error => error,
+    }
 }
 
 /// The `ValidationException` a bad `N` value earns, naming the rule its text breaks.

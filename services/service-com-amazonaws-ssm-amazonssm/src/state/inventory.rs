@@ -35,7 +35,7 @@
 //! expression over this type may name ([`INSTANCE_INFORMATION_AGGREGATABLE_ATTRIBUTES`]),
 //! and an expression naming another attribute of it is refused rather than counted.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use crate::ops::types::InventoryItemSchema;
 
@@ -548,19 +548,21 @@ pub fn schema_page_size(max_results: Option<i32>) -> Result<usize, String> {
     )
 }
 
-/// The inventory schemas this endpoint reports for `region`, keyed by type name — the order
-/// a schema read walks them in, which is what lets a page resume from the type name it
-/// stopped at rather than from an offset.
+/// The inventory schemas this endpoint reports for `region`, in the order a schema read walks
+/// them in — which is what lets a page resume from the type name it stopped at rather than
+/// from an offset.
 ///
-/// Two sets make it up:
+/// Two sets make it up, the published ones first:
 ///
 /// * every type Systems Manager PUBLISHES ([`super::inventory_catalog`]), with that type's
-///   published attribute list and schema version. A published schema says what an account may
-///   query, filter and aggregate on, which is why it is reported whether or not anything here
-///   has collected an item of the type — the discovery call is what a client reads BEFORE it
-///   has any data;
+///   published attribute list and schema version, in the order the catalog publishes them
+///   ([`super::inventory_catalog::PUBLISHED_INVENTORY_TYPES`]) rather than in a sort of their
+///   names. A published schema says what an account may query, filter and aggregate on,
+///   which is why it is reported whether or not anything here has collected an item of the
+///   type — the discovery call is what a client reads BEFORE it has any data;
 /// * every custom type the Region holds items of, whose schema is what those items say
-///   ([`super::custom_inventory::custom_type_schema`]).
+///   ([`super::custom_inventory::custom_type_schema`]), after the published catalog and in
+///   ascending type-name order, since the account's own types are discovered by name.
 ///
 /// `aggregatable_only` reports the schemas that "support aggregation", with only the
 /// attributes an aggregator may count over (`GetInventorySchemaRequest$Aggregator`): for the
@@ -571,8 +573,8 @@ pub fn reported_schemas(
     store: &super::ComAmazonawsSsmAmazonssmState,
     region: &str,
     aggregatable_only: bool,
-) -> BTreeMap<String, InventoryItemSchema> {
-    let mut schemas = BTreeMap::new();
+) -> Vec<InventoryItemSchema> {
+    let mut schemas = Vec::new();
     for published in super::inventory_catalog::PUBLISHED_INVENTORY_TYPES {
         // The attributes an aggregator may count over, for the one type whose aggregatable
         // attributes this service knows; a type it knows none of supports no aggregation it
@@ -587,10 +589,7 @@ pub fn reported_schemas(
         } else {
             published.attributes
         };
-        schemas.insert(
-            published.type_name.to_string(),
-            published.to_schema(attributes),
-        );
+        schemas.push(published.to_schema(attributes));
     }
     if aggregatable_only {
         return schemas;
@@ -601,7 +600,7 @@ pub fn reported_schemas(
             type_name,
             store.custom_inventory_of_type(region, type_name),
         ) {
-            schemas.insert(type_name.to_string(), schema);
+            schemas.push(schema);
         }
     }
     schemas

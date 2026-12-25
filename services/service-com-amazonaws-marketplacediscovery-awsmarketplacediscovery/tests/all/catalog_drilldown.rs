@@ -8,6 +8,7 @@
 //! Every suite drives real HTTP requests through the `MultiServiceRouter`, so the
 //! protocol, the routing table, input validation and the handlers are all exercised.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -85,29 +86,18 @@ pub(crate) fn ids(summaries: &[Value], member: &str) -> Vec<String> {
     summaries.iter().map(|item| text(item, member)).collect()
 }
 
-/// The review-count-weighted average rating a listing summary reports, which is what
-/// `sortBy=AVERAGE_CUSTOMER_RATING` orders by.
+/// The rating a listing summary exposes, which is what `sortBy=AVERAGE_CUSTOMER_RATING` and
+/// the `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters read: the highest `averageRating` among
+/// the summary's `reviewSourceSummaries`, i.e. a value the response states verbatim.
 pub(crate) fn average_rating(summary: &Value) -> f64 {
     let sources = summary
         .get("reviewSummary")
         .map(|review| array(review, "reviewSourceSummaries"))
         .unwrap_or_default();
-    let mut weighted = 0.0;
-    let mut reviews = 0.0;
-    for source in &sources {
-        let rating: f64 = text(source, "averageRating").parse().unwrap_or(0.0);
-        let count = source
-            .get("totalReviews")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        weighted += rating * count;
-        reviews += count;
-    }
-    if reviews > 0.0 {
-        weighted / reviews
-    } else {
-        0.0
-    }
+    sources
+        .iter()
+        .filter_map(|source| text(source, "averageRating").parse::<f64>().ok())
+        .fold(0.0_f64, f64::max)
 }
 
 /// The keywords a `searchText` is matched by, as `state::search_terms` resolves them: the
@@ -210,6 +200,38 @@ pub(crate) async fn products_of(router: &MultiServiceRouter, listing: &Value) ->
         products.push(ok(router, "getProduct", &json!({ "productId": product_id })).await);
     }
     products
+}
+
+/// Every record of the catalog as a detail view reports it: each listing under its own id, and
+/// each product it associates under its own, keyed by the call it was read through.
+///
+/// Rows for the suites that read records back: the WHOLE catalog, so a rule is checked over
+/// every tier of it — and over every seller of it — rather than over the record a flow happens
+/// to arrive at first. One copy for every suite that needs it.
+pub(crate) async fn every_record(router: &MultiServiceRouter) -> BTreeMap<String, Value> {
+    let mut records: BTreeMap<String, Value> = BTreeMap::new();
+    for summary in whole_catalog(router).await {
+        let listing_id = text(&summary, "listingId");
+        let listing = ok(
+            router,
+            "getListing",
+            &json!({ "listingId": listing_id.clone() }),
+        )
+        .await;
+        for product in products_of(router, &listing).await {
+            records.insert(
+                format!("getProduct {}", text(&product, "productId")),
+                product,
+            );
+        }
+        records.insert(format!("getListing {listing_id}"), listing);
+    }
+    assert!(
+        records.len() > 25,
+        "case setup: the catalog must hold many records to read, got {}",
+        records.len()
+    );
+    records
 }
 
 fn now_secs() -> f64 {

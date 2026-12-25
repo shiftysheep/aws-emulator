@@ -66,6 +66,14 @@ use crate::protection_status::{data_entries, logged_attack_ids, put_scoped_polic
 #[path = "member_account_policy_scope/governing_account_scope.rs"]
 mod governing_account_scope;
 
+// The membership half of the same resolution, declared here for the same reason:
+// WHICH accounts "all accounts" is, when the policy specifies no `IncludeMap`,
+// is the organization's membership — AWS Organizations' own state together with
+// what this service records — and that suite reads these same surfaces against a
+// roster seeded in the Organizations store on the shared engine.
+#[path = "member_account_policy_scope/organizations_roster_scope.rs"]
+mod organizations_roster_scope;
+
 /// The security-service type `GetProtectionStatus` reports for ("If you created a
 /// Shield Advanced policy, returns policy-level attack summary information …
 /// Other policy types are currently unsupported"), so every row's policy is one:

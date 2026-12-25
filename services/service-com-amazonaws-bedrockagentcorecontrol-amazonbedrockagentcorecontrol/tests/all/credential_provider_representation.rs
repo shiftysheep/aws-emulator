@@ -509,7 +509,7 @@ fn rows() -> Vec<Row> {
                 SecretSlot {
                     member: "apiKeySecret",
                     value_member: "apiKeySecret",
-                    value: "ZXh0ZXJuYWwtYXBpLWtleQ==",
+                    value: CDP_API_KEY_SECRET,
                     json_key: Some("cdp-key"),
                     source_sent: true,
                 },

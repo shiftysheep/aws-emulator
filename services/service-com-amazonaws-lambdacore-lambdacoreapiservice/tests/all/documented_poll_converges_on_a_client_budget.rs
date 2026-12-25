@@ -1,27 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a client whose poll has a SHORT BUDGET is answered, over the same router the emulator
-//! serves from (the shared `network_connector_lifecycle` harness), with nothing about the store
-//! arranged.
+//! What a client whose poll runs at ITS OWN interval is answered, over the same router the
+//! emulator serves from (the shared `network_connector_lifecycle` harness), with nothing about
+//! the store arranged.
 //!
-//! RULE under test: the asynchronous work a call of this control plane starts falls due inside
-//! the budget a CLIENT gives the loop the documentation prescribes, whatever interval that client
-//! probes at and however few probes its budget pays for. `CreateNetworkConnector` is asynchronous
-//! — the connector "starts in `PENDING` state while ENIs are provisioned in your VPC" and a
-//! client is told to "use `GetNetworkConnector` to poll the connector state until it reaches
-//! `ACTIVE`" — and an update's status "transitions through `InProgress` to `Successful`", while a
-//! delete's cleanup ends in the `ResourceNotFoundException` a read of a removed connector is
-//! answered. Each of those is a loop a client runs with a budget of its own, so a window wider
-//! than that budget is one the loop expires against: the client is left with no terminal state at
-//! all, and everything the model states over the state the work reaches (attaching the connector
-//! to a compute resource, updating it, deleting it) is unreachable.
+//! RULE under test: the asynchronous work a call of this control plane starts falls due on its
+//! own, with no call bringing it forward, so the loop the documentation prescribes converges
+//! whatever interval the client probes at. `CreateNetworkConnector` is asynchronous — the
+//! connector "starts in `PENDING` state while ENIs are provisioned in your VPC" and a client is
+//! told to "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`" —
+//! and an update's status "transitions through `InProgress` to `Successful`", while a delete's
+//! cleanup ends in the `ResourceNotFoundException` a read of a removed connector is answered.
+//! Each of those is a loop a client runs, so a window that never closed would leave the client
+//! with no terminal state at all, and everything the model states over the state the work reaches
+//! (attaching the connector to a compute resource, updating it, deleting it) unreachable.
 //!
 //! The rows span what the rule generalises over: WHICH window a call of this control plane opens
 //! (the create's provisioning, an accepted update in flight, an accepted delete's cleanup) and
-//! WHICH shape of poll the client runs inside one budget — many short intervals, a few longer
-//! ones, and the two-look poll a client that probes twice a second apart runs. Each row's budget
-//! is checked against [`SHORTEST_BUDGET`], so no row can pass by giving the service more time
-//! than the rule allows it.
+//! WHICH interval the client probes at — from a tenth of a second to a second — since the
+//! convergence is the clock's and no property of how often it is looked at.
 //!
 //! The other end of the same window — that it is still OPEN to the requests a client sends next,
 //! so the transient and the refusals the model states over it are reachable — is the sibling
@@ -29,11 +26,11 @@
 //! [`crate::owed_transitions_fall_due_inside_a_poll`] off the record's own arithmetic).
 //!
 //! Nothing here asserts on the wall clock or waits outside a poll loop: each row looks again for
-//! its CONDITION, and a row that converges answers on the look that finds it. A slower host
-//! spends longer per look, which only gives the condition more room, so no row is decided by how
-//! fast the host runs.
+//! its CONDITION until a generous deadline passes, and a row that converges answers on the look
+//! that finds it. A slower host spends longer per look, which only gives the condition more room,
+//! so no row is decided by how fast the host runs.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -43,39 +40,32 @@ use crate::network_connector_lifecycle::{
     update, Answer,
 };
 
-/// The shortest budget a client gives the loop the documentation prescribes.
+/// How long a row's poll keeps looking before it gives up.
 ///
-/// The budget is the CLIENT'S and no document states one: a workflow that creates a connector,
-/// polls it and then uses it may allow the convergence no more than a second before it gives up.
-/// That is the budget every row below spends, so what the rows assert is that the window closes
-/// inside the smallest budget a client is likely to give it rather than inside a generous one.
-const SHORTEST_BUDGET: Duration = Duration::from_secs(1);
+/// Generous: the condition is owed by the emulator's clock and nothing here measures how long it
+/// took to fall due — only that it does, with no call bringing it forward.
+const DEADLINE: Duration = Duration::from_secs(120);
 
-/// One client's poll: how long it waits between two looks, and how many looks its budget pays
-/// for.
+/// One client's poll: how long it waits between two looks.
 #[derive(Clone, Copy, Debug)]
 struct ClientPoll {
     case: &'static str,
     between_looks: Duration,
-    looks: u32,
 }
 
-/// Three ways a client spends one budget, from many short intervals to two long ones.
+/// Three intervals a client probes at, an order of magnitude apart end to end.
 const CLIENT_POLLS: [ClientPoll; 3] = [
     ClientPoll {
-        case: "ten looks a tenth of a second apart",
+        case: "looks a tenth of a second apart",
         between_looks: Duration::from_millis(100),
-        looks: 10,
     },
     ClientPoll {
-        case: "four looks a quarter of a second apart",
+        case: "looks a quarter of a second apart",
         between_looks: Duration::from_millis(250),
-        looks: 4,
     },
     ClientPoll {
-        case: "two looks half a second apart",
-        between_looks: Duration::from_millis(500),
-        looks: 2,
+        case: "looks a second apart",
+        between_looks: Duration::from_secs(1),
     },
 ];
 
@@ -145,42 +135,36 @@ async fn start_the_work(router: &MultiServiceRouter, window: Window, name: &str)
     }
 }
 
-/// Run `client`'s poll over `GetNetworkConnector` and answer the last look it took, stopping at
-/// the look that finds the window closed.
-async fn poll_on_a_budget(
+/// Run `client`'s poll over `GetNetworkConnector` and answer the look that finds the window
+/// closed, or the last one taken once the deadline passes.
+async fn poll_until_closed(
     router: &MultiServiceRouter,
     name: &str,
     window: Window,
     client: ClientPoll,
 ) -> Answer {
-    let mut last = None;
-    for _ in 0..client.looks {
-        // The same wait the shared harness's poll loop takes between two looks: this service
-        // runs no background work, so a look answers from the record whatever the thread did
-        // in between.
-        std::thread::sleep(client.between_looks);
+    let deadline = Instant::now() + DEADLINE;
+    loop {
         let answer = get(router, name).await;
         if has_converged(window, &answer) {
             return answer;
         }
-        last = Some(answer);
+        if Instant::now() >= deadline {
+            return answer;
+        }
+        // This service runs no background work, so a look answers from the record whatever the
+        // thread did in between: the wait is the interval this client probes at, inside its loop.
+        std::thread::sleep(client.between_looks);
     }
-    last.expect("a client's poll takes at least one look")
 }
 
-/// RULE: every window a call of this control plane opens closes inside the budget a client gives
-/// the documented poll, whatever interval that client probes at.
+/// RULE: every window a call of this control plane opens closes on its own, so the loop the
+/// documentation prescribes converges whatever interval the client probes at.
 #[tokio::test]
 async fn every_window_a_call_opens_closes_inside_a_short_client_poll() {
     for window in EVERY_WINDOW {
         for client in CLIENT_POLLS {
-            let case = format!("{window:?}, polled by a client taking {}", client.case);
-            let budget = client.between_looks * client.looks;
-            assert!(
-                budget <= SHORTEST_BUDGET,
-                "case {case:?}: the row has to spend a client's budget and no more \
-                 ({SHORTEST_BUDGET:?}), but it would spend {budget:?}"
-            );
+            let case = format!("{window:?}, polled by a client that {}", client.case);
 
             let router = emulator();
             let name = "short_budget";
@@ -191,13 +175,12 @@ async fn every_window_a_call_opens_closes_inside_a_short_client_poll() {
                 started.status, started.body
             );
 
-            let last = poll_on_a_budget(&router, name, window, client).await;
+            let last = poll_until_closed(&router, name, window, client).await;
             assert!(
                 has_converged(window, &last),
-                "case {case:?}: the documented poll must converge on {} inside the budget the \
-                 client gives it ({} looks {:?} apart), last answer {} with {:?}",
+                "case {case:?}: the documented poll must converge on {} with no call bringing it \
+                 forward (looks {:?} apart), last answer {} with {:?}",
                 converges_on(window),
-                client.looks,
                 client.between_looks,
                 last.status,
                 last.body
@@ -207,9 +190,9 @@ async fn every_window_a_call_opens_closes_inside_a_short_client_poll() {
 }
 
 /// RULE, stated of the loop the create's own documentation prescribes and of the connector that
-/// loop reports: a client that creates a connector and polls `GetNetworkConnector` on a short
-/// budget is answered the connector it created, in the state the provisioning reached, and the
-/// calls the documentation gates on that state are served from there.
+/// loop reports: a client that creates a connector and polls `GetNetworkConnector` is answered
+/// the connector it created, in the state the provisioning reached, and the calls the
+/// documentation gates on that state are served from there.
 ///
 /// The rows differ in which `Identifier` form the poll addresses the connector in — `Name`, the
 /// service-assigned `Id` and the `Arn` are all forms `NetworkConnectorIdentifier` accepts — since
@@ -237,12 +220,11 @@ async fn a_client_that_creates_and_polls_on_a_short_budget_can_use_the_connector
             _ => arn.clone(),
         };
 
-        let settled = poll_on_a_budget(&router, &identifier, Window::Provisioning, client).await;
+        let settled = poll_until_closed(&router, &identifier, Window::Provisioning, client).await;
         assert!(
             has_converged(Window::Provisioning, &settled),
-            "case {case:?}: the documented poll must converge on State ACTIVE inside the budget \
-             the client gives it ({} looks {:?} apart), last answer {} with {:?}",
-            client.looks,
+            "case {case:?}: the documented poll must converge on State ACTIVE with no call \
+             bringing it forward (looks {:?} apart), last answer {} with {:?}",
             client.between_looks,
             settled.status,
             settled.body

@@ -61,17 +61,26 @@
 //! determines ([`multiplex_alert_type`]). The alerts the real service's
 //! transport-stream multiplexer raises out of the media it is carrying — a
 //! pipeline that lost its source, a bitrate it could not fit — are NOT claimed
-//! here, for the same reason this slice names no entitlement among a multiplex's
-//! `Destinations` and no active channel pipeline among a program's
-//! `PipelineDetails`: this emulator does not run that multiplexer, so it has
-//! nothing to report about what it is carrying or ingesting.
+//! here, for the same reason this slice names no active channel pipeline among a
+//! program's `PipelineDetails`: this emulator does not run that multiplexer, so
+//! it has nothing to report about what it is carrying or ingesting.
+//!
+//! A multiplex's output DESTINATIONS are part of the record too: one
+//! [`MultiplexOutputDestination`] per PIPELINE of the multiplex, granted when
+//! the multiplex is created ([`entitlement_id`], [`entitlement_name`]) and
+//! stored, so every read of the multiplex reports the same entitlement ARNs
+//! rather than composing one per call. They last exactly as long as the
+//! multiplex they were granted for: the body answering the CREATE publishes none
+//! of them yet, every read while the multiplex is in the account reports them,
+//! and the terminal state the clock owes a delete revokes them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    Multiplex, MultiplexAlert, MultiplexOutputDestination, MultiplexProgram,
+    Multiplex, MultiplexAlert, MultiplexMediaConnectOutputDestinationSettings,
+    MultiplexOutputDestination, MultiplexProgram,
     MultiplexProgramPacketIdentifiersMap,
     MultiplexProgramPipelineDetail, MultiplexProgramSettings,
     MultiplexProgramSummary, MultiplexSettings, MultiplexSettingsSummary, MultiplexSummary,
@@ -121,6 +130,63 @@ const FIRST_MULTIPLEX_ID: u64 = 6_000_000;
 /// cannot grow the emulator's heap without bound. `CreateMultiplex` models
 /// `TooManyRequestsException`, which is the refusal once the store is full.
 pub const MAX_MULTIPLEXES: usize = 100;
+
+/// The service a multiplex's output destinations are entitlements OF:
+/// `MultiplexMediaConnectOutputDestinationSettings$EntitlementArn` is "The
+/// MediaConnect entitlement ARN available as a Flow source", so the ARN names
+/// the MediaConnect service rather than this one.
+const ENTITLEMENT_SERVICE: &str = "mediaconnect";
+
+/// The resource type an entitlement ARN names, the segment before the
+/// entitlement's own identity.
+const ENTITLEMENT_RESOURCE_TYPE: &str = "entitlement";
+
+/// The id the first entitlement of a process gets, offset by the mint counter
+/// behind it.
+///
+/// The identity MediaConnect gives an entitlement is opaque: nothing a caller
+/// composes or predicts, and nothing this service derives from the request. It
+/// is minted here from a counter of its own and then STORED on the multiplex
+/// record, so the ARN a later read reports is the one the create minted.
+const FIRST_ENTITLEMENT_ID: u64 = 1;
+
+/// The generation prefix every MediaConnect identity opens with, from the
+/// published form of an entitlement ARN:
+/// `arn:aws:mediaconnect:<region>:<account>:entitlement:1-23aBC45dEF67hiJ8-12AB34cd56ef:<name>`.
+const ENTITLEMENT_ID_PREFIX: &str = "1";
+
+/// The groups that published form carries after the prefix, by width: a sixteen
+/// and a twelve character group of letters and digits.
+const ENTITLEMENT_ID_GROUPS: [usize; 2] = [16, 12];
+
+/// The id of the entitlement `minted`th of this process, in the form above.
+///
+/// The counter is what makes the id unique; a digest of it is what spells that
+/// uniqueness as the opaque text an identity of this kind is, rather than
+/// leaving a counter's decimal digits on the wire. The `sha2` and `hex` crates
+/// this crate already depends on are all that takes — the same two the input
+/// device slice hashes an image with.
+fn entitlement_id(minted: u64) -> String {
+    use ::sha2::{Digest, Sha256};
+
+    let digest = ::hex::encode(Sha256::digest(format!("entitlement:{minted}").as_bytes()));
+    let mut spelled = digest.chars();
+    let mut id = String::from(ENTITLEMENT_ID_PREFIX);
+    for width in ENTITLEMENT_ID_GROUPS {
+        id.push('-');
+        id.extend(spelled.by_ref().take(width));
+    }
+    id
+}
+
+/// The name a multiplex's per-pipeline entitlement carries, the last segment of
+/// its ARN: the multiplex the entitlement publishes and which of its pipelines
+/// feeds it, with `pipeline` the 0-based index of that pipeline — the same
+/// pipelines [`MultiplexRecord::pipelines_running_count`] counts and
+/// [`MultiplexRecord::program_pipeline_details`] names.
+fn entitlement_name(multiplex_id: &str, pipeline: usize) -> String {
+    format!("Multiplex-{multiplex_id}-pipeline-{pipeline}")
+}
 
 /// The most `RequestId` entries kept for `CreateMultiplex` idempotency — the
 /// same bound, for the same reason, as [`super::MAX_IDEMPOTENCY_TOKENS`] on
@@ -1030,6 +1096,11 @@ pub struct MultiplexRecord {
     pub availability_zones: Vec<String>,
     pub multiplex_settings: MultiplexSettings,
     pub tags: HashMap<String, String>,
+    /// "A list of the multiplex output destinations": one entry per PIPELINE of
+    /// the multiplex, granted when the multiplex was created and revoked when
+    /// its teardown finished, so every read in between reports the same ARNs. In
+    /// pipeline order, which is the order the entitlement names index them in.
+    destinations: Vec<MultiplexOutputDestination>,
     /// The multiplex's current `MultiplexState`.
     state: String,
     /// The transition the clock owes this multiplex, while it is in one of the
@@ -1115,24 +1186,24 @@ impl MultiplexRecord {
         }
     }
 
-    /// "A list of the multiplex output destinations": EMPTY, for every multiplex
-    /// and in every state.
+    /// "A list of the multiplex output destinations": the destinations granted
+    /// to this multiplex when it was created, one per pipeline, as they were
+    /// stored.
     ///
-    /// The entries of that list are MediaConnect ENTITLEMENTS
+    /// An entry publishes the multiplex's output as a MediaConnect ENTITLEMENT
     /// (`MultiplexOutputDestination$MediaConnectSettings`, whose `EntitlementArn`
-    /// is "The MediaConnect entitlement ARN available as a Flow source") — a
-    /// resource of the MediaConnect service rather than of this one. Nothing here
-    /// grants such an entitlement, so this service has none to name: an ARN
-    /// composed here would name an entitlement the service that OWNS
-    /// entitlements does not hold, and so a destination no downstream flow could
-    /// actually be subscribed through.
+    /// is "The MediaConnect entitlement ARN available as a Flow source"), which
+    /// is how a downstream flow subscribes to one of the multiplex's pipelines.
+    /// The service grants one per pipeline, so a client fanning a multiplex out
+    /// reads the entitlement of each pipeline off the multiplex itself.
     ///
-    /// The member is on the wire all the same, holding NO destination, because
-    /// that is a value a client reads: a strict deserializer and a
-    /// desired-versus-reported diff both need the key, and "this multiplex offers
-    /// no destination" is what is true of every multiplex this emulator holds.
+    /// Read out of the record rather than composed here, so the ARNs a describe,
+    /// a start, a stop, a delete and an update all report are the same ones, on
+    /// every call. A multiplex whose teardown has finished holds none: the
+    /// grants are revoked with the multiplex that was granted them, which
+    /// [`Self::settle`] materialises when the terminal state comes due.
     fn output_destinations(&self) -> Vec<MultiplexOutputDestination> {
-        Vec::new()
+        self.destinations.clone()
     }
 
     /// The `PipelineDetails` of one program of this multiplex: one entry per
@@ -1426,6 +1497,17 @@ impl MultiplexRecord {
             if self.state == multiplex_state::RUNNING {
                 self.began_transmitting_at = Some(transition.due);
             }
+            // A multiplex that has finished being torn down publishes nothing:
+            // the MediaConnect entitlements its pipelines were granted were
+            // granted FOR this multiplex, so they are revoked with it, and the
+            // revocation was owed at `transition.due` whether or not anybody
+            // called. The read that reports the terminal state therefore
+            // reports no destination, where the delete that started the
+            // teardown still reported the entitlements the multiplex held while
+            // it was coming down.
+            if self.is_deleted() {
+                self.destinations.clear();
+            }
             return self.state == multiplex_state::DELETED;
         }
         false
@@ -1625,19 +1707,26 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// `None` when it carried none — the unfiltered listing, which is every
     /// alert.
     ///
-    /// `None` when the store holds no multiplex with that id — the one thing
-    /// that distinguishes "this multiplex has no alerts" (an empty page) from
-    /// "there is no such multiplex" (the caller's `NotFoundException`), exactly
-    /// as it does for
-    /// [`ComAmazonawsMedialiveMedialiveState::multiplex_program_summaries`].
+    /// The log is read BY ID, and the multiplex is not resolved first: an alert
+    /// is a condition the service observed on a multiplex, so an id nothing was
+    /// ever observed on holds no alert, which is an EMPTY PAGE rather than a
+    /// missing resource — the emptiness of a log never decides the status of the
+    /// read that reports it. The same reading the channel alert log is read
+    /// through
+    /// ([`ComAmazonawsMedialiveMedialiveState::reported_channel_alerts`]), so the
+    /// two alert listings of this service cannot answer the same question two
+    /// ways. A deleted multiplex keeps its record, so its alerts go on being
+    /// reported too.
     pub fn multiplex_alert_page(
         &self,
         multiplex_id: &str,
         filter: Option<&str>,
         first: Option<u64>,
         page_size: usize,
-    ) -> Option<(Vec<MultiplexAlert>, Option<String>)> {
-        let multiplex = self.multiplexes.get(multiplex_id)?;
+    ) -> (Vec<MultiplexAlert>, Option<String>) {
+        let Some(multiplex) = self.multiplexes.get(multiplex_id) else {
+            return (Vec::new(), None);
+        };
         let first = first.map_or(Bound::Unbounded, Bound::Included);
         let mut remaining = multiplex
             .alerts
@@ -1652,13 +1741,52 @@ impl ComAmazonawsMedialiveMedialiveState {
         // Absent on the last page: a token is handed out only when an alert the
         // same filter admits is left over after the ones this page carries.
         let next_token = remaining.next().map(|alert| alert.id.to_string());
-        Some((alerts, next_token))
+        (alerts, next_token)
     }
 
     /// The next multiplex id, as AWS shapes MediaLive resource ids: a numeric
     /// string.
     fn mint_multiplex_id(&mut self) -> String {
         (FIRST_MULTIPLEX_ID + self.mints.next(|mints| &mut mints.multiplex)).to_string()
+    }
+
+    /// The output destinations the multiplex `multiplex_id` publishes in
+    /// `region`: ONE per pipeline, each the MediaConnect entitlement a flow
+    /// subscribes to that pipeline through, minted here and stored on the
+    /// record so a later read reports these same ARNs.
+    ///
+    /// `pipelines` is how many pipelines the multiplex runs — one per
+    /// availability zone it was created in, the same pipelines
+    /// [`MultiplexRecord::pipelines_running_count`] counts — and the entry at
+    /// index `i` is the entitlement of pipeline `i`.
+    fn mint_multiplex_destinations(
+        &mut self,
+        region: &str,
+        multiplex_id: &str,
+        pipelines: usize,
+    ) -> Vec<MultiplexOutputDestination> {
+        (0..pipelines)
+            .map(|pipeline| {
+                let id = entitlement_id(
+                    FIRST_ENTITLEMENT_ID
+                        + self.mints.next(|mints| &mut mints.multiplex_entitlement),
+                );
+                MultiplexOutputDestination {
+                    media_connect_settings: Some(
+                        MultiplexMediaConnectOutputDestinationSettings {
+                            entitlement_arn: Some(::engine::emulator_arn(
+                                ENTITLEMENT_SERVICE,
+                                region,
+                                &format!(
+                                    "{ENTITLEMENT_RESOURCE_TYPE}:{id}:{}",
+                                    entitlement_name(multiplex_id, pipeline)
+                                ),
+                            )),
+                        },
+                    ),
+                }
+            })
+            .collect()
     }
 
     /// Store a multiplex created in `region` and answer its minted id, or
@@ -1696,6 +1824,12 @@ impl ComAmazonawsMedialiveMedialiveState {
 
         let id = self.mint_multiplex_id();
         let arn = ::engine::emulator_arn("medialive", region, &format!("multiplex:{id}"));
+        // A multiplex runs one pipeline per availability zone it was created in,
+        // and the service grants each of them its own MediaConnect entitlement
+        // the moment the multiplex exists, so the destinations are minted here
+        // and stored rather than composed on every read.
+        let destinations =
+            self.mint_multiplex_destinations(region, &id, availability_zones.len());
         self.multiplexes.insert(
             id.clone(),
             MultiplexRecord {
@@ -1705,6 +1839,7 @@ impl ComAmazonawsMedialiveMedialiveState {
                 availability_zones,
                 multiplex_settings,
                 tags,
+                destinations,
                 state: multiplex_state::CREATING.to_string(),
                 transition: Some(MultiplexTransition {
                     due: now + TRANSIENT_STATE_SPAN,
@@ -1748,9 +1883,8 @@ impl ComAmazonawsMedialiveMedialiveState {
         Some(Multiplex {
             arn: Some(multiplex.arn.clone()),
             availability_zones: Some(multiplex.availability_zones.clone()),
-            // The MediaConnect entitlements the real service provisions for a
-            // multiplex are not this service's to name, so the member is
-            // reported holding none
+            // The MediaConnect entitlement the service granted each of this
+            // multiplex's pipelines, as they were minted and stored
             // ([`MultiplexRecord::output_destinations`]).
             destinations: Some(multiplex.output_destinations()),
             id: Some(multiplex.id.clone()),
@@ -1761,6 +1895,27 @@ impl ComAmazonawsMedialiveMedialiveState {
             state: Some(multiplex.state.clone()),
             tags: Some(multiplex.tags.clone()),
         })
+    }
+
+    /// The `Multiplex` as the CREATE that minted it answers with: the stored
+    /// multiplex ([`Self::multiplex_description`]), reporting no output
+    /// destination.
+    ///
+    /// `CreateMultiplexResponse$Multiplex` is "The newly created multiplex" —
+    /// the multiplex at the instant it was created, which is before the service
+    /// has published any of it: the MediaConnect entitlements its pipelines are
+    /// granted are part of bringing the multiplex up, so the body that answers
+    /// the create carries the member holding NONE of them, and every READ of the
+    /// multiplex afterwards reports the entitlements it holds. Recorded
+    /// behaviour: a create answers an empty destinations list where the describe
+    /// of that same multiplex reports one entitlement per pipeline.
+    ///
+    /// A retried create (the same `@idempotencyToken` `RequestId`) is the same
+    /// call, so it is answered the same way rather than with a reader's body.
+    pub fn created_multiplex_description(&self, id: &str) -> Option<Multiplex> {
+        let mut multiplex = self.multiplex_description(id)?;
+        multiplex.destinations = Some(Vec::new());
+        Some(multiplex)
     }
 
     /// One page of the multiplexes this store holds, as the `MultiplexSummary`

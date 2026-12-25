@@ -5,17 +5,17 @@
 //!
 //! RULE: an operation that resolves a subscription under `If-Match` weighs the caller's
 //! version of the record BEFORE it states any rule about the request's other members or
-//! about the record's own state, and a version that is not the record's current one is the
-//! trigger the modelled conflict class documents for itself — HTTP 409 `ConflictException`
-//! (`smithy_query(query="shape", shape="ConflictException")`), stating `The ETag value in
-//! the If-Match header does not match the current version of the subscription. Retrieve the
-//! latest version and retry.` and naming the subscription to re-read — whatever else the
+//! about the record's own state, and a version that is not the record's current one is a
+//! value the caller has to correct in its own request — HTTP 400 `ValidationException`
+//! (`smithy_query(query="shape", shape="ValidationException")`), stating
+//! `Invalid or outdated ETag '<the rejected tag>': retrieve current ETag and retry.` and
+//! naming the subscription to re-read — whatever else the
 //! request carries and whatever state the record stands in, and nothing is written. Only once
 //! the caller's version has been admitted are those other rules weighed, and the same request
 //! under the record's current tag is then answered by the rule it actually breaks, in its own
-//! sentence and in the business-rule class.
+//! sentence.
 //!
-//! So a client that re-reads the subscription and retries on the conflict class is sent to do
+//! So a client that re-reads the subscription and retries on a refused tag is sent to do
 //! exactly that by every request that lost its version: a stale tag is never reported as a
 //! rule the caller's own members break, and a request that breaks a rule about its own members
 //! is never reported as a stale tag.
@@ -24,7 +24,7 @@
 //! pins for the arm that cannot resolve the ARN at all. Which class each arm of that
 //! two-arm refusal is answered with, across every mutator and every form of rejected tag, is
 //! `precondition_failure_is_one_mapping`'s table, and the partition between the two client
-//! error classes is `a_lost_version_is_the_conflict_class`'s, so neither is repeated here:
+//! error classes is `a_lost_version_is_the_validation_class`'s, so neither is repeated here:
 //! what is pinned below is the ORDER — which of two refusals a request that would earn both
 //! is answered with.
 //!
@@ -49,7 +49,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::state::ComAmazonawsPricingplanmanagerAwspricingplanmanagerState as ServiceState;
 
-use super::precondition_failure_is_one_mapping::ETAG_MISMATCH_MESSAGE;
+use super::precondition_failure_is_one_mapping::etag_mismatch_message;
 use super::subscription_lifecycle::{create_body_naming, distribution, hosted_zone, web_acl};
 use super::subscription_wire_form::{call, create, router_on, Answer};
 
@@ -282,8 +282,8 @@ async fn ask(subject: &Subject, row: &Row, if_match: &str) -> Answer {
 }
 
 /// The ORDER: one and the same request is the lost version under a tag the record never
-/// published — the conflict naming the subscription to re-read — and the rule it really
-/// breaks once it carries the record's current version. Neither answer writes.
+/// published — the refusal quoting that tag and naming the subscription to re-read — and the
+/// rule it really breaks once it carries the record's current version. Neither answer writes.
 #[tokio::test]
 async fn a_lost_version_is_answered_before_every_other_rule_of_the_request() {
     for row in rows() {
@@ -291,25 +291,25 @@ async fn a_lost_version_is_answered_before_every_other_rule_of_the_request() {
         let subject = stand_up(&row).await;
 
         // The caller's version first: the rejected tag is what answers, in the class a
-        // caller re-reads the record on, naming that record and publishing no tag.
+        // caller corrects its own request on, naming that record and publishing no tag.
         let lost = ask(&subject, &row, row.rejected).await;
         assert_eq!(
             (lost.status, lost.error_code.as_deref()),
-            (409, Some("ConflictException")),
-            "case {case:?}: a lost version is 409 ConflictException, got {} {:?}",
+            (400, Some("ValidationException")),
+            "case {case:?}: a lost version is 400 ValidationException, got {} {:?}",
             lost.status,
             lost.body
         );
         assert_eq!(
             lost.message(case),
-            ETAG_MISMATCH_MESSAGE,
+            etag_mismatch_message(row.rejected),
             "case {case:?}: unexpected message for {:?}",
             lost.body
         );
         assert_eq!(
             lost.opt_string("resourceId").as_deref(),
             Some(subject.arn.as_str()),
-            "case {case:?}: the conflict must name the subscription to re-read, got {:?}",
+            "case {case:?}: the refusal must name the subscription to re-read, got {:?}",
             lost.body
         );
         assert_eq!(
@@ -334,7 +334,8 @@ async fn a_lost_version_is_answered_before_every_other_rule_of_the_request() {
                 );
                 let message = answered.message(case);
                 assert_ne!(
-                    message, ETAG_MISMATCH_MESSAGE,
+                    message,
+                    etag_mismatch_message(row.rejected),
                     "case {case:?}: a request carrying the record's current version is not a \
                      lost version, got {message:?}"
                 );

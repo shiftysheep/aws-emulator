@@ -174,9 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ListActionTypesError::from(
                         ListActionTypesErrorModeled::InvalidNextTokenException(
                             InvalidNextTokenException {
-                                message: Some(crate::state::invalid_next_token_message(
-                                    token,
-                                )),
+                                message: Some(
+                                    crate::state::PROVIDED_NEXT_TOKEN_INVALID_MESSAGE
+                                        .to_string(),
+                                ),
                             },
                         ),
                     )

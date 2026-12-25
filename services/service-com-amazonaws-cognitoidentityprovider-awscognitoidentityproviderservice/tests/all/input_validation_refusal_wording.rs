@@ -310,21 +310,43 @@ async fn the_name_a_pool_is_asked_to_take_is_refused_with_the_domain_prose() {
     ];
 
     for (case, domain) in names {
-        // Both operations that ask a pool FOR a name answer the prose.
-        for operation in ["CreateUserPoolDomain", "UpdateUserPoolDomain"] {
-            let (status, payload) = call(
-                &router,
-                operation,
-                &json!({ "UserPoolId": user_pool_id.clone(), "Domain": domain }),
-            )
-            .await;
-            assert_eq!(
-                (status, error_code(&payload), error_message(&payload)),
-                (400, "InvalidParameterException", DOMAIN_PROSE),
-                "case {case:?} ({operation} of {domain:?}): expected the domain prose, got \
-                 {status} with {payload}"
-            );
-        }
+        // The operation that asks a pool FOR a name answers the prose.
+        let (status, payload) = call(
+            &router,
+            "CreateUserPoolDomain",
+            &json!({ "UserPoolId": user_pool_id.clone(), "Domain": domain }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (400, "InvalidParameterException", DOMAIN_PROSE),
+            "case {case:?} (CreateUserPoolDomain of {domain:?}): expected the domain prose, got \
+             {status} with {payload}"
+        );
+
+        // The operation that RECONFIGURES a domain the pool already has asks for
+        // no name: it resolves the one it was given, so a name of no form at all
+        // is the resource it cannot find rather than a name it judged.
+        let (status, payload) = call(
+            &router,
+            "UpdateUserPoolDomain",
+            &json!({ "UserPoolId": user_pool_id.clone(), "Domain": domain }),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&payload),
+                error_message(&payload)
+            ),
+            (
+                400,
+                "ResourceNotFoundException",
+                "User pool domain was not found."
+            ),
+            "case {case:?} (UpdateUserPoolDomain of {domain:?}): expected the domain lookup to \
+             answer, got {status} with {payload}"
+        );
 
         // The reader addresses a name rather than asking for one, so it answers the domain
         // it found: none, since no create could have taken this name.

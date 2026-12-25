@@ -85,10 +85,11 @@ pub mod request_network;
 /// refused scope-down is stated with. One concern, one file.
 pub mod scoped_session;
 
-// An assume this service will not perform is stated in ONE sentence and nothing after it
-// (`ops::assume_role`), so this service files no authorization detail and hands out no id for
-// one: the module that did is withdrawn, and `src/state/authorization_details.rs` carries only
-// the note saying so.
+/// WHICH refusal of an assume hands its caller a pointer at the authorization detail of the
+/// decision, and how that detail is filed. One concern, one file — almost every assume this
+/// service will not perform is stated in one sentence and nothing after it (`ops::assume_role`),
+/// so what tells the one class that publishes an id from all the others lives in one place.
+pub mod authorization_details;
 
 /// `AssumeRole`'s default session length: "By default, the value is set to `3600`
 /// seconds." (`AssumeRoleRequest$DurationSeconds`, this service's model).
@@ -1433,11 +1434,20 @@ impl Caller {
     /// A long-term access key is left alone: its own principal is the identity it resolved to,
     /// which is read per request rather than recorded at a mint.
     ///
+    /// `now` is the instant the credential is presented at: the going of an identity reaches a
+    /// credential already issued for it one propagation span later, so a credential presented
+    /// before that instant still resolves to the identity its mint recorded
+    /// ([`role_principal_is_withdrawn`]).
+    ///
     /// ONE answer, so the service that RESOLVES a credential refuses the same dead sessions
     /// whichever service it is; what a service then ANSWERS such a request with is its own
     /// published refusal for an access key id that resolves to nothing.
     #[must_use]
-    pub fn principal_is_withdrawn(&self, iam: Option<&IamState>) -> bool {
+    pub fn principal_is_withdrawn(
+        &self,
+        iam: Option<&IamState>,
+        now: ::aws_smithy_types::DateTime,
+    ) -> bool {
         minted_principal(
             &self.identity,
             self.kind,
@@ -1445,7 +1455,7 @@ impl Caller {
             self.role_id.as_deref(),
             self.federating_user_arn.as_deref(),
         )
-        .is_some_and(|minted| minted.is_withdrawn(iam))
+        .is_some_and(|minted| minted.is_withdrawn(iam, now))
     }
 }
 
@@ -1478,13 +1488,13 @@ impl MintedPrincipal {
     /// speaks for nobody — [`role_principal_is_withdrawn`] for a role and
     /// [`user_principal_is_withdrawn`] for a user, which is the one difference between them.
     #[must_use]
-    pub fn is_withdrawn(&self, iam: Option<&IamState>) -> bool {
+    pub fn is_withdrawn(&self, iam: Option<&IamState>, now: ::aws_smithy_types::DateTime) -> bool {
         match self {
             Self::Role { arn, unique_id } => {
-                role_principal_is_withdrawn(iam, arn, unique_id.as_deref())
+                role_principal_is_withdrawn(iam, arn, unique_id.as_deref(), now)
             }
             Self::User { arn, unique_id } => {
-                user_principal_is_withdrawn(iam, arn, unique_id.as_deref())
+                user_principal_is_withdrawn(iam, arn, unique_id.as_deref(), now)
             }
         }
     }
@@ -1669,6 +1679,13 @@ pub fn caller_identity_denies(
 /// holds no role at that ARN any more, or it holds one under another id — a role deleted and
 /// created again under the same name is another principal behind the same ARN.
 ///
+/// WHEN a delete reaches this credential is the account's own record of the going
+/// (`IamState::entity_withdrawal_is_in_force`): the deletion is immediate in those records — the
+/// role reads back as gone and no new session of it is vended — and reaches a credential ALREADY
+/// ISSUED one propagation span later, so the call that immediately follows the delete still
+/// resolves to the session's own identity. A role the account holds under ANOTHER id is a
+/// principal it does not hold at all, which is so from the instant that other one is created.
+///
 /// WHAT THE MINT RECORDED is what withdrawal is measured against. `minted_from` `None` is a
 /// session whose mint read no id at all, because the account's IAM held no record of the role
 /// it vended a session of — a vend this emulator makes rather than refuses — so the account
@@ -1677,6 +1694,8 @@ pub fn caller_identity_denies(
 ///
 /// `iam` is the account's IAM records, or `None` where there are none to read, which
 /// withdraws nothing: an engine carrying no IAM store holds no evidence that a role is gone.
+/// `now` is the instant the credential is presented at, which the propagation span is measured
+/// to.
 ///
 /// ONE answer, so the service that RESOLVES such a credential refuses the same dead sessions
 /// whichever service it is; what a service then ANSWERS such a request with is its own
@@ -1686,6 +1705,7 @@ pub fn role_principal_is_withdrawn(
     iam: Option<&IamState>,
     role_arn: &str,
     minted_from: Option<&str>,
+    now: ::aws_smithy_types::DateTime,
 ) -> bool {
     let Some(iam) = iam else {
         return false;
@@ -1696,8 +1716,9 @@ pub fn role_principal_is_withdrawn(
         return false;
     };
     match resolve_role(iam, role_arn) {
-        // The account holds no role at that ARN at all any more.
-        None => true,
+        // The account holds no role at that ARN at all any more, which withdraws this
+        // credential once that going has reached the services that resolve one.
+        None => iam.entity_withdrawal_is_in_force(role_arn, Some(minted_from), now),
         // It holds one, but not the one this session was minted from.
         Some(held) => minted_from != held.role_id,
     }
@@ -1720,19 +1741,24 @@ pub fn role_principal_is_withdrawn(
 /// found no principal, and the ARN alone then says whether the account still holds it.
 ///
 /// `iam` is the account's IAM records, or `None` where there are none to read, which withdraws
-/// nothing: an engine carrying no IAM store holds no evidence that a user is gone.
+/// nothing: an engine carrying no IAM store holds no evidence that a user is gone. `now` is the
+/// instant the credential is presented at: a delete reaches an already-issued credential one
+/// propagation span later, exactly as it does for a role
+/// ([`role_principal_is_withdrawn`]).
 #[must_use]
 pub fn user_principal_is_withdrawn(
     iam: Option<&IamState>,
     user_arn: &str,
     minted_from: Option<&str>,
+    now: ::aws_smithy_types::DateTime,
 ) -> bool {
     let Some(iam) = iam else {
         return false;
     };
     match held_user_unique_id(iam, user_arn) {
-        // The account holds no user at that ARN at all any more.
-        None => true,
+        // The account holds no user at that ARN at all any more, which withdraws this
+        // credential once that going has reached the services that resolve one.
+        None => iam.entity_withdrawal_is_in_force(user_arn, minted_from, now),
         // It holds one; only an id the mint recorded can show it is a DIFFERENT user.
         Some(held) => minted_from.is_some_and(|minted_from| minted_from != held),
     }
@@ -1770,6 +1796,11 @@ fn held_user_unique_id<'a>(iam: &'a IamState, user_arn: &str) -> Option<&'a str>
 /// clock may end that. The two guards are taken one after the other and never at once — which
 /// is what [`session_minted_principal`] copying the identity out is for.
 ///
+/// WHEN the answer turns is the clock's: the account stops holding the identity at the instant
+/// of the delete, and that going reaches an already-issued credential one propagation span
+/// later ([`MintedPrincipal::is_withdrawn`]), so the call that immediately follows the delete
+/// still resolves while a caller that waits for the refusal observes it.
+///
 /// `false` for every request that presents no session of this engine: an engine carrying no
 /// session registry, a key no session was minted under, a session that stands on no IAM
 /// identity of this account, and every credential whose principal stands.
@@ -1787,8 +1818,20 @@ pub fn credential_principal_is_withdrawn<Eng: Send + Sync + 'static>(
         return false;
     };
     match iam_state(engine) {
-        Some(iam) => minted.is_withdrawn(Some(&iam.lock())),
-        None => minted.is_withdrawn(None),
+        Some(iam) => {
+            // The instant the credential is presented at, read on the emulator's own clock —
+            // the clock the account's record of a deleted entity was stamped from — so the
+            // propagation of a delete is measured against the same reading that recorded it.
+            let now =
+                ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::clock_now(
+                    engine,
+                );
+            minted.is_withdrawn(Some(&iam.lock()), now)
+        }
+        None => minted.is_withdrawn(
+            None,
+            ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::clock_now(engine),
+        ),
     }
 }
 
@@ -1966,6 +2009,10 @@ pub struct ResolvedRole {
     pub role_id: String,
     /// The role name in the case IAM holds it.
     pub role_name: String,
+    /// `Role$Path`, the path IAM filed the role under — which is what says whether the
+    /// account WROTE this role's trust document or the identity service composed it
+    /// ([`authorization_details::trust_document_the_account_cannot_write`]).
+    pub path: String,
     /// `Role$Arn`, the resource a trust-policy decision is made about.
     pub arn: String,
     /// The account the role belongs to.
@@ -1992,6 +2039,7 @@ pub fn resolve_role(iam: &IamState, role_arn: &str) -> Option<ResolvedRole> {
     Some(ResolvedRole {
         role_id: role.role_id.clone(),
         role_name: role.role_name.clone(),
+        path: role.path.clone(),
         arn: role.arn.clone(),
         account: named.account,
         trust_policy: role.assume_role_policy_document.clone(),

@@ -572,14 +572,18 @@ impl SubscriptionRecord {
 pub enum PreconditionFailure {
     /// No subscription with that ARN is stored.
     NotFound,
-    /// The caller's `If-Match` did not equal the record's current eTag.
-    ETagMismatch,
+    /// The caller's `If-Match` did not equal the record's current eTag. Carries the tag the
+    /// request was weighed under, because the refusal names the value it rejected.
+    ETagMismatch {
+        /// The `If-Match` value the request carried, verbatim.
+        rejected: String,
+    },
 }
 
 impl PreconditionFailure {
     /// This failure as the error channel of the operation that asked: `not_found` and
-    /// `conflict` are that operation's own `ResourceNotFoundException` and
-    /// `ConflictException` constructors, handed the refusal the arm states about the `arn`
+    /// `validation` are that operation's own `ResourceNotFoundException` and
+    /// `ValidationException` constructors, handed the refusal the arm states about the `arn`
     /// the request carried ([`subscription_not_found`], [`etag_mismatch`]), and the one the
     /// arm names is handed back.
     ///
@@ -593,11 +597,11 @@ impl PreconditionFailure {
         self,
         arn: &str,
         not_found: impl FnOnce(ResourceNotFoundException) -> Error,
-        conflict: impl FnOnce(ConflictException) -> Error,
+        validation: impl FnOnce(ValidationException) -> Error,
     ) -> Error {
         match self {
             Self::NotFound => not_found(subscription_not_found(arn)),
-            Self::ETagMismatch => conflict(etag_mismatch(arn)),
+            Self::ETagMismatch { rejected } => validation(etag_mismatch(arn, &rejected)),
         }
     }
 }
@@ -681,23 +685,22 @@ pub fn pending_change_refusal(
 }
 
 /// How every `If-Match`-bearing operation refuses a tag that is not the subscription's
-/// current one.
+/// current one: the modelled `ValidationException` (HTTP 400), naming the rejected tag and
+/// the remedy — re-read the subscription for its current tag and retry.
 ///
-/// A request weighed against a version of the record that is no longer its current one is
-/// the trigger the modelled `ConflictException` (HTTP 409) documents for itself: "The
-/// request conflicts with the current state of the resource. This typically occurs when the
-/// `ETag` value in the `If-Match` header does not match the current version of the
-/// subscription. Retrieve the latest version and retry."
-/// (`smithy_query(query="shape", shape="ConflictException")`), so the refusal states that
-/// documented condition and the remedy it names. `resourceId` is `@required` on the shape
-/// and names the subscription whose current version the request lost to, which is what a
-/// client has to re-read before it retries.
-pub fn etag_mismatch(arn: &str) -> ConflictException {
-    ConflictException {
-        message: "The ETag value in the If-Match header does not match the current version of \
-                  the subscription. Retrieve the latest version and retry."
-            .to_string(),
-        resource_id: arn.to_string(),
+/// An `If-Match` that is not the record's current entity tag is a VALUE the caller has to
+/// correct in its own request — re-read the subscription and send the tag it publishes — so
+/// it is the modelled `ValidationException` (HTTP 400), quoting the tag that was rejected so
+/// a caller holding several can tell which one was refused. The modelled
+/// `ConflictException` (HTTP 409) is left for a conflicting state of the subscription
+/// itself, such as a scheduled change already pending on it ([`scheduled_change_pending`]).
+/// `resourceId` is "the identifier of the resource that failed validation"
+/// (`smithy_query(query="shape", shape="ValidationException")`) and names the subscription
+/// whose current version the request has to be re-read for.
+pub fn etag_mismatch(arn: &str, rejected: &str) -> ValidationException {
+    ValidationException {
+        message: format!("Invalid or outdated ETag '{rejected}': retrieve current ETag and retry."),
+        resource_id: Some(arn.to_string()),
     }
 }
 
@@ -875,7 +878,9 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
             .get_mut(arn)
             .ok_or(PreconditionFailure::NotFound)?;
         if record.etag() != if_match {
-            return Err(PreconditionFailure::ETagMismatch);
+            return Err(PreconditionFailure::ETagMismatch {
+                rejected: if_match.to_string(),
+            });
         }
         Ok(record)
     }

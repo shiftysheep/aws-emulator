@@ -11,15 +11,15 @@
 //! templates, and so the one service whose resource the schedule has to be pointed at for
 //! that block to mean anything:
 //!
-//! | member | the API operation it templates |
-//! |---|---|
-//! | `EcsParameters` | Amazon ECS `RunTask` |
-//! | `EventBridgeParameters` | EventBridge `PutEvents` |
-//! | `EventBridgePutEventsV2Parameters` | EventBridge event bus v2 `PutEvents` |
-//! | `EventBridgePutRawEventsParameters` | EventBridge event bus v2 `PutRawEvents` |
-//! | `KinesisParameters` | Amazon Kinesis `PutRecord` |
-//! | `SageMakerPipelineParameters` | Amazon SageMaker `StartPipelineExecution` |
-//! | `SqsParameters` | Amazon SQS `SendMessage` |
+//! | member | the API operation it templates | the target it stands on |
+//! |---|---|---|
+//! | `EcsParameters` | Amazon ECS `RunTask` | an ECS resource |
+//! | `EventBridgeParameters` | EventBridge `PutEvents` | an EventBridge resource |
+//! | `EventBridgePutEventsV2Parameters` | EventBridge event bus v2 `PutEvents` | an event bus of that v2 API |
+//! | `EventBridgePutRawEventsParameters` | EventBridge event bus v2 `PutRawEvents` | an EventBridge resource |
+//! | `KinesisParameters` | Amazon Kinesis `PutRecord` | a Kinesis resource |
+//! | `SageMakerPipelineParameters` | Amazon SageMaker `StartPipelineExecution` | a SageMaker resource |
+//! | `SqsParameters` | Amazon SQS `SendMessage` | an SQS resource |
 //!
 //! WHICH of those operations an occurrence makes is decided by `Target$Arn` — the resource
 //! the schedule delivers to — so a block whose operation belongs to another service
@@ -83,10 +83,6 @@ fn parameters_not_supported(member: &str) -> String {
 /// The vendor is an `Option` so that a block whose operation this service performs for no
 /// target at all can be stated as one, rather than as a second code path: no ARN names a
 /// vendor that is absent, so such a block would be refused on every target.
-///
-/// The vendor of each is the one statement of that namespace this crate already keeps beside
-/// the module that resolves such a target, so a block's service cannot drift from the service
-/// an occurrence of that target actually calls.
 ///
 /// Read off the one `Target` the request built, so a block the caller omitted is not here at
 /// all and nothing is said about it.
@@ -175,8 +171,16 @@ mod tests {
         }
     }
 
+    /// An event bus of the v1 API, whose `PutEvents` `EventBridgeParameters` templates.
+    const V1_BUS: &str = "arn:aws:events:eu-west-2:000000000000:event-bus/orders";
+
+    /// An event bus of the event bus V2 API, in the form that API's own `EventBusArn`
+    /// pattern pins (`event-busv2/<name>/[a-z0-9]{25}`).
+    const V2_BUS: &str =
+        "arn:aws:events:eu-west-2:000000000000:event-busv2/orders/abcdefghijklmnopqrstuvwxy";
+
     /// Each templated block of this model, applied to a target: the member name the API
-    /// spells it with, an ARN whose service that block templates a call on, and how the
+    /// spells it with, an ARN of the target that block templates a call on, and how the
     /// block is put on a target.
     #[allow(clippy::type_complexity)]
     fn blocks() -> Vec<(&'static str, Option<&'static str>, fn(&mut Target))> {
@@ -204,7 +208,7 @@ mod tests {
             ),
             (
                 "EventBridgePutEventsV2Parameters",
-                Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
+                Some(V2_BUS),
                 |target: &mut Target| {
                     target.event_bridge_put_events_v2_parameters =
                         Some(EventBridgePutEventsV2Parameters {
@@ -262,9 +266,9 @@ mod tests {
             .collect()
     }
 
-    /// Every templated block stands on the target whose ARN names the service its own API
-    /// operation belongs to, and on no other — including a UNIVERSAL target, which names
-    /// this service and takes no templated parameters.
+    /// Every templated block stands on the target its own API operation is performed on, and
+    /// on no other — including a UNIVERSAL target, which names this service and takes no
+    /// templated parameters.
     #[test]
     fn a_block_stands_only_on_the_target_its_api_operation_belongs_to() {
         for (member, own_arn, apply) in blocks() {
@@ -293,6 +297,44 @@ mod tests {
                     refusal.as_deref(),
                     Some(parameters_not_supported(member).as_str()),
                     "case {member:?} on {other:?}: expected the block refused, got {refusal:?}"
+                );
+            }
+        }
+    }
+
+    /// The block templating the `PutEvents` of the event bus V2 API stands on an EventBridge
+    /// target, whichever of that service's two event-bus APIs minted the bus — both ARNs
+    /// carry the same vendor — and on no target of another service.
+    #[test]
+    fn the_v2_put_events_block_stands_on_an_eventbridge_target() {
+        // (case, the target's ARN, whether the v2 block stands on it): both bus kinds of the
+        // namespace and a target of another service.
+        let rows: [(&str, &str, bool); 3] = [
+            ("a bus of the v2 API", V2_BUS, true),
+            ("a bus of the API modelled before it", V1_BUS, true),
+            ("a queue", "arn:aws:sqs:eu-west-2:000000000000:q", false),
+        ];
+        for (case, arn, stands) in rows {
+            let mut stated = target(arn);
+            stated.event_bridge_put_events_v2_parameters =
+                Some(EventBridgePutEventsV2Parameters {
+                    detail_type: "Roll-Up".to_string(),
+                    source: "orders.nightly".to_string(),
+                });
+            let refusal = target_parameters_violation(&stated);
+            assert_eq!(
+                refusal.is_none(),
+                stands,
+                "case {case:?} ({arn}): expected it {}, got {refusal:?}",
+                if stands { "admitted" } else { "refused" }
+            );
+            if !stands {
+                assert_eq!(
+                    refusal.as_deref(),
+                    Some(
+                        parameters_not_supported("EventBridgePutEventsV2Parameters").as_str()
+                    ),
+                    "case {case:?}: expected the block named in the refusal, got {refusal:?}"
                 );
             }
         }

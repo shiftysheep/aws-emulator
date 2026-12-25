@@ -166,6 +166,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
 
+        // "The default project is not supported; use the account-level retention storage
+        // operations instead", so the project every account holds without having created one
+        // is a scope this operation will not report for rather than a project to read — the
+        // same refusal the write and the delete of this family answer it with, since the rule
+        // belongs to the member all three carry.
+        if crate::state::names_the_default_project(&input.project_identifier, &region) {
+            return Err(
+                GetProjectDataRetentionStorageErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::DEFAULT_PROJECT_RETENTION_STORAGE_NOT_SUPPORTED
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "Returns ResourceNotFoundException when the project does not exist, is not owned by
         // the calling account, or has no configuration": one error class and one status for
         // the three, but not one missing resource — so the project is resolved FIRST, and only

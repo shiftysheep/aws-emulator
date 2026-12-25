@@ -207,6 +207,35 @@ pub static INVALID_PARAMETER_COMBINATION_SCHEMA: Schema = Schema::new_struct(
     &[&INVALID_PARAMETER_COMBINATION_MESSAGE],
 );
 
+/// The `message` member of the synthetic `InvalidParameterValue` error shape.
+static INVALID_PARAMETER_VALUE_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterValue$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `InvalidParameterValue` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above. It exists
+/// because `InvalidParameterValue` is the error code this control plane answers a member VALUE
+/// outside the domain that member accepts with — a different code from the combination one
+/// beside it, and the code a client branches on.
+pub static INVALID_PARAMETER_VALUE_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterValue",
+        "smithy.framework",
+        "InvalidParameterValue",
+    ),
+    ShapeType::Structure,
+    &[&INVALID_PARAMETER_VALUE_MESSAGE],
+);
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -232,6 +261,10 @@ pub enum Scaffolded<E> {
     /// plane itself answers such a request with. The payload is the same single `message`
     /// member; only the wire code differs from [`Scaffolded::ValidationException`].
     InvalidParameterCombination(ValidationException),
+    /// A member's VALUE is outside the domain that member accepts. HTTP 400 with the error
+    /// code `InvalidParameterValue`, the code this control plane itself answers such a request
+    /// with; the payload is the same single `message` member.
+    InvalidParameterValue(ValidationException),
 }
 
 impl<E> Scaffolded<E> {
@@ -268,6 +301,18 @@ impl<E> Scaffolded<E> {
     pub fn invalid_parameter_combination(message: impl Into<String>) -> Self {
         Self::InvalidParameterCombination(ValidationException::new(message))
     }
+
+    /// Refuse the request with HTTP 400 `InvalidParameterValue`: a member carries a value
+    /// outside the domain that member accepts.
+    ///
+    /// The other of the Query API's common client errors, which no operation's model declares
+    /// either. Reach for it where ONE value is wrong — a capacity outside the range a resource
+    /// scales in, a value off the grid its member admits — and state the value and the rule it
+    /// broke; where each value is acceptable alone and only the combination is not, use
+    /// [`Self::invalid_parameter_combination`].
+    pub fn invalid_parameter_value(message: impl Into<String>) -> Self {
+        Self::InvalidParameterValue(ValidationException::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -277,6 +322,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => std::fmt::Display::fmt(e, f),
             Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
             Self::InvalidParameterCombination(e) => std::fmt::Display::fmt(e, f),
+            Self::InvalidParameterValue(e) => std::fmt::Display::fmt(e, f),
         }
     }
 }
@@ -290,6 +336,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
             Self::InvalidParameterCombination(e) => e.source(),
+            Self::InvalidParameterValue(e) => e.source(),
         }
     }
 }
@@ -305,6 +352,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
             Self::InvalidParameterCombination(e) => e,
+            Self::InvalidParameterValue(e) => e,
         }
     }
 
@@ -314,6 +362,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::InvalidParameterCombination(_) => &INVALID_PARAMETER_COMBINATION_SCHEMA,
+            Self::InvalidParameterValue(_) => &INVALID_PARAMETER_VALUE_SCHEMA,
         }
     }
 
@@ -327,6 +376,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::InvalidParameterCombination(_) => "InvalidParameterCombination",
+            Self::InvalidParameterValue(_) => "InvalidParameterValue",
         }
     }
 
@@ -338,7 +388,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
-            Self::ValidationException(_) | Self::InvalidParameterCombination(_) => 400,
+            Self::ValidationException(_)
+            | Self::InvalidParameterCombination(_)
+            | Self::InvalidParameterValue(_) => 400,
         }
     }
 
@@ -354,6 +406,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // Same reason again; `<Code>InvalidParameterCombination</Code>` comes from
             // `shape_name` above.
             Self::InvalidParameterCombination(_) => None,
+            // Same reason again; `<Code>InvalidParameterValue</Code>` comes from `shape_name`.
+            Self::InvalidParameterValue(_) => None,
         }
     }
 }

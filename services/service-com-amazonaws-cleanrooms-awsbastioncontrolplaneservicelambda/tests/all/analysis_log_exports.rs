@@ -239,8 +239,11 @@ async fn an_analysis_log_export_needs_the_export_ability_the_collaboration_grant
                 "case {case:?}: unexpected reason, got {body}"
             );
             assert!(
-                error_message(&body).contains("StartAnalysisLogExport"),
-                "case {case:?}: the denial names the action it refused, got {}",
+                error_message(&body)
+                    .contains(cleanrooms_state::ABILITY_CAN_EXPORT_QUERY_ANALYSIS_LOG)
+                    && error_message(&body).contains(&membership_id),
+                "case {case:?}: the denial names the refused membership and the ability to \
+                 add, got {}",
                 error_message(&body)
             );
             assert!(
@@ -607,4 +610,275 @@ async fn an_analysis_log_export_is_addressed_under_the_membership_that_started_i
             "case {case:?}: unexpected error code, got {body}"
         );
     }
+}
+
+/// `ListAnalysisLogExports` under `membership_id`, with the query string `query` (already
+/// encoded, without the leading `?`).
+async fn list_exports(emulator: &Emulator, membership_id: &str, query: &str) -> (u16, Value) {
+    let path = if query.is_empty() {
+        format!("/memberships/{membership_id}/analysislogexports")
+    } else {
+        format!("/memberships/{membership_id}/analysislogexports?{query}")
+    };
+    emulator.call("GET", &path, None).await
+}
+
+/// The `analysisLogExportId` of every row a listing reports, in the order it reports them.
+fn listed_ids(body: &Value) -> Vec<String> {
+    body["analysisLogExports"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|row| {
+            row["analysisLogExportId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// RULE: the listing reports the STORED exports of the membership in the path and nothing else
+/// — most recent first, as the operation documents, each row the summary projection of the
+/// stored record, narrowed by whichever of the two documented filters the query carries, and
+/// paged in that one order so a token resumes where the previous page stopped.
+///
+/// The rows differ along what the rule generalises over: which filter the query carries
+/// (none, the analysis, the status, both), which page size it asks for, and which membership
+/// it is addressed under — including one the store does not hold.
+#[tokio::test]
+async fn the_listing_reports_the_stored_exports_of_its_membership() {
+    let emulator = Emulator::new();
+    let membership_id = join(
+        &emulator,
+        "listing",
+        &["CAN_QUERY", "CAN_EXPORT_QUERY_ANALYSIS_LOG"],
+    )
+    .await;
+    let other_membership_id = join(
+        &emulator,
+        "listing-other",
+        &["CAN_QUERY", "CAN_EXPORT_QUERY_ANALYSIS_LOG"],
+    )
+    .await;
+
+    // Nothing started yet: the listing is served and empty, and carries no token.
+    let (status, empty) = list_exports(&emulator, &membership_id, "").await;
+    assert_eq!(
+        status, 200,
+        "case nothing started: expected 200, got {status} with {empty}"
+    );
+    assert!(
+        listed_ids(&empty).is_empty() && empty["nextToken"].is_null(),
+        "case nothing started: expected an empty page with no token, got {empty}"
+    );
+
+    // Two queries under this membership, and exports to three different destinations, so one
+    // query carries two exports and the analysis filter has something to narrow.
+    let first_query = settled_query(&emulator, &membership_id).await;
+    let second_query = settled_query(&emulator, &membership_id).await;
+    let mut started: Vec<(String, String)> = Vec::new();
+    for (analysis_id, prefix) in [
+        (&first_query, "spark-a"),
+        (&first_query, "spark-b"),
+        (&second_query, "spark-c"),
+    ] {
+        let (status, body) = start_export(
+            &emulator,
+            &membership_id,
+            export_request(analysis_id, BUCKET, Some(prefix)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup {prefix:?}: StartAnalysisLogExport must succeed, got {status} with {body}"
+        );
+        started.push((
+            body["analysisLogExport"]["analysisLogExportId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no analysisLogExportId in {body}"))
+                .to_string(),
+            analysis_id.clone(),
+        ));
+    }
+    // One export under the other membership, which no listing of this one may report.
+    let other_query = settled_query(&emulator, &other_membership_id).await;
+    let (status, body) = start_export(
+        &emulator,
+        &other_membership_id,
+        export_request(&other_query, BUCKET, Some("spark-other")),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: the other membership's export must start, got {status} with {body}"
+    );
+    let other_export_id = body["analysisLogExport"]["analysisLogExportId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no analysisLogExportId in {body}"))
+        .to_string();
+
+    // Every export's write is owed; wait for the CONDITION so the status filter is decided by
+    // settled state rather than by how fast the host runs.
+    for (export_id, _) in &started {
+        poll_until_settled(&emulator, &membership_id, export_id).await;
+    }
+    poll_until_settled(&emulator, &other_membership_id, &other_export_id).await;
+
+    // Most recent first: the reverse of the order they were started in.
+    let newest_first: Vec<String> = started
+        .iter()
+        .rev()
+        .map(|(id, _)| id.clone())
+        .collect();
+
+    let first_query_exports: Vec<String> = started
+        .iter()
+        .rev()
+        .filter(|(_, analysis_id)| analysis_id == &first_query)
+        .map(|(id, _)| id.clone())
+        .collect();
+
+    // No bucket is held in this harness, so every write was refused and every export settled
+    // FAILED — which is what the status filter is read against here.
+    let rows: [(&str, String, Vec<String>); 6] = [
+        ("no filter", String::new(), newest_first.clone()),
+        (
+            "the analysis filter",
+            format!("analysisIdentifier={first_query}"),
+            first_query_exports,
+        ),
+        (
+            "the analysis filter on a query with no export",
+            format!("analysisIdentifier={other_query}"),
+            Vec::new(),
+        ),
+        (
+            "the settled status",
+            "status=FAILED".to_string(),
+            newest_first.clone(),
+        ),
+        (
+            "a status no export is in",
+            "status=SUCCESS".to_string(),
+            Vec::new(),
+        ),
+        (
+            "both filters at once",
+            format!("analysisIdentifier={second_query}&status=FAILED"),
+            vec![started[2].0.clone()],
+        ),
+    ];
+
+    for (case, query, expected) in rows {
+        let (status, body) = list_exports(&emulator, &membership_id, &query).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            listed_ids(&body),
+            expected,
+            "case {case:?}: expected {expected:?}, got {body}"
+        );
+    }
+
+    // Each row is the summary projection of the stored export: the members the summary shape
+    // declares, read back from the record the read of that export reports.
+    let (_, listed) = list_exports(&emulator, &membership_id, "").await;
+    for row in listed["analysisLogExports"].as_array().unwrap_or(&Vec::new()) {
+        let export_id = row["analysisLogExportId"].as_str().unwrap_or_default();
+        let (status, read) = get_export(&emulator, &membership_id, export_id).await;
+        assert_eq!(
+            status, 200,
+            "case {export_id:?}: the read must serve the listed export, got {status} with {read}"
+        );
+        let stored = &read["analysisLogExport"];
+        for member in [
+            "analysisLogExportId",
+            "analysisId",
+            "analysisType",
+            "status",
+            "createTime",
+        ] {
+            assert_eq!(
+                row[member], stored[member],
+                "case {export_id:?}: the summary's {member} must be the stored one, got {row} \
+                 against {stored}"
+            );
+        }
+        assert!(
+            row.get("membershipId").is_none() && row.get("resultConfiguration").is_none(),
+            "case {export_id:?}: a summary carries only the members its shape declares, got {row}"
+        );
+    }
+
+    // Paging walks the same order one row at a time, and the last page carries no token.
+    let mut paged: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let query = match &token {
+            Some(next) => format!("maxResults=1&nextToken={next}"),
+            None => "maxResults=1".to_string(),
+        };
+        let (status, page) = list_exports(&emulator, &membership_id, &query).await;
+        assert_eq!(
+            status, 200,
+            "case paging: expected 200, got {status} with {page}"
+        );
+        let ids = listed_ids(&page);
+        assert!(
+            ids.len() <= 1,
+            "case paging: a page of one carries at most one row, got {page}"
+        );
+        paged.extend(ids);
+        token = page["nextToken"].as_str().map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+        assert!(
+            paged.len() <= newest_first.len(),
+            "case paging: the walk must terminate, got {paged:?}"
+        );
+    }
+    assert_eq!(
+        paged, newest_first,
+        "case paging: paging must walk the listing's own order, got {paged:?}"
+    );
+
+    // The other membership reports only its own export.
+    let (status, theirs) = list_exports(&emulator, &other_membership_id, "").await;
+    assert_eq!(
+        status, 200,
+        "case the other membership: expected 200, got {status} with {theirs}"
+    );
+    assert_eq!(
+        listed_ids(&theirs),
+        vec![other_export_id],
+        "case the other membership: a listing reports only its own exports, got {theirs}"
+    );
+
+    // A membership the store does not hold reaches no listing at all.
+    let (status, refused) = list_exports(&emulator, ABSENT_UUID, "").await;
+    assert_eq!(
+        status, 404,
+        "case a membership nothing holds: expected 404, got {status} with {refused}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "ResourceNotFoundException",
+        "case a membership nothing holds: unexpected error code, got {refused}"
+    );
+
+    // A token no page of this listing handed out is refused rather than silently restarting.
+    let (status, refused) = list_exports(&emulator, &membership_id, "nextToken=00").await;
+    assert_eq!(
+        status, 400,
+        "case an unknown token: expected 400, got {status} with {refused}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "ValidationException",
+        "case an unknown token: unexpected error code, got {refused}"
+    );
 }

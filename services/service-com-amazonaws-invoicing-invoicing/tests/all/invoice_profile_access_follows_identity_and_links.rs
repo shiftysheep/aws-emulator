@@ -5,20 +5,22 @@
 //! awsJson1_0 body, through the same `MultiServiceRouter` the production router uses).
 //!
 //! The rule under test: the operation answers for
+//! the account the request is SIGNED FOR and for
 //! the LINKED accounts of the requester's organization, and for nothing else — "the accounts
 //! must be linked accounts under the
 //! requester management account organization"
 //! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes the read to the
-//! requester's own organization AND to the accounts LINKED into it, where the MANAGEMENT account
-//! the request is signed for is no linked account:
-//! a stored link is the whole of the decision for every account id, the caller's own included.
+//! requester's own organization, which the account
+//! the request is signed for is inside whatever this service holds:
+//! a stored link is the whole of the decision for every OTHER account id.
 //!
 //! The assertion is a COMPARISON, which is what pins what the identity decides and what it does
 //! not: each row puts ONE subject account into a role in this service's state,
 //! and drives that row twice — once with the account the caller authenticates as as the
 //! subject, once with an ordinary account id — then requires each answer to be the one the rule
 //! calls for, down to the status, the error code, the reported profiles and the refusal
-//! message, with the subject's own id masked, and requires the two to AGREE in every role. A
+//! message, with the subject's own id masked, and requires the two to AGREE in exactly the roles
+//! that link the subject and to DIFFER in the rest, where only the identity admits it. A
 //! row's rows
 //! differ along the role state gives the subject
 //! (named nowhere, an invoice unit's `InvoiceReceiver`, a rule's sole `LinkedAccounts` entry,
@@ -204,7 +206,7 @@ const ROLES: [Role; 7] = [
 
 impl Role {
     /// Whether the role LINKS the subject into the requester's organization, which is what
-    /// makes an account readable — the caller's own account included.
+    /// makes an account other than the caller's own readable.
     fn links_the_subject(self) -> bool {
         matches!(
             self,
@@ -398,11 +400,10 @@ fn required(requested: &[String], subject: &str, subject_is_readable: bool) -> A
     }
 }
 
-/// RULE: the identity the request is signed for admits NO account of its own accord, its own
-/// included — so the
-/// caller's own account is answered in exactly the roles whose stored configuration links it,
-/// which is where a
-/// structurally identical ordinary account id is answered too, and refused by name in the rest.
+/// RULE: the identity the request is signed for admits its OWN account and no other — so the
+/// caller's own account is answered in EVERY role, including the ones where a
+/// structurally identical ordinary account id is refused by name, and the two answers agree in
+/// exactly the roles whose stored configuration links the subject.
 #[tokio::test]
 async fn the_callers_own_account_is_answered_whatever_role_an_ordinary_id_needs_a_link_for() {
     let ordinary = account(11);
@@ -425,12 +426,12 @@ async fn the_callers_own_account_is_answered_whatever_role_an_ordinary_id_needs_
                 .collect();
             let as_ordinary = answer(&ordinary_router, &for_ordinary, &ordinary).await;
 
-            // The account the request is signed for is readable in exactly the roles that
-            // LINK it: the identity admits nothing a configuration has not.
-            let expected = required(&requested, &own, role.links_the_subject());
+            // The account the request is signed for is readable in every role: the identity
+            // admits it whatever a configuration holds.
+            let expected = required(&requested, &own, true);
             assert_eq!(
                 as_own, expected,
-                "case {label}: the account the caller authenticates as is answered as its \
+                "case {label}: the account the caller authenticates as is answered whatever its \
                  configuration says, expected {expected:?}, got {as_own:?}"
             );
             let expected_ordinary =
@@ -441,20 +442,29 @@ async fn the_callers_own_account_is_answered_whatever_role_an_ordinary_id_needs_
                  configuration says, expected {expected_ordinary:?}, got {as_ordinary:?} for \
                  {ordinary}"
             );
-            // And the two agree in EVERY role: the identity adds nothing to what a
-            // configuration gave.
-            assert_eq!(
-                as_own, as_ordinary,
-                "case {label}: the caller's own account and {ordinary} are answered alike in \
-                 the same role, got {as_own:?} for the caller's own account and \
-                 {as_ordinary:?} for {ordinary}"
-            );
+            // The two agree in exactly the roles that LINK the subject, and differ in the rest:
+            // there the identity is the whole of what admits the caller's own account.
+            if role.links_the_subject() {
+                assert_eq!(
+                    as_own, as_ordinary,
+                    "case {label}: a linked subject is answered alike whichever account it is, \
+                     got {as_own:?} for the caller's own account and {as_ordinary:?} for \
+                     {ordinary}"
+                );
+            } else {
+                assert_ne!(
+                    as_own, as_ordinary,
+                    "case {label}: an unlinked ordinary id is refused where the caller's own \
+                     account is answered, got {as_own:?} for both"
+                );
+            }
         }
     }
 }
 
-/// RULE, the state half: a configuration is what admits an account id, the caller's
-/// own included — so such an id is refused before a create links it and reported after; and the
+/// RULE, the state half: a configuration is what admits an account id other than the caller's
+/// own — so such an id is refused before a create links it and reported after, while the
+/// caller's own account is reported throughout; and the
 /// read itself changes nothing, so neither answer moves without a write.
 #[tokio::test]
 async fn a_create_is_what_admits_an_account_other_than_the_callers_own() {
@@ -463,21 +473,18 @@ async fn a_create_is_what_admits_an_account_other_than_the_callers_own() {
     let ordinary = account(11);
     let refusal =
         format!("Account {own} is not authorized to access resources for account {ordinary}");
-    let own_refusal =
-        format!("Account {own} is not authorized to access resources for account {own}");
 
-    // A bare organization links no account, so the account the caller authenticates as is
-    // refused by name too; repeating the read answers identically.
+    // A bare organization links no account, and the account the caller authenticates as is
+    // answered all the same; repeating the read answers identically.
     let first = batch_get(&router, std::slice::from_ref(&own)).await;
     assert_eq!(
-        first.0, 403,
-        "case bare organization: expected HTTP 403 for the caller's own account, got {first:?}"
+        first.0, 200,
+        "case bare organization: expected HTTP 200 for the caller's own account, got {first:?}"
     );
     assert_eq!(
-        error_text(&first.1),
-        own_refusal,
-        "case bare organization, the caller's own account: expected the message \
-         {own_refusal:?}, got {:?}",
+        first.1.get("Profiles"),
+        Some(&json!([{"AccountId": own}])),
+        "case bare organization, the caller's own account: expected one profile for it, got {:?}",
         first.1
     );
     assert_eq!(
@@ -544,8 +551,8 @@ async fn a_create_is_what_admits_an_account_other_than_the_callers_own() {
         admitted.1
     );
 
-    // The caller's own id is answered once a create NAMES it: a configuration is what admits
-    // it, exactly as for the ordinary id above.
+    // A create that NAMES the caller's own id changes nothing about it: the identity already
+    // admitted it, so the answer is the one the bare organization gave.
     create_unit(
         &router,
         "also-names-the-callers-own-account",

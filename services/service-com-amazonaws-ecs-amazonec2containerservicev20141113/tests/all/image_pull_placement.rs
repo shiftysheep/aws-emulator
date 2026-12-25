@@ -106,7 +106,16 @@ const CANNOT_PULL: &str = "CannotPullContainerError";
 /// what these rows are about is the PATH to the registry: an image the registry does not
 /// hold cannot be fetched from any placement.
 pub(crate) fn ecr_image() -> String {
-    format!("{ACCOUNT}.dkr.ecr.{SIGNED_REGION}.amazonaws.com/{ECR_REPOSITORY}:{ECR_TAG}")
+    ecr_image_in(SIGNED_REGION)
+}
+
+/// The same reference into the registry of `region` rather than of the signed Region: one
+/// registry per Region, each named by the host a pull dials
+/// (`<account>.dkr.ecr.<region>.amazonaws.com`), which is what a reference that addresses
+/// ANOTHER Region's registry carries
+/// ([`crate::registry_region_decides_the_endpoint_path`] tables those).
+pub(crate) fn ecr_image_in(region: &str) -> String {
+    format!("{ACCOUNT}.dkr.ecr.{region}.amazonaws.com/{ECR_REPOSITORY}:{ECR_TAG}")
 }
 
 /// The repository of this account's registry the rows below pull from.
@@ -175,7 +184,7 @@ fn zone(suffix: &str) -> String {
 }
 
 /// One subnet of `vpc_id`, created over the wire.
-async fn subnet(
+pub(crate) async fn subnet(
     router: &MultiServiceRouter,
     vpc_id: &str,
     cidr_block: &str,
@@ -238,7 +247,12 @@ async fn default_route(
 }
 
 /// One VPC endpoint of `vpc_id` for the service `service`, of `endpoint_type`.
-async fn vpc_endpoint(
+///
+/// `service` is the SERVICE's own labels: an endpoint is created for the endpoint service of
+/// one Region, which this names in the signed Region. A suite about which Region's endpoints
+/// carry which registry's pull names another Region's instead
+/// ([`vpc_endpoint_of_region`]).
+pub(crate) async fn vpc_endpoint(
     router: &MultiServiceRouter,
     vpc_id: &str,
     subnet_id: &str,
@@ -246,7 +260,24 @@ async fn vpc_endpoint(
     endpoint_type: &str,
     case: &str,
 ) {
-    let service_name = format!("com.amazonaws.{SIGNED_REGION}.{service}");
+    vpc_endpoint_of_region(router, vpc_id, subnet_id, SIGNED_REGION, service, endpoint_type, case)
+        .await;
+}
+
+/// The same, for the endpoint service of `region`: `VpcEndpoint$serviceName` is "the name of the
+/// service to which the endpoint is associated" and an AWS endpoint service is one Region's,
+/// spelled `com.amazonaws.<region>.<service>`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn vpc_endpoint_of_region(
+    router: &MultiServiceRouter,
+    vpc_id: &str,
+    subnet_id: &str,
+    region: &str,
+    service: &str,
+    endpoint_type: &str,
+    case: &str,
+) {
+    let service_name = format!("com.amazonaws.{region}.{service}");
     let mut params: Vec<(&str, &str)> = vec![
         ("VpcId", vpc_id),
         ("ServiceName", &service_name),
@@ -401,7 +432,12 @@ pub(crate) async fn network(router: &MultiServiceRouter) -> Network {
 /// Fargate revision whose image is held in Amazon ECR and that names none could be pulled by
 /// nobody, which `RegisterTaskDefinition` refuses — and what these rows are about is the
 /// PATH from the placement to the registry, which is decided after the pull has a principal.
-async fn register(router: &MultiServiceRouter, family: &str, image: &str, case: &str) {
+pub(crate) async fn register(
+    router: &MultiServiceRouter,
+    family: &str,
+    image: &str,
+    case: &str,
+) {
     ok(
         router,
         "RegisterTaskDefinition",

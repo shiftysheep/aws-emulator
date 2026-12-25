@@ -189,7 +189,11 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
         "L-7E62C088",
         "DeletePlatformApplication Transactions per Second",
     ),
-    ("sns", "L-F6A3071A", "PublishBatch Transactions per Second"),
+    (
+        "sns",
+        "L-9D5EC8F7",
+        "PublishBatch Transactions per Second",
+    ),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes a binding above

@@ -107,11 +107,11 @@ pub enum MemoryRefusal {
 /// Two reads, in the order the AgentCore planes themselves keep: the container exists only
 /// because the control plane created it, so EXISTENCE comes from the record that plane
 /// writes for the data plane ([`memory_state::holds_memory`]) — a container whose deletion
-/// has been accepted is no longer held, which is what makes a deleted memory a missing one
-/// rather than a request fault. Its STATUS then comes from the control plane's own record,
-/// because the member is documented as naming a resource that "must exist in your account
-/// and be in the ACTIVE state", and a container the clock still owes its transition is not
-/// one a retrieval can read.
+/// has been accepted is no longer held, so a retrieval naming it names a memory the account
+/// does not hold, exactly as one never created does. Its STATUS then comes from the control
+/// plane's own record, because the member is documented as naming a resource that "must exist
+/// in your account and be in the ACTIVE state", and a container the clock still owes its
+/// transition is not one a retrieval can read.
 ///
 /// READ-ONLY: neither plane's state is changed by resolving a memory.
 pub fn resolve_active_memory<Eng: Send + Sync + 'static>(
@@ -140,17 +140,18 @@ pub fn resolve_active_memory<Eng: Send + Sync + 'static>(
     Ok(())
 }
 
-/// The `ResourceNotFoundException` message a retrieval naming a memory the account does not
-/// hold is refused with.
+/// The `ValidationException` message a retrieval naming a memory the account does not hold
+/// is refused with: the memory the member named, and the account it was looked for in.
 ///
-/// The OWNING plane's own sentence for that resource
-/// ([`memory_state::resource_not_found_message`]): a memory container belongs to AgentCore,
-/// so a caller reads the same account of a container that is not there whichever surface it
-/// asked — this one or the AgentCore API itself. The identifier the request carried fills the
-/// one variable part.
+/// RECORDED, not modelled: naming an unresolvable memory is a fault in the REQUEST's own
+/// member rather than a report about a missing resource of this operation, so the refusal is
+/// the input-validation class and carries this sentence. Its fixed text is `Memory resource `
+/// and ` not found in account `; the two variable parts are the identifier the request
+/// carried and the account the caller acts in, both read from the call rather than from any
+/// one run.
 #[must_use]
-pub fn memory_not_found_message(memory_id: &str) -> String {
-    memory_state::resource_not_found_message(memory_state::NotFoundResource::Memory, memory_id)
+pub fn memory_not_found_message(memory_id: &str, account_id: &str) -> String {
+    format!("Memory resource {memory_id} not found in account {account_id}")
 }
 
 /// The `ValidationException` message a retrieval naming a memory that is not ACTIVE is

@@ -24,6 +24,9 @@
 //!   mapping of template sections — a sequence or a scalar at the top level, or a section
 //!   stated as something other than the mapping that section is
 //!   ([`super::template::section_map`]);
+//! * the `Parameters` section's own declarations are held to the template format: a name that
+//!   is not alphanumeric, and a `Type` the service does not publish, are both refused from the
+//!   document alone;
 //! * the `AWS::LanguageExtensions` directives are functions only that transform defines, so
 //!   a template using one without declaring it is refused — and `Fn::ForEach` is refused in
 //!   a section the transform does not define it for;
@@ -35,7 +38,10 @@
 //!   an attribute off a resource the template does not declare is reported for the FUNCTION
 //!   instance that read it, as is an `Fn::Sub` whose dotted `${Name.Attribute}` reference
 //!   names no resource attribute at all ([`substitution_attribute_refusal`], which the
-//!   operations that only SUMMARISE a template are held to as well);
+//!   operations that only SUMMARISE a template are held to as well) — and an `Fn::Sub`
+//!   variable whose name carries a character a variable name may not is refused for that
+//!   spelling before what it refers to is asked about
+//!   ([`substitution_variable_refusal`]);
 //! * a `DependsOn` naming a logical id the `Resources` section does not declare is an
 //!   unresolved dependency too — the creation order it asks for cannot be resolved, and that
 //!   is decided from the document before anything is provisioned;
@@ -166,6 +172,19 @@ fn pass(
     if let Some(message) = parameter_name_refusal(&document) {
         return Some(message);
     }
+    // ...and the `Type` it is declared with is one of the published parameter types: a
+    // declaration naming any other type declares no parameter at all, which is a question
+    // about the DOCUMENT and so is answered before any value of it is judged
+    // ([`super::parameter_constraints::declared_types`]).
+    if let Some(message) = parameter_type_refusal(body) {
+        return Some(message);
+    }
+    // ...and the constraint members it states are spelled as that member is: `AllowedValues`
+    // "an array containing the list of values allowed for the parameter", so a declaration
+    // stating it as anything else states no allowed values at all.
+    if let Some(message) = allowed_values_refusal(&document) {
+        return Some(message);
+    }
     // Every value IN FORCE is held to its own declaration: the `Parameters` section is the
     // template's input contract, so a value outside what the declaration admits — one the
     // request supplied, or the declaration's own `Default` where it supplied none, since both
@@ -204,6 +223,11 @@ fn pass(
         return Some(message);
     }
     if let Some(message) = arity_refusal(&template) {
+        return Some(message);
+    }
+    // A substitution's VARIABLES are held to the characters a variable name may carry before
+    // what any of them refers to is asked about ([`substitution_variable_refusal`]).
+    if let Some(message) = substitution_variable_refusal(&template) {
         return Some(message);
     }
     if let Some(message) = unresolved_refusal(&template) {
@@ -248,6 +272,60 @@ fn parameter_name_refusal(document: &Value) -> Option<String> {
         "Template format error: Parameter name {name} is non alphanumeric."
     ))
 }
+
+/// `Some(message)` for a `Parameters` entry declaring a `Type` the service does not publish,
+/// naming that type as the template spelled it; `None` where every declaration names a
+/// published one ([`super::parameter_constraints::declared_types`] owns which those are).
+///
+/// The declarations are read in the order the BODY states them, so the one reported is the
+/// first the author wrote; a declaration stating no `Type` at all states no unrecognised one
+/// either, and a body this reader will not read is a template-FORM question answered elsewhere.
+fn parameter_type_refusal(body: &str) -> Option<String> {
+    let declared = template::parse(body)?;
+    let declared_order = super::declaration_order::as_declared(
+        body,
+        super::declaration_order::PARAMETERS,
+        &declared.parameters,
+        |parameter| parameter.key.as_str(),
+    );
+    declared_order.iter().find_map(|parameter| {
+        let declared_type = parameter.declared_type.as_deref()?;
+        (!super::parameter_constraints::declared_types::recognised(declared_type))
+            .then(|| super::parameter_constraints::declared_types::unrecognized(declared_type))
+    })
+}
+
+/// `Some(message)` for a `Parameters` entry stating an `AllowedValues` that is not a list:
+/// "AllowedValues: an array containing the list of values allowed for the parameter", so a
+/// declaration stating it as a scalar or a mapping states no allowed values at all, which the
+/// template format refuses in words of its own — fixed text, naming the member rather than the
+/// declaration, exactly as the service words it.
+///
+/// A member stated EMPTY (a YAML key with nothing under it) states no constraint rather than a
+/// wrong one, as an empty section does ([`template::section_map`]).
+fn allowed_values_refusal(document: &Value) -> Option<String> {
+    let parameters = document.get(PARAMETERS)?.as_object()?;
+    parameters
+        .values()
+        .any(|declaration| {
+            declaration
+                .get(ALLOWED_VALUES)
+                .is_some_and(|stated| !stated.is_array() && !stated.is_null())
+        })
+        .then(|| ALLOWED_VALUES_NOT_A_LIST.to_string())
+}
+
+/// The `Parameters` section, whose entries are the template's parameter declarations.
+const PARAMETERS: &str = "Parameters";
+
+/// The member of a parameter declaration that states "an array containing the list of values
+/// allowed for the parameter".
+const ALLOWED_VALUES: &str = "AllowedValues";
+
+/// How the service refuses a declaration stating that member as something other than an array.
+/// FIXED text: nothing of the template reaches it.
+const ALLOWED_VALUES_NOT_A_LIST: &str =
+    "Template format error: Every AllowedValues member must be a list.";
 
 /// What an expression inside a template resolves against where the REQUEST decides it.
 struct Resolution<'a> {
@@ -845,6 +923,78 @@ fn supplied(
         supplied.contains_key(name)
             || reference.is_some_and(|reference| supplied.contains_key(reference))
     })
+}
+
+/// `Some(message)` for an `Fn::Sub` anywhere in `template` naming a variable whose spelling
+/// the function does not admit: a `${…}` is a VARIABLE NAME, and the characters a name carries
+/// are the alphanumeric ones plus `_`, `.` and `:` — the separators the names it may stand for
+/// are built from (a logical id, a parameter's name, the `${Name.Attribute}` reading of an
+/// attribute, and a pseudo parameter's `AWS::`-qualified name).
+///
+/// So a `${…}` carrying any other character names nothing the function could substitute, which
+/// is a question about the SOURCE STRING's own spelling: it is answered before what the name
+/// refers to is asked about, exactly as an intrinsic's arity is answered before its arguments
+/// are resolved. A `${!…}` is the documented literal escape ("to write a dollar sign and curly
+/// braces so that it isn't interpreted") and names no variable at all, which is why the reader
+/// of the source string does not report one ([`template::substitution_names`]).
+///
+/// Read over the same sections every other rule of this pass reads ([`sections`]), so a
+/// variable in any of them is reported.
+pub fn substitution_variable_refusal(template: &Template) -> Option<String> {
+    sections(template).find_map(|(_, node)| substitution_variable_in(&node, 0))
+}
+
+/// How the service refuses a variable name carrying a character it does not admit. FIXED text,
+/// naming the characters a name may carry: nothing of the template reaches it.
+const SUBSTITUTION_VARIABLE_CHARACTERS: &str =
+    "Template error: variable names in Fn::Sub syntax must contain only alphanumeric \
+     characters, underscores, periods, and colons";
+
+/// Whether every character of one `${…}` variable name is one a name may carry.
+fn well_spelled_variable(variable: &str) -> bool {
+    variable
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | ':'))
+}
+
+/// [`substitution_variable_refusal`] over one node.
+fn substitution_variable_in(node: &Value, depth: usize) -> Option<String> {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return None;
+    }
+    match node {
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| substitution_variable_in(item, depth + 1)),
+        Value::Object(members) => members.iter().find_map(|(key, member)| {
+            if key == template::FN_SUB {
+                if let Some(message) = variable_spelling_refusal(member) {
+                    return Some(message);
+                }
+            }
+            substitution_variable_in(member, depth + 1)
+        }),
+        _ => None,
+    }
+}
+
+/// `Some(message)` for one `Fn::Sub` whose source string names a variable the function does not
+/// admit the spelling of.
+///
+/// The substitution's own variable map is NOT consulted: a key of that map supplies a variable
+/// by the name the source string spells, so a name the source string may not spell is one the
+/// map cannot supply either.
+fn variable_spelling_refusal(argument: &Value) -> Option<String> {
+    // "Fn::Sub: [ String, { Var1Name: Var1Value, ... } ]", or the string on its own.
+    let source = match argument {
+        Value::String(source) => source.as_str(),
+        Value::Array(parts) => parts.first()?.as_str()?,
+        _ => return None,
+    };
+    template::substitution_names(source)
+        .into_iter()
+        .find(|(name, path)| !well_spelled_variable(path.as_deref().unwrap_or(name)))
+        .map(|_| SUBSTITUTION_VARIABLE_CHARACTERS.to_string())
 }
 
 /// `Some(message)` for an `Fn::Sub` anywhere in `template` whose dotted reference names no

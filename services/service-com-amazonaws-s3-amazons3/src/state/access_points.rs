@@ -93,6 +93,16 @@ pub struct AccessPointRoute {
     /// an access point carrying no policy — which is what it carries when it is created and
     /// again once `DeleteAccessPointPolicy` removes one.
     pub policy: Option<String>,
+    /// The SCOPE access through this access point is confined to — the object prefixes and
+    /// the API operations the last `PutAccessPointScope` (or the create) named — and `None`
+    /// for an access point carrying none, which is what it carries when it is created without
+    /// one and again once `DeleteAccessPointScope` clears it.
+    ///
+    /// A restriction on the DATA PATH and not a document, like [`Self::vpc_id`] beside it: it
+    /// decides every request addressed to the access point, so the store that serves that path
+    /// is where it is held and [`super::access_point_scope`] is where the rule it decides by
+    /// lives.
+    pub scope: Option<access_point_scope::AccessPointScope>,
 }
 
 impl AccessPointRoute {
@@ -111,6 +121,19 @@ impl AccessPointRoute {
     /// to — its network origin being `VPC` rather than `Internet` (see [`Self::vpc_id`]).
     pub fn confined_to_a_vpc(&self) -> bool {
         self.vpc_id.is_some()
+    }
+
+    /// The object key `resource` names within the bucket this access point fronts, and `None`
+    /// for a resource naming the bucket itself or one this access point does not front.
+    ///
+    /// `resource` is the bucket-scoped ARN an operation of this service asks about —
+    /// `arn:aws:s3:::<bucket>` or `arn:aws:s3:::<bucket>/<key>` — so the key every decision
+    /// about this path is taken over is read off the resource that decision names, the way
+    /// [`Self::resource_for`] reads it.
+    pub fn key_addressed<'r>(&self, resource: &'r str) -> Option<&'r str> {
+        resource
+            .strip_prefix(bucket_arn(&self.bucket).as_str())?
+            .strip_prefix('/')
     }
 
     /// The first label of this access point's endpoint host: `<name>-<account-id>`.
@@ -227,6 +250,27 @@ impl ComAmazonawsS3Amazons3State {
         }
     }
 
+    /// Put `scope` on the access point whose ARN is `arn` — what a `PutAccessPointScope` (or
+    /// the create that named one) stored, or `None` for one a `DeleteAccessPointScope`
+    /// cleared — reporting whether this store held that access point.
+    ///
+    /// Written by the service that owns the resource, so the restriction is in force on the
+    /// data path from the moment that call returns, exactly as a policy is
+    /// ([`Self::set_access_point_policy`]).
+    pub fn set_access_point_scope(
+        &mut self,
+        arn: &str,
+        scope: Option<access_point_scope::AccessPointScope>,
+    ) -> bool {
+        match self.access_points.get_mut(arn) {
+            Some(route) => {
+                route.scope = scope;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Whether any access point this store holds a route for is ATTACHED TO the bucket named
     /// `bucket` — that is, fronts it ([`AccessPointRoute::bucket`]).
     ///
@@ -323,6 +367,7 @@ mod tests {
             bucket: bucket.to_string(),
             vpc_id: None,
             policy: None,
+            scope: None,
         }
     }
 

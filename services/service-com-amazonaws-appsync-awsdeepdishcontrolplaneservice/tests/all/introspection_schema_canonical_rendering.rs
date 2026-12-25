@@ -278,9 +278,10 @@ async fn the_sdl_is_the_canonical_printing_of_the_type_system() {
     }
 }
 
-/// RULES 1 and 2, over a description and a directive definition: a described definition
-/// carries its description, the schema's own directive definition is part of the document,
-/// and a call that DECLINES the schema's directives is answered with the type system alone.
+/// RULES 1 and 2, over a description and a directive definition: a MEMBER's description is
+/// carried (a type definition's own is not kept at all), the schema's own directive
+/// definition is part of the document, and a call that DECLINES the schema's directives is
+/// answered with the type system alone.
 #[tokio::test]
 async fn the_canonical_printing_states_descriptions_and_directive_definitions() {
     let router = router();
@@ -297,11 +298,12 @@ async fn the_canonical_printing_states_descriptions_and_directive_definitions() 
 
     // The directives are part of the schema a call that does not decline them reads — the
     // definition the document writes and the directive written on the field — and a call
-    // that names no flag is such a call.
+    // that names no flag is such a call. The description the document writes in front of the
+    // TYPE is no part of it: AppSync keeps none for a type a caller states, while the one in
+    // front of its field is the field's own.
     let with_directives = concat!(
         "schema {\n  query: Query\n}\n\n",
         "directive @auth(level: String! = \"owner\") repeatable on FIELD_DEFINITION\n\n",
-        "\"The queries this API serves.\"\n",
         "type Query {\n",
         "  \"The greeting.\"\n",
         "  hello: String @auth(level : \"anyone\")\n",
@@ -318,11 +320,11 @@ async fn the_canonical_printing_states_descriptions_and_directive_definitions() 
     }
 
     // A call that DECLINES them is answered with the type system alone: no definition, and
-    // no directive on any member — while the descriptions, which are no directive, stay.
+    // no directive on any member — while the members' descriptions, which are no directive,
+    // stay.
     let declined = read_schema(&router, &api_id, "format=SDL&includeDirectives=false").await;
     let without_directives = concat!(
         "schema {\n  query: Query\n}\n\n",
-        "\"The queries this API serves.\"\n",
         "type Query {\n",
         "  \"The greeting.\"\n",
         "  hello: String\n",

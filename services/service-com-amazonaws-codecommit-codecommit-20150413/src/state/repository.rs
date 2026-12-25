@@ -57,8 +57,66 @@ impl Repository {
         }
     }
 
+    /// Point `branch` at the commit a call WROTE ON IT, and record the move on every
+    /// OPEN pull request that reads from that branch.
+    ///
+    /// The entry point of every call whose own change is a COMMIT on a branch —
+    /// `PutFile`, `CreateCommit`, `DeleteFile` and the merges, each of which takes a
+    /// `branchName` and leaves it at the commit it wrote. What such a call changes is
+    /// the branch's TIP, so the triggers it runs and the record they deliver report an
+    /// update of that branch's reference, whether or not the commit it wrote is the one
+    /// that establishes the branch of a repository that held none
+    /// ([`reference_changes::ReferenceWrite::Commit`]).
+    ///
+    /// Everything else about the write is [`Repository::write_branch_tip`]'s, the one
+    /// place both entry points lead to.
+    #[must_use = "a write of a reference runs the repository's triggers and publishes \
+                  the event and the pull-request changes it recorded"]
+    pub fn commit_on_branch(
+        &mut self,
+        branch: &str,
+        commit_id: &str,
+        at: SystemTime,
+        actor: Option<&str>,
+    ) -> reference_changes::ReferenceChange {
+        self.write_branch_tip(
+            branch,
+            commit_id,
+            reference_changes::ReferenceWrite::Commit,
+            at,
+            actor,
+        )
+    }
+
     /// Point `branch` at `commit_id`, and record the move on every OPEN pull
     /// request that reads from that branch.
+    ///
+    /// The entry point of every call whose own change IS the reference — `CreateBranch`,
+    /// and the git transport's push of a ref name, which carries the object name the ref
+    /// moved from — so the triggers it runs and the record they deliver report the
+    /// creation of a reference the repository did not hold, and the move of one it did
+    /// ([`reference_changes::ReferenceWrite::Reference`]). A call that writes a COMMIT on
+    /// the branch enters through [`Repository::commit_on_branch`] instead; both lead to
+    /// [`Repository::write_branch_tip`], where everything else about the write is.
+    #[must_use = "a write of a reference runs the repository's triggers and publishes \
+                  the event and the pull-request changes it recorded"]
+    pub fn set_branch_tip(
+        &mut self,
+        branch: &str,
+        commit_id: &str,
+        at: SystemTime,
+        actor: Option<&str>,
+    ) -> reference_changes::ReferenceChange {
+        self.write_branch_tip(
+            branch,
+            commit_id,
+            reference_changes::ReferenceWrite::Reference,
+            at,
+            actor,
+        )
+    }
+
+    /// What both entry points above do, told which class of change the CALL is.
     ///
     /// The ONE place a branch tip is set, because moving a branch moves more
     /// than the reference: "If the pull request branch is updated by a push
@@ -83,12 +141,19 @@ impl Repository {
     /// ([`reference_changes`]). This is the one place that knows both which pull
     /// requests the move updated and which reference moved how, so it is where all three
     /// are rendered. A move that changed nothing answers nothing.
-    #[must_use = "a write of a reference runs the repository's triggers and publishes \
-                  the event and the pull-request changes it recorded"]
-    pub fn set_branch_tip(
+    ///
+    /// `write` is what the CALL's own change to the reference is
+    /// ([`reference_changes::ReferenceWrite`]), which is the class of event the triggers
+    /// in scope for it run on and report: a call that writes the reference itself, or a
+    /// call that writes a COMMIT on the branch. The reference's own transition, which is
+    /// what the published event names, is read off the commit the reference held instead,
+    /// so a commit that establishes a branch is published as a reference that came into
+    /// existence while the trigger it runs reports the branch tip it moved.
+    fn write_branch_tip(
         &mut self,
         branch: &str,
         commit_id: &str,
+        write: reference_changes::ReferenceWrite,
         at: SystemTime,
         actor: Option<&str>,
     ) -> reference_changes::ReferenceChange {
@@ -191,20 +256,28 @@ impl Repository {
         // each trigger in scope for this write owes its destination, read off the
         // configuration the repository holds, and the event the reference's own move
         // is published as onto the account's default event bus
-        // ([`reference_changes::ReferenceChange::publish_detached`]). A reference the
-        // repository did not hold before is a `createReference` write; one that moved
-        // from another commit is an `updateReference` write.
-        let event = match previous {
+        // ([`reference_changes::ReferenceChange::publish_detached`]).
+        //
+        // The two are read off the write differently, because they answer different
+        // questions. What a TRIGGER runs on and reports is the change this CALL made
+        // ([`reference_changes::ReferenceWrite`]): a commit written on a branch moves
+        // that branch's tip, which is an update whether or not the branch had a tip
+        // before, while a call that writes the reference itself creates one the
+        // repository did not hold. What the PUBLISHED EVENT names is the reference's own
+        // transition: a reference with no commit id to move from came into existence,
+        // whichever call put it there, which is also why it publishes no `oldCommitId`.
+        let trigger_event = write.trigger_event(previous.as_deref());
+        let published_event = match previous {
             Some(_) => reference_changes::ReferenceEvent::Updated,
             None => reference_changes::ReferenceEvent::Created,
         };
         let trigger_notifications =
-            self.reference_change_notifications(branch, commit_id, event, actor, at);
+            self.reference_change_notifications(branch, commit_id, trigger_event, actor, at);
         let repository_state_change = Some(self.reference_state_change(
             branch,
             commit_id,
             previous.as_deref(),
-            event,
+            published_event,
             actor,
             at,
         ));

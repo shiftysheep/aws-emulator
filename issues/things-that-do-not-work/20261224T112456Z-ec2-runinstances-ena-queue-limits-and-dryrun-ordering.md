@@ -1,0 +1,59 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: c8gb-large-third-interface-over-ena-queue-maximum
+Issue-Step: task#3
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: c8gb-large-third-interface-over-ena-queue-maximum c9g-large-two-ena-queues-per-interface-bound dry-run-launch-c8ib-large-ena-queues-per-interface-max-2 dry-run-launch-c8id-large-ena-queues-per-interface-max-2 dry-run-launch-i8ge-large-ena-queues-per-interface-max-2 dry-run-launch-m9gd-large-ena-queues-per-interface-max-2 dry-run-launch-r6i-large-ena-queues-per-interface-max-2 ec2-asgeni-traj-run-instances-ni-param-conflicts ec2-c6i-large-four-ena-queues-on-one-interface-rejected ec2-c6in-large-dry-run-ena-queues-per-interface-and-card-total ec2-c8a-large-interface-four-ena-queues-refused-two-accepted ec2-c8gn-large-dry-run-ena-queues-per-interface-and-card-total ec2-c8gn-medium-dry-run-ena-queues-per-interface-and-card-total ec2-c8in-large-four-ena-queues-on-one-interface-rejected ec2-c9gd-medium-interface-two-ena-queues-refused-one-accepted ec2-dry-run-launch-c8gb-medium-ena-queues-per-interface-bound ec2-dry-run-launch-c8i-large-ena-queues-per-interface-bound ec2-dry-run-launch-m9g-medium-ena-queues-per-interface-bound ec2-dry-run-launch-r9gd-medium-ena-queues-per-interface-bound ec2-dry-run-launch-x8i-large-ena-queues-per-interface-bound ec2-ena-queue-count-limits-m6in-16xlarge ec2-ena-queue-count-limits-m8in-32xlarge ec2-ena-queue-limits-m8i-12xlarge ec2-ena-queue-limits-m8id-48xlarge ec2-ena-queue-limits-m8idn-48xlarge ec2-ena-queues-c6id-large-dry-run-launch-at-and-past-the-interface-maximum ec2-ena-queues-c8a-medium-dry-run-launch-at-and-past-the-interface-maximum ec2-ena-queues-c9g-medium-dry-run-launch-at-and-past-the-interface-maximum ec2-ena-queues-c9gd-large-dry-run-launch-at-and-past-the-interface-maximum ec2-m6idn-32xlarge-card-one-interface-above-32-ena-queues-rejected ec2-m8a-metal-48xl-card-queue-pool-above-768-rejected ec2-m8azn-24xlarge-interface-above-128-ena-queues-rejected ec2-m8ib-large-dry-run-ena-queues-per-interface-and-card-total ec2-m9g-large-four-ena-queues-on-one-interface-rejected ec2-r6in-large-interface-four-ena-queues-refused-two-accepted ec2-r8ib-large-dry-run-ena-queues-per-interface-and-card-total ec2-r8id-large-interface-four-ena-queues-refused-two-accepted ec2-r9g-medium-interface-two-ena-queues-refused-one-accepted ec2-run-instances-amd-sev-snp-refused-where-unsupported ec2-run-instances-ena-queue-limits-m8gb-4xlarge ec2-run-instances-ena-queue-limits-m8i-48xlarge ec2-run-instances-ena-queue-limits-m8idn-16xlarge ec2-run-instances-ena-queue-limits-m8in-8xlarge ec2-run-instances-m8azn-metal-12xl-ena-queue-interface-and-card-pool-limits ec2-run-instances-m8in-24xlarge-ena-queue-interface-and-card-pool-limits ec2-run-instances-rejects-burstable-type-in-cluster-placement-group ec2-trajwire-deb-deb-instance-type-casing-and-absent-ami ena-queue-count-m8ine-4xlarge-per-interface-maximum r9g-large-secondary-interface-ena-queue-ceiling ec2-ena-queue-flexible-extra-interface-m6in-16xlarge ec2-run-instances-dry-run-passes-an-out-of-enum-hostname-type r8in-large-four-interfaces-ena-queue-cap ec2-run-instances-market-type-enum-refused ec2-run-instances-nested-virtualization-invalid-value ec2-run-instances-placement-tenancy-enum-dry-run ec2-run-instances-shutdown-behavior-enum-refused ec2-trajwire-deb-deb-security-group-name-passed-with-subnet
+Issue-Shape-Id: com.amazonaws.ec2#AmazonEC2
+Issue-Key: ec2|RunInstances|4xx->4xx|$.Response.Errors.Error.Code
+Issue-Related: 20261123T135115Z-ec2-launch-path-dryrun-precedence-and-network-interface.md
+Issue-Related: 20261206T073215Z-ec2-launch-path-requests-that-aws-refuses-are.md
+Issue-Finder-Service: com.amazonaws.ec2#AmazonEC2
+Issue-Trace-Services: com.amazonaws.ec2#AmazonEC2
+Issue-Commit: 8e2d8e30b540b02247b46c706613b151a1563434
+
+# EC2 RunInstances ENA queue limits and DryRun ordering diverge from AWS
+
+> _Note: this issue was identified against the code base at commit `8e2d8e30b540b02247b46c706613b151a1563434`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+RunInstances
+
+## Description
+RunInstances mis-handles the ENA queue-count limits of a launch's network interfaces, and mis-orders that validation against the DryRun short-circuit. Three distinct causes, all in the RunInstances request-validation path for EnaQueueCount / NetworkInterfaces.
+
+Cause 1 of 3: per-interface ENA queue maximum is not validated before the DryRun short-circuit.
+AWS: recorded behavior only - the Smithy model declares no modeled errors for RunInstances (ec2Query carries the fault as Response.Errors.Error.Code/Message), and does not model the per-interface EnaQueueCount ceiling. The recording shows AWS validating the request parameters FIRST and only answering DryRunOperation when the request would otherwise have succeeded: a launch whose network interface asks for more ENA queues than the network card allows is refused with HTTP 400, Code 'InvalidParameterValue', Message 'The ENA queue count for an interface on network card 0 exceeds the maximum allowed value of 2'. In that message the fixed text is 'The ENA queue count for an interface on network card ', ' exceeds the maximum allowed value of '; the variable parts are the network card index taken from the request's NetworkInterface.NetworkCardIndex and the per-interface ENA queue maximum taken from the instance type's network-card data (defaultEnaQueueCountPerInterface/maximumEnaQueueCount for that card), not literals.
+Emulator: answers HTTP 412 with Code 'DryRunOperation' and Message 'Request would have succeeded, but DryRun flag is set.' - the DryRun branch returns before the ENA queue-count check runs, so the over-limit request is reported as valid.
+Why: a client that uses DryRun as a pre-flight validation (the documented purpose of the flag) is told an impossible launch is fine, then fails for real at the actual launch; CI/CD and capacity planners that gate on DryRun pass bad launch specs through.
+Fix: RunInstances' request validation - run the ENA queue-count validation (and the rest of parameter validation) before the DryRun short-circuit in the RunInstances handler, so DryRunOperation is only produced for an otherwise-valid request.
+Traces: c8gb-large-third-interface-over-ena-queue-maximum#task#3 (cluster representative; 81 steps affected across the fixtures c9g-large-two-ena-queues-per-interface-bound, dry-run-launch-c8ib-large-ena-queues-per-interface-max-2, ec2-c6i-large-four-ena-queues-on-one-interface-rejected and others).
+
+Cause 2 of 3: a non-existent per-type interface-count limit refuses a launch AWS accepts.
+AWS: recorded behavior only. For the recorded m6in.16xlarge launch with its full interface set and a DryRun flag, AWS answers HTTP 412, Code 'DryRunOperation', Message 'Request would have succeeded, but DryRun flag is set.' - i.e. the interface count is within the type's limit and nothing is refused. The number of interfaces AWS permits is the instance type's maximumNetworkInterfaces (summed over its network cards), from the instance-type catalog.
+Emulator: answers HTTP 400 with Code 'AttachmentLimitExceeded' and Message 'Interface count 16 exceeds the limit for m6in.16xlarge' - a refusal AWS does not make, with an error code and message that are the emulator's own wording (AWS has no such 'Interface count N exceeds the limit for <type>' text for RunInstances).
+Why: valid launches of large network-optimized instance types are rejected outright; a client cannot launch the interface fan-out the instance type actually supports.
+Fix: RunInstances' validation - correct the maximum-interface computation to the instance type's per-network-card maximumNetworkInterfaces from the instance-type catalog, and drop the emulator-authored AttachmentLimitExceeded refusal.
+Traces: ec2-ena-queue-flexible-extra-interface-m6in-16xlarge#task#3 (4 steps affected, also ec2-r8ib-large-dry-run-ena-queues-per-interface-and-card-total#task#6, ec2-run-instances-dry-run-passes-an-out-of-enum-hostname-type#task#3, r8in-large-four-interfaces-ena-queue-cap#task#3).
+
+Cause 3 of 3: the network-card ENA queue POOL total is reported under the wrong error code and message.
+AWS: recorded behavior only. When the sum of EnaQueueCount over all interfaces on one network card exceeds that card's pool, AWS refuses with HTTP 400, Code 'InvalidParameterValue', Message 'The sum of ENA queue counts for all interfaces on network card 0 exceeds the maximum allowed value of 240'. Fixed text: 'The sum of ENA queue counts for all interfaces on network card ', ' exceeds the maximum allowed value of '; variable parts: the network card index from the request and the card's total ENA queue pool from the instance-type catalog.
+Emulator: answers HTTP 400 but with Code 'AttachmentLimitExceeded' and Message 'Interface count 16 exceeds the limit for m6in.16xlarge' - the wrong error class (an attachment-limit fault instead of a parameter fault) and a message about a different condition entirely.
+Why: a client that branches on the error code sees a quota/attachment problem rather than a bad parameter, and the message names neither the offending card nor the queue pool, so the request cannot be corrected programmatically.
+Fix: RunInstances' validation - emit InvalidParameterValue with AWS's card-pool wording for the per-card ENA queue sum check, separately from any interface-count check.
+Traces: ec2-ena-queue-flexible-extra-interface-m6in-16xlarge#task#5 (10 steps affected, also r8in-large-four-interfaces-ena-queue-cap#task#4, ec2-run-instances-shutdown-behavior-enum-refused#task#4 and others).
+
+Related open issue (does NOT cover these steps - the replay reports them unowned): '20261223T050836Z-ec2-ena-queue-limits-unenforced-runinstances-accepts-per.md' and '20261221T061940Z-ec2-4-net-new-causes-invalidparameterdependency-message-brackets.md' describe ENA-queue enforcement gaps but carry no replay key for these fixtures.
+
+## Evidence
+Cause 1 - fixture c8gb-large-third-interface-over-ena-queue-maximum step task#3: expected HTTP 400 / Code 'InvalidParameterValue' / Message 'The ENA queue count for an interface on network card 0 exceeds the maximum allowed value of 2'; actual HTTP 412 / Code 'DryRunOperation' / Message 'Request would have succeeded, but DryRun flag is set.' (81 steps in cluster).
+Cause 2 - fixture ec2-ena-queue-flexible-extra-interface-m6in-16xlarge step task#3: expected HTTP 412 / 'DryRunOperation' / 'Request would have succeeded, but DryRun flag is set.'; actual HTTP 400 / 'AttachmentLimitExceeded' / 'Interface count 16 exceeds the limit for m6in.16xlarge' (4 steps).
+Cause 3 - fixture ec2-ena-queue-flexible-extra-interface-m6in-16xlarge step task#5: expected HTTP 400 / 'InvalidParameterValue' / 'The sum of ENA queue counts for all interfaces on network card 0 exceeds the maximum allowed value of 240'; actual HTTP 400 / 'AttachmentLimitExceeded' / 'Interface count 16 exceeds the limit for m6in.16xlarge' (10 steps).
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay the wire corpus (trace set simparity-wire-aws-v1).
+2. Cause 1: replay fixture c8gb-large-third-interface-over-ena-queue-maximum step task#3 - RunInstances with DryRun set and a network interface whose EnaQueueCount exceeds the per-interface maximum of network card 0.
+3. Cause 2: replay fixture ec2-ena-queue-flexible-extra-interface-m6in-16xlarge step task#3 - RunInstances (DryRun) for m6in.16xlarge with its full supported interface set.
+4. Cause 3: replay fixture ec2-ena-queue-flexible-extra-interface-m6in-16xlarge step task#5 - RunInstances whose per-card ENA queue sum exceeds the card pool.
+5. Compare Response.Errors.Error.Code/Message and the HTTP status against the recorded responses.

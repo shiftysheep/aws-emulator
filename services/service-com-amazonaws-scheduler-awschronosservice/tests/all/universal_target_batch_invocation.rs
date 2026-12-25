@@ -109,7 +109,7 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 
 /// One restJson1 call against AWS Batch, the way a signed SDK call is addressed: the
 /// service's own host and credential scope, which is what routes it.
-async fn batch(
+pub(crate) async fn batch(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,

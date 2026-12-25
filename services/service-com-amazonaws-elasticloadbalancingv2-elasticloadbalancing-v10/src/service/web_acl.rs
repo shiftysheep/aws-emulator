@@ -77,6 +77,14 @@ pub struct EdgeAnswer {
 /// request as this plane read it off the wire, whose body `req` carries — beside the record
 /// that web ACL's own `LoggingConfiguration` logs about the request.
 ///
+/// `traced` is the tracing header the load balancer serves this request under
+/// ([`super::request_tracing`]), for a load balancer that traces the requests it serves:
+/// the chain it names is the id WAF reports the request under, because "the load balancer
+/// adds a header with a trace identifier to each request it receives" and that identifier
+/// is what joins a record of the request to the request its target saw. `None` for a load
+/// balancer that traces nothing, in which case WAF reports the request under the id it gave
+/// the request itself.
+///
 /// The record is WAFv2's ([`waf_logs`]); this plane only DELIVERS it, with
 /// `waf_logs::deliver`, because the write is a call made from the operation serving the
 /// request. `None` when the web ACL logs nothing about this request.
@@ -96,6 +104,7 @@ pub(super) fn decision<Eng: Send + Sync + 'static>(
     load_balancer_arn: &str,
     req: &RtRequest,
     request: &DataPlaneRequest,
+    traced: Option<&str>,
 ) -> (Decision, Option<waf_logs::LoggedRecord>) {
     // The body as it arrived, which is what a rule inspecting `FieldToMatch$Body` reads.
     // A request this plane serves is one the front door handed over whole, so its body is in
@@ -123,7 +132,18 @@ pub(super) fn decision<Eng: Send + Sync + 'static>(
         body,
         waf_edge::IN_PROCESS_CLIENT_IP,
     );
-    let Some(decided) = waf_edge::decide(engine, load_balancer_arn, &inspected) else {
+    // What THIS plane states about the request beside the request itself: the id the load
+    // balancer gave it, which is the chain of the trace it stamps on every request it
+    // serves.
+    let context = waf_edge::ViewerContext {
+        request_id: traced
+            .and_then(super::request_tracing::chain_of)
+            .map(str::to_string),
+        ..waf_edge::ViewerContext::default()
+    };
+    let Some(decided) =
+        waf_edge::decide_connection(engine, load_balancer_arn, &inspected, &context)
+    else {
         // No web ACL is in front of this load balancer — or the wafv2 service is not
         // mounted in this process at all, so no binding can exist.
         return (Decision::Unchanged, None);

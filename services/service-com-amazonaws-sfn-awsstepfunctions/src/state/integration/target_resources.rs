@@ -172,7 +172,10 @@ impl TargetNaming {
     ///
     /// A value already written as an ARN is the resource itself whichever of these a
     /// member is: such a member is one the invoked operation takes either way, and the
-    /// resource the access request is over is the same one. `None` for a value that
+    /// resource the access request is over is the same one — save that an ARN whose
+    /// addressing form leaves its REGION field optional names no Region when that field is
+    /// empty, so it is read in the Region the call is made in ([`Self::in_region`]).
+    /// `None` for a value that
     /// names no resource of the kind at all — there is nothing to decide an access
     /// request over, which the caller leaves to the invoked operation's own refusal.
     pub(super) fn arn_of(self, named: &str, region: &str) -> Option<String> {
@@ -180,7 +183,7 @@ impl TargetNaming {
             return None;
         }
         if named.starts_with(ARN_PREFIX) {
-            return Some(named.to_string());
+            return self.resource_arn(named, region);
         }
         match self {
             // Reached only for a value that is NOT an ARN, since an ARN is answered
@@ -245,6 +248,51 @@ impl TargetNaming {
             // in.
             Self::EveryResource => Some(EVERY_RESOURCE.to_string()),
         }
+    }
+
+    /// `named`, an ARN, in the Region `region` the call is made in, for an addressing form
+    /// whose ARN may leave the Region field EMPTY; `named` itself for every other.
+    ///
+    /// A `FunctionName`'s own pattern writes the Region as an OPTIONAL group after the
+    /// service prefix, so `arn:<partition>:lambda::<account>:function:<name>` is the
+    /// PARTIAL form written with that prefix in front of it: it names no Region, and the
+    /// function it names is the one of that name in the Region the call is addressed to.
+    /// The access request has to be over THAT function's own ARN — the resource the invoked
+    /// operation resolves the reference to, and the one a grant written for the function
+    /// names — because an ARN with an empty Region field is the ARN of no resource any
+    /// account holds, so deciding the call against it withholds calls AWS serves. Every
+    /// other field is left exactly as the reference wrote it.
+    pub(super) fn in_region(self, named: &str, region: &str) -> String {
+        if self != Self::FunctionName {
+            return named.to_string();
+        }
+        let fields: Vec<&str> = named.splitn(6, ':').collect();
+        let ["arn", partition, vendor, "", account, resource] = fields.as_slice() else {
+            return named.to_string();
+        };
+        if *vendor != LAMBDA_NAMESPACE {
+            return named.to_string();
+        }
+        format!("arn:{partition}:{vendor}:{region}:{account}:{resource}")
+    }
+
+    /// The resource the ARN `named` names, read in the Region `region` the call is made
+    /// in; `None` for an ARN that names no resource of the kind at all.
+    ///
+    /// Every ARN names the resource itself, save for an addressing form the invoked
+    /// operation's own member ADMITS more than one spelling of: a Lambda `FunctionName`
+    /// may leave the Region field empty, which names the function in the Region the call is
+    /// addressed to ([`Self::in_region`]), and a value the member's own pattern does not
+    /// admit at all names no function — the call is then the invoked operation's own to
+    /// refuse, under the error its request framework answers a parameter outside its
+    /// member's constraints with, rather than withheld here over a "resource" no account
+    /// holds such a thing as.
+    fn resource_arn(self, named: &str, region: &str) -> Option<String> {
+        let named = self.in_region(named, region);
+        if self == Self::FunctionName && !names_a_function_of_an_account(&named) {
+            return None;
+        }
+        Some(named)
     }
 
     /// The member of the request that states the QUALIFIER of the resource this naming
@@ -370,6 +418,65 @@ pub(super) fn endpoint_region(url: &str) -> Option<String> {
     let further = labels.next().is_some();
     let shaped = ::service_common::arn::region_label(region).is_some() && region.contains('-');
     (further && shaped).then(|| region.to_string())
+}
+
+/// Whether the ARN `named` names a FUNCTION of an account, which is what makes it the
+/// resource a `lambda:InvokeFunction` access request is taken on.
+///
+/// A `FunctionName`'s own pattern admits the ARN form only with every field the ARN needs
+/// filled in — the partition, the account and the function's own name — the Region alone
+/// excepted ([`TargetNaming::in_region`]). An ARN leaving one of the others empty is
+/// admitted by no form the member declares, so it names no function.
+fn names_a_function_of_an_account(named: &str) -> bool {
+    let fields: Vec<&str> = named.splitn(6, ':').collect();
+    let ["arn", partition, vendor, _region, account, resource] = fields.as_slice() else {
+        return false;
+    };
+    *vendor == LAMBDA_NAMESPACE
+        && !partition.is_empty()
+        && !account.is_empty()
+        && !resource.is_empty()
+        && !resource
+            .trim_start_matches(FUNCTION_RESOURCE_TYPE_PREFIX)
+            .is_empty()
+}
+
+/// The Lambda FUNCTION the `Resource` `named` names, as the execution that reaches it
+/// resolves one: `named` itself for an ARN that states every field of its own, and the
+/// function of that name in the execution's own Region `region` and account `account` for
+/// an ARN that leaves either field EMPTY.
+///
+/// What a `Task` state whose `Resource` IS a function's ARN invokes, and what the history
+/// reports as the work's resource. An ARN with an empty Region or account field is the
+/// PARTIAL form of a function reference written with the fields the ARN form carries in
+/// front of it: it states no Region and no account of its own, so the function it names is
+/// the one of that name where the state machine itself lives — which is also the only
+/// completion that is a reference the invoked operation's own `FunctionName` pattern
+/// admits, since that pattern writes the two fields as optional groups and so admits
+/// neither as an empty one.
+///
+/// Every `Resource` that is not a function ARN of that service is answered exactly as the
+/// definition wrote it: an integration ARN of this service's own namespace, an activity,
+/// and a function ARN with nothing missing.
+#[must_use]
+pub fn function_in_region(named: &str, region: &str, account: &str) -> String {
+    let fields: Vec<&str> = named.splitn(6, ':').collect();
+    let ["arn", partition, vendor, named_region, named_account, resource] = fields.as_slice()
+    else {
+        return named.to_string();
+    };
+    if *vendor != LAMBDA_NAMESPACE || (!named_region.is_empty() && !named_account.is_empty()) {
+        return named.to_string();
+    }
+    let region = match named_region.is_empty() {
+        true => region,
+        false => named_region,
+    };
+    let account = match named_account.is_empty() {
+        true => account,
+        false => named_account,
+    };
+    format!("arn:{partition}:{vendor}:{region}:{account}:{resource}")
 }
 
 /// What every ARN opens with, which is what makes a value one rather than one of the
@@ -811,21 +918,32 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: fis::FIS_EXPERIMENT_TEMPLATE,
         denied: None,
     },
-    // `arn:aws:states:::aws-sdk:codebuild:startBuild`, and a schedule's target naming the
-    // same call, start a build of the project its `projectName` names — "the name of the
+    // `arn:aws:states:::codebuild:startBuild`, the AWS SDK family's
+    // `aws-sdk:codebuild:startBuild` and a schedule's target naming the same call start a
+    // build of the project its `projectName` names — "the name of the
     // CodeBuild build project to start running a build", that input's one `@required`
-    // member (`smithy_query(query="operation",operation="StartBuild",
+    // member (`smithy_query(query="operation",operation="StartBuild,StartBuildBatch",
     // model_path="services/service-com-amazonaws-codebuild-codebuild-20161006/
     // smithy-model/com-amazonaws-codebuild-codebuild-20161006.json")`) — so the resource
     // `codebuild:StartBuild` is taken on is that project
     // ([`codebuild::CODEBUILD_PROJECT`]), which a request naming it by ARN already states.
-    // It publishes its permission under its own operation name, so the entry states no
-    // action of its own, and the operation models no access-denied error — only this
-    // service's own account-limit, input and not-found faults — so a withheld call carries
-    // the code that service's front door answers such a call with
+    // The start of a BATCH build names its project by the same `@required` member and acts
+    // on it the same way, so its entry is that one with the action its own operation
+    // publishes. Each publishes its permission under its own operation name, so neither
+    // entry states an action of its own, and neither operation models an access-denied
+    // error — only this service's own account-limit, input and not-found faults — so a
+    // withheld call carries the code that service's front door answers such a call with
     // ([`Api::access_denied_code`]).
     TargetResource {
         integration: codebuild::CODEBUILD_START_BUILD_INTEGRATION,
+        action: None,
+        member: codebuild::CODEBUILD_PROJECT_NAME_MEMBER,
+        default: None,
+        named: codebuild::CODEBUILD_PROJECT,
+        denied: None,
+    },
+    TargetResource {
+        integration: codebuild::CODEBUILD_START_BUILD_BATCH_INTEGRATION,
         action: None,
         member: codebuild::CODEBUILD_PROJECT_NAME_MEMBER,
         default: None,

@@ -81,8 +81,8 @@ struct Row {
     serves_fault_injection: bool,
     /// The capability names a revision in this mode requires BESIDE the fault-injection one,
     /// in order — the ones a revision of this mode needs whether or not the feature is on:
-    /// the network stack its containers are created on, and the container-create API version
-    /// that stack asks for.
+    /// the container-create API version every revision needs, and the attributes the network
+    /// stack its containers are created on asks for.
     required: &'static [&'static str],
     /// The launch types a revision in this mode reports, in order.
     compatibilities: &'static [&'static str],
@@ -93,21 +93,21 @@ const ROWS: &[Row] = &[
         case: "the documented default network mode",
         network_mode: None,
         serves_fault_injection: false,
-        required: &[],
+        required: &[DOCKER_1_21],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "bridge",
         network_mode: Some("bridge"),
         serves_fault_injection: false,
-        required: &[],
+        required: &[DOCKER_1_21],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "none",
         network_mode: Some("none"),
         serves_fault_injection: false,
-        required: &[],
+        required: &[DOCKER_1_21],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
@@ -225,10 +225,9 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
                 expected.push(FAULT_INJECTION);
             }
             // One attribute per capability, at the position the first feature that needed it
-            // put it: the API version fault injection is served through is the one a task's
-            // containers are created through, so a revision in a mode that asks for it
-            // already requires it — and the mode a task's containers are created with asks
-            // only for its own network stack's capabilities.
+            // put it: the API version a task's containers are created through is one every
+            // revision requires, and the mode a task's containers are created with asks
+            // only for its own network stack's capabilities beside it.
             for name in row.required {
                 if !expected.contains(name) {
                     expected.push(name);

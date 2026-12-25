@@ -67,14 +67,20 @@ const REGION: &str = "us-east-1";
 /// The service principal API Gateway assumes a credentials role as, and the action a trust
 /// policy has to admit for it ("the trust relationship policy document that grants an entity
 /// permission to assume the role", `CreateRole$AssumeRolePolicyDocument`).
-const GATEWAY_PRINCIPAL: &str = "apigateway.amazonaws.com";
-const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
+///
+/// `pub(crate)` with the role provisioning below, because the rule is one gateway assuming one
+/// role for an authorizer whichever PROTOCOL's route that authorizer fronts: the suite that
+/// drives the same credentials role in front of a WEBSOCKET api's `$connect` route
+/// (`websocket_connect_authorizer_credentials_role`) writes its roles through these rather than
+/// through a second copy of them.
+pub(crate) const GATEWAY_PRINCIPAL: &str = "apigateway.amazonaws.com";
+pub(crate) const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
 
 /// The action an invocation of a function performs, which the credentials role has to hold for
 /// the authorizer to run ("`Invoke` … requires permission for the `lambda:InvokeFunction`
 /// action"), and another action of the same service, which grants no invocation.
-const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
-const OTHER_LAMBDA_ACTION: &str = "lambda:GetFunction";
+pub(crate) const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
+pub(crate) const OTHER_LAMBDA_ACTION: &str = "lambda:GetFunction";
 
 /// The name the inline grant on a row's credentials role is written under, which is also the
 /// name the second case takes away and writes again while the api stands
@@ -126,7 +132,7 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// What a row's authorizer names for `AuthorizerCredentialsArn`.
 #[derive(Debug, Clone, Copy)]
-enum Credentials {
+pub(crate) enum Credentials {
     /// Nothing at all: the authorizer carries no credentials role.
     Absent,
     /// A role this emulator's IAM HOLDS, whose trust policy states `(effect, action,
@@ -152,7 +158,7 @@ struct Row {
 
 /// A role held by this emulator's IAM that API Gateway may assume and that may invoke the
 /// function.
-const ASSUMABLE: Credentials = Credentials::Held {
+pub(crate) const ASSUMABLE: Credentials = Credentials::Held {
     effect: "Allow",
     action: ASSUME_ROLE_ACTION,
     principal: GATEWAY_PRINCIPAL,
@@ -224,7 +230,7 @@ const ROWS: &[Row] = &[
 /// This service, AWS Lambda, IAM and the token service on ONE engine: the decision belongs to
 /// a function Lambda runs, the credentials role is a record IAM holds, and the session of it is
 /// minted by the token service.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -296,7 +302,7 @@ const EXECUTION_ROLE_PRINCIPAL: &str = "lambda.amazonaws.com";
 
 /// Write the function's execution role into this emulator's IAM, so the create of the row's
 /// function resolves it ([`EXECUTION_ROLE_NAME`]).
-async fn given_execution_role(emulator: &MultiServiceRouter, case: &str) {
+pub(crate) async fn given_execution_role(emulator: &MultiServiceRouter, case: &str) {
     let trust = json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -330,7 +336,7 @@ fn role_arn(name: &str) -> String {
 /// The `AuthorizerCredentialsArn` a row's authorizer carries: a role written with IAM's own
 /// operations for a row that holds one, a role ARN nothing holds for the unheld row, and
 /// nothing at all for the row that names none.
-async fn credentials_arn(
+pub(crate) async fn credentials_arn(
     emulator: &MultiServiceRouter,
     case: &str,
     credentials: Credentials,
@@ -421,7 +427,7 @@ async fn taken_grant(emulator: &MultiServiceRouter, case: &str, role: &str) {
 /// The function URI an `Authorizer$AuthorizerUri` names a function by: "a well-formed Lambda
 /// function URI, for example,
 /// arn:aws:apigateway:{region}:lambda:path/2015-03-31/functions/{function-arn}/invocations".
-fn authorizer_uri(function_arn: &str) -> String {
+pub(crate) fn authorizer_uri(function_arn: &str) -> String {
     format!(
         "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/{function_arn}/invocations"
     )
@@ -637,7 +643,11 @@ async fn given_api_with_gates(
 /// Start the function's runtime before any row's traffic, through AWS Lambda's own `Invoke`, so
 /// no answer below is a runtime that was still starting. The wait is for the function to ANSWER
 /// — a condition — and nothing here asserts on the clock.
-async fn started(emulator: &MultiServiceRouter, case: &str, function: &str) {
+///
+/// `pub(crate)` for the sibling suite that drives the same credentials role in front of a
+/// WEBSOCKET api's `$connect` route: a row there expects the gateway's own `500`, which a
+/// runtime that has not started yet produces too, so both suites warm the runtime the same way.
+pub(crate) async fn started(emulator: &MultiServiceRouter, case: &str, function: &str) {
     let deadline = Instant::now() + DECISION_WAIT;
     loop {
         let (status, answered) = lambda(

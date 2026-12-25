@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DismissUserContact
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DismissUserContact`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DismissUserContact::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Dismissing a contact clears it from the panel of the agent it is addressed to and returns
+//! that agent to an available state. The resources it addresses are a contact of an instance
+//! and an agent of that same instance: the rule is stated once in
+//! `crate::state::user_contacts` and applied here, so the dismissal is recorded only when the
+//! instance, that agent and that contact all resolve against the stored records, and the
+//! contact itself is left exactly as it was — a dismissal clears a panel, it ends nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +146,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DismissUserContact` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DismissUserContactErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DismissUserContact"))
+        // Which panel is cleared follows the request's own members and this service's state,
+        // so nothing about the request's metadata is read.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DismissUserContactErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first: a request naming an instance this account
+        // does not hold names neither an agent nor a contact that could exist, whatever else
+        // the store holds, and is answered in the one sentence this service states for an
+        // instance identifier it never held (`crate::state::resource_not_found`), quoting
+        // nothing the request carried — which is also why a label in a form no minted
+        // identifier takes is answered by that same lookup rather than by a check of its own,
+        // the way the rest of the contact plane answers one (`crate::ops::stop_contact`).
+        let instance = store
+            .instances
+            .get_mut(&input.instance_id)
+            .ok_or_else(resource_not_found)?;
+
+        // The dismissal itself, and the one decision behind it: the agent whose panel this is
+        // and the contact being cleared from it are both resources of this instance. A request
+        // that resolves either to nothing clears nothing and writes nothing, and is answered as
+        // the resource it addressed and could not find — the AGENT named as the kind that is
+        // missing, which is what Connect is recorded answering a dismissal for an agent it does
+        // not hold, and the service's one sentence for a resource inside an instance for the
+        // contact (`crate::state::user_not_found`, `crate::state::resource_not_found`).
+        instance
+            .dismiss_contact_from_panel(&input.user_id, &input.contact_id, now)
+            .map_err(|refusal| match refusal {
+                crate::state::DismissRefusal::NoSuchUser => {
+                    DismissUserContactErrorModeled::ResourceNotFoundException(
+                        crate::state::user_not_found(),
+                    )
+                    .into()
+                }
+                crate::state::DismissRefusal::NoSuchContact => resource_not_found(),
+            })?;
+
+        Ok(DismissUserContactOutput {})
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) this operation answers for the instance
+/// or the contact it could not resolve, in the one sentence this service states for a resource
+/// it does not hold ([`crate::state::resource_not_found`]). The AGENT is the one resource of
+/// this call that is named in a sentence of its own ([`crate::state::user_not_found`]).
+fn resource_not_found() -> DismissUserContactError {
+    DismissUserContactErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        .into()
 }

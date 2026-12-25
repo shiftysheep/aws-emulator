@@ -450,6 +450,34 @@ pub fn automated_reasoning_policy_test_result(
     }
 }
 
+/// The `AutomatedReasoningPolicyTestResult` a stored test NO run of a build workflow has been
+/// scheduled for is reported as.
+///
+/// A listing of a build workflow's results reports one result per test the policy holds, so a
+/// test this build workflow has never run is reported as the run it has not had: the status
+/// `AutomatedReasoningPolicyTestRunStatus$NOT_STARTED`
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestRunStatus")`) and none of
+/// the three OPTIONAL members a run REACHES — there is no finding, no aggregate and no verdict
+/// until something has run. `updatedAt` is the instant the TEST was last written, which is when
+/// what this result reports last changed, and the test it reports is the one
+/// [`automated_reasoning_policy_test_case`] reports, so a listed test is the same object
+/// wherever it is read.
+#[must_use]
+pub fn automated_reasoning_policy_test_result_not_started(
+    policy_arn: &str,
+    test_case: &AutomatedReasoningPolicyTestCaseRecord,
+) -> AutomatedReasoningPolicyTestResult {
+    AutomatedReasoningPolicyTestResult {
+        test_case: automated_reasoning_policy_test_case(test_case),
+        policy_arn: policy_arn.to_string(),
+        test_run_status: TEST_RUN_STATUS_NOT_STARTED.to_string(),
+        test_findings: None,
+        test_run_result: None,
+        aggregated_test_findings_result: None,
+        updated_at: date_time(test_case.updated_at),
+    }
+}
+
 /// The `definitionHash` of an Automated Reasoning policy definition: 128 digits of
 /// `[0-9a-z]`, as `AutomatedReasoningPolicyHash` requires.
 ///
@@ -1265,21 +1293,33 @@ pub fn version_number(version: &str) -> Option<u32> {
     version.parse::<u32>().ok()
 }
 
+/// The longest a REGION field may be, as every ARN `@pattern` of this service spells it
+/// (`arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:…`,
+/// `smithy_query(query="shape",shape="AutomatedReasoningPolicyArn")`).
+pub const ARN_REGION_FIELD_MAX_LENGTH: usize = 20;
+
+/// Whether `region` is spelled as an AWS region: the form every ARN `@pattern` of this service
+/// declares for its region field (`[a-z0-9-]{1,20}`), which is also the form a request's SigV4
+/// credential scope names one in.
+///
+/// A value of another shape names no region — neither one this endpoint serves nor another
+/// one — so it is read as no region at all rather than as somewhere else.
+#[must_use]
+pub fn region_shaped(region: &str) -> bool {
+    (1..=ARN_REGION_FIELD_MAX_LENGTH).contains(&region.len())
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
 /// The AWS region this request was signed for, defaulting to `us-east-1` for an
 /// unsigned one, and folded back to the default when it is not region-shaped
-/// (`GuardrailArn` admits `[a-z0-9-]{1,20}` there).
+/// ([`region_shaped`]).
 pub fn request_region(parts: &http::request::Parts) -> String {
     const DEFAULT_REGION: &str = "us-east-1";
     let region = ::emulator_server::sigv4_credential_scope(&parts.headers).map(|scope| scope.region);
     match region {
-        Some(region)
-            if (1..=20).contains(&region.len())
-                && region
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
-        {
-            region
-        }
+        Some(region) if region_shaped(&region) => region,
         _ => DEFAULT_REGION.to_string(),
     }
 }
@@ -1404,13 +1444,17 @@ pub(super) fn self_validated_arn(value: &str) -> Option<(::service_common::arn::
 /// [`request_region`] reads it off the request's SigV4 credential scope.
 ///
 /// Only an ARN of a resource this service validates itself
-/// ([`SELF_VALIDATED_RESOURCE_TYPES`]), and only one whose region field is NOT empty: an
-/// empty region names none to disagree with, which is how a partition-global resource is
-/// written.
+/// ([`SELF_VALIDATED_RESOURCE_TYPES`]), and only one whose ADDRESSING fields read
+/// ([`arn_addressing_fields_read`]): a value this service could not read as an ARN placing a
+/// resource of that type names no region to disagree with — an empty region field is how a
+/// partition-global resource is written, and a field of another shape, an account field that
+/// is no account and a partition outside the family the expression spells name no endpoint
+/// either.
 #[must_use]
 pub fn arn_names_another_region(value: &str, region: &str) -> bool {
-    self_validated_arn(value)
-        .is_some_and(|(arn, _)| !arn.region.is_empty() && arn.region != region)
+    self_validated_arn(value).is_some_and(|(arn, resource_type)| {
+        arn_addressing_fields_read(&arn, resource_type) && arn.region != region
+    })
 }
 
 /// What this service answers for a resource ARN whose account field is not the account this

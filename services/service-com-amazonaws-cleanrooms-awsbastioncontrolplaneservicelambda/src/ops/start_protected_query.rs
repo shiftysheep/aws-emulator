@@ -227,14 +227,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !can_query {
             return Err(StartProtectedQueryErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    // Worded as every authorization failure of this service is worded
-                    // (`st::authorization_denied_message`): the principal, the action and
-                    // the resource. This operation binds the membership identifier as its
-                    // URI label, so the membership is the resource the decision was taken
-                    // on.
-                    message: Some(st::authorization_denied_message(
-                        Self::NAME,
-                        &membership.arn,
+                    // The decision was taken on the membership's GRANT, so it is worded as
+                    // every member-ability refusal of this service is
+                    // (`st::member_ability_denied_message`): the membership that was
+                    // refused, the collaboration whose creator grants in it, and the
+                    // ability to add.
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_QUERY,
                     )),
                     reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },

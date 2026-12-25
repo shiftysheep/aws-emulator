@@ -109,7 +109,7 @@
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found: the refusal for a `Host` this endpoint holds no hypervisor
 //!   configuration for, whether none was ever imported for it or the record has been
-//!   deleted. Answered at HTTP 400 with `ErrorCode`
+//!   deleted. Answered at HTTP 400 — not the 404 the shape declares — with `ErrorCode`
 //!   [`crate::state::HYPERVISOR_NOT_FOUND`] and the fixed sentence
 //!   [`crate::state::HYPERVISOR_NOT_FOUND_MESSAGE`], which carries no part of the request:
 //!   all three parts of it are read off [`crate::state::MissingResource::Hypervisor`], the

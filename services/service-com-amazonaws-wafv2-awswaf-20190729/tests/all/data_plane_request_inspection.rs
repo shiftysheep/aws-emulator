@@ -2,7 +2,7 @@
 
 //! What the DATA plane reads out of one web request, and what it serves for it.
 //!
-//! Six rules, each asserted over a table that spans its class rather than one recorded
+//! Seven rules, each asserted over a table that spans its class rather than one recorded
 //! request:
 //!
 //! * a `FieldToMatch$Cookies` match pattern selects cookies by their EXACT key, because a
@@ -19,7 +19,10 @@
 //!   forwarded-for header only where its `IPSetForwardedIPConfig` names one;
 //! * a `Captcha` or `Challenge` interception serves the JavaScript interstitial to a client
 //!   whose `Accept` asks for HTML, and a custom response serves what WAF substituted for
-//!   the placeholders its values carry.
+//!   the placeholders its values carry;
+//! * a terminating `Block` that configures no custom response serves nothing of WAF's own,
+//!   so the protected resource's service words the whole refusal, while one that configures
+//!   a custom response serves exactly the payload the configuration holds.
 //!
 //! The web ACLs are built over the wire through WAFv2's own control plane, and the requests
 //! are driven through the data plane's own entry point
@@ -31,7 +34,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::service::edge::{
-    self, EdgeDecision, InspectedRequest, ACTION_HEADER, IN_PROCESS_CLIENT_IP,
+    self, EdgeAction, EdgeDecision, InspectedRequest, ACTION_HEADER, IN_PROCESS_CLIENT_IP,
 };
 
 use crate::web_acl_lifecycle::{base64_of, visibility, Waf, TEST_REGION};
@@ -1219,4 +1222,340 @@ async fn a_custom_response_carries_what_waf_substituted_for_its_placeholders() {
         "case a custom response BODY carrying a placeholder: expected the same id the \
          header carries, got {body:?}"
     );
+}
+
+/// RULE: a terminating `Block` action that configures no custom response makes WAF serve NO
+/// response of its own — the decision carries no body, no header and no status WAF sent — so
+/// the protected resource's own service words the whole refusal and WAF contributes not one
+/// byte to it; where the blocking action DOES configure one, the decision carries exactly the
+/// status it names and the payload it references, byte for byte.
+///
+/// `BlockAction$CustomResponse` is the OPTIONAL member that "Defines a custom response for the
+/// web request" and `CustomResponse$ResponseCode` is `@required`
+/// (`smithy_query(query="shape",shape="BlockAction,CustomResponse")`): with that member absent
+/// nothing in the configuration selects a status, a header or a payload, so there is no
+/// response of WAF's for the decision to carry at all. `CustomResponseBody$Content` is "the
+/// payload of the custom response", `@pattern ^[\s\S]*$`
+/// (`smithy_query(query="shape",shape="CustomResponseBody")`) — any text at all, served as the
+/// configuration holds it, so a payload whose own last byte is a line terminator keeps it and
+/// one that has none gains none.
+///
+/// The rows span what the rule generalises over: WHICH part of the evaluation terminated the
+/// request (a named rule, a named rule reached only after a non-terminating `Count` rule
+/// matched the same request, and the web ACL's own `DefaultAction`), WHAT the rule inspected
+/// to decide (the URI path, one header, the query string), and — for the configured half — the
+/// payload's FORM (a compact JSON object, text that is not JSON, and text whose own last byte
+/// IS a line feed) under two of the status codes `ResponseCode` admits. Every row whose web
+/// ACL admits anything also drives a request it does not block, so each assertion is about
+/// what the BLOCK carries rather than what every decision carries.
+#[tokio::test]
+async fn a_block_carries_only_the_response_its_own_configuration_holds() {
+    /// The header a row inspecting one header matches on, and the value it matches.
+    const TRIGGER_HEADER: &str = "x-waf-trigger";
+    const TRIGGER_VALUE: &str = "deny";
+    /// The query string a row inspecting the query string matches on.
+    const TRIGGER_QUERY: &str = "deny=now";
+    /// The path a row's rule matches on, and the one its web ACL lets through.
+    const MATCHED_PATH: &str = "/prod/orders";
+    const ADMITTED_PATH: &str = "/prod/catalogue";
+    /// The key a configured row references its payload by
+    /// (`CustomResponse$CustomResponseBodyKey`).
+    const BODY_KEY: &str = "told";
+
+    /// What WAF ITSELF serves for a block: the status the `CustomResponse` names, the payload
+    /// `CustomResponseBodies` holds under the key it references, and the media type that
+    /// payload's `ContentType` names.
+    struct Served {
+        status: u16,
+        payload: &'static str,
+        media_type: &'static str,
+    }
+
+    /// One row: the web ACL it stands up and the request it drives at the stage that ACL is
+    /// in front of.
+    struct Case {
+        case: &'static str,
+        /// The name the web ACL, its metric and its own protected stage are built under.
+        acl: &'static str,
+        /// Members written onto the web ACL document: a `DefaultAction` of its own, and the
+        /// `CustomResponseBodies` a configured row references.
+        extra: Value,
+        /// The rules the web ACL carries, in evaluation order.
+        rules: Value,
+        /// The request the row drives: its path, query string and headers.
+        path: &'static str,
+        query: &'static str,
+        headers: Vec<(&'static str, &'static str)>,
+        /// A path this web ACL does NOT block, or `None` for one that blocks everything.
+        admits: Option<&'static str>,
+        /// What WAF serves for the block, or `None` where the action configures nothing.
+        served: Option<Served>,
+    }
+
+    /// The `FieldToMatch` naming one header by name (`SingleHeader$Name`).
+    fn single_header(name: &str) -> Value {
+        json!({ "SingleHeader": { "Name": name } })
+    }
+
+    /// A blocking action configuring the payload [`BODY_KEY`] names, answered under `status`.
+    fn block_with_custom_response(status: u16) -> Value {
+        json!({
+            "Block": {
+                "CustomResponse": {
+                    "ResponseCode": status,
+                    "CustomResponseBodyKey": BODY_KEY,
+                }
+            }
+        })
+    }
+
+    /// The `CustomResponseBodies` map defining [`BODY_KEY`] as `content` of `content_type`.
+    fn bodies(content_type: &str, content: &str) -> Value {
+        json!({
+            "CustomResponseBodies": {
+                BODY_KEY: { "ContentType": content_type, "Content": content },
+            }
+        })
+    }
+
+    /// A rule matching [`MATCHED_PATH`] exactly, under `action`.
+    fn on_matched_path(name: &str, priority: i64, action: Value) -> Value {
+        acl_rule(
+            name,
+            priority,
+            byte_match(
+                json!({ "UriPath": {} }),
+                MATCHED_PATH,
+                "EXACTLY",
+                no_transformations(),
+            ),
+            action,
+        )
+    }
+
+    let cases = [
+        Case {
+            case: "a named rule blocking on the URI path, configuring nothing",
+            acl: "block-by-path",
+            extra: json!({}),
+            rules: json!([on_matched_path("deny-path", 0, json!({ "Block": {} }))]),
+            path: MATCHED_PATH,
+            query: "",
+            headers: Vec::new(),
+            admits: Some(ADMITTED_PATH),
+            served: None,
+        },
+        Case {
+            case: "a named rule blocking on one header, configuring nothing",
+            acl: "block-by-header",
+            extra: json!({}),
+            rules: json!([acl_rule(
+                "deny-header",
+                0,
+                byte_match(
+                    single_header(TRIGGER_HEADER),
+                    TRIGGER_VALUE,
+                    "EXACTLY",
+                    no_transformations(),
+                ),
+                json!({ "Block": {} }),
+            )]),
+            path: ADMITTED_PATH,
+            query: "",
+            headers: vec![(TRIGGER_HEADER, TRIGGER_VALUE)],
+            admits: Some(ADMITTED_PATH),
+            served: None,
+        },
+        Case {
+            case: "a named rule blocking on the query string, configuring nothing",
+            acl: "block-by-query",
+            extra: json!({}),
+            rules: json!([acl_rule(
+                "deny-query",
+                0,
+                byte_match(
+                    json!({ "QueryString": {} }),
+                    TRIGGER_QUERY,
+                    "EXACTLY",
+                    no_transformations(),
+                ),
+                json!({ "Block": {} }),
+            )]),
+            path: ADMITTED_PATH,
+            query: TRIGGER_QUERY,
+            headers: Vec::new(),
+            admits: Some(ADMITTED_PATH),
+            served: None,
+        },
+        Case {
+            case: "a named rule reached only after a Count rule matched the same request",
+            acl: "block-after-count",
+            extra: json!({}),
+            rules: json!([
+                on_matched_path("count-path", 0, json!({ "Count": {} })),
+                on_matched_path("deny-counted-path", 1, json!({ "Block": {} })),
+            ]),
+            path: MATCHED_PATH,
+            query: "",
+            headers: Vec::new(),
+            admits: Some(ADMITTED_PATH),
+            served: None,
+        },
+        Case {
+            case: "the web ACL's own DefaultAction, which carries no rule at all",
+            acl: "block-by-default",
+            extra: json!({ "DefaultAction": { "Block": {} } }),
+            rules: json!([]),
+            path: MATCHED_PATH,
+            query: "",
+            headers: Vec::new(),
+            admits: None,
+            served: None,
+        },
+        Case {
+            case: "a blocking rule configuring a compact JSON payload",
+            acl: "custom-json",
+            extra: bodies("APPLICATION_JSON", r#"{"blocked":true}"#),
+            rules: json!([on_matched_path(
+                "deny-with-json",
+                0,
+                block_with_custom_response(403),
+            )]),
+            path: MATCHED_PATH,
+            query: "",
+            headers: Vec::new(),
+            admits: Some(ADMITTED_PATH),
+            served: Some(Served {
+                status: 403,
+                payload: r#"{"blocked":true}"#,
+                media_type: "application/json",
+            }),
+        },
+        Case {
+            case: "a blocking rule configuring text that is not JSON, under another status",
+            acl: "custom-text",
+            extra: bodies("TEXT_PLAIN", "blocked by waf"),
+            rules: json!([on_matched_path(
+                "deny-with-text",
+                0,
+                block_with_custom_response(429),
+            )]),
+            path: MATCHED_PATH,
+            query: "",
+            headers: Vec::new(),
+            admits: Some(ADMITTED_PATH),
+            served: Some(Served {
+                status: 429,
+                payload: "blocked by waf",
+                media_type: "text/plain",
+            }),
+        },
+        Case {
+            case: "a blocking rule whose configured payload ends in a line feed",
+            acl: "custom-line-feed",
+            extra: bodies("TEXT_PLAIN", "blocked by waf\n"),
+            rules: json!([on_matched_path(
+                "deny-with-line-feed",
+                0,
+                block_with_custom_response(403),
+            )]),
+            path: MATCHED_PATH,
+            query: "",
+            headers: Vec::new(),
+            admits: Some(ADMITTED_PATH),
+            served: Some(Served {
+                status: 403,
+                payload: "blocked by waf\n",
+                media_type: "text/plain",
+            }),
+        },
+    ];
+
+    let (waf, engine) = Waf::sharing_engine();
+    for case in &cases {
+        let (_, stage) = in_front(&waf, case.acl, case.rules.clone(), case.extra.clone()).await;
+        let request = request_from(IN_PROCESS_CLIENT_IP, case.path, case.query, &case.headers);
+        let decision = decided(&engine, &stage, &request, case.case);
+        assert_eq!(
+            decision.action,
+            EdgeAction::Block,
+            "case {:?}: expected the request to be blocked, got {:?}",
+            case.case,
+            decision.action
+        );
+        match &case.served {
+            None => {
+                let served = decision.custom_response.as_ref();
+                assert!(
+                    served.is_none(),
+                    "case {:?}: expected no response of WAF's own for a block that \
+                     configures none, got {served:?}",
+                    case.case
+                );
+                // WAF sent nothing, so it reports no status of its own for the answer and
+                // stamps no header on it: both belong to the protected resource's refusal.
+                let status = decision.action.served_status();
+                assert_eq!(
+                    status, None,
+                    "case {:?}: expected WAF to report no status it served, got {status:?}",
+                    case.case
+                );
+                assert!(
+                    decision.response_headers.is_empty(),
+                    "case {:?}: expected WAF to stamp no header on the refusal, got {:?}",
+                    case.case,
+                    decision.response_headers
+                );
+            }
+            Some(expected) => {
+                let served = decision.custom_response.as_ref().unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: a block configuring a custom response serves it",
+                        case.case
+                    )
+                });
+                assert_eq!(
+                    served.status, expected.status,
+                    "case {:?}: expected the configured status {}, got {}",
+                    case.case, expected.status, served.status
+                );
+                assert_eq!(
+                    served.content_type.as_deref(),
+                    Some(expected.media_type),
+                    "case {:?}: expected the media type {:?}, got {:?}",
+                    case.case,
+                    expected.media_type,
+                    served.content_type
+                );
+                // The payload the configuration holds, byte for byte: neither a terminator
+                // appended to it nor one of its own taken off.
+                let payload = String::from_utf8_lossy(&served.body).into_owned();
+                assert_eq!(
+                    payload, expected.payload,
+                    "case {:?}: expected the configured payload {:?}, got {payload:?}",
+                    case.case, expected.payload
+                );
+            }
+        }
+        let Some(admitted) = case.admits else {
+            continue;
+        };
+        // The same web ACL, a request it does not block: so what the row asserted above is
+        // the BLOCK's doing rather than something every decision of this ACL carries.
+        let request = request_from(IN_PROCESS_CLIENT_IP, admitted, "", &[]);
+        let decision = decided(&engine, &stage, &request, case.case);
+        assert_eq!(
+            decision.action,
+            EdgeAction::Allow,
+            "case {:?}: expected {admitted} to reach the origin, got {:?}",
+            case.case,
+            decision.action
+        );
+        assert!(
+            decision.custom_response.is_none(),
+            "case {:?}: expected no response of WAF's own for a request it allows, got {:?}",
+            case.case,
+            decision.custom_response
+        );
+    }
 }

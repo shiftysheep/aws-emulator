@@ -393,9 +393,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stating none above) or, for a request stating no replacement at all,
         // as the configuration the policy already holds states them — and the
         // members are read wherever this request stated them, the request body's
-        // `Exclusions` included. The target is
-        // judged first, as at create. Judged before the first write, so a
-        // refused update leaves the stored policy exactly as it was.
+        // `Exclusions` included. The dimensions are asked in the order the rules
+        // themselves sequence them, as at create, because both paths judge a
+        // configuration through that one composition
+        // ([`crate::state::WrittenConfiguration::violation`]). Judged before the
+        // first write, so a refused update leaves the stored policy exactly as
+        // it was.
         let configuration = crate::state::WrittenConfiguration {
             default_policy_resource_type: policy.default_policy_type.as_deref(),
             // And the other kind of policy that holds its target rather than
@@ -414,10 +417,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // combination a create refuses for it.
             stored_details: policy.policy_details.as_ref(),
         };
-        if let Some(refusal) = configuration
-            .target_resource_type_violation()
-            .or_else(|| configuration.policy_type_violation())
-        {
+        if let Some(refusal) = configuration.violation() {
             return Err(
                 UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
             );

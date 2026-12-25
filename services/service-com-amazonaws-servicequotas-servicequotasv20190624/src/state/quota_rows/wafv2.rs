@@ -75,7 +75,14 @@ use super::*;
 /// CONTENT of one rule group or one web ACL the quota published under `L-6F32B880` (the unit
 /// stated in the quota's own name) and the TEXT TRANSFORMATIONS of one RULE STATEMENT the
 /// quota published under `L-041DD6D3`, each under the name and the sentence it states for
-/// that plane.
+/// that plane. It states four further bindings again: the REFERENCED STATEMENTS of one rule
+/// group or web ACL are the quota published under `L-030B54CC` (50), the SIZE IN KILOBYTES of
+/// the CUSTOM RESPONSE BODY CONTENT of one custom response definition the quota published
+/// under `L-0A8A309C` (4, the unit stated in the quota's own name) and the MINIMUM REQUEST
+/// RATE a rate-based rule may be defined with the quota published under `L-C928281E` (10 — a
+/// floor rather than a ceiling); and the `Description` published under `L-6F32B880` reads
+/// `web AC` where that quota's own name reads `web ACL`, which is the text AWS publishes and
+/// is therefore carried as published rather than copy-edited here.
 ///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code — and, for a
@@ -94,7 +101,9 @@ use super::*;
 /// THE SENTENCE CLASS. AWS WAF words a regional quota as the plane the quota's own name
 /// states followed by `for regional` — the recorded capacity-unit row reads `The maximum
 /// number of web ACL capacity units allowed in a web ACL for regional.` — so a row of that
-/// class carries that sentence with its own plane in it rather than one worded here.
+/// class carries that sentence with its own plane in it rather than one worded here. Where a
+/// row's OWN published sentence is sourced it is carried verbatim, whatever the quota's name
+/// reads, because the sentence a client string-matches is AWS's rather than this catalog's.
 ///
 /// The
 /// `GetSampledRequests` rate, the retained
@@ -116,10 +125,14 @@ use super::*;
 /// the characters of one regular expression and the inspectable request-body size of a
 /// regional resource, which this catalog used to key on `L-D9F31E8A`, `L-C5E4D334`,
 /// `L-C5BCD850`, `L-B24834C1` and `L-91DEFBB6`, and the labels of one rule and the request
-/// sampling window, which it used to key on `L-6F32B880` and `L-CCCD1D7B`, are left with no
+/// sampling window, which it used to key on `L-6F32B880` and `L-CCCD1D7B`, and the custom
+/// headers of one rule and the rules excluded from one managed rule group reference, which it
+/// used to key on `L-030B54CC` and `L-C928281E`, are left with no
 /// code of their own — the
 /// bindings above take those codes to the quotas AWS publishes under them, and vacate none
-/// — and are therefore published under no row.
+/// — and are therefore published under no row. The IP ADDRESSES of one IP SET, which this
+/// catalog also used to key on `L-0A8A309C`, are published under `L-B24834C1`, the code the
+/// recorded listing binds that plane to.
 pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
     vec![
         // The CHARACTERS one regex pattern of the account may hold, which the recorded
@@ -135,12 +148,25 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of characters allowed in a regex pattern in your account \
              for regional.",
         ),
-        quota("Custom headers per rule", 5.0)
-            .code("L-030B54CC")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe("The maximum number of custom headers inserted by one rule."),
+        // The REFERENCED STATEMENTS of one rule group or web ACL, which the recorded listing
+        // publishes under this code at 50. Its published sentence is not among the data
+        // available here, so the row carries the sentence of the regional class with its own
+        // plane in it (see the header), marked here rather than cited. The custom headers
+        // of one rule this code had carried are left with no code of their own and are
+        // therefore published under no row (see the header).
+        quota(
+            "Maximum number of referenced statements per rule group or web ACL in WAF for \
+             regional",
+            50.0,
+        )
+        .code("L-030B54CC")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of referenced statements per rule group or web ACL for \
+             regional.",
+        ),
         // The TEXT TRANSFORMATIONS of one RULE STATEMENT, which the recorded listing publishes
         // under this code under the name and the sentence it states for the plane — the plane
         // is counted on one rule STATEMENT rather than on one rule.
@@ -173,12 +199,26 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of AWS Verified Access instance associations per web ACL for \
              regional.",
         ),
-        quota("IP addresses per IP set", 10_000.0)
-            .code("L-0A8A309C")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe("The maximum number of IP address ranges in one IP set."),
+        // The SIZE IN KILOBYTES of the CUSTOM RESPONSE BODY CONTENT of one custom response
+        // definition, which the recorded listing publishes under this code at 4: the service
+        // states the unit in the quota's own name, so the row is published in `Unit` `None`
+        // rather than in kilobytes, and it carries the sentence of the regional class with its
+        // own plane in it (see the header). The IP addresses of one IP set this code had
+        // carried are published under `L-B24834C1` below, the code the recorded listing binds
+        // them to.
+        quota(
+            "Maximum size in kilobytes of the custom response body content for a single custom \
+             response definition for regional",
+            4.0,
+        )
+        .code("L-0A8A309C")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum size in kilobytes of the custom response body content for a single \
+             custom response definition for regional.",
+        ),
         // The ELB Proxy associations of ONE regional web ACL, which the recorded listing
         // publishes under this code at 100: a row of the association class, so it is counted
         // on the web ACL and raised for an individual web ACL, under the name it states for
@@ -316,7 +356,9 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         // The combined SIZE IN KILOBYTES of all RESPONSE BODY CONTENT of one rule group or one
         // web ACL, which the recorded listing publishes under this code: the service states the
         // unit in the quota's own name, so the row is published in `Unit` `None` rather than in
-        // kilobytes, under the name and the sentence it states for the plane. The labels of one
+        // kilobytes, under the name and the sentence it states for the plane — a sentence AWS
+        // publishes with `web AC` where the name reads `web ACL`, carried as published rather
+        // than copy-edited here. The labels of one
         // rule this code had carried are left with no code of their own and are therefore
         // published under no row (see the header).
         quota(
@@ -330,7 +372,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         .counted_per_resource()
         .describe(
             "The maximum combined size in kilobytes of all response body content for a single \
-             rule group or a single web ACL for regional.",
+             rule group or a single web AC for regional.",
         ),
         // The custom response bodies of one regional web ACL or rule group, which the
         // recorded listing publishes under this code as ADJUSTABLE and as a quota OF the
@@ -532,15 +574,23 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe("The maximum number of ALB associations per web ACL for regional."),
-        quota("Excluded rules per managed rule group", 50.0)
-            .code("L-C928281E")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe(
-                "The maximum number of rules excluded from one managed rule group \
-                 reference.",
-            ),
+        // The MINIMUM REQUEST RATE a rate-based rule may be defined with, which the recorded
+        // listing publishes under this code at 10: a floor rather than a ceiling, and a plane
+        // of the regional class, so it carries the sentence of that class with its own plane in
+        // it (see the header). The rules excluded from one managed rule group reference this
+        // code had carried are left with no code of their own and are therefore published under
+        // no row (see the header).
+        quota(
+            "Minimum request rate that can be defined for a rate-based rule for regional",
+            10.0,
+        )
+        .code("L-C928281E")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The minimum request rate that can be defined for a rate-based rule for regional.",
+        ),
         // The CUSTOM HEADERS of one CUSTOM REQUEST DEFINITION, which the recorded listing
         // publishes under this code at 10 in `Unit` `None` — a bare COUNT of headers rather
         // than a measured window — under the name it states for the plane and the sentence of

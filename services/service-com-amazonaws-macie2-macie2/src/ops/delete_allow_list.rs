@@ -177,16 +177,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // destructive flag nobody can read is refused rather than reinterpreted
         // as the default. An absent member leaves the checks in place, which is
         // what the doc states the default is.
+        //
+        // Such a value never became a value, so the refusal is the one the layer
+        // that READS a request states, not the modelled `ValidationException` a
+        // value that WAS read and then broke a rule earns.
         let skip_job_checks = match input.ignore_job_checks.as_deref() {
             Some(asked) => match crate::state::boolean_query_value(asked) {
                 Ok(flag) => flag,
                 Err(refusal) => {
-                    return Err(DeleteAllowListErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(refusal),
-                        },
-                    )
-                    .into())
+                    return Err(crate::scaffolded::Scaffolded::unreadable_request_value(
+                        refusal,
+                    ))
                 }
             },
             None => false,

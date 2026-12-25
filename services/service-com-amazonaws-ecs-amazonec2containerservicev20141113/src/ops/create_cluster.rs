@@ -321,6 +321,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Amazon ECS is regional, so the cluster this call creates is one of THIS endpoint's
+        // Region ([`crate::state::request_region`]) — and the namespace a Service Connect
+        // default names is resolved in it.
+        let region = crate::state::request_region(ctx);
+        // "Use this parameter to set a default Service Connect namespace": the namespace is
+        // CLOUD MAP's resource, so the reference is resolved against that service's own store
+        // before ours is locked (the lock order in
+        // [`crate::state::service_connect_cloud_map`]) — and a name nothing holds is a
+        // namespace Amazon ECS CREATES, which is what the cluster then defaults to.
+        let default_namespace = match crate::state::service_connect_default_namespace(
+            &*self.engine,
+            &region,
+            input
+                .service_connect_defaults
+                .as_ref()
+                .map(|defaults| defaults.namespace.as_str()),
+        ) {
+            Ok(resolved) => resolved,
+            Err(refusal) => {
+                return Err(
+                    crate::refuse_service_connect_default!(CreateClusterErrorModeled, refusal)
+                        .into(),
+                )
+            }
+        };
+        // What the cluster would STORE for this request's `serviceConnectDefaults`: the
+        // resolved namespace's ARN, and the empty string for a request that clears the default
+        // — so a repeat is weighed against the stored record whichever way either call spelled
+        // the namespace.
+        let requested_namespace = input.service_connect_defaults.as_ref().map(|_| {
+            default_namespace
+                .as_ref()
+                .map_or("", |namespace| namespace.arn.as_str())
+        });
+
         let now = ::std::time::SystemTime::now();
         // What this request asks the cluster to BE — every input member but the name,
         // which is the identity a repeat is keyed on. Borrowed off the request before the
@@ -334,20 +369,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .default_capacity_provider_strategy
                 .as_deref()
                 .unwrap_or_default(),
-            service_connect_namespace: input
-                .service_connect_defaults
-                .as_ref()
-                .map(|defaults| defaults.namespace.as_str()),
+            service_connect_namespace: requested_namespace,
         };
 
         let mut guard = state.lock();
         guard.advance_clock(now);
+        // The namespace this call resolved, remembered by id and name, so a service that joins
+        // the same namespace by NAME and this cluster's stored ARN are read as one namespace
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_identity_key`]).
+        if let Some(namespace) = &default_namespace {
+            guard.remember_namespace_name(namespace.id.clone(), namespace.name.clone());
+        }
 
         // A `capacityProviders` list associates providers with the cluster as it is
         // created, so every name it carries — and every one its default strategy names —
         // has to resolve to a provider this account holds, exactly as a later
         // association requires ([`crate::ops::put_cluster_capacity_providers`]).
-        let region = crate::state::request_region(ctx);
         let named_providers = input
             .capacity_providers
             .iter()
@@ -437,10 +474,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .default_capacity_provider_strategy
                 .clone()
                 .unwrap_or_default(),
-            service_connect_defaults: input
-                .service_connect_defaults
+            service_connect_defaults: default_namespace
                 .as_ref()
-                .and_then(|defaults| crate::state::service_connect_defaults(&defaults.namespace)),
+                .and_then(|namespace| crate::state::service_connect_defaults(&namespace.arn)),
             // The association this request makes is applied below, which is what puts the
             // cluster's attachments in flight; a cluster created with no capacity provider
             // has no attachment to update and reports no status at all.
@@ -481,6 +517,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service's guard released, since that write takes the other stores' locks.
         drop(guard);
         crate::state::settle_managed_scaling_policies(&*self.engine, now);
+        // A cluster that now holds a Service Connect DEFAULT is the namespace of every service
+        // of it whose own configuration names none, so the Cloud Map services those services
+        // ask for follow this call ([`crate::state::settle_service_connect_resources`]) — with
+        // our guard released, since that write takes the Cloud Map store's lock.
+        crate::state::settle_service_connect_resources(&*self.engine);
         // And the series that policy tracks, which Amazon ECS publishes for as long as the
         // wiring stands and with no further request from anybody
         // ([`crate::state::drive_managed_scaling_clock`]).

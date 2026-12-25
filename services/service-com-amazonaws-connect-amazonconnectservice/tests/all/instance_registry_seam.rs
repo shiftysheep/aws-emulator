@@ -207,7 +207,8 @@ async fn describe_instance_projects_a_registered_instance() {
             instance["ServiceRole"],
             json!(format!(
                 "arn:aws:iam::{EMULATOR_ACCOUNT_ID}:role/aws-service-role/\
-                 connect.amazonaws.com/AWSServiceRoleForAmazonConnect_{id}"
+                 connect.amazonaws.com/AWSServiceRoleForAmazonConnect_{}",
+                id.replace('-', "")
             )),
             "case {:?}: ServiceRole, got {}",
             case.name,

@@ -386,6 +386,143 @@ fn only_successful(case: &str, response: &Value) -> String {
     handle_of(case, &successful[0])
 }
 
+/// One `ReceiveQueueRecords` call that names the timeout the records it serves are then in
+/// flight for: "If you do not specify this value, the queue's visibility timeout is used"
+/// (`ReceiveQueueRecordsInput$VisibilityTimeoutSeconds`).
+async fn receive_in_flight_for(
+    emulator: &Emulator,
+    case: &str,
+    queue_arn: &str,
+    visibility_timeout: i64,
+    wait: i64,
+) -> Vec<Value> {
+    let received = emulator
+        .ok(
+            case,
+            "ReceiveQueueRecords",
+            &json!({
+                "QueueARN": queue_arn,
+                "WaitTimeSeconds": wait,
+                "VisibilityTimeoutSeconds": visibility_timeout,
+            }),
+        )
+        .await;
+    records_of(case, &received)
+}
+
+/// RULE: a received record that is not acknowledged becomes visible in the queue again on its
+/// own — the span it is hidden for is the one the request that LOOKS names (the queue's own
+/// timeout when it names none), counted from the delivery it is in flight for, so a consumer
+/// that asks for a short span is served a record another consumer took for a long one and never
+/// acknowledged. The record comes back with the same `RecordId`, a higher `ReceiveCount` and a
+/// fresh `ReceiptHandle`; an ACKNOWLEDGED record never comes back; and the same elapse is what
+/// carries a record onto the dead-letter path and what a restore undoes.
+///
+/// The rows differ along what the rule generalises over: the span the delivery granted, the
+/// span the looking request names, and whether the record was acknowledged.
+#[tokio::test]
+async fn an_unacknowledged_record_comes_back_for_a_receive_that_asks_for_a_shorter_span() {
+    let emulator = Emulator::new();
+    let stream_arn = stream(&emulator, "setup", "queue-visibility-span", ON_DEMAND).await;
+
+    // (case, the span the first delivery asks for, the span the later receive asks for)
+    let rows: [(&str, i64, Option<i64>); 4] = [
+        ("a long delivery and a one-second look", 600, Some(1)),
+        ("a long delivery and a look that names none", 43_200, None),
+        ("a one-second delivery and a one-second look", 1, Some(1)),
+        ("the shortest span either way", 1, Some(0)),
+    ];
+
+    for (index, (case, delivered_for, looked_for)) in rows.into_iter().enumerate() {
+        let name = format!("visibility-span-{index}");
+        // A one-second queue timeout, so the row that names no span of its own is served by the
+        // queue's attribute rather than by a wait no case may depend on.
+        let queue_arn = queue(
+            &emulator,
+            case,
+            &name,
+            &stream_arn,
+            Some(json!({ "VisibilityTimeoutSeconds": 1 })),
+            None,
+        )
+        .await;
+        put(&emulator, case, &stream_arn, "gone", b"gone").await;
+        put(&emulator, case, &stream_arn, "kept", b"kept").await;
+
+        let served =
+            receive_in_flight_for(&emulator, case, &queue_arn, delivered_for, WAIT_FOR_RECORDS)
+                .await;
+        assert_eq!(
+            served.len(),
+            2,
+            "case {case:?}: expected both records in flight, got {served:?}"
+        );
+        let first_handles: Vec<String> = served
+            .iter()
+            .map(|record| handle_of(case, record))
+            .collect();
+        let gone = served
+            .iter()
+            .find(|record| record["PartitionKey"].as_str() == Some("gone"))
+            .map(|record| handle_of(case, record))
+            .unwrap_or_else(|| panic!("case {case:?}: the served records name their partition key"));
+        let kept_id = served
+            .iter()
+            .find(|record| record["PartitionKey"].as_str() == Some("kept"))
+            .and_then(|record| record["RecordId"].as_str().map(str::to_string))
+            .unwrap_or_else(|| panic!("case {case:?}: a served record carries its RecordId"));
+        acknowledge(&emulator, case, &queue_arn, &gone).await;
+
+        // The unacknowledged record comes back to a receive that names the shorter span; the
+        // acknowledged one never does.
+        let back: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+        poll_until(case, "the unacknowledged record delivered again", || async {
+            let served = match looked_for {
+                Some(seconds) => {
+                    receive_in_flight_for(&emulator, case, &queue_arn, seconds, WAIT_FOR_NOTHING)
+                        .await
+                }
+                None => receive(&emulator, case, &queue_arn, None, WAIT_FOR_NOTHING).await,
+            };
+            assert!(
+                served
+                    .iter()
+                    .all(|record| record["PartitionKey"].as_str() != Some("gone")),
+                "case {case:?}: an acknowledged record was delivered again, got {served:?}"
+            );
+            let kept: Vec<Value> = served
+                .iter()
+                .filter(|record| record["PartitionKey"].as_str() == Some("kept"))
+                .cloned()
+                .collect();
+            if kept.is_empty() {
+                return false;
+            }
+            back.lock().expect("the collected record").extend(kept);
+            true
+        })
+        .await;
+        let back = back.into_inner().expect("the collected record");
+        let kept = back
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the kept record back"));
+        assert_eq!(
+            kept["RecordId"].as_str(),
+            Some(kept_id.as_str()),
+            "case {case:?}: expected the same RecordId across deliveries, got {kept:?}"
+        );
+        assert!(
+            kept["ReceiveCount"].as_i64().unwrap_or_default() > 1,
+            "case {case:?}: expected a higher receive count on redelivery, got {kept:?}"
+        );
+        let handle = handle_of(case, kept);
+        assert!(
+            !first_handles.contains(&handle),
+            "case {case:?}: expected a fresh receipt handle on redelivery, got {handle:?}"
+        );
+    }
+}
+
 /// RULE: a create stores the queue under the name the request carried, scoped to the Region it
 /// was signed for, mints the ARN it is addressed by (an identifier the service generates, not the
 /// name), resolves every documented attribute default once, and reports `CREATING` until the
@@ -1613,10 +1750,11 @@ const VISIBILITY_TIMEOUT_BOUNDS: (i64, i64) = (0, 43_200);
 /// InternalFailureException" (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`).
 const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
-/// The sentence the queue record surface states for a receipt handle it cannot act on: entirely
-/// fixed text, quoting nothing of the request, the same words on every batch operation of the
-/// surface and on both record paths.
-const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
+/// The sentence the queue record surface states for a receipt handle it cannot act on that is not
+/// written as one of the opaque tokens a handle is handed out as ([`UNISSUED_HANDLE`] carries
+/// hyphens, which no such token does): fixed text, quoting nothing of the request, the same words
+/// on every batch operation of the surface and on both record paths.
+const UNISSUED_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
 
 /// A receipt handle no delivery of any queue was ever issued under.
 const UNISSUED_HANDLE: &str = "unissued-receipt-handle";
@@ -1960,4 +2098,438 @@ async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
         1,
         "case {case:?}: expected the record visible again, got {visible_again:?}"
     );
+}
+
+/// How a batch entry states that the handle it carried names a record the queue holds on its
+/// OTHER record path: fixed text naming the receive that serves the path that record is on.
+fn the_other_path_message(receive_operation: &str) -> String {
+    format!("The receipt handle was returned by {receive_operation}.")
+}
+
+/// RULE: a receipt handle addresses the record it names only through the operations that address
+/// the record path that record is ON — the receive path while the queue is still delivering it,
+/// the dead-letter path once it has been received `MaxReceiveCount` times without being
+/// acknowledged and its last delivery is over. An entry presenting it to the other operation of
+/// the pair is reported in `Failed` under the invalid-argument code, naming the receive that
+/// serves the path the record is on, and the record is left EXACTLY as it was, so the same
+/// handle still works through the operation that does address it.
+///
+/// The rows differ along what the rule generalises over: which operation the entry was presented
+/// to, which path that operation addresses, and which path the record it named is on.
+#[tokio::test]
+async fn a_receipt_handle_works_only_through_the_operations_of_its_records_path() {
+    let emulator = Emulator::new();
+    let case = "a handle of the other record path";
+    let stream_arn = stream(&emulator, "setup", "queue-handle-paths", ON_DEMAND).await;
+    // A ceiling of one, so a single delivery takes a record to it: what then decides which path
+    // the record is on is whether that delivery is over.
+    let queue_arn = queue(
+        &emulator,
+        case,
+        "handle-paths",
+        &stream_arn,
+        Some(json!({
+            "DeadLetterConfiguration": { "TargetType": BUILT_IN, "MaxReceiveCount": 1 },
+        })),
+        None,
+    )
+    .await;
+    put(&emulator, "setup", &stream_arn, "dead", b"dead").await;
+    put(&emulator, "setup", &stream_arn, "live", b"live").await;
+
+    let served = receive(&emulator, case, &queue_arn, None, WAIT_FOR_RECORDS).await;
+    assert_eq!(
+        served.len(),
+        2,
+        "case {case:?}: expected both records delivered, got {served:?}"
+    );
+    let handle_of_key = |key: &str| -> String {
+        served
+            .iter()
+            .find(|record| record["PartitionKey"].as_str() == Some(key))
+            .map(|record| handle_of(case, record))
+            .unwrap_or_else(|| panic!("case {case:?}: expected a record under {key:?}"))
+    };
+    // One record's delivery is ended at once, which takes it onto the dead-letter path; the
+    // other is held in flight, so it stays on the receive path under the handle it was
+    // delivered under.
+    let dead_delivery = handle_of_key("dead");
+    let live_handle = handle_of_key("live");
+    make_visible(&emulator, case, &queue_arn, &dead_delivery).await;
+    emulator
+        .ok(
+            case,
+            "UpdateQueueRecordsVisibility",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &live_handle, "VisibilityTimeoutSeconds": 900 }],
+            }),
+        )
+        .await;
+    let dead = receive_dead_letter(&emulator, case, &queue_arn, WAIT_FOR_RECORDS).await;
+    assert_eq!(
+        dead.len(),
+        1,
+        "case {case:?}: expected the dead-letter path to serve the one record, got {dead:?}"
+    );
+    let dead_handle = handle_of(case, &dead[0]);
+    // The dead-letter delivery is ended at once too, so that record stays on the dead-letter
+    // path for the rows below.
+    emulator
+        .ok(
+            case,
+            "UpdateDeadLetterQueueRecordsVisibility",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &dead_handle, "VisibilityTimeoutSeconds": 0 }],
+            }),
+        )
+        .await;
+
+    // (the operation the entry is presented to, the entry it carries, the sentence it earns)
+    let rows: Vec<(&str, Value, String)> = vec![
+        (
+            "AcknowledgeDeadLetterQueueRecords",
+            json!([{ "ReceiptHandle": &live_handle }]),
+            the_other_path_message("ReceiveQueueRecords"),
+        ),
+        (
+            "UpdateDeadLetterQueueRecordsVisibility",
+            json!([{ "ReceiptHandle": &live_handle, "VisibilityTimeoutSeconds": 0 }]),
+            the_other_path_message("ReceiveQueueRecords"),
+        ),
+        (
+            "RestoreDeadLetterQueueRecords",
+            json!([{ "ReceiptHandle": &live_handle }]),
+            the_other_path_message("ReceiveQueueRecords"),
+        ),
+        (
+            "AcknowledgeQueueRecords",
+            json!([{ "ReceiptHandle": &dead_handle }]),
+            the_other_path_message("ReceiveDeadLetterQueueRecords"),
+        ),
+        (
+            "UpdateQueueRecordsVisibility",
+            json!([{ "ReceiptHandle": &dead_handle, "VisibilityTimeoutSeconds": 0 }]),
+            the_other_path_message("ReceiveDeadLetterQueueRecords"),
+        ),
+    ];
+    for (operation, entries, message) in rows {
+        let case = &format!("{case} on {operation}");
+        let answered = emulator
+            .ok(
+                case,
+                operation,
+                &json!({ "QueueARN": &queue_arn, "Entries": entries }),
+            )
+            .await;
+        assert_eq!(
+            successful_handles(case, &answered),
+            Vec::<String>::new(),
+            "case {case:?}: expected nothing served, got {answered}"
+        );
+        let handle = entries_handle(&entries);
+        assert_eq!(
+            failed_entries(case, &answered),
+            vec![(
+                handle.clone(),
+                ENTRY_INVALID_ARGUMENT.to_string(),
+                message.clone(),
+            )],
+            "case {case:?}: expected the entry reported for the path its record is on, got \
+             {answered}"
+        );
+    }
+
+    // Nothing the rows refused was consumed: each handle still works through the operation that
+    // addresses the path its record is on.
+    let acknowledged = emulator
+        .ok(
+            case,
+            "AcknowledgeQueueRecords",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &live_handle }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(case, &acknowledged),
+        vec![live_handle.clone()],
+        "case {case:?}: expected the refused live handle still to acknowledge its record, got \
+         {acknowledged}"
+    );
+    let discarded = emulator
+        .ok(
+            case,
+            "AcknowledgeDeadLetterQueueRecords",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &dead_handle }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(case, &discarded),
+        vec![dead_handle.clone()],
+        "case {case:?}: expected the refused dead-letter handle still to discard its record, got \
+         {discarded}"
+    );
+}
+
+/// The receipt handle the single entry of `entries` carries.
+fn entries_handle(entries: &Value) -> String {
+    entries[0]["ReceiptHandle"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// RULE: a visibility update entry whose timeout is inside the range its member admits but would
+/// take the record's TOTAL time in flight past the same limit, counted from the delivery the
+/// record is in flight for, is reported in `Failed` under the invalid-argument code with the
+/// parameter-value sentence naming that limit — inside a 200, like every other entry fault, so a
+/// well-formed sibling entry of the same batch is still served.
+#[tokio::test]
+async fn a_visibility_update_past_the_records_total_time_in_flight_fails_that_entry() {
+    let emulator = Emulator::new();
+    let case = "the record's total time in flight";
+    let stream_arn = stream(&emulator, "setup", "queue-in-flight-total", ON_DEMAND).await;
+    let queue_arn = queue(&emulator, case, "in-flight-total", &stream_arn, None, None).await;
+    put(&emulator, "setup", &stream_arn, "total", b"total").await;
+    let served = receive(&emulator, case, &queue_arn, None, WAIT_FOR_RECORDS).await;
+    assert_eq!(
+        served.len(),
+        1,
+        "case {case:?}: expected the record in flight, got {served:?}"
+    );
+    let handle = handle_of(case, &served[0]);
+    let (_, maximum) = VISIBILITY_TIMEOUT_BOUNDS;
+
+    // The record has been in flight since its delivery, so the whole limit is no longer
+    // available to it: look again until the entry asking for the whole of it is reported, which
+    // is a condition the clock owes rather than a duration this case measures.
+    let reported: std::sync::Mutex<Vec<FailedEntry>> = std::sync::Mutex::new(Vec::new());
+    poll_until(case, "the total-in-flight entry reported", || async {
+        let answered = emulator
+            .ok(
+                case,
+                "UpdateQueueRecordsVisibility",
+                &json!({
+                    "QueueARN": &queue_arn,
+                    "Entries": [{ "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": maximum }],
+                }),
+            )
+            .await;
+        let failed = failed_entries(case, &answered);
+        if failed.is_empty() {
+            return false;
+        }
+        reported.lock().expect("the reported entry").extend(failed);
+        true
+    })
+    .await;
+    let reported = reported.into_inner().expect("the reported entry");
+    assert_eq!(
+        reported,
+        vec![(
+            handle.clone(),
+            ENTRY_INVALID_ARGUMENT.to_string(),
+            format!(
+                "Value {maximum} for parameter VisibilityTimeoutSeconds is invalid. Reason: \
+                 Total VisibilityTimeoutSeconds for the record is beyond the limit \
+                 [{maximum} seconds]."
+            ),
+        )],
+        "case {case:?}: expected the total-in-flight sentence for the entry"
+    );
+
+    // A sibling entry inside the limit is still served in the same batch.
+    let answered = emulator
+        .ok(
+            case,
+            "UpdateQueueRecordsVisibility",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [
+                    { "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": maximum },
+                    { "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": 0 },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(case, &answered),
+        vec![handle.clone()],
+        "case {case:?}: expected the entry inside the limit served beside the refused one, got \
+         {answered}"
+    );
+}
+
+/// RULE: `CreateQueue` and `UpdateQueue` refuse built-in dead-letter handling that names no
+/// `MaxReceiveCount` — "Required when TargetType is BUILT_IN"
+/// (`DeadLetterConfiguration$MaxReceiveCount`) — with a `ValidationException` whose fixed
+/// sentence names the member that is missing and the configuration member whose value requires
+/// it, and nothing of the request.
+///
+/// The rows differ along which operation states it and what else the attributes carry.
+#[tokio::test]
+async fn built_in_dead_letter_handling_without_a_receive_count_is_refused() {
+    let emulator = Emulator::new();
+    let case = "built-in dead-letter handling without a count";
+    let stream_arn = stream(&emulator, "setup", "queue-built-in-count", ON_DEMAND).await;
+    let expected = "MaxReceiveCount is required when DeadLetterConfiguration TargetType is \
+                    BUILT_IN.";
+    let held = queue(&emulator, case, "built-in-count", &stream_arn, None, None).await;
+
+    // (case, the operation, the request it carries)
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "a create naming the configuration alone",
+            "CreateQueue",
+            json!({
+                "QueueName": "built-in-count-create",
+                "StreamConfigurationList": [{ "StreamARN": &stream_arn }],
+                "QueueAttributes": {
+                    "DeadLetterConfiguration": { "TargetType": BUILT_IN },
+                },
+            }),
+        ),
+        (
+            "a create naming a visibility timeout beside it",
+            "CreateQueue",
+            json!({
+                "QueueName": "built-in-count-create-two",
+                "StreamConfigurationList": [{ "StreamARN": &stream_arn }],
+                "QueueAttributes": {
+                    "VisibilityTimeoutSeconds": 45,
+                    "DeadLetterConfiguration": { "TargetType": BUILT_IN },
+                },
+            }),
+        ),
+        (
+            "an update of a queue that already runs with a count",
+            "UpdateQueue",
+            json!({
+                "QueueARN": &held,
+                "QueueAttributes": {
+                    "DeadLetterConfiguration": { "TargetType": BUILT_IN },
+                },
+            }),
+        ),
+    ];
+    for (row, operation, request) in rows {
+        let (status, response) = emulator.call(operation, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected the refusal, got {status} with body {response}"
+        );
+        assert_eq!(
+            (error_code(&response), error_message(&response)),
+            ("ValidationException".to_string(), expected.to_string()),
+            "case {row:?}: expected the fixed sentence, got {response}"
+        );
+    }
+
+    // The same attributes WITH a count are served, so the refusal is about the missing member
+    // and nothing else.
+    let created = emulator
+        .ok(
+            case,
+            "CreateQueue",
+            &json!({
+                "QueueName": "built-in-count-served",
+                "StreamConfigurationList": [{ "StreamARN": &stream_arn }],
+                "QueueAttributes": {
+                    "DeadLetterConfiguration": { "TargetType": BUILT_IN, "MaxReceiveCount": 2 },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        created["QueueDescription"]["QueueAttributes"]["DeadLetterConfiguration"]
+            ["MaxReceiveCount"]
+            .as_i64(),
+        Some(2),
+        "case {case:?}: expected the count the create named to be stored, got {created}"
+    );
+}
+
+/// RULE: `ListQueues` takes a `NextToken` and a `StreamFilter` as ALTERNATIVES — the token
+/// already names the listing it resumes — so a request carrying both is refused with a
+/// `ValidationException` whose sentence names the two members and nothing of the request, while
+/// each of them on its own is served.
+#[tokio::test]
+async fn a_queue_listing_refuses_a_next_token_beside_a_stream_filter() {
+    let emulator = Emulator::new();
+    let case = "a token beside a filter";
+    let stream_arn = stream(&emulator, "setup", "queue-paging-filter", ON_DEMAND).await;
+    for name in ["paging-filter-one", "paging-filter-two"] {
+        queue(&emulator, "setup", name, &stream_arn, None, None).await;
+    }
+    let filter = json!([{ "StreamARN": &stream_arn }]);
+
+    // One queue per page, so the first page hands back a cursor.
+    let first = emulator
+        .ok(
+            case,
+            "ListQueues",
+            &json!({ "MaxResults": 1, "StreamFilter": &filter }),
+        )
+        .await;
+    let token = first["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a cursor on the first page, got {first}"))
+        .to_string();
+
+    // (case, the request, whether it is refused)
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "the cursor beside the filter",
+            json!({ "MaxResults": 1, "NextToken": &token, "StreamFilter": &filter }),
+            true,
+        ),
+        (
+            "the cursor beside the filter with no page size",
+            json!({ "NextToken": &token, "StreamFilter": &filter }),
+            true,
+        ),
+        (
+            "the cursor on its own",
+            json!({ "MaxResults": 1, "NextToken": &token }),
+            false,
+        ),
+        (
+            "the filter on its own",
+            json!({ "MaxResults": 1, "StreamFilter": &filter }),
+            false,
+        ),
+        ("neither of them", json!({ "MaxResults": 1 }), false),
+    ];
+    for (row, request, refused) in rows {
+        let (status, response) = emulator.call("ListQueues", &request).await;
+        if refused {
+            assert_eq!(
+                status, 400,
+                "case {row:?}: expected the refusal, got {status} with body {response}"
+            );
+            assert_eq!(
+                (error_code(&response), error_message(&response)),
+                (
+                    "ValidationException".to_string(),
+                    "NextToken and StreamFilter cannot be provided together.".to_string()
+                ),
+                "case {row:?}: expected the fixed sentence, got {response}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {row:?}: expected the listing served, got {status} with body {response}"
+            );
+            assert!(
+                response["QueueSummaries"].is_array(),
+                "case {row:?}: expected a page of summaries, got {response}"
+            );
+        }
+    }
 }

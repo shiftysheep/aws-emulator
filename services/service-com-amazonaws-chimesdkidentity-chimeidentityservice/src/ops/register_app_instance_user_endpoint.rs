@@ -320,7 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 RegisterAppInstanceUserEndpointErrorModeled::ForbiddenException(
                     ForbiddenException {
-                        code: Some("Forbidden".to_string()),
+                        code: Some(crate::state::FORBIDDEN_CODE.to_string()),
                         message: Some(crate::state::UNAUTHORIZED_ACTION_MESSAGE.to_string()),
                     },
                 )

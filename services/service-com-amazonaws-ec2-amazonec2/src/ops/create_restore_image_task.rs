@@ -1,19 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRestoreImageTask
-//! IMPLEMENTED: refuses the restore, because this operation does not read the Amazon S3
-//! object the AMI would be restored FROM. This is the ONLY file to touch for this operation.
 //!
 //! "Starts a task that restores an AMI from an Amazon S3 object that was PREVIOUSLY CREATED
 //! by using CreateStoreImageTask" (`CreateRestoreImageTask`): the object is the input of the
-//! restore, not something this call creates. Reading one back is work this operation does not
-//! do yet — `CreateStoreImageTask` writes the AMI object into the bucket
-//! ([`crate::state::write_stored_ami_object`]), and nothing here fetches it — so the task is
-//! refused at the start call with EC2's `InvalidRequest` naming the location it did not read,
-//! the code this operation was recorded answering for a location it cannot read, where the
-//! FPGA-image create answers `InaccessibleStorageLocation` for the same class. No AMI is
-//! minted: an AMI restored from an object nothing read would be an image this emulator
-//! invented.
+//! restore, not something this call creates. It is read where it LIVES — the object is Amazon
+//! S3's resource, so it is fetched through the service that owns it, over the same
+//! bucket-and-key namespace `CreateStoreImageTask` writes the archive into
+//! ([`crate::state::read_stored_ami_definition`], the mirror of
+//! [`crate::state::write_stored_ami_object`]) — which is what makes the key a Completed store
+//! task reported a key this restore reads. The AMI it mints is the one the ARCHIVE describes
+//! ([`crate::state::StoredAmiDefinition`]), and each of its Amazon EBS devices restores from a
+//! snapshot this task mints holding the BLOCKS of the snapshot the archived device named,
+//! registered with the plane that serves a block
+//! ([`crate::state::register_control_plane_snapshot`]) — so the restored AMI really carries
+//! the data that was archived. A location the object store served no archive from is refused
+//! with EC2's `InvalidRequest` naming it ([`crate::state::s3_resource_request_invalid`]), the
+//! code this operation was recorded answering for a location it cannot read, where the
+//! FPGA-image create answers `InaccessibleStorageLocation` for the same class.
+//!
+//! "The name must be unique for AMIs in the Region for this account. If you do not provide a
+//! name, the new AMI gets the same name as the original AMI" (`Name`): the name is resolved
+//! from the request where it carries one and from the archive otherwise, and the uniqueness
+//! question is asked about THAT name — so a nameless restore whose archived AMI is still
+//! registered under its name is refused `InvalidAMIName.Duplicate`
+//! ([`crate::state::ami_name_taken`], which words the class the way this operation was
+//! recorded wording it), leaving the holder of the name the only one and creating no snapshot.
 //!
 //! The bucket name is read as a REQUEST PARAMETER before any object is looked for: a value
 //! outside Amazon S3's published naming rules
@@ -163,13 +175,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            IMAGE_TAGGABLE_RESOURCES, dry_run_operation, invalid_s3_bucket_name,
-            s3_bucket_name_is_well_formed, s3_resource_request_invalid, validate_tag_size,
+            self, IMAGE_STATE_PENDING, IMAGE_TAGGABLE_RESOURCE, MAX_IMAGES, MAX_STORED_BYTES,
+            MAX_STORED_SNAPSHOTS, SNAPSHOT_ID_PREFIX, SNAPSHOT_STORAGE_TIER_STANDARD,
+            SNAPSHOT_TAGGABLE_RESOURCE, SnapshotView, TRANSITION_DELAY, ami_name_taken,
+            dry_run_operation, image_payload_bytes, invalid_s3_bucket_name, iso8601_utc,
+            read_stored_ami_definition, request_region, require_service_state,
+            resource_limit_exceeded, s3_bucket_name_is_well_formed, s3_resource_request_invalid,
+            snapshot_limit_exceeded, snapshot_payload_bytes, tags_for_image_or_snapshot,
         };
 
-        // The restore is refused below for a reason that does not depend on the Region the
-        // request was signed for, and nothing is stored, so the engine is not reached.
-        let _ = (ctx, &self.engine);
+        // The Region the request was signed for: it addresses the object store the archive is
+        // read from, and it is the Region the restored AMI is a resource of.
+        let region = request_region(ctx.parts());
 
         // "The name of the Amazon S3 bucket that contains the stored AMI object"
         // (`CreateRestoreImageTaskRequest$Bucket`): a value outside Amazon S3's bucket naming
@@ -187,28 +204,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "You can tag the AMI, the snapshots, or both. To tag the AMI, the value for
-        // ResourceType must be image. To tag the snapshots, the value for ResourceType must
-        // be snapshot" (`TagSpecifications`): a specification naming any other resource type
-        // is refused rather than accepted and discarded.
-        for specification in input.tag_specifications.iter().flatten() {
-            match specification.resource_type.as_deref() {
-                Some(resource_type) if !IMAGE_TAGGABLE_RESOURCES.contains(&resource_type) => {
-                    return Err(Scaffolded::invalid_parameter_value(format!(
-                        "Invalid value '{resource_type}' for resourceType. \
-                         CreateRestoreImageTask tags the '{}' it restores",
-                        IMAGE_TAGGABLE_RESOURCES.join("' and the '")
-                    )));
-                }
-                _ => {}
-            }
-            for tag in specification.tags.iter().flatten() {
-                validate_tag_size(
-                    tag.key.as_deref().unwrap_or_default(),
-                    tag.value.as_deref().unwrap_or_default(),
-                )?;
-            }
-        }
+        // "The tags to apply to the AMI and snapshots on restoration. You can tag the AMI, the
+        // snapshots, or both. To tag the AMI, the value for ResourceType must be image. To tag
+        // the snapshots, the value for ResourceType must be snapshot" (`TagSpecifications`),
+        // read through the crate's one reader of the tag specifications of an operation that
+        // creates both an AMI and its backing snapshots
+        // ([`crate::state::tags_for_image_or_snapshot`]): a specification naming any other
+        // resource type is refused rather than accepted and discarded, and "the same tag is
+        // applied to all of the snapshots that are created".
+        let image_tags = tags_for_image_or_snapshot(
+            input.tag_specifications.as_deref(),
+            IMAGE_TAGGABLE_RESOURCE,
+            Self::NAME,
+        )?;
+        let snapshot_tags = tags_for_image_or_snapshot(
+            input.tag_specifications.as_deref(),
+            SNAPSHOT_TAGGABLE_RESOURCE,
+            Self::NAME,
+        )?;
 
         // The permission question, answered before the object is looked for: the flag asks
         // whether the caller MAY start this task, which is a question about the caller.
@@ -216,15 +229,265 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(dry_run_operation());
         }
 
-        // The object the restore reads is one `CreateStoreImageTask` wrote, and reading one
-        // back is work this operation does not do, so nothing is restored from it and no AMI
-        // is minted (see the module docs). The location that was not read is reported with
-        // the code THIS operation answers for that class — EC2's `InvalidRequest`
-        // ([`crate::state::s3_resource_request_invalid`]) — naming the bucket and the key the
-        // request gave.
-        Err(s3_resource_request_invalid(
-            &input.bucket,
-            &input.object_key,
-        ))
+        // The ARCHIVE the restore is made from, read where it LIVES: the object is Amazon S3's
+        // resource, so it is fetched through the service that owns it, over the same
+        // bucket-and-key namespace `CreateStoreImageTask` writes into
+        // ([`crate::state::read_stored_ami_definition`]) — which is what makes the key a
+        // Completed store task reported one this restore reads. A location the object store
+        // did not serve an archive from is the one refusal this operation answers for that
+        // class, naming the bucket and the key the request gave. Made with NO guard of this
+        // service's store held, because it awaits.
+        let Some(stored) =
+            read_stored_ami_definition(ctx, &region, &input.bucket, &input.object_key).await
+        else {
+            return Err(s3_resource_request_invalid(&input.bucket, &input.object_key));
+        };
+
+        // "The name for the restored AMI. The name must be unique for AMIs in the Region for
+        // this account. If you do not provide a name, the new AMI gets the same name as the
+        // original AMI" (`Name`): the name is resolved from the request where it carries one
+        // and from the ARCHIVE otherwise, so the uniqueness question below is asked about the
+        // name the restored AMI would really carry.
+        let name = input
+            .name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .or_else(|| stored.name.clone())
+            .unwrap_or_default();
+
+        let state_handle = require_service_state(&*self.engine)?;
+        // "Amazon EC2 records the path when the owning account creates the AMI, if the
+        // account's organization has image organization path stamping enabled in that Amazon
+        // Web Services Region" (`Image$OwnerOrganizationPaths`): a restored AMI is an AMI this
+        // account creates now, so the stamp is read through the crate's ONE reader of it —
+        // before the store is locked, because that hop awaits, and it only READS.
+        let owner_organization_paths =
+            state::image_organization_path_stamp(&state_handle, ctx, &region).await;
+        let mut store = state_handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it.
+        store.materialize_due_transitions();
+        let now = ::std::time::Instant::now();
+        let started_at = ::std::time::SystemTime::now();
+        let account = ::engine::emulator_account_id().to_string();
+
+        // "The name must be unique for AMIs in the Region for this account" (`Name`): the one
+        // reader of that question, asked of the name resolved above — so a restore that named
+        // none, and whose archived AMI is still registered under that name, is refused for the
+        // NAME rather than minting a second AMI carrying it
+        // ([`crate::state::ami_name_taken`]). Asked before anything is minted, so the refusal
+        // leaves the holder of the name as the only one and creates no snapshot.
+        if !name.is_empty() && store.image_named(&region, &name).is_some() {
+            return Err(ami_name_taken(&name));
+        }
+
+        // The devices the restored AMI describes: the ARCHIVED AMI's own, each Amazon EBS
+        // device restoring from a snapshot THIS restore mints. The ids are minted below, once
+        // the ceilings have admitted the write; the placeholder here has exactly the width a
+        // minted id has — every id of this store is its prefix and 17 hexadecimal digits
+        // (`next_id`) — so the record the ceilings are asked about is the one the insert
+        // charges for.
+        let placeholder_snapshot_id = format!("{SNAPSHOT_ID_PREFIX}-{:017x}", 0);
+        let mut mappings: Vec<BlockDeviceMapping> = stored
+            .block_device_mappings
+            .iter()
+            .map(|device| BlockDeviceMapping {
+                device_name: device.device_name.clone(),
+                virtual_name: device.virtual_name.clone(),
+                no_device: None,
+                // A device the archived AMI restored from a snapshot restores from one of this
+                // restore's own; one it restored from none (an ephemeral device) restores from
+                // none here either.
+                ebs: device.snapshot_id.as_ref().map(|_| EbsBlockDevice {
+                    delete_on_termination: Some(true),
+                    snapshot_id: Some(placeholder_snapshot_id.clone()),
+                    volume_size: device.volume_size,
+                    volume_type: device.volume_type.clone(),
+                    encrypted: device.encrypted,
+                    ..EbsBlockDevice::default()
+                }),
+            })
+            .collect();
+        let snapshots_to_restore = mappings
+            .iter()
+            .filter(|mapping| mapping.ebs.is_some())
+            .count();
+
+        // Everything about the restored AMI is read off the ARCHIVE; a member the archive
+        // carries nothing for falls back to what this crate's default EBS-backed Linux image
+        // publishes ([`crate::state::ImageSpec::default`]), which is the same fallback every
+        // other writer of an image of unknown content reads, rather than a fact invented here.
+        let defaults = state::ImageSpec::default();
+        let mut spec = state::ImageSpec {
+            name: name.clone(),
+            description: stored.description.clone().unwrap_or_default(),
+            architecture: stored.architecture.clone().unwrap_or(defaults.architecture),
+            platform: stored.platform.clone(),
+            platform_details: stored
+                .platform_details
+                .clone()
+                .unwrap_or(defaults.platform_details),
+            usage_operation: stored
+                .usage_operation
+                .clone()
+                .unwrap_or(defaults.usage_operation),
+            root_device_name: stored
+                .root_device_name
+                .clone()
+                .unwrap_or(defaults.root_device_name),
+            root_device_type: stored
+                .root_device_type
+                .clone()
+                .unwrap_or(defaults.root_device_type),
+            virtualization_type: stored
+                .virtualization_type
+                .clone()
+                .unwrap_or(defaults.virtualization_type),
+            boot_mode: stored.boot_mode.clone(),
+            imds_support: stored.imds_support.clone(),
+            tpm_support: stored.tpm_support.clone(),
+            sriov_net_support: stored.sriov_net_support.clone(),
+            ena_support: stored.ena_support,
+            kernel_id: stored.kernel_id.clone(),
+            ramdisk_id: stored.ramdisk_id.clone(),
+            // "Starts a task that restores an AMI": the AMI is still being assembled from the
+            // archive when this call answers, so it is stored `pending` and the clock owes it
+            // its `available` move.
+            state: IMAGE_STATE_PENDING.to_string(),
+            // The restored AMI belongs to the account that restored it, is private until
+            // something shares it, and carries no owner alias — an alias names an
+            // Amazon-published image, which a restore is not.
+            public: false,
+            owner_id: account.clone(),
+            owner_alias: None,
+            creation_date: iso8601_utc(started_at),
+            // "The date and time to deprecate the AMI" (`Image$DeprecationTime`) is set on an
+            // AMI by `EnableImageDeprecation`, so a newly restored one carries none, and
+            // nothing publishes a Systems Manager parameter for one.
+            deprecation_time: None,
+            public_ssm_parameter_name: None,
+            tags: image_tags,
+            block_device_mappings: Some(mappings.clone()),
+            owner_organization_paths,
+            // An AMI is a resource of ONE Region: this one was restored by a request signed
+            // for this Region, so its id resolves through this Region's endpoint alone.
+            region: Some(region.clone()),
+            ..state::ImageSpec::default()
+        };
+
+        // The ceilings are asked BEFORE anything is minted, so a restore this emulator cannot
+        // hold whole is refused rather than half-written: a count of images, a count of
+        // snapshots, and the caller-chosen bytes both records hold, counted by the ONE
+        // definition of each charge.
+        if !store.has_image_capacity() {
+            return Err(resource_limit_exceeded(format!(
+                "This emulator holds {MAX_IMAGES} images, which is as many as it stores"
+            )));
+        }
+        if !store.has_snapshot_capacity(snapshots_to_restore) {
+            return Err(snapshot_limit_exceeded(format!(
+                "This emulator holds {} of at most {MAX_STORED_SNAPSHOTS} EBS snapshots, \
+                 so it cannot store {snapshots_to_restore} more",
+                store.snapshots.len()
+            )));
+        }
+        let payload_bytes = image_payload_bytes(&spec).saturating_add(
+            snapshot_payload_bytes(&snapshot_tags, None).saturating_mul(snapshots_to_restore),
+        );
+        if store.would_exceed_stored_bytes(payload_bytes) {
+            return Err(resource_limit_exceeded(format!(
+                "This emulator holds {} of at most {MAX_STORED_BYTES} bytes of \
+                 caller-supplied data, so it cannot store {payload_bytes} more",
+                store.stored_bytes()
+            )));
+        }
+
+        // The snapshots the restored AMI's devices restore from, each a snapshot of this
+        // account in its own right: stored beside the ones `CreateSnapshot` makes, so
+        // `DescribeSnapshots` reports them, and moved from `pending` to `completed` by the
+        // clock rather than by a caller.
+        for (device, mapping) in stored
+            .block_device_mappings
+            .iter()
+            .zip(mappings.iter_mut())
+        {
+            let Some(ebs) = mapping.ebs.as_mut() else {
+                continue;
+            };
+            let snapshot_id = store.insert_snapshot(
+                SnapshotView {
+                    // "A description for the EBS snapshot" is a caller's own words, and
+                    // `CreateRestoreImageTask` models none, so the snapshots it makes carry
+                    // none.
+                    description: None,
+                    // "The same tag is applied to all of the snapshots that are created"
+                    // (`TagSpecifications`).
+                    tags: Some(snapshot_tags.clone()),
+                    encrypted: ebs.encrypted,
+                    // The snapshot holds the archived device's data, so its volume size is
+                    // that device's.
+                    volume_size: ebs.volume_size,
+                    // "The ID of the volume that was used to create the snapshot"
+                    // (`Snapshot$VolumeId`): a snapshot restored from an archive was not taken
+                    // of a volume of this account, so there is no volume to name — the same
+                    // answer a snapshot written through the EBS direct APIs gives
+                    // ([`crate::state::direct_api_snapshots`]).
+                    volume_id: None,
+                    owner_id: Some(account.clone()),
+                    // "`standard` indicates that the snapshot is stored in the standard
+                    // snapshot storage tier and that it is ready for use"
+                    // (`Snapshot$StorageTier`): the tier every snapshot is created in.
+                    storage_tier: Some(SNAPSHOT_STORAGE_TIER_STANDARD.to_string()),
+                    ..SnapshotView::default()
+                },
+                started_at,
+            );
+            // The snapshot a restore makes holds the BLOCKS of the snapshot the archived AMI's
+            // device restored from, which is what the archive names — so its content is
+            // registered with the plane that serves a block
+            // ([`crate::state::register_control_plane_snapshot`]). A direct-API store with no
+            // room for the content leaves that snapshot without it, which is this emulator's
+            // storage ceiling rather than anything the request got wrong.
+            if let Some(source_snapshot_id) = device.snapshot_id.as_deref() {
+                let _ = state::register_control_plane_snapshot(
+                    &*self.engine,
+                    &store,
+                    &snapshot_id,
+                    state::SnapshotContent::OfSnapshot(source_snapshot_id),
+                );
+            }
+            ebs.snapshot_id = Some(snapshot_id);
+        }
+
+        spec.block_device_mappings = Some(mappings);
+        let image_id = store.insert_image(spec);
+
+        // When the restore finishes: the AMI is backed by the snapshots minted above, so it
+        // becomes `available` once THEY have completed — one span of the store's own
+        // clock-owed delay per level, the snapshots' own and then the image's. A restore of an
+        // archive that describes no snapshot at all owes only its own.
+        let snapshots_complete_at = if snapshots_to_restore == 0 {
+            now
+        } else {
+            now + TRANSITION_DELAY
+        };
+        store
+            .image_available_at
+            .insert(image_id.clone(), snapshots_complete_at + TRANSITION_DELAY);
+
+        // Read the answer back OUT of the store, so the caller is told the id a later
+        // `DescribeImages` will report rather than one held only in this stack frame.
+        store
+            .images
+            .get(&image_id)
+            .map(|image| CreateRestoreImageTaskOutput {
+                image_id: image.image_id.clone(),
+            })
+            .ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "the AMI just restored from '{}' could not be read back",
+                    input.object_key
+                ))
+            })
     }
 }

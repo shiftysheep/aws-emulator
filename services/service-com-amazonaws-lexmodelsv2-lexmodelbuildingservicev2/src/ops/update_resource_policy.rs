@@ -172,10 +172,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read under the same grammar `CreateResourcePolicy` reads one under: "the policy
         // must follow the IAM syntax … If the policy isn't valid, Amazon Lex returns a
         // validation exception".
-        if let Some(defect) = ::service_common::iam_policy::resource_policy_defect(&input.policy) {
+        if ::service_common::iam_policy::resource_policy_defect(&input.policy).is_some() {
             return Err(UpdateResourcePolicyErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(crate::state::invalid_policy_document(defect)),
+                    message: Some(crate::state::INVALID_POLICY_DOCUMENT_MESSAGE.to_string()),
                 },
             )
             .into());

@@ -140,7 +140,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
@@ -152,6 +152,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The populations the clock already owes are materialized BEFORE the store's guard is
+        // taken, because the analysis's run behind one is work no guard is held for: a read
+        // reports the table as the clock has already left it — populated, failed, or expired.
+        st::settle_intermediate_table_populations(&self.engine, ctx, ::std::time::SystemTime::now())
+            .await;
 
         let store = state.lock();
 

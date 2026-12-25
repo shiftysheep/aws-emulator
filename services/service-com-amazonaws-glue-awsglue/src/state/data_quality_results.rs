@@ -191,9 +191,10 @@ pub async fn evaluate_data_quality_rulesets(
                 rule,
                 passed: outcome.passed,
                 metrics: outcome
-                    .metric
-                    .map(|metric| vec![(metric.name, metric.value)])
-                    .unwrap_or_default(),
+                    .metrics
+                    .into_iter()
+                    .map(|metric| (metric.name, metric.value))
+                    .collect(),
             });
             // Checking one rule against every row is this emulator's own work on the
             // request's task, so it hands the runtime back between rules.

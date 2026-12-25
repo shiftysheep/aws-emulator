@@ -186,7 +186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token this read hands out is the node id the next page starts at, so a token is
         // a position among the reports the named nodes hold. A token that is not shaped like a
         // node id names no position among them, which is a position PAST them all: the read
-        // reports the empty remainder it reaches rather than refusing the call.
+        // reports the empty remainder it reaches rather than refusing the call (RECORDED, see
+        // this module's header — the read of a patch GROUP's reports refuses such a token
+        // instead, which is that read's own recorded answer).
         let resume_from = match input.next_token.as_deref() {
             None | Some("") => None,
             Some(token) if managed_node_id_is_well_formed(token) => Some(token),

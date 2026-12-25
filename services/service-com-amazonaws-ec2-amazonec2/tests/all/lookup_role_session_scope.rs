@@ -36,7 +36,9 @@ use super::account_wide_read_authorization::{
     account, call_as, ec2_as, element, emulator, iam_call, session_of, statement, ACCOUNT_KEY_ID,
     READS, REGION, STS_API_VERSION,
 };
-use super::ec2_query::{element as opt_element, elements, error_code, error_message};
+use super::ec2_query::{
+    assert_refusal_pointer, element as opt_element, elements, error_code, error_message,
+};
 
 /// EC2's error code for a caller that may not perform the action it asked for — "if you have
 /// the required permissions, the error response is DryRunOperation. Otherwise, it is
@@ -209,17 +211,15 @@ async fn assert_read(
     }
     let action = format!("ec2:{read}");
     assert_eq!(
-        (
-            status,
-            error_code(&body).as_str(),
-            error_message(&body).as_str()
-        ),
-        (
-            403,
-            UNAUTHORIZED_OPERATION,
-            refusal(principal, &action, &expected.reason(&action)).as_str()
-        ),
+        (status, error_code(&body).as_str()),
+        (403, UNAUTHORIZED_OPERATION),
         "case {case:?} / {read}: expected {expected:?}, got {status} {body}"
+    );
+    assert_refusal_pointer(
+        &format!("{case} / {read}"),
+        &error_message(&body),
+        &refusal(principal, &action, &expected.reason(&action)),
+        REGION,
     );
 }
 
@@ -547,22 +547,19 @@ async fn the_scope_decides_an_action_judged_on_the_resource_it_addresses() {
     )
     .await;
     assert_eq!(
-        (
-            status,
-            error_code(&refused).as_str(),
-            error_message(&refused).as_str()
-        ),
-        (
-            403,
-            UNAUTHORIZED_OPERATION,
-            refusal(
-                &reader_principal,
-                "ec2:CreateVpc",
-                &no_session_policy_allows("ec2:CreateVpc")
-            )
-            .as_str()
-        ),
+        (status, error_code(&refused).as_str()),
+        (403, UNAUTHORIZED_OPERATION),
         "case {case:?}: expected the create to be refused by the scope, got {status} {refused}"
+    );
+    assert_refusal_pointer(
+        case,
+        &error_message(&refused),
+        &refusal(
+            &reader_principal,
+            "ec2:CreateVpc",
+            &no_session_policy_allows("ec2:CreateVpc"),
+        ),
+        REGION,
     );
     let (status, after) = ec2_as(&router, ACCOUNT_KEY_ID, "DescribeVpcs", &[]).await;
     assert_eq!(
@@ -613,23 +610,20 @@ async fn the_scope_decides_an_action_judged_on_the_resource_it_addresses() {
     let (status, refused) = ec2_as(&router, &deleter_akid, "DeleteVpc", &[("VpcId", &vpc_id)]).await;
     let vpc_arn = ::engine::emulator_arn("ec2", REGION, &format!("vpc/{vpc_id}"));
     assert_eq!(
-        (
-            status,
-            error_code(&refused).as_str(),
-            error_message(&refused).as_str()
-        ),
-        (
-            403,
-            UNAUTHORIZED_OPERATION,
-            refusal_on(
-                &deleter_principal,
-                "ec2:DeleteVpc",
-                &vpc_arn,
-                &session_explicit_deny()
-            )
-            .as_str()
-        ),
+        (status, error_code(&refused).as_str()),
+        (403, UNAUTHORIZED_OPERATION),
         "case {case:?}: expected the delete to be refused on {vpc_arn}, got {status} {refused}"
+    );
+    assert_refusal_pointer(
+        case,
+        &error_message(&refused),
+        &refusal_on(
+            &deleter_principal,
+            "ec2:DeleteVpc",
+            &vpc_arn,
+            &session_explicit_deny(),
+        ),
+        REGION,
     );
     let (status, reported) = ec2_as(
         &router,

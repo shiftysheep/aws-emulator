@@ -14,6 +14,21 @@
 //! The reported `PostalCodeDetails` are the details of the postal code this place's
 //! own address holds ([`crate::state::postal_code_details`]).
 //!
+//! `AdditionalFeatures` (TimeZone | Phonemes | Access | Contact |
+//! SecondaryAddresses | CrossReferences) asks for the members this response gates
+//! behind it, each reported only when the request named its value
+//! ([`crate::state::RequestedFeatures`]):
+//!
+//! * `TimeZone`, `Access` and `Contact` report the time zone, the access points
+//!   and the contact methods the place's record holds.
+//! * `SecondaryAddresses` reports the two members that name the places related to
+//!   this one by their secondary designators ([`crate::state::RelatedPlaces`]):
+//!   `SecondaryAddresses` for a main address, `MainAddress` for a place of type
+//!   Secondary Address.
+//! * `Phonemes` and `CrossReferences` ask for data no record holds (no
+//!   transcription of the address components, no other data source's id for the
+//!   place), so those members stay absent whether or not they are asked for.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -305,6 +320,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let political_view =
             political_view.or_else(|| handle_view.map(str::to_string));
         let view = political_view.as_deref();
+        // The places this one is RELATED to by their secondary designators, read
+        // out of the catalog and reported under the rendering this request
+        // composes the place itself under.
+        let rendering = crate::state::PlaceRendering::new(features, view, language, naming);
+        let related = state.related_places(place, features, view);
 
         Ok(GetPlaceOutput {
             place_id: place.place_id_in(view).to_string(),
@@ -328,6 +348,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             contacts: features.contacts(place),
             access_points: features.access_points(place),
             time_zone: features.time_zone(place),
+            // "The main address corresponding to a place of type Secondary
+            // Address" and "all secondary addresses that are associated with a
+            // main address": the two directions of one relation, both asked for
+            // by the same feature.
+            main_address: related.main_address(rendering),
+            secondary_addresses: related.secondary_addresses(rendering),
             political_view: political_view.clone(),
             ..GetPlaceOutput::default()
         })

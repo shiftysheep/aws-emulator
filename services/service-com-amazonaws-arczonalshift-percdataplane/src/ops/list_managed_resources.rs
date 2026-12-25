@@ -166,25 +166,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The paging rule is this service's, not this operation's, so both list
-        // operations read their token and page size through the same helper.
-        let page = page_request(input.next_token.as_deref(), input.max_results).map_err(
-            |refused| {
-                ListManagedResourcesError::from(
-                    ListManagedResourcesErrorModeled::ValidationException(ValidationException {
-                        message: refused.message,
-                        reason: refused.reason.to_string(),
-                    }),
-                )
-            },
-        )?;
-
         // What the services that own their resources have registered with ARC, read
         // BEFORE this store is locked, so the shared registry is never held while this
         // store is.
         let published = crate::state::published_resources(&*self.engine);
 
         let mut store = state.lock();
+        // The key this store mints and verifies its tokens under, taken off the store
+        // before the resources it is about to report are borrowed: `PageTokenKey` is
+        // `Copy`, so nothing of the store is held by it.
+        let page_token_key = store.page_token_key();
+        // The paging rule is this service's, not this operation's, so both list
+        // operations read their token and page size through the same helper.
+        let page = page_request(&page_token_key, input.next_token.as_deref(), input.max_results)
+            .map_err(|refused| {
+                ListManagedResourcesError::from(
+                    ListManagedResourcesErrorModeled::ValidationException(ValidationException {
+                        message: refused.message,
+                        reason: refused.reason.to_string(),
+                    }),
+                )
+            })?;
+
         // Reporting only: materialises the expiry the clock already made due, so a
         // summary never reports a shift that stopped being applied before this call.
         store.expire_due_shifts(SystemTime::now());
@@ -225,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = remaining
             .peek()
             .and(last_key.as_deref())
-            .map(encode_page_token);
+            .map(|last| encode_page_token(&page_token_key, last));
 
         Ok(ListManagedResourcesOutput { items, next_token })
     }

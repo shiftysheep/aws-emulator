@@ -230,11 +230,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::SNAPSHOT_DESTINATION_URI_MEMBER,
             ))
         })?;
-        if ::service_common::s3_uri::bucket_and_prefix(&destination_uri).is_none() {
+        //
+        // What is persisted is the CANONICAL location that value names rather than the text it
+        // was spelled with ([`crate::state::canonical_destination_uri`]): the destination a
+        // snapshot records is the place its file is written under, which is what every later
+        // read of the snapshot reports. A value naming no Amazon S3 location at all is the
+        // refusal, worded with the member and the value the REQUEST carried.
+        let Some(destination_uri) = crate::state::canonical_destination_uri(&destination_uri)
+        else {
             return Err(bad_request(crate::state::snapshot_destination_invalid(
                 &destination_uri,
             )));
-        }
+        };
 
         // The segment IS its criteria, so what the snapshot exports is the profiles those
         // criteria hold of — the same reading `GetSegmentMembership` answers from

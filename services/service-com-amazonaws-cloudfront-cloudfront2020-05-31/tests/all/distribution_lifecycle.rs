@@ -559,6 +559,16 @@ pub(crate) async fn call_from_host(
         .expect("the test request is well formed");
 
     let response = router.dispatch(request).await;
+    answered(response)
+}
+
+/// The one reading of what the emulator ANSWERED: the status, the headers and the parsed
+/// document.
+///
+/// `pub(crate)` so a suite that composes its own request — a SIGNED one, say
+/// ([`crate::standard_logging_bucket_region`]) — reads the answer exactly as every call above
+/// does rather than parsing one its own way.
+pub(crate) fn answered(response: ::http::Response<Bytes>) -> Answer {
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     let bytes = response.into_body();

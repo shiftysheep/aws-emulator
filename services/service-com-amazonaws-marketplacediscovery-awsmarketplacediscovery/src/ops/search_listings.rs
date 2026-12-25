@@ -218,6 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|listing| {
                 let score = match input.sort_by.as_str() {
+                    // The rating key is read off the very ratings this page publishes for the
+                    // listing — the highest its review sources state
+                    // (`crate::state::average_customer_rating`) — so the order a page comes
+                    // back in is verifiable from that page, and no entry topping out at 4.5
+                    // precedes one a source rates 4.7.
                     "AVERAGE_CUSTOMER_RATING" => listing.average_customer_rating(),
                     // RELEVANCE, the model's default.
                     _ => relevance(

@@ -136,8 +136,7 @@ fn rows() -> Vec<Row> {
                      \x20 \"\"\"What it is called.\"\"\"\n\
                      \x20 name: String\n\
                      }\n",
-            rendered: "\"\"\"What a widget is made from.\"\"\"\n\
-                       input DescribedInput\n\n{\n\
+            rendered: "input DescribedInput\n\n{\n\
                        color: Color\n\
                        \"\"\"What it is called.\"\"\"\n\
                        name: String}\n",

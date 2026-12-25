@@ -197,6 +197,10 @@ fn route(point: &Point, bucket: &str, directory: bool) -> AccessPointRoute {
         bucket: bucket.to_string(),
         vpc_id: point.vpc_id.map(str::to_string),
         policy: point.policy.map(str::to_string),
+        // These rows are about the attachment a bucket's delete answers for; the scope a
+        // directory-bucket access point may carry restricts the data path and is driven by
+        // the suites that pin that rule.
+        scope: None,
     }
 }
 

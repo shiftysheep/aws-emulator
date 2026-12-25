@@ -374,9 +374,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provider — is "a project that SageMaker sets up with an Amazon Web Services
         // CodeCommit repository and a leaderboard", so its repository is set up through the
         // service that owns it: the existing one its configuration names, or one created for
-        // it. (Its leaderboard is `CreateLeaderboard`'s own resource, which is still a
-        // scaffold in this crate, so a project reports the `LeaderboardArn` its create named
-        // and none otherwise.)
+        // it. (Its leaderboard is `CreateLeaderboard`'s own resource, which this project's
+        // create stands none up through, so a project reports the `LeaderboardArn` its create
+        // named and none otherwise.)
         let mut repository: Option<crate::state::ProjectRepository> = None;
         if project_type == crate::state::PROJECT_TYPE_STANDARD {
             match crate::state::set_up_project_repository(

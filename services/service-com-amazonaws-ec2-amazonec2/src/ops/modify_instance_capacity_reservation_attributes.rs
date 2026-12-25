@@ -13,7 +13,11 @@
 //! request that targets a particular reservation is held to the rules a launch into one is
 //! held to — the preference that may accompany a target, the reservation's own attributes and
 //! its remaining capacity — through the same readers, so the two cannot disagree about which
-//! instance a reservation can hold.
+//! instance a reservation can hold. A request may equally target a Capacity Reservation POOL
+//! GROUP, which is resolved against the service that OWNS groups on the same terms a launch
+//! resolves one: an ARN naming no such pool refuses the call before anything is written, and one
+//! that does points the instance at the group and places it in the member reserving capacity for
+//! exactly it.
 //!
 //! ## Shape of an operation
 //!
@@ -172,12 +176,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|target| target.capacity_reservation_id.as_deref())
             .filter(|id| !id.is_empty());
+        // "The ARN of the Capacity Reservation resource group in which to run the instance"
+        // (`CapacityReservationTarget$CapacityReservationResourceGroupArn`): the other thing a
+        // target may name — a GROUP of Capacity Reservations rather than one of them — read on
+        // the same terms a launch reads it, so one path cannot accept a target the other
+        // refuses. A target that names a reservation by id names THAT reservation, so the group
+        // is read only where no id was named.
+        let targeted_group = specification
+            .capacity_reservation_target
+            .as_ref()
+            .filter(|_| targeted.is_none())
+            .and_then(|target| target.capacity_reservation_resource_group_arn.as_deref())
+            .filter(|group_arn| !group_arn.is_empty());
+        // Whether that ARN names a Capacity Reservation pool at all, and which reservations it
+        // holds — asked of the service that OWNS groups, BEFORE this store's guard is taken.
+        let capacity_reservation_pool = match targeted_group {
+            None => None,
+            Some(group_arn) => {
+                state::capacity_reservation_pool_members(ctx, &region, group_arn).await
+            }
+        };
 
         // "You can only specify `CapacityReservationPreference` and
         // `CapacityReservationTarget` if the `CapacityReservationPreference` is
         // `capacity-reservations-only`" (`CapacityReservationSpecification`) — the same rule a
         // launch that names both is held to, so the two paths refuse the pair identically.
-        if targeted.is_some()
+        if (targeted.is_some() || targeted_group.is_some())
             && preference.is_some_and(|preference| preference != CAPACITY_RESERVATION_PREFERENCE_ONLY)
         {
             return Err(state::parameters_cannot_be_combined(
@@ -187,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The specification is what this call is about, so one that names neither member asks
         // for no change at all rather than for some default.
-        if preference.is_none() && targeted.is_none() {
+        if preference.is_none() && targeted.is_none() && targeted_group.is_none() {
             return Err(Scaffolded::missing_parameter(
                 "The request must contain the parameter capacityReservationPreference or the \
                  parameter capacityReservationTarget",
@@ -208,6 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let instance_type = instance.instance_type.clone();
         let availability_zone = instance.placement_az.clone();
         let held_reservation = instance.detail.capacity_reservation_id.clone();
+        // The two attributes a reservation has to reserve capacity under that are not read off
+        // the instance's own record directly: the tenancy it runs on and the platform its AMI
+        // bills under, the latter through the one reading of that fact this crate has.
+        let instance_tenancy = instance.detail.tenancy;
+        let instance_platform = store.instance_platform_details(instance.image_id.as_deref());
 
         // "Modifies the Capacity Reservation settings for a stopped instance": which capacity
         // an instance runs in is decided when it is placed, so an instance that is not stopped
@@ -260,20 +289,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The GROUP a request may target INSTEAD of one reservation, resolved in the same place
+        // and on the same terms: the ARN has to name a Capacity Reservation pool at all — asked
+        // of the service that owns groups above — and the pool's member reserving capacity for
+        // exactly this instance is then the reservation it runs in. An instance already in a
+        // member of the pool keeps that member and takes none of its capacity a second time; a
+        // pool holding no member that can hold it leaves it in no reservation, pointing at the
+        // group, which is the same outcome a launch targeting such a pool gets.
+        let reservation_in_pool = match targeted_group {
+            None => None,
+            Some(group_arn) => {
+                let Some(members) = capacity_reservation_pool.as_deref() else {
+                    return Err(state::invalid_capacity_reservation_group_arn(group_arn));
+                };
+                let now = ::std::time::SystemTime::now();
+                let pool_reservations = store.capacity_reservations_named_by(members);
+                let already_in = held_reservation.as_deref().filter(|held| {
+                    pool_reservations
+                        .iter()
+                        .any(|member| member.as_str() == *held)
+                });
+                match already_in {
+                    Some(held) => Some(held.to_string()),
+                    None => store.capacity_reservation_in_pool_for_launch(
+                        members,
+                        &instance_type,
+                        &availability_zone,
+                        instance_tenancy,
+                        &instance_platform,
+                        1,
+                        now,
+                    ),
+                }
+            }
+        };
+
         // DryRun sits after every refusal above and before the first write: "if you have the
         // required permissions, the error response is DryRunOperation" (`$DryRun`).
         if input.dry_run == Some(true) {
             return Err(Scaffolded::dry_run_operation());
         }
 
-        // The reservation the instance ends up in: the one this call targets, or none at all
-        // for a preference that says the instance does not run in a particular reservation —
-        // `open` lets it run in any matching reservation and `none` keeps it out of every one,
-        // so neither leaves it pointing at one.
-        let resulting_reservation = match (targeted, preference) {
-            (Some(capacity_reservation_id), _) => Some(capacity_reservation_id.to_string()),
-            (None, Some(_)) => None,
-            (None, None) => held_reservation.clone(),
+        // The reservation the instance ends up in: the one this call targets — by id, or as the
+        // member of the group it targets that was matched above, which is none at all for a pool
+        // holding no member that can hold it — or none for a preference that says the instance
+        // does not run in a particular reservation: `open` lets it run in any matching
+        // reservation and `none` keeps it out of every one, so neither leaves it pointing at one.
+        let resulting_reservation = if let Some(capacity_reservation_id) = targeted {
+            Some(capacity_reservation_id.to_string())
+        } else if targeted_group.is_some() {
+            reservation_in_pool.clone()
+        } else if preference.is_some() {
+            None
+        } else {
+            held_reservation.clone()
         };
 
         let Some(instance) = store.instances.get_mut(&instance_id) else {
@@ -281,7 +350,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if let Some(preference) = preference {
             instance.detail.capacity_reservation_preference = preference;
-        } else if targeted.is_some() {
+        } else if targeted.is_some() || targeted_group.is_some() {
             // A call that names only a target has said the instance runs in THAT reservation,
             // which is what `capacity-reservations-only` means — the one preference the
             // specification admits beside a target.
@@ -295,10 +364,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that names a preference instead leaves it targeting none — `open` lets it run in
         // any matching reservation and `none` keeps it out of every one, neither of which
         // names one.
-        instance.detail.capacity_reservation_target_id = match (targeted, preference) {
-            (Some(capacity_reservation_id), _) => Some(capacity_reservation_id.to_string()),
-            (None, Some(_)) => None,
-            (None, None) => instance.detail.capacity_reservation_target_id.clone(),
+        instance.detail.capacity_reservation_resource_group_arn = match (
+            targeted,
+            targeted_group,
+            preference,
+        ) {
+            (_, Some(group_arn), _) => Some(group_arn.to_string()),
+            (Some(_), None, _) | (None, None, Some(_)) => None,
+            (None, None, None) => instance
+                .detail
+                .capacity_reservation_resource_group_arn
+                .clone(),
+        };
+        instance.detail.capacity_reservation_target_id = match (targeted, targeted_group, preference)
+        {
+            (Some(capacity_reservation_id), _, _) => Some(capacity_reservation_id.to_string()),
+            (None, Some(_), _) | (None, None, Some(_)) => None,
+            (None, None, None) => instance.detail.capacity_reservation_target_id.clone(),
         };
 
         // The capacity moves with the instance: the reservation it leaves can be launched

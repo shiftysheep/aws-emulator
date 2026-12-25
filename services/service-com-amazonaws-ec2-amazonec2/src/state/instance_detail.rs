@@ -229,6 +229,20 @@ pub struct InstanceDetail {
     /// has matching attributes" (`CapacityReservationPreference`) without naming one — so it
     /// reports the reservation it runs in and no target at all.
     pub capacity_reservation_target_id: Option<String>,
+    /// The Capacity Reservation GROUP the launch explicitly targeted
+    /// (`CapacityReservationTargetResponse$CapacityReservationResourceGroupArn`), or `None` for
+    /// one that targeted none.
+    ///
+    /// The other half of [`Self::capacity_reservation_target_id`]: "the action returns the
+    /// `capacityReservationTarget` response element if the instance explicitly targets a
+    /// specific Capacity Reservation or Capacity Reservation group"
+    /// (`CapacityReservationSpecificationResponse`), so a launch that named a group reports THE
+    /// GROUP as its target and [`Self::capacity_reservation_id`] as the member of it the
+    /// instance was placed in. Already resolved against Resource Groups by the handler that
+    /// served the call, so an instance never reports a group that is no reservation pool.
+    /// Caller-chosen text, so it is charged against the store's byte budget by
+    /// [`super::instance_payload_bytes`] like every other such string of the record.
+    pub capacity_reservation_resource_group_arn: Option<String>,
     /// `InstanceMaintenanceOptions$AutoRecovery`.
     pub auto_recovery: &'static str,
     /// `InstanceMaintenanceOptions$RebootMigration` — the reboot-migration behaviour the
@@ -317,6 +331,7 @@ impl Default for InstanceDetail {
             capacity_reservation_preference: CAPACITY_RESERVATION_PREFERENCE_OPEN,
             capacity_reservation_id: None,
             capacity_reservation_target_id: None,
+            capacity_reservation_resource_group_arn: None,
             auto_recovery: AUTO_RECOVERY_DEFAULT,
             reboot_migration: REBOOT_MIGRATION_DEFAULT,
             bandwidth_weighting: BANDWIDTH_WEIGHTING_DEFAULT,
@@ -453,7 +468,18 @@ impl InstanceDetail {
             // the store places it in when it enters the store
             // ([`ComAmazonawsEc2Amazonec2State::open_capacity_reservation_for_launch`]).
             capacity_reservation_id: spec.capacity_reservation_id.map(str::to_string),
-            capacity_reservation_target_id: spec.capacity_reservation_id.map(str::to_string),
+            // A launch that targeted a single reservation by id reports THAT id as its target;
+            // one that targeted a GROUP reports the group, and the reservation it was placed in
+            // is the member of the group the handler matched it into, carried by
+            // `capacity_reservation_id` above.
+            capacity_reservation_target_id: spec
+                .capacity_reservation_resource_group_arn
+                .is_none()
+                .then(|| spec.capacity_reservation_id.map(str::to_string))
+                .flatten(),
+            capacity_reservation_resource_group_arn: spec
+                .capacity_reservation_resource_group_arn
+                .map(str::to_string),
             auto_recovery: requested_word(
                 "AutoRecovery",
                 spec.maintenance_options
@@ -796,6 +822,11 @@ pub struct InstanceDetailSpec<'request> {
     /// launch targeted, already resolved against the reservation store by the handler that
     /// serves the launch.
     pub capacity_reservation_id: Option<&'request str>,
+    /// `CapacityReservationTarget$CapacityReservationResourceGroupArn` — the Capacity
+    /// Reservation GROUP the launch targeted, already resolved against Resource Groups by the
+    /// handler that serves the launch, which is also what chose the member of it named by
+    /// [`Self::capacity_reservation_id`].
+    pub capacity_reservation_resource_group_arn: Option<&'request str>,
     /// `RunInstancesRequest$MaintenanceOptions`.
     pub maintenance_options: Option<&'request InstanceMaintenanceOptionsRequest>,
     /// `RunInstancesRequest$NetworkPerformanceOptions`.
@@ -1058,6 +1089,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // that serves it, exactly as a launch naming the member itself does, so the
             // detail this reader builds for a VERSION carries none.
             capacity_reservation_id: None,
+            capacity_reservation_resource_group_arn: None,
             maintenance_options: maintenance_options.as_ref(),
             network_performance_options: network_performance_options.as_ref(),
             private_dns_name_options: private_dns_name_options.as_ref(),
@@ -1367,21 +1399,30 @@ impl ComAmazonawsEc2Amazonec2State {
         view.hibernation_options = Some(HibernationOptions {
             configured: Some(instance.hibernation_configured),
         });
-        view.capacity_reservation_specification = Some(CapacityReservationSpecificationResponse {
-            capacity_reservation_preference: Some(
-                detail.capacity_reservation_preference.to_string(),
-            ),
-            // "The action returns the `capacityReservationTarget` response element if the
-            // instance explicitly targets a specific Capacity Reservation or Capacity
-            // Reservation group" (`CapacityReservationSpecificationResponse`), so an
-            // instance whose launch targeted one reports it and one that targeted none
-            // reports the preference alone.
-            capacity_reservation_target: detail.capacity_reservation_target_id.as_ref().map(|id| {
-                CapacityReservationTargetResponse {
-                    capacity_reservation_id: Some(id.clone()),
-                    capacity_reservation_resource_group_arn: None,
-                }
+        // "Describes the instance's Capacity Reservation targeting preferences. The action
+        // returns the `capacityReservationPreference` response element if the instance is
+        // configured to run in On-Demand capacity, or if it is configured in run in any `open`
+        // Capacity Reservation that has matching attributes (instance type, platform,
+        // Availability Zone). The action returns the `capacityReservationTarget` response
+        // element if the instance explicily targets a specific Capacity Reservation or Capacity
+        // Reservation group" (`CapacityReservationSpecificationResponse`): the two members are
+        // the two halves of ONE fact — where this instance was configured to run — so an
+        // instance reports the target it named, or the preference it runs under, and never both.
+        let capacity_reservation_target = match (
+            detail.capacity_reservation_target_id.as_ref(),
+            detail.capacity_reservation_resource_group_arn.as_ref(),
+        ) {
+            (None, None) => None,
+            (capacity_reservation_id, group_arn) => Some(CapacityReservationTargetResponse {
+                capacity_reservation_id: capacity_reservation_id.cloned(),
+                capacity_reservation_resource_group_arn: group_arn.cloned(),
             }),
+        };
+        view.capacity_reservation_specification = Some(CapacityReservationSpecificationResponse {
+            capacity_reservation_preference: capacity_reservation_target
+                .is_none()
+                .then(|| detail.capacity_reservation_preference.to_string()),
+            capacity_reservation_target,
         });
         // "The ID of the Capacity Reservation" (`Instance$CapacityReservationId`): the
         // reservation the instance RUNS IN — the one its launch targeted, or the matching

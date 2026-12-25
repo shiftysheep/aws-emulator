@@ -457,18 +457,47 @@ const AL2027_FAMILY: &str = "al2027-preview";
 /// How the Amazon Linux 2027 preview descriptions name the distribution.
 const AL2027_DISTRIBUTION: &str = "Amazon Linux 2027 Preview";
 
-/// The Amazon Linux 2027 preview releases the catalog publishes (see [`AL2023_RELEASES`]).
-const AL2027_RELEASES: &[(&str, &str, &str)] = &[
-    ("7.1", "2027.0.20260615.0", "2026-06-15T06:22:14.000Z"),
-    ("7.2", "2027.0.20261020.0", "2026-10-20T07:05:38.000Z"),
-];
+/// The Amazon Linux 2027 preview release the catalog publishes (see [`AL2023_RELEASES`]): the
+/// ONE build the preview is published as, because the family is published under its
+/// version-independent name alone ([`KernelAliases::DefaultOnly`]), which one release can
+/// carry.
+const AL2027_RELEASES: &[(&str, &str, &str)] =
+    &[("7.2", "2027.0.20261020.0", "2026-10-20T07:05:38.000Z")];
+
+/// The token the version-independent name of a kernel-named family carries where a pinned
+/// name carries its kernel version: Amazon publishes a family's current build under
+/// `kernel-default` as well as under the kernel it runs.
+const DEFAULT_KERNEL_TOKEN: &str = "default";
+
+/// Which NAMES a kernel-named family's builds are published under in the alias namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KernelAliases {
+    /// Under the kernel-pinned name of each build, with the version-independent
+    /// `kernel-default` name published beside the current one as the second name of a pair
+    /// ([`PUBLIC_SSM_PARAMETER_ALIASES`]).
+    PerKernel,
+    /// Under the version-independent `kernel-default` name ALONE, so a kernel-pinned name of
+    /// such a family resolves to nothing.
+    DefaultOnly,
+}
 
 /// The published builds of a family whose names pin a kernel version: every variant of
 /// every release in `releases`, in both [`PUBLISHED_ARCHITECTURES`].
+///
+/// WHICH names a family is published under is published data. A family Amazon publishes a
+/// per-kernel alias of carries the kernel-pinned name of its own build, with the
+/// version-independent `kernel-default` name published beside it as the second name of the
+/// pair ([`PUBLIC_SSM_PARAMETER_ALIASES`]); a family published under the version-independent
+/// name ALONE ([`KernelAliases::DefaultOnly`]) carries that name itself, so a pinned name of
+/// such a family resolves to nothing — which is how the PREVIEW family is published (RECORDED
+/// BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-catalog-get-parameters-by-path`, whose read of the namespace enumerates the preview
+/// family's `kernel-default` names and no kernel-pinned one).
 fn kernel_named_specs(
     family: &str,
     distribution: &str,
     releases: &[(&str, &str, &str)],
+    aliases: KernelAliases,
 ) -> Vec<ImageSpec> {
     let mut specs = Vec::new();
     for &(kernel, release, creation_date) in releases {
@@ -477,6 +506,13 @@ fn kernel_named_specs(
                 let (minimal_name, minimal_description) = minimal_tokens(minimal);
                 let name =
                     format!("{family}-ami{minimal_name}-{release}-kernel-{kernel}-{architecture}");
+                // The kernel the published NAME of this build carries: the build's own kernel
+                // for a family published per kernel, and the version-independent token for a
+                // family published under that name alone.
+                let published_kernel = match aliases {
+                    KernelAliases::PerKernel => kernel,
+                    KernelAliases::DefaultOnly => DEFAULT_KERNEL_TOKEN,
+                };
                 specs.push(ImageSpec {
                     description: format!(
                         "{distribution} AMI {release} {architecture} HVM \
@@ -491,7 +527,7 @@ fn kernel_named_specs(
                     // builds of a family whose support has already ended.
                     deprecation_time: Some(super::images_and_zone_facts::supported_family_deprecation_time()),
                     public_ssm_parameter_name: Some(alias(&format!(
-                        "{family}-ami{minimal_name}-kernel-{kernel}-{architecture}"
+                        "{family}-ami{minimal_name}-kernel-{published_kernel}-{architecture}"
                     ))),
                     ..published_amazon_image(&name, architecture, creation_date)
                 });
@@ -510,11 +546,14 @@ pub fn published_amazon_linux_specs() -> Vec<ImageSpec> {
         AL2023_FAMILY,
         AL2023_DISTRIBUTION,
         AL2023_RELEASES,
+        KernelAliases::PerKernel,
     ));
+    // The preview family, published under its version-independent name alone.
     specs.extend(kernel_named_specs(
         AL2027_FAMILY,
         AL2027_DISTRIBUTION,
         AL2027_RELEASES,
+        KernelAliases::DefaultOnly,
     ));
     specs
 }
@@ -528,7 +567,9 @@ pub fn published_amazon_linux_specs() -> Vec<ImageSpec> {
 /// resolve to the same AMI (Amazon EC2 User Guide, "Use a Systems Manager parameter instead
 /// of an AMI ID", which lists the `/aws/service/ami-amazon-linux-latest/` names). The
 /// default is the newest kernel each family publishes
-/// ([`AL2023_RELEASES`], [`AL2027_RELEASES`], [`AL2_DEFAULT_KERNEL`]).
+/// ([`AL2023_RELEASES`], [`AL2_DEFAULT_KERNEL`]) — a family published under its
+/// version-independent name ALONE has no pair at all, that one name being the only name it is
+/// published under.
 /// `Image$PublicSsmParameterName` carries one name per image, so the image REPORTS the
 /// version-independent name of its pair — the first element, the name that goes on resolving
 /// to the family's current build whichever kernel that build is on
@@ -551,22 +592,6 @@ pub const PUBLIC_SSM_PARAMETER_ALIASES: &[(&str, &str)] = &[
     (
         "/aws/service/ami-amazon-linux-latest/al2023-ami-minimal-kernel-default-arm64",
         "/aws/service/ami-amazon-linux-latest/al2023-ami-minimal-kernel-6.18-arm64",
-    ),
-    (
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-kernel-default-x86_64",
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-kernel-7.2-x86_64",
-    ),
-    (
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-kernel-default-arm64",
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-kernel-7.2-arm64",
-    ),
-    (
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-minimal-kernel-default-x86_64",
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-minimal-kernel-7.2-x86_64",
-    ),
-    (
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-minimal-kernel-default-arm64",
-        "/aws/service/ami-amazon-linux-latest/al2027-preview-ami-minimal-kernel-7.2-arm64",
     ),
     (
         "/aws/service/ami-amazon-linux-latest/amzn2-ami-kernel-default-hvm-x86_64-gp2",

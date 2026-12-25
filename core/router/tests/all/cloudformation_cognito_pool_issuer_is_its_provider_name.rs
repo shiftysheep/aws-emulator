@@ -5,15 +5,14 @@
 //!
 //! The rule under test, one level above the deployment that reported it (a stack declaring a
 //! pool, an app client and an identity-pool principal-tag mapping, whose ID token announced an
-//! issuer on a real-AWS host that no client of this emulator can fetch anything from):
+//! issuer on a host that publishes no OpenID Connect document at all):
 //!
-//! > A user pool's token issuer is its PROVIDER NAME as an `https` URL: every token it mints
-//! > carries `iss` = `https://` + `cognito-idp.<region>.amazonaws.com/<UserPoolId>`, the very
-//! > value the stack publishes for the pool as `ProviderName` / `ProviderURL`, whatever
-//! > endpoint of this emulator the deploy or the sign-in reached. The two well-known
-//! > documents under that issuer are SERVED by this emulator at an address a client of it can
-//! > dial — the endpoint the pool was created through, and the documented host for a
-//! > deployment with no address of its own — and the pool answers for BOTH spellings, so a
+//! > A user pool's token issuer is the base its two well-known documents are SERVED at — the
+//! > endpoint of this emulator the pool was created through with the pool's id as the path,
+//! > and the documented `https://cognito-idp.<region>.amazonaws.com/<UserPoolId>` for a
+//! > deployment with no address of its own — because a verifier reads `iss` and dereferences
+//! > it. The stack publishes the pool's PROVIDER NAME as `ProviderName` / `ProviderURL`, the
+//! > documented form of its Region and minted id, and the pool answers for BOTH spellings, so a
 //! > relying party holding the registered provider and one bootstrapped from the served
 //! > document resolve one pool.
 //!
@@ -36,12 +35,12 @@
 //! `iss` claim.
 //!
 //! What each row asserts is the agreement the rule exists for: both signed tokens of one
-//! sign-in name `https://` + the stack's own `ProviderName` output as their `iss`, that
-//! output is the documented form of the pool's own Region and minted id with `ProviderURL`
-//! that same name as an `https` URL, that spelling names the pool for every verifier of a
-//! user-pool token, and the discovery document this emulator serves for the pool states the
-//! base it was fetched under and locates a key set this emulator answers, holding the key the
-//! tokens name.
+//! sign-in name the base this emulator serves the pool's documents at as their `iss`, the
+//! stack's own `ProviderName` output is the documented form of the pool's own Region and
+//! minted id with `ProviderURL` that same name as an `https` URL, that spelling names the pool
+//! for every verifier of a user-pool token, and the discovery document this emulator serves for
+//! the pool states the base it was fetched under and locates a key set this emulator answers,
+//! holding the key the tokens name.
 //!
 //! Two crates have to agree for the rule to hold — CloudFormation provisions the pool and
 //! publishes its provider name, Amazon Cognito user pools mint the tokens and serve the
@@ -497,16 +496,14 @@ async fn a_deployed_pools_tokens_name_the_provider_name_its_stack_publishes() {
              ({documented_url:?}), got {provider_url:?}"
         );
 
-        // The issuer the pool's tokens name is the provider name the stack just published,
-        // as an https URL — the two values this rule exists to keep in agreement.
-        let expected_issuer = documented_url.clone();
-
-        // The base this emulator serves the pool's documents at, which for a deployment with
-        // no address of its own is the documented host its client resolves.
+        // The issuer the pool's tokens name is the base this emulator serves the pool's
+        // documents at, which for a deployment with no address of its own is the documented
+        // host its client resolves — so the claim leads a verifier to the keys below.
         let served_base = match row.served_base {
             Some(base) => format!("{base}/{pool}"),
             None => documented_url.clone(),
         };
+        let expected_issuer = served_base.clone();
 
         // Both signed tokens of one sign-in name exactly that issuer.
         let result = signed_in(&router, row, &pool, &client).await;
@@ -518,8 +515,8 @@ async fn a_deployed_pools_tokens_name_the_provider_name_its_stack_publishes() {
             let announced = member(case, &claims_of(token), "iss");
             assert_eq!(
                 announced, expected_issuer,
-                "case {case:?}: {token_member} must name iss {expected_issuer:?} — `https://` \
-                 plus the provider name this stack published — got {announced:?}"
+                "case {case:?}: {token_member} must name iss {expected_issuer:?} — the base this \
+                 emulator serves the pool's documents at — got {announced:?}"
             );
             key_ids.push(member(case, &header_of(case, token), "kid"));
         }

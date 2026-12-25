@@ -3231,6 +3231,32 @@ pub fn mint_resource_id(fields: &[&[u8]], write_seq: u64, now_nanos: i128) -> St
     )
 }
 
+/// Whether `value` carries the FORM [`mint_resource_id`] renders: the 8-4-4-4-12 grouping
+/// of lowercase hex digits every identifier this service mints carries.
+///
+/// For an operation whose path label is documented as a handle this service handed the
+/// client back: a value of any other form was minted by nothing here, so it names no
+/// resource of any account and is a malformed handle rather than a missing resource.
+#[must_use]
+pub fn is_minted_resource_id(value: &str) -> bool {
+    /// The widths of the five hyphen-separated groups [`mint_resource_id`] writes.
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+
+    let mut groups = value.split('-');
+    for width in GROUPS {
+        let Some(group) = groups.next() else {
+            return false;
+        };
+        if group.len() != width
+            || !group.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return false;
+        }
+    }
+    // A sixth group makes the value longer than anything this service mints.
+    groups.next().is_none()
+}
+
 /// `arn:aws:securityhub:<home-region>:<account>:finding-aggregator/<id>`.
 pub fn finding_aggregator_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn(

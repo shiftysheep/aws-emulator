@@ -251,13 +251,17 @@ async fn a_pod_reference_on_a_published_address_is_pulled_from_the_registry_that
             .as_str()
             .unwrap_or_default()
             .to_string();
-        // The value the registry published addresses the registry holding the image: its labels
-        // name that registry and the zone and port they stand over are an address of this
-        // emulator, so the reference under test is the one Amazon ECR itself handed out.
+        // The value the registry published addresses the registry holding the image: its
+        // authority is an address this emulator answers that registry at, so the reference under
+        // test is the one Amazon ECR itself handed out.
+        let authority = uri
+            .split_once('/')
+            .map(|(authority, _path)| authority.to_string())
+            .unwrap_or_default();
         assert!(
-            !uri.is_empty() && uri.contains(".dkr.ecr."),
-            "case {case:?}: expected Amazon ECR to publish the registry's own name over an \
-             address of this emulator, got {uri:?}"
+            service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
+            "case {case:?}: expected Amazon ECR to publish an address of this emulator, got \
+             {uri:?}"
         );
         if pushed {
             ecr_in(

@@ -234,6 +234,11 @@ use quick_xml::{Reader, Writer};
 mod request_document;
 pub use request_document::*;
 
+/// The headers that QUALIFY a COPY SOURCE, and which of them the operation being served takes
+/// — see the file's header.
+mod copy_source_headers;
+pub(crate) use copy_source_headers::*;
+
 /// The `xmlns` every S3 response document carries, from the model's own
 /// `@xmlNamespace` (`smithy_query(query="service_info")` reports
 /// `xmlNamespace.uri`). The framework stamps it on an enveloped response's root; an
@@ -1438,18 +1443,27 @@ pub(super) fn request_query(uri: &str) -> &str {
 /// digest the client named however the client cased it, where refusing the cased spelling
 /// answers `InvalidRequest` for a request AWS serves (recorded behaviour).
 ///
+/// `x-amz-create-session-mode` names which MODE a session is established in ("specifies the mode
+/// of the session that will be created, either `ReadWrite` or `ReadOnly`",
+/// `CreateSessionRequest$SessionMode`), and the two spellings that member publishes differ in
+/// more than case, so folding the case cannot turn one mode into the other. S3 establishes the
+/// session in the mode the client named however it cased it (recorded behaviour), where refusing
+/// the cased spelling answers `InvalidRequest` for a request AWS serves — and a value that is no
+/// mode at all is still refused, because only the CASE is folded here.
+///
 /// No other value is accepted either way: a mode the model does not list is still refused,
 /// because only the CASE is folded here.
 ///
 /// Source: the permitted spellings are the GENERATED value sets the model's own enums produced
 /// ([`crate::ops::types::CHECKSUM_MODE_VALUES`], `["ENABLED"]`,
-/// [`crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES`] and
-/// [`crate::ops::types::CHECKSUM_ALGORITHM_VALUES`]), so a value an enum gains cannot drift from
+/// [`crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES`],
+/// [`crate::ops::types::CHECKSUM_ALGORITHM_VALUES`] and
+/// [`crate::ops::types::SESSION_MODE_VALUES`]), so a value an enum gains cannot drift from
 /// this fold; each header name is the `@httpHeader` the operations that bind the member carry
 /// (`GetObject`, `HeadObject` and `GetObjectAnnotation` for the first,
-/// `PutBucketLifecycleConfiguration` for the second, and every operation the model marks
-/// `httpChecksum {requestAlgorithmMember: ChecksumAlgorithm}` for the third), and the fold below
-/// is applied only where the operation's own input binds it.
+/// `PutBucketLifecycleConfiguration` for the second, every operation the model marks
+/// `httpChecksum {requestAlgorithmMember: ChecksumAlgorithm}` for the third, and `CreateSession`
+/// for the fourth), and the fold below is applied only where the operation's own input binds it.
 const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[
     (
         CHECKSUM_MODE_HEADER,
@@ -1462,6 +1476,10 @@ const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[
     (
         crate::service::request_checksum::SDK_CHECKSUM_ALGORITHM_HEADER,
         crate::ops::types::CHECKSUM_ALGORITHM_VALUES,
+    ),
+    (
+        crate::state::SESSION_MODE_HEADER,
+        crate::ops::types::SESSION_MODE_VALUES,
     ),
 ];
 
@@ -2784,6 +2802,10 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
         let Some(member) = header_member(input_schema, name) else {
             return true;
         };
+        if states_no_value_of_its_member(member, value) {
+            changed = true;
+            return false;
+        }
         if matches!(member.shape_type(), ShapeType::List) {
             // A header bound to a LIST member carries its values comma-delimited, and HTTP
             // says what an EMPTY element of such a list means: "a recipient MUST parse and
@@ -2865,6 +2887,25 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
     changed.then_some(headers)
 }
 
+
+/// Whether the value `value` a request stated a header with states NO VALUE of the member
+/// `member` it binds, so that the header is read as one the request did not send.
+///
+/// A field value may be empty — "a field value does not include leading or trailing whitespace"
+/// and may be "the empty string" (RFC 9110 §5.5) — and an empty one names nothing: for a member
+/// the model constrains to a published SET of values ([`permitted_values`]), text that is no
+/// text at all states none of them rather than one outside them, which is the reading the
+/// member's own ABSENCE has. S3 serves such a request as one that named nothing there (recorded
+/// behaviour: a session whose `x-amz-create-session-mode` arrives empty is established under the
+/// mode a request naming no mode takes), where refusing it answers a refusal for a value no
+/// client ever stated.
+///
+/// Only a value-bounded member is read this way: the text a plain string member carries IS its
+/// value, empty or not, and a member the request has to state is missing rather than empty —
+/// both of which the boundary judges from what the member itself requires.
+fn states_no_value_of_its_member(member: &Schema, value: &str) -> bool {
+    permitted_values(member).is_some() && value.trim().is_empty()
+}
 
 /// `value` with the EMPTY elements of its comma-delimited list dropped, or `None` when it
 /// carries none to drop — which is every value that spells each of its entries.

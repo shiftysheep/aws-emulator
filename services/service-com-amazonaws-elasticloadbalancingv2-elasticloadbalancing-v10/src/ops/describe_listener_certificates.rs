@@ -186,7 +186,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         Ok(DescribeListenerCertificatesOutput {
-            certificates: Some(page),
+            // A page that yields no certificate is reported by leaving the member out
+            // altogether rather than as an empty `Certificates` element
+            // ([`crate::state::reported_page`]).
+            certificates: crate::state::reported_page(page),
             next_marker,
         })
     }

@@ -147,6 +147,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.pool_name;
+
+        // A name SES keeps for one of its own pools describes no pool of this account, so
+        // the delete is refused the input error before the store is touched
+        // (`crate::state::addressed_pool_name_refusal`).
+        if let Some(refusal) = crate::state::addressed_pool_name_refusal(&name) {
+            return Err(DeleteDedicatedIpPoolErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // The delete is not idempotent: a pool the account does not hold is reported as

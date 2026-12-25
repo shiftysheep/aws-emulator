@@ -45,7 +45,10 @@
 //!   service matches on. The MEMBERS that error shape declares stand on the thrown error
 //!   beside its message, because an error shape is a structure like any other: a handler reads
 //!   `error.CancellationReasons`, or whichever members its model gives that class, the way it
-//!   reads a command's own output.
+//!   reads a command's own output. A refusal that carried no message TEXT — one whose error
+//!   shape declares that member optional and whose answer is the code alone — is still thrown
+//!   with a message, the fixed word a v3 client fills an empty one with, so a handler reporting
+//!   `error.message` reports it rather than nothing.
 //! * The names a package exports are the ones the SDK's own package for that service
 //!   exports: the client, a command class per operation and an error class per error shape,
 //!   read from the service's model ([`exports`]). They are exported as NAMES
@@ -397,6 +400,11 @@ function declaresError(name) {
     return name !== '' && ERRORS.indexOf(name) >= 0;
 }
 
+// The message a thrown service exception carries when the refusal that caused it carried no
+// message TEXT at all — the fixed word a v3 client fills an empty message with, so that the
+// error every client throws reports something for the refusal rather than the empty string.
+var MESSAGE_FOR_NO_TEXT = 'UnknownError';
+
 // The error a v3 client throws for a service's refusal: an instance of the class the error
 // shape names, its message, and the metadata of the answer that carried them.
 function serviceError(answered) {
@@ -422,9 +430,19 @@ function serviceError(answered) {
     // such a refusal is the base exception, under the legacy code the header carried, which is
     // the vocabulary a consumer of a query-compatible service matches on.
     var legacy = typeof answered.queryErrorCode === 'string' ? answered.queryErrorCode.trim() : '';
-    var message = document.message === undefined
+    var carriedMessage = document.message === undefined
         ? (document.Message === undefined ? '' : document.Message)
         : document.message;
+    // EVERY service exception a v3 client throws carries a message: the client reads the text
+    // the refusal's own document carried — under either spelling an AWS JSON refusal writes it
+    // in — and where the refusal carried NONE, because its error shape declares that member
+    // optional and the service answered the code alone, it fills in the fixed word below rather
+    // than leaving the error's message empty. So a handler that reports `error.message` for a
+    // refusal — which is all a custom resource's provider has to report with — reports that word
+    // instead of nothing at all.
+    var message = carriedMessage === undefined || carriedMessage === null || carriedMessage === ''
+        ? MESSAGE_FOR_NO_TEXT
+        : carriedMessage;
     var options = {
         message: message,
         $metadata: {

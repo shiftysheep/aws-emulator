@@ -90,8 +90,9 @@ impl<Eng: Send + Sync + 'static> ExportArchiveRoute<Eng> {
         let mut store = state.lock();
         let export = store.settled_export(export_id)?;
         // The bytes are refcounted, so what is taken out of the critical section is a
-        // handle on the job's own archive rather than a copy of it.
-        export.completed().then(|| export.archive.clone())
+        // handle on the job's own archive rather than a copy of it — the copy encrypted
+        // under the password in force for the job where there is one.
+        export.completed().then(|| export.served_archive())
     }
 }
 

@@ -184,6 +184,10 @@ async fn create_bundle_bucket(
 }
 
 /// Write `body` into `bucket` under `object_key` — the bundle object itself.
+///
+/// The write DECLARES the checksum the object is stored under
+/// ([`crate::state::DELIVERED_OBJECT_CHECKSUM_ALGORITHM`]), which is what every later read of the
+/// bundle is then told it is protected by.
 async fn write_bundle_object(
     ctx: &OperationContext<'_>,
     region: &str,
@@ -195,6 +199,7 @@ async fn write_bundle_object(
         .put_object()
         .bucket(bucket)
         .key(object_key)
+        .checksum_algorithm(crate::state::DELIVERED_OBJECT_CHECKSUM_ALGORITHM)
         .content_type(BUNDLE_MEDIA_TYPE)
         .body(::aws_sdk_s3::primitives::ByteStream::from(body))
         .send()

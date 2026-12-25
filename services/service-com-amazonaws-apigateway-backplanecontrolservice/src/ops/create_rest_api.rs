@@ -11,6 +11,13 @@
 //! with the two default models every API Gateway REST API holds, see
 //! `crate::state::default_models`.
 //!
+//! The endpoint configuration that record is stored with is held to the two rules its own
+//! members publish, both before anything is minted: `vpcEndpointIds` "is only supported for
+//! `PRIVATE` endpoint type", so naming one for an API of any other endpoint type is refused
+//! (`crate::state::require_private_api_for_vpc_endpoint_ids`), and each id names a VPC endpoint
+//! of the account, which is Amazon EC2's record and is resolved against that service
+//! (`crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -482,6 +489,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The endpoint configuration the API would be STORED with: what the request set,
+        // completed by the values the service fills in for the members it left out
+        // ([`crate::state::defaulted_endpoint_configuration`]), so the endpoint type read below
+        // is the one every later read of the API reports.
+        let endpoint_configuration =
+            crate::state::defaulted_endpoint_configuration(input.endpoint_configuration.clone());
+        // `vpcEndpointIds` "is only supported for PRIVATE endpoint type", so a configuration
+        // that names one without naming that type describes an API AWS does not admit and is
+        // refused before anything is minted
+        // ([`crate::state::require_private_api_for_vpc_endpoint_ids`]).
+        crate::state::require_private_api_for_vpc_endpoint_ids(Some(&endpoint_configuration))
+            .map_err(|message| {
+                CreateRestApiErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(message),
+                })
+            })?;
+        // The endpoints such a configuration names are Amazon EC2's records, so each id is
+        // resolved against that service before anything is minted
+        // ([`crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints`]).
+        if let Some(ids) = endpoint_configuration.vpc_endpoint_ids.as_ref() {
+            crate::state::vpc_endpoints::resolve_rest_api_vpc_endpoints(ctx, &region, ids)
+                .await
+                .map_err(|message| {
+                    CreateRestApiErrorModeled::BadRequestException(BadRequestException {
+                        message: Some(message),
+                    })
+                })?;
+        }
+
         // FIRST critical section: refuse past the API quota, resolve `cloneFrom`, take
         // a bounded snapshot of the tree to copy, and reserve every id this call needs.
         // The lock is then RELEASED, so the copy below — the only part whose cost grows
@@ -603,9 +639,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .api_key_source
                     .unwrap_or_else(|| crate::state::DEFAULT_API_KEY_SOURCE.to_string()),
             ),
-            endpoint_configuration: Some(crate::state::defaulted_endpoint_configuration(
-                input.endpoint_configuration,
-            )),
+            endpoint_configuration: Some(endpoint_configuration),
             policy,
             policy_principal_ids,
             security_policy: Some(security_policy),

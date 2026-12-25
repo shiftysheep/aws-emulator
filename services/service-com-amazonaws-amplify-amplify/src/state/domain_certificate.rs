@@ -453,28 +453,20 @@ pub fn uncertifiable_domain_name<Eng: ::std::marker::Send + ::std::marker::Sync 
 /// `DomainAssociation$certificateVerificationDNSRecord` is "the DNS record for certificate
 /// verification" (`smithy_query(query="shape",shape="DomainAssociation")`) — one record,
 /// which the caller publishes at its DNS provider — and the record itself is the
-/// certificate service's: it is minted there, out of the association the certificate was
-/// requested for (`owner_id`, the association's own ARN, so repeated reads of one
-/// association report one record and two associations differ) and the name it proves
-/// control of. Carried as the record's own three members, so the owner, the type and the
-/// target are the ones that service published — and the record the association REPORTS
-/// ([`DomainDnsRecord::reported`]) and the record it PUBLISHES into the account's DNS are the
-/// same three values.
+/// certificate service's: it is minted there, out of the name it proves control of, so every
+/// read of one association reports the same record. Carried as the record's own three
+/// members, so the owner, the type and the target are the ones that service published — and
+/// the record the association REPORTS ([`DomainDnsRecord::reported`]) and the record it
+/// PUBLISHES into the account's DNS are the same three values.
 #[must_use]
-pub fn certificate_verification_record(
-    owner_id: &str,
-    domain_name: &str,
-) -> Option<DomainDnsRecord> {
-    let minted = certificate_service::domain_validation_record(
-        owner_id,
-        domain_name,
-        certificate_service::VALIDATION_METHOD_DNS,
-        None,
-    );
-    let record = minted.resource_record?;
-    Some(DomainDnsRecord {
+pub fn certificate_verification_record(domain_name: &str) -> DomainDnsRecord {
+    // The association's own ARN is no part of the CNAME a DNS validation publishes — that
+    // record proves control of the NAME — so what is read here is the challenge record the
+    // certificate service mints for the name, and nothing else about a validation of it.
+    let record = certificate_service::dns_validation_resource_record(domain_name);
+    DomainDnsRecord {
         name: record.name,
         r#type: record.r#type,
         value: record.value,
-    })
+    }
 }

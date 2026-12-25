@@ -554,6 +554,10 @@ fn serve_upload_session(
     let Some(upload) = held.uploads.remove(upload_id) else {
         return registry_error(404, "BLOB_UPLOAD_UNKNOWN", "blob upload unknown to registry");
     };
+    // What this registry already RETAINS in completed layers, the second ceiling the
+    // control plane's own completion is held to (`super::layer_storage`), read before this
+    // blob is stored.
+    let retained_in_registry = held.retained_layer_bytes();
     let Some(repository) = held.repositories.get_mut(repository_name) else {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     };
@@ -561,6 +565,23 @@ fn serve_upload_session(
         && !repository.layers.contains_key(&digest)
     {
         return registry_error(429, "TOOMANYREQUESTS", "too many layers in this repository");
+    }
+    // The bytes this blob would retain, charged against both scopes the content is bounded
+    // on: a blob that would carry either past its ceiling is not stored, and a registry that
+    // will not take it says so rather than growing without limit.
+    if !repository.layers.contains_key(&digest)
+        && super::layer_storage_ceiling_reached(
+            repository.retained_layer_bytes(),
+            retained_in_registry,
+            upload.received.len(),
+        )
+        .is_some()
+    {
+        return registry_error(
+            413,
+            "BLOB_UPLOAD_INVALID",
+            "the layer is larger than this registry accepts",
+        );
     }
     repository
         .layers

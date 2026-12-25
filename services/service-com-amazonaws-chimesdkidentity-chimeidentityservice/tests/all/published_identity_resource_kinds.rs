@@ -35,17 +35,24 @@ use crate::app_instance_lifecycle::{uri_encode, Emulator};
 
 /// The `Code` this service answers a tagging call naming an ARN it holds no resource under
 /// with, which a client branches on.
-const NOT_FOUND_CODE: &str = "NotFound";
+pub(crate) const NOT_FOUND_CODE: &str = "NotFound";
 
 /// The sentence that refusal carries for `resource_arn`, which NAMES the resource the call
 /// addressed — so what the publication speaks for is a refusal per ARN, not one sentence.
-fn absent_resource_message(resource_arn: &str) -> String {
+/// `pub(crate)` so the suite beside this one that pins the MOUNT-time half of the same
+/// publication reads this one sentence rather than carrying a copy of it.
+pub(crate) fn absent_resource_message(resource_arn: &str) -> String {
     format!("resource {resource_arn} does not exist")
 }
 
+/// What a SIBLING member serving a tagging call reads out of the family's shared directory
+/// for one ARN: the OWNER's class, `Code` and sentence, or `None` when no owner says the ARN
+/// names nothing.
+pub(crate) type PublishedRefusal = Option<(WithdrawnClass, String, String)>;
+
 /// What a SIBLING member serving a tagging call for `resource_arn` reads out of the family's
 /// shared directory: the owner's refusal, or `None` when no owner says the ARN names nothing.
-fn published_refusal(emulator: &Emulator, resource_arn: &str) -> Option<(WithdrawnClass, String, String)> {
+pub(crate) fn published_refusal(emulator: &Emulator, resource_arn: &str) -> PublishedRefusal {
     emulator
         .engine()
         .state::<ChimeTagDirectory>()
@@ -91,7 +98,7 @@ async fn tagging_routes(emulator: &Emulator, resource_arn: &str) -> Vec<(&'stati
 /// Assert that `resource_arn` earns this service's refusal on BOTH sides of the one verdict:
 /// the record a sibling reads from the shared directory, and this service's own tagging
 /// routes.
-async fn assert_refused_everywhere(emulator: &Emulator, case: &str, resource_arn: &str) {
+pub(crate) async fn assert_refused_everywhere(emulator: &Emulator, case: &str, resource_arn: &str) {
     let expected = absent_resource_message(resource_arn);
     assert_eq!(
         published_refusal(emulator, resource_arn),
@@ -117,7 +124,11 @@ async fn assert_refused_everywhere(emulator: &Emulator, case: &str, resource_arn
 
 /// Assert that `resource_arn` names a resource no owner contradicts: the directory carries no
 /// refusal for it, and this service serves every tagging route for it.
-async fn assert_served_and_unrefused(emulator: &Emulator, case: &str, resource_arn: &str) {
+pub(crate) async fn assert_served_and_unrefused(
+    emulator: &Emulator,
+    case: &str,
+    resource_arn: &str,
+) {
     assert_eq!(
         published_refusal(emulator, resource_arn),
         None,

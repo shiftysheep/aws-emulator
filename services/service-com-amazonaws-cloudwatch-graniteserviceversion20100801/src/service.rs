@@ -1548,7 +1548,7 @@ fn is_period(path: &str) -> bool {
 
 /// Whether `violation` broke a constraint this service does NOT enforce on the wire.
 ///
-/// Three such members, all of them values the service reads or applies rather than values it
+/// Five such members, all of them values the service reads or applies rather than values it
 /// refuses:
 ///
 /// * a metric NAMESPACE: `Namespace` is modelled `@pattern "^[^:]"`, and the service accepts a
@@ -1572,6 +1572,17 @@ fn is_period(path: &str) -> bool {
 ///   the per-metric dimension maximum, so a filter list inside it names dimensions a metric can
 ///   actually carry and is APPLIED — a listing filtered by more of them simply matches fewer
 ///   metrics, and the recorded answer to one is an empty listing rather than a refusal.
+/// * one ENTRY of an ENTITY's attribute maps ([`is_entity_attribute_entry`]): what makes an
+///   entity usable is the identity its attributes STATE — "For an entity to be valid, the
+///   `KeyAttributes` must exist and be formatted correctly. There are five allowed attributes
+///   (key names): Type, ResourceType, Identifier, Name, and Environment." (`Entity$KeyAttributes`)
+///   — and that judgement is the entity validator's
+///   (`crate::ops::put_metric_data::entity_failure`, which reports the failure the strict flag
+///   enumerates), not a bound on how long one attribute's text is: a publish whose attribute text
+///   falls outside the modelled per-entry length is SERVED and its metric data ingested, as a
+///   publish carrying an attribute with no text at all is recorded being. Refusing it here would
+///   also answer a caller that supplied the attribute that it supplied none
+///   ([`empty_required_value_refusal`]).
 /// * a `RuleNames` ENTRY of a batch Contributor Insights rule operation
 ///   ([`is_batch_rule_name_entry`]): such an operation reports per-ENTRY outcomes
 ///   ("If the operation could not process one of the rules, the following data is returned for
@@ -1597,6 +1608,39 @@ fn is_unenforced_constraint(violation: &aws_smithy_schema_server::Violation) -> 
         || is_per_entry_managed_rule_constraint(violation)
         || is_applicable_dimension_filter(violation)
         || is_per_entry_rule_name_constraint(violation)
+        || is_per_entry_entity_attribute_constraint(violation)
+}
+
+/// Whether `violation` is a length one ENTRY of an entity's attribute maps carries — the only
+/// class those entries declare, which this service judges as the ENTITY it describes rather than
+/// as the shape of the request.
+fn is_per_entry_entity_attribute_constraint(
+    violation: &aws_smithy_schema_server::Violation,
+) -> bool {
+    matches!(
+        violation.kind,
+        aws_smithy_schema_server::ViolationKind::MinLength(_)
+            | aws_smithy_schema_server::ViolationKind::MaxLength(_)
+    ) && is_entity_attribute_entry(&violation.path)
+}
+
+/// Whether `path` points at one ENTRY of an `Entity`'s attribute maps — its identifying
+/// attributes (`Entity$KeyAttributes`) or the additional ones (`Entity$Attributes`) — rather
+/// than at either map as a whole.
+///
+/// Matched as a member of the ENTITY shape at any depth, which is where the validating walk puts
+/// it (`EntityMetricData.member.<position>.Entity`), and with at least one segment past the map:
+/// the walk names a map entry by the KEY THE CALLER CHOSE, so the entry's own segment is not a
+/// model name and may carry anything — a key holding a dot spells more than one segment. How MANY
+/// attributes may identify an entity is the map's own bound and stays enforced; this is about the
+/// text of one of them.
+fn is_entity_attribute_entry(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('.').collect();
+    segments.windows(2).enumerate().any(|(index, pair)| {
+        pair[0] == "entity"
+            && matches!(pair[1], "keyAttributes" | "attributes")
+            && index + 2 < segments.len()
+    })
 }
 
 /// Whether `violation` is a constraint of a member one entry of the managed-rule BATCH carries —

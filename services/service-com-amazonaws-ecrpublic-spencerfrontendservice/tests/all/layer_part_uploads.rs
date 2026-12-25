@@ -107,6 +107,206 @@ fn received(engine: &Arc<engine::InMemoryEngine>, upload_id: &str, case: &str) -
         .unwrap_or_else(|| panic!("case {case:?}: the store holds no upload {upload_id:?}"))
 }
 
+/// One row of the addressing-order table: the case, the `registryId` the request names (if
+/// any), the `repositoryName` it names, the `uploadId` it carries, the error code expected
+/// and the text that answer must carry.
+type AddressingRow<'a> = (&'a str, Option<&'a str>, &'a str, &'a str, &'a str, String);
+
+/// An `uploadId` that is not of the modelled `UploadId` form at all, so the model refuses
+/// it (`smithy_query(query="shape", shape="UploadId")`).
+const MALFORMED_UPLOAD_ID: &str = "not-an-upload-id";
+
+/// A `repositoryName` outside the modelled naming grammar, so the model refuses it
+/// (`smithy_query(query="shape", shape="RepositoryName")`).
+const MALFORMED_REPOSITORY_NAME: &str = "Invalid_Name!!probe";
+
+/// A `sha256:<hex>` digest of the form the model's `LayerDigest` declares, for the
+/// completion leg of the table below.
+fn a_layer_digest() -> String {
+    format!("sha256:{}", "1".repeat(64))
+}
+
+/// What a layer-upload request ADDRESSES is resolved in one order, which the two operations
+/// that address an upload inside a repository share: the REGISTRY first — before the
+/// request is read against the model at all, so a request naming a registry this service
+/// does not serve is answered the repository-level miss that registry holds for every name,
+/// whatever upload id it carries — and the REPOSITORY after, by the handler, so a request
+/// naming the registry it is served by is answered the model's own refusal of a malformed
+/// upload id whether or not the repository exists.
+///
+/// The rows span the class the rule generalises over: each combination of a registry this
+/// service serves (named by account id, by alias, or not at all) and one it does not, with a
+/// repository this registry holds and one it does not, and with the upload id well formed
+/// and malformed — plus the addressing member the model itself refuses, which keeps its own
+/// parameter refusal.
+#[tokio::test]
+async fn the_registry_a_request_addresses_is_resolved_before_the_request_is_read() {
+    let (router, engine) = service_with_engine();
+    let case = "the addressing-order table";
+    let upload_id = given_upload(&router, case, "addressed").await;
+    let alias = registry_alias();
+    let foreign_alias = "someoneelse";
+    let foreign_account = "123456789012";
+
+    // The clause each answer must carry: the repository-level miss names the registry the
+    // request asked about, and the parameter refusal names the member and the rule.
+    let missing_repository = |repository: &str, registry: &str| {
+        format!(
+            "The repository with name '{repository}' does not exist in the registry with id \
+             '{registry}'"
+        )
+    };
+    let refused_upload_id = "Invalid parameter at 'uploadId' failed to satisfy constraint: \
+                             'Member must satisfy regular expression pattern: \
+                             [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-\
+                             [0-9a-fA-F]{12}'"
+        .to_string();
+    let refused_repository_name = format!(
+        "Invalid parameter at 'repositoryName' failed to satisfy constraint: 'must satisfy \
+         regular expression '{}''",
+        r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*"
+    );
+
+    let rows: Vec<AddressingRow<'_>> = vec![
+        (
+            "a registry this service does not serve, with a malformed upload id",
+            Some(foreign_alias),
+            "addressed",
+            MALFORMED_UPLOAD_ID,
+            "RepositoryNotFoundException",
+            missing_repository("addressed", foreign_alias),
+        ),
+        (
+            "another account's registry, with a malformed upload id",
+            Some(foreign_account),
+            "addressed",
+            MALFORMED_UPLOAD_ID,
+            "RepositoryNotFoundException",
+            missing_repository("addressed", foreign_account),
+        ),
+        (
+            "a registry this service does not serve, repository unknown there too",
+            Some(foreign_alias),
+            "never-created",
+            MALFORMED_UPLOAD_ID,
+            "RepositoryNotFoundException",
+            missing_repository("never-created", foreign_alias),
+        ),
+        (
+            "a registry this service does not serve, with a well-formed upload id",
+            Some(foreign_alias),
+            "addressed",
+            UNKNOWN_UPLOAD_ID,
+            "RepositoryNotFoundException",
+            missing_repository("addressed", foreign_alias),
+        ),
+        (
+            "this registry by alias, with a malformed upload id",
+            Some(alias.as_str()),
+            "addressed",
+            MALFORMED_UPLOAD_ID,
+            "InvalidParameterException",
+            refused_upload_id.clone(),
+        ),
+        (
+            "this registry by account id, with a malformed upload id",
+            Some(REGISTRY_ID),
+            "addressed",
+            MALFORMED_UPLOAD_ID,
+            "InvalidParameterException",
+            refused_upload_id.clone(),
+        ),
+        (
+            "no registryId at all, with a malformed upload id",
+            None,
+            "addressed",
+            MALFORMED_UPLOAD_ID,
+            "InvalidParameterException",
+            refused_upload_id.clone(),
+        ),
+        (
+            "no registryId at all, a malformed upload id and no such repository",
+            None,
+            "never-created",
+            MALFORMED_UPLOAD_ID,
+            "InvalidParameterException",
+            refused_upload_id.clone(),
+        ),
+        (
+            "no registryId at all, a well-formed upload id and no such repository",
+            None,
+            "never-created",
+            UNKNOWN_UPLOAD_ID,
+            "RepositoryNotFoundException",
+            missing_repository("never-created", REGISTRY_ID),
+        ),
+        (
+            "a registry this service does not serve, named for a repository the model \
+             refuses",
+            Some(foreign_alias),
+            MALFORMED_REPOSITORY_NAME,
+            MALFORMED_UPLOAD_ID,
+            "InvalidParameterException",
+            refused_repository_name,
+        ),
+    ];
+
+    for (row, registry, repository, requested_upload, code, expected_message) in rows {
+        // Both operations that address an upload inside a repository, so the order is the
+        // family's and not one handler's.
+        let bodies: Vec<(&str, Value)> = vec![
+            (
+                "UploadLayerPart",
+                json!({
+                    "repositoryName": repository,
+                    "uploadId": requested_upload,
+                    "partFirstByte": 0,
+                    "partLastByte": 0,
+                    "layerPartBlob": blob(&[7u8]),
+                }),
+            ),
+            (
+                "CompleteLayerUpload",
+                json!({
+                    "repositoryName": repository,
+                    "uploadId": requested_upload,
+                    "layerDigests": [a_layer_digest()],
+                }),
+            ),
+        ];
+        for (operation, mut body) in bodies {
+            if let Some(registry) = registry {
+                body["registryId"] = json!(registry);
+            }
+            let case = format!("{row}, calling {operation}");
+            let (status, parsed) = call(&router, operation, body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400 {code}, got {status} with {parsed}"
+            );
+            let actual = error_code(&parsed);
+            assert!(
+                actual.contains(code),
+                "case {case:?}: expected {code}, got {actual:?} in {parsed}"
+            );
+            let message = parsed["message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, expected_message,
+                "case {case:?}: expected {expected_message:?}, got {message:?}"
+            );
+        }
+    }
+
+    // The upload the rows named is untouched by every one of them: a refused request stores
+    // nothing, whichever of the two answers refused it.
+    let held = received(&engine, &upload_id, case);
+    assert!(
+        held.is_empty(),
+        "case {case:?}: a refused request appends nothing, got {} bytes",
+        held.len()
+    );
+}
+
 /// Send `bytes` as the next consecutive part of `upload_id`, which must be accepted: the
 /// precondition the refusal cases are measured against.
 async fn given_received(
@@ -522,8 +722,9 @@ async fn a_part_past_the_upload_byte_ceiling_is_refused() {
 /// only reach a repository of this registry: a well-formed id this registry never minted
 /// and one minted for another repository are both `UploadNotFoundException`, a repository
 /// this registry no longer holds is `RepositoryNotFoundException`, and a `registryId`
-/// naming anything but this registry is `RegistryNotFoundException` — while naming this
-/// registry by account id, by alias or not at all all work.
+/// naming anything but this registry is the same repository-level miss — that registry
+/// holds no repository of the name — while naming this registry by account id, by alias or
+/// not at all all work.
 #[tokio::test]
 async fn a_part_reaches_only_an_upload_this_repository_was_issued() {
     let (router, engine) = service_with_engine();
@@ -597,14 +798,14 @@ async fn a_part_reaches_only_an_upload_this_repository_was_issued() {
             "scoped",
             upload_id.as_str(),
             Some("123456789012"),
-            Some("RegistryNotFoundException"),
+            Some("RepositoryNotFoundException"),
         ),
         (
             "another registry's alias",
             "scoped",
             upload_id.as_str(),
             Some("someoneelse"),
-            Some("RegistryNotFoundException"),
+            Some("RepositoryNotFoundException"),
         ),
     ];
 
@@ -644,6 +845,19 @@ async fn a_part_reaches_only_an_upload_this_repository_was_issued() {
                     actual.contains(code),
                     "case {case:?}: expected {code}, got {actual:?} in {parsed}"
                 );
+                // A repository the request looked for in a registry this service does not
+                // serve is stated AT that registry: the clause names the `registryId` the
+                // request asked about, not the account this emulator answers for.
+                if let Some(registry) = registry.filter(|registry| {
+                    *registry != REGISTRY_ID && *registry != alias.as_str()
+                }) {
+                    let message = parsed["message"].as_str().unwrap_or_default();
+                    assert!(
+                        message.contains(registry),
+                        "case {case:?}: the clause names the registry the request asked \
+                         about ({registry:?}), got {message:?}"
+                    );
+                }
             }
         }
 

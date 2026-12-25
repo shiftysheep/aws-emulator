@@ -187,6 +187,10 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # engine for the same reason: a pool's sender is an Amazon SES identity, created,
 # authorized and verified through that service's own wire and resolved there.
 service-com-amazonaws-sesv2-simpleemailservice-v2 = { workspace = true }
+# Amazon SES's classic surface beside it, for the same suite: a DOMAIN identity is
+# verified through `VerifyDomainIdentity` there, so a pool sending from an address of a
+# verified domain is set up the way an account sets one up.
+service-com-amazonaws-ses-simpleemailservice = { workspace = true }
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 # The log-delivery suite reads an exported record back out of a destination bucket the way a

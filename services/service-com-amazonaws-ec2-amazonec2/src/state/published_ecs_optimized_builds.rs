@@ -338,17 +338,23 @@ pub(super) fn published_build_hierarchies(
         else {
             continue;
         };
+        // What namespace the image is PUBLISHED in is asked before its name is read apart: an
+        // image published outside the ECS-optimized namespace is a build of no variant of it,
+        // and the published catalog holds hundreds of images that are not, which this read
+        // would otherwise walk variant by variant for each one.
+        let Some(parameter) = image
+            .public_ssm_parameter_name
+            .as_deref()
+            .map(super::public_ssm_parameter_name_of)
+            .filter(|parameter| parameter.starts_with(ECS_OPTIMIZED_NAMESPACE))
+        else {
+            continue;
+        };
         let Some(build) = build_of_any_variant(name) else {
             continue;
         };
         let namespace = variant_namespace(build.hierarchy);
-        if !image
-            .public_ssm_parameter_name
-            .as_deref()
-            .is_some_and(|reported| {
-                super::public_ssm_parameter_name_of(reported).starts_with(&format!("{namespace}/"))
-            })
-        {
+        if !parameter.starts_with(&format!("{namespace}/")) {
             continue;
         }
         let mut leaves: BTreeMap<&'static str, String> = BTreeMap::new();

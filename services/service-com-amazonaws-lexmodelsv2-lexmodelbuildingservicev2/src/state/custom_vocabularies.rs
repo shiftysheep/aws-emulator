@@ -53,6 +53,57 @@ use crate::ops::types::{CustomVocabularyItem, FailedCustomVocabularyItem, NewCus
 /// (`super::import_archive`).
 pub const CUSTOM_VOCABULARY_FILE: &str = "CustomVocabulary.json";
 
+/// The file an export OF a locale's custom vocabulary writes its phrases to: the
+/// tab-separated file Amazon Lex documents a custom vocabulary as prepared and exported as,
+/// which is why "the TSV format is required to export a custom vocabulary only"
+/// (`smithy_query(query="doc",shape="UpdateExportResponse",member="fileFormat")`).
+pub const CUSTOM_VOCABULARY_EXPORT_FILE: &str = "CustomVocabulary.tsv";
+
+/// The columns that file names, in the order it writes them: the phrase, the weight it was
+/// given and what it is displayed as — the three members of one phrase this API carries
+/// (`smithy_query(query="shape",shape="CustomVocabularyItem")`), named as the reader of such
+/// a file reads them back ([`custom_vocabulary_rows`]).
+pub const CUSTOM_VOCABULARY_COLUMNS: [&str; 3] = ["phrase", "weight", "displayAs"];
+
+/// A locale's phrases as the text of that file: the header naming the columns, then one row
+/// per phrase in the order the vocabulary holds them.
+///
+/// The ids the phrases carry HERE are no part of it, under the same rule as
+/// [`super::export_archive`]'s JSON form: what travels is each phrase, the weight it was
+/// given and what it is displayed as, and a phrase the locale holds neither for leaves that
+/// cell empty.
+///
+/// Written with the SAME delimited-file reading this module reads one with
+/// ([`custom_vocabulary_rows`]), so a cell carrying the delimiter, a quote or a line break is
+/// quoted exactly as that reader undoes it and the file reads back as the phrases it was
+/// written from. A file this short cannot outgrow the buffer it is written into, and the
+/// writer only fails on a sink that cannot be written to at all, which a buffer is not — so a
+/// write that somehow did not finish yields the phrases written so far rather than an archive
+/// this service cannot assemble.
+#[must_use]
+pub fn custom_vocabulary_sheet(items: &[CustomVocabularyItem]) -> String {
+    let mut writer = ::csv::WriterBuilder::new()
+        .delimiter(CUSTOM_VOCABULARY_EXPORT_DELIMITER)
+        .from_writer(Vec::new());
+    let _ = writer.write_record(CUSTOM_VOCABULARY_COLUMNS);
+    for item in items {
+        let _ = writer.write_record([
+            item.phrase.as_str(),
+            &item.weight.map(|weight| weight.to_string()).unwrap_or_default(),
+            item.display_as.as_deref().unwrap_or_default(),
+        ]);
+    }
+    writer
+        .into_inner()
+        .map(|written| String::from_utf8_lossy(&written).into_owned())
+        .unwrap_or_default()
+}
+
+/// The byte that separates the columns of that file: the TAB a custom vocabulary is
+/// documented as prepared and exported with, which is the delimiter its reader reads off such
+/// a file ([`custom_vocabulary_delimiter`]).
+const CUSTOM_VOCABULARY_EXPORT_DELIMITER: u8 = b'\t';
+
 /// The member a custom-vocabulary document states its phrases under, which is the member the
 /// modelled custom-vocabulary reads of this API answer them in
 /// (`smithy_query(query="operation",operation="ListCustomVocabularyItems")`).

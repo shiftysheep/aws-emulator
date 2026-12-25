@@ -1200,6 +1200,10 @@ async fn batch_get_returns_the_full_summary_and_search_returns_the_identical_one
     );
 }
 
+/// Ranked by `KEYWORD`, the one method whose RESULT SET the query's terms decide: what a
+/// term matches is read off the result set, and the combined method answers with the records
+/// the terms match beside the ones the similarity half admits
+/// (`discovery_read_path::hybrid_search_combines_both_rankings`).
 #[tokio::test]
 async fn search_matches_name_display_name_and_description_case_insensitively() {
     let router = seeded_router();
@@ -1223,7 +1227,12 @@ async fn search_matches_name_display_name_and_description_case_insensitively() {
         let (status, body) = post(
             &router,
             "/discoverable-records-search",
-            &json!({ "searchQuery": query, "registryIds": [REGISTRY], "maxResults": 20 }),
+            &json!({
+                "searchQuery": query,
+                "registryIds": [REGISTRY],
+                "maxResults": 20,
+                "searchType": KEYWORD,
+            }),
         )
         .await;
         assert_eq!(status, 200, "case {query:?}: expected 200, got {status}: {body}");
@@ -2271,6 +2280,10 @@ async fn a_metadata_filter_selects_on_the_stored_metadata_whatever_the_registry_
 /// A `searchQuery` is a natural-language phrase, so a record matches when every term
 /// of the query occurs in its searchable text — in any order, across fields, and not
 /// necessarily adjacently — and a term no record carries narrows the answer to none.
+///
+/// Ranked by `KEYWORD`, the one method whose RESULT SET the query's terms decide: under the
+/// combined method the records the terms match are what is ranked FIRST rather than all there
+/// is (`discovery_read_path::hybrid_search_combines_both_rankings`).
 #[tokio::test]
 async fn search_matches_every_term_of_a_phrase_in_any_order() {
     let router = seeded_router();
@@ -2305,7 +2318,12 @@ async fn search_matches_every_term_of_a_phrase_in_any_order() {
         let (status, body) = post(
             &router,
             "/discoverable-records-search",
-            &json!({ "searchQuery": query, "registryIds": [REGISTRY], "maxResults": 20 }),
+            &json!({
+                "searchQuery": query,
+                "registryIds": [REGISTRY],
+                "maxResults": 20,
+                "searchType": KEYWORD,
+            }),
         )
         .await;
         assert_eq!(
@@ -2336,6 +2354,14 @@ async fn search_matches_every_term_of_a_phrase_in_any_order() {
 
 /// The search read's route.
 pub(crate) const SEARCH_PATH: &str = "/discoverable-records-search";
+
+/// What the COMBINED ranking method answers with, which is this suite's rule over a search
+/// type of its own: the file is a submodule of this suite rather than a sibling of it,
+/// because what it drives is these same seeded registries and request helpers. The `#[path]`
+/// is what points the module into this suite's own directory: `tests/all.rs` declares this
+/// file with one of its own, so a bare `mod` would resolve beside it in `tests/all/`.
+#[path = "discovery_read_path/hybrid_search_combines_both_rankings.rs"]
+mod hybrid_search_combines_both_rankings;
 
 /// The method a request naming no `searchType` is ranked by, and the one its answer
 /// reports: `searchType`'s own doc — "the service uses `HYBRID` in Amazon Web Services
@@ -2745,8 +2771,9 @@ async fn a_keyword_ranked_search_answers_with_no_more_than_the_total_results_it_
 
 /// A `SEMANTIC` search "[r]anks records by semantic similarity to the query and returns the
 /// most similar records, up to `maxResults`, even when none of them closely matches the
-/// query", so a query whose terms no record carries still answers with a ranking — while
-/// the two methods whose result set the terms decide answer with nothing. That ranking is a
+/// query", so a query whose terms no record carries still answers with a ranking — while the
+/// one method whose result set the terms decide answers with nothing, and the method that
+/// COMBINES the two answers with the similarity half's ranking. That ranking is a
 /// result set like any other: `maxResults` is "[t]he maximum number of results to return in
 /// one page", so a ranking longer than one page is walked on through a token rather than cut
 /// short. The rows span a ranking shorter than one page, one exactly a page long, one walked
@@ -2782,23 +2809,23 @@ async fn a_semantic_search_ranks_records_whose_text_no_term_of_the_query_matches
         served_within_the_total(&router, &case, &body, max_results, expected).await;
     }
 
-    // The contrast: the same query under the two methods whose result set the query's
-    // terms decide carries no record at all.
-    for search_type in [Some(KEYWORD), Some(HYBRID), None] {
-        let case = format!("searchType={search_type:?} over a query no term of which matches");
-        let mut body = search_body(REGISTRY, "tide forecast harbor", search_type);
-        body["maxResults"] = json!(20);
-        let (status, response) = post(&router, SEARCH_PATH, &body).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200, got {status}: {response}"
-        );
-        assert!(
-            record_ids(&case, &response).is_empty() && response["nextToken"].is_null(),
-            "case {case:?}: a keyword-matched result set carries only what the terms match, \
-             got {response}"
-        );
-    }
+    // The contrast: the one method whose RESULT SET the query's terms decide carries no
+    // record at all. The method that COMBINES the two rankings answers with this same
+    // similarity ranking where its terms match nothing, which
+    // `discovery_read_path::hybrid_search_combines_both_rankings` pins over this query.
+    let case = "searchType=KEYWORD over a query no term of which matches";
+    let mut body = search_body(REGISTRY, "tide forecast harbor", Some(KEYWORD));
+    body["maxResults"] = json!(20);
+    let (status, response) = post(&router, SEARCH_PATH, &body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status}: {response}"
+    );
+    assert!(
+        record_ids(case, &response).is_empty() && response["nextToken"].is_null(),
+        "case {case:?}: a keyword-matched result set carries only what the terms match, \
+         got {response}"
+    );
 }
 
 /// The token the first page of `body` carries.
@@ -3913,9 +3940,18 @@ fn text_sources_router() -> MultiServiceRouter {
     router
 }
 
-/// The methods whose result set the query's terms decide: the two the model declares and
-/// the absent member the Region defaults to `HYBRID` for.
+/// The methods whose RANKING the query's terms order: the keyword method, the method that
+/// combines it with the similarity ranking, and the absent member the Region defaults to
+/// `HYBRID` for. Every one of them reads the same record text and puts the records the terms
+/// match in the same bands, so a row about what a term matches or how matches are ordered
+/// holds for all three.
 const TERM_RANKED_SEARCH_TYPES: [Option<&str>; 3] = [Some(KEYWORD), Some(HYBRID), None];
+
+/// The one method whose RESULT SET the query's terms decide: `KEYWORD` alone, because the
+/// combined method answers with the records the terms match AND the records only the
+/// similarity half admits (`discovery_read_path::hybrid_search_combines_both_rankings`). A
+/// row that reads what a term matched off the result set drives this method.
+const TERM_MATCHED_SEARCH_TYPES: [Option<&str>; 1] = [Some(KEYWORD)];
 
 /// A term carried by a descriptor or by a custom-metadata text value matches the record
 /// carrying it: the model ranks a query against "the record name, description, descriptors,
@@ -4022,7 +4058,7 @@ async fn a_search_matches_the_descriptor_and_custom_metadata_text_the_model_name
         ),
     ];
     for (source, query, expected) in rows {
-        for search_type in TERM_RANKED_SEARCH_TYPES {
+        for search_type in TERM_MATCHED_SEARCH_TYPES {
             let case = format!("{source}, searchType={search_type:?}, query {query:?}");
             let mut body = search_body(TEXT_REGISTRY, query, search_type);
             body["maxResults"] = json!(20);
@@ -4044,6 +4080,10 @@ async fn a_search_matches_the_descriptor_and_custom_metadata_text_the_model_name
 /// model names beyond the summary's own text members are the least specific of them: a
 /// descriptor match ranks after a name, displayName or description match, and a
 /// custom-metadata match after the descriptor.
+///
+/// Read off `KEYWORD`'s result set, which is the records the terms matched and nothing else;
+/// the combined method keeps this same band order at the HEAD of its ranking, which
+/// `discovery_read_path::hybrid_search_combines_both_rankings` pins over the same query.
 #[tokio::test]
 async fn a_search_ranks_a_descriptor_match_after_the_more_specific_fields() {
     let router = text_sources_router();
@@ -4055,7 +4095,7 @@ async fn a_search_ranks_a_descriptor_match_after_the_more_specific_fields() {
         "txt000000001".to_string(),
         "txt000000007".to_string(),
     ];
-    for search_type in TERM_RANKED_SEARCH_TYPES {
+    for search_type in TERM_MATCHED_SEARCH_TYPES {
         let case = format!("searchType={search_type:?} ranking name, displayName, description, descriptor, metadata");
         let mut body = search_body(TEXT_REGISTRY, "refundorder", search_type);
         body["maxResults"] = json!(20);
@@ -4191,7 +4231,7 @@ async fn a_search_reads_a_bounded_prefix_of_one_record_s_text() {
         ),
     ];
     for (position, query, expected) in rows {
-        for search_type in TERM_RANKED_SEARCH_TYPES {
+        for search_type in TERM_MATCHED_SEARCH_TYPES {
             let case = format!("a term {position}, searchType={search_type:?}");
             let mut body = search_body(BOUNDED_TEXT_REGISTRY, query, search_type);
             body["maxResults"] = json!(20);
@@ -4298,8 +4338,8 @@ fn key_ordered_router(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRoute
 /// with `expected`, and was not read when that search answers with nothing.
 ///
 /// Every record of a row holds the same metadata entries, so a term matches all of them or
-/// none — asserted here, before the flag is reported — and every term-ranked search type
-/// reads the same text, so all of them answer the same.
+/// none — asserted here, before the flag is reported. Read off the result set of the one
+/// method the query's terms decide that set for ([`TERM_MATCHED_SEARCH_TYPES`]).
 async fn metadata_values_read(
     router: &MultiServiceRouter,
     row: &str,
@@ -4310,7 +4350,7 @@ async fn metadata_values_read(
     for index in 0..METADATA_ENTRIES {
         let term = format!("mdterm{index:02}");
         let mut matched: Option<bool> = None;
-        for search_type in TERM_RANKED_SEARCH_TYPES {
+        for search_type in TERM_MATCHED_SEARCH_TYPES {
             let case =
                 format!("{row}, the term under key md{index:02}, searchType={search_type:?}");
             let mut body = search_body(registry, &term, search_type);
@@ -4330,8 +4370,8 @@ async fn metadata_values_read(
             if let Some(previously) = matched {
                 assert_eq!(
                     answered, previously,
-                    "case {case:?}: every term-ranked search type reads the same text, got \
-                     {answered} where another answered {previously}"
+                    "case {case:?}: every method that reads a record's text reads the same \
+                     text, got {answered} where another answered {previously}"
                 );
             }
             matched = Some(answered);

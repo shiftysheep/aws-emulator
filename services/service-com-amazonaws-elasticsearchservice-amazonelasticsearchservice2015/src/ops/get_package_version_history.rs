@@ -80,6 +80,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::package_records_wire::GetPackageVersionHistoryAnswer;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -139,7 +141,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GetPackageVersionHistory<Eng>
 {
     type Input = GetPackageVersionHistoryInput;
-    type Output = GetPackageVersionHistoryOutput;
+    // The answer is the generated output shape written through
+    // [`GetPackageVersionHistoryAnswer`], so every row carries `CommitMessage` —
+    // null for a version nothing recorded a message for.
+    type Output = GetPackageVersionHistoryAnswer;
     type Error = GetPackageVersionHistoryError;
 
     const NAME: &'static str = "GetPackageVersionHistory";
@@ -219,14 +224,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let end = crate::state::page_end(start, input.max_results, history.len());
 
-        Ok(GetPackageVersionHistoryOutput {
-            package_id: Some(package.package_id.clone()),
-            package_version_history_list: Some(history[start..end].to_vec()),
-            // The token is the version the next page starts at, and there is
-            // none once this page ended the history.
-            next_token: history
-                .get(end)
-                .and_then(|entry| entry.package_version.clone()),
-        })
+        Ok(GetPackageVersionHistoryAnswer(
+            GetPackageVersionHistoryOutput {
+                package_id: Some(package.package_id.clone()),
+                package_version_history_list: Some(history[start..end].to_vec()),
+                // The token is the version the next page starts at, and there is
+                // none once this page ended the history.
+                next_token: history
+                    .get(end)
+                    .and_then(|entry| entry.package_version.clone()),
+            },
+        ))
     }
 }

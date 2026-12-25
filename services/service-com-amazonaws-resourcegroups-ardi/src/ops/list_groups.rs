@@ -205,6 +205,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     GROUP_FILTER_NAME_VALUES.join(", "),
                 )));
             }
+            // A filter selects the groups whose attribute carries one of its values,
+            // so a value that attribute cannot hold selects nothing a listing could
+            // report: it is refused rather than silently ignored. The criticality
+            // attribute is the modelled `Criticality` integer and the resource-type
+            // one is a resource type, so each filter's values are judged against the
+            // values its own attribute admits, before any group is read.
+            if filter.name == CRITICALITY_FILTER {
+                for value in &filter.values {
+                    crate::state::check_criticality(value).map_err(bad_request)?;
+                }
+            }
+            if filter.name == RESOURCE_TYPE_FILTER {
+                crate::state::check_filter_resource_types(
+                    filter.values.iter().map(String::as_str),
+                )
+                .map_err(bad_request)?;
+            }
         }
         // Whether the resource types a group's stored query is limited to are read
         // at all for this call, so a request that asks for none pays for none.
@@ -295,6 +312,11 @@ const LISTING: &str = "groups";
 /// filter.
 const RESOURCE_TYPE_FILTER: &str = "resource-type";
 
+/// The modelled `GroupFilterName` value that filters on the group's `Criticality`,
+/// whose values are therefore ranks of the modelled `Criticality` integer rather
+/// than free text.
+const CRITICALITY_FILTER: &str = "criticality";
+
 /// Whether `group` satisfies one `GroupFilter`: the group attribute the filter
 /// names carries one of the filter's values.
 ///
@@ -313,7 +335,7 @@ fn matches_filter(
     query_resource_types: &[String],
 ) -> bool {
     match filter.name.as_str() {
-        "criticality" => group
+        CRITICALITY_FILTER => group
             .criticality
             .is_some_and(|rank| filter.values.contains(&rank.to_string())),
         "display-name" => group

@@ -40,14 +40,15 @@ const NOT_FOUND: &str = "PaymentCredentialProvider not found";
 
 /// A credential a row hands the service, which must never appear in a control-plane
 /// response. The Coinbase CDP API key secret is the base64 of an Ed25519 private key (the
-/// 32-byte seed followed by the public key it derives) —
-/// the key format that vendor issues one in, which the create requires — while the
-/// other three credentials are opaque to the service.
+/// 32-byte seed followed by the public key it derives) and the Stripe Privy authorization
+/// private key the base64 of a PKCS#8 EC P-256 private key —
+/// the key formats those vendors issue them in, which the create requires — while the
+/// other two credentials are opaque to the service.
 const API_KEY_SECRET: &str =
     "YWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjYWJjZA==";
 const WALLET_SECRET: &str = "cdp-wallet-secret-value";
 const APP_SECRET: &str = "privy-app-secret-value";
-const PRIVATE_KEY: &str = "privy-authorization-private-key-value";
+const PRIVATE_KEY: &str = crate::payment_credential_key_material::PRIVY_AUTHORIZATION_PRIVATE_KEY;
 
 /// One answer from the emulator: its status, its parsed body and the body as it came off
 /// the wire.

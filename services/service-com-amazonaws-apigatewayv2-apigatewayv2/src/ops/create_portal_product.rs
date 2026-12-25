@@ -191,10 +191,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are both bounded even though the model states neither bound, so an entry outside
         // those windows is refused before anything is minted
         // (`crate::state::tag_entry_bounds`, the one place every writer of a tag collection of
-        // this service reads them from).
+        // this service reads them from), as is a key in the reserved `aws:` namespace a caller
+        // may not write at all (`crate::state::tag_key_bound`, which owns that namespace and
+        // the path it is open on).
         if let Err(message) = crate::state::tag_entry_bounds::validate_tag_entries(
             crate::state::tag_key_bound::TAGS_MEMBER,
             input.tags.as_ref(),
+            crate::state::tag_key_bound::tag_key_origin(ctx),
         ) {
             return Err(bad_request(&message));
         }

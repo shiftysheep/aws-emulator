@@ -78,6 +78,8 @@ mod applied_patterns;
 mod list_element_clauses;
 pub mod management_events;
 pub mod message_text;
+/// The clause a value outside a member's modelled FORM earns.
+mod modelled_form_refusals;
 pub mod negotiated_json;
 /// The text a constraint clause quotes a value as.
 mod quoted_value_text;
@@ -360,6 +362,29 @@ impl<O> StatedPerOperation<O> {
     }
 }
 
+/// The largest `@length` maximum this model declares on a member whose value a clause
+/// QUOTES: `certificateSigningRequestType`, the CSR `GetCertificate` is asked for
+/// (`smithy_query(query="shape", shape="certificateSigningRequestType")`).
+///
+/// The two members declared longer than it — `clientTokenType` (20,000) and
+/// `SAMLAssertionType` (100,000) — are `@sensitive`, so a clause about either states no value
+/// at all ([`sensitive_members`]) and no refusal of this service ever quotes those bytes.
+const LARGEST_QUOTED_DECLARED_LENGTH: usize = 32_768;
+
+/// The largest single value one clause of this service quotes.
+///
+/// An AWS constraint clause quotes the value the request carried, and a value that BREAKS a
+/// declared maximum is LONGER than that maximum — so a ceiling able to quote the refusal of
+/// this model's longest quoted member has to sit ABOVE
+/// [`LARGEST_QUOTED_DECLARED_LENGTH`], which the shared default (16 KiB,
+/// `::service_common::validation::MAX_RESTORED_ECHO`) does not: under it, every refusal of
+/// that member carries the walk's own elision — a bounded prefix plus a byte count — which is
+/// wire text AWS never emits. Twice the declared maximum, so a value past that member's bound
+/// is quoted whole while one clause can never carry request-sized content: a MODEL constant
+/// rather than a request-sized one. Past it the framework's own elided rendering stands,
+/// which is the fail-safe direction.
+const MAX_QUOTED_VALUE: usize = 2 * LARGEST_QUOTED_DECLARED_LENGTH;
+
 /// How this service words a constraint refusal: the violations the framework's own walk
 /// finds over `req` — together with the ones a declared `@pattern` states and that walk reads
 /// more widely than this service's own validator does ([`applied_patterns`]) — each value echo
@@ -381,8 +406,17 @@ fn stated_refusal<O: smithy_server_runtime::Operation>(
     // sent, and carries nothing at all on a violation it reports at one ELEMENT of a list,
     // while AWS quotes the member's value — the list rendered the way a list renders. Both
     // restorations are the shared ones, so this service holds no rendering of its own.
+    //
+    // The value is quoted up to the ceiling THIS MODEL states ([`MAX_QUOTED_VALUE`]) rather
+    // than the shared default, because this model declares a member longer than that default:
+    // a clause about it would otherwise carry the walk's own elision instead of the value the
+    // caller sent.
     let (refusing, lists) =
-        ::service_common::validation::refusing_violations_with_mapped_echoes::<O>(protocol, req);
+        ::service_common::validation::refusing_violations_with_mapped_echoes_quoting_up_to::<O>(
+            protocol,
+            req,
+            MAX_QUOTED_VALUE,
+        );
     let walked: Vec<aws_smithy_schema_server::Violation> = refusing
         .into_iter()
         .map(|(violation, echo)| {

@@ -16,12 +16,20 @@
 //! diagnostic or one the service decides, which fault the compiler reported (a symbol it stopped
 //! on — on the first line of the query string and on a later one — the end of the query string,
 //! the snippet syntax a query that has to select its own log groups is read as, a function the
-//! language defines no name for, a regular expression that does not compile, a field the
-//! pipeline already carries, a statement filtering its groups on an aggregate function
-//! expression and a statement that does not parse at all), which query language the refused
-//! query is written in, and which class the refusal is answered under — including a
-//! `MalformedQueryException` the SERVICE decides over the time range rather than over the query
-//! text, so what is asserted is the rule and not one recorded refusal.
+//! language defines no name for, a call given too few operands and one given too many, a call
+//! whose operand form the grammar admits no reading of, a number no call can be built over, a
+//! row bound past the most rows a query returns, a command written before the one whose output
+//! it reads, a regular expression that does not compile, a field the pipeline already carries, a
+//! statement filtering its groups on an aggregate function expression and a statement that does
+//! not parse at all), which query language the refused query is written in, and which class the
+//! refusal is answered under — including a `MalformedQueryException` the SERVICE decides over the
+//! time range rather than over the query text, so what is asserted is the rule and not one
+//! recorded refusal.
+//!
+//! Which SENTENCE each of those faults states is pinned per class elsewhere in this target; what
+//! the rows here add is that the clause closes the message whichever sentence it is, so no class
+//! of compiler diagnostic answers a message a client cannot read the call's own request id out
+//! of.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.StartQuery` through the router that mounts it — so a message no
@@ -233,6 +241,107 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             Detail::Compiled,
         ),
         (
+            // The compiler states a sentence of its own for each class of fault it reports, and
+            // the clause closes the message whichever sentence that is: a call short of the
+            // operands its signature takes …
+            "a call given fewer operands than its signature takes",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields concat() as joined",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Opening("Too Few Arguments (["),
+            Detail::Compiled,
+        ),
+        (
+            // … and a call given more of them than it takes.
+            "a call given more operands than its signature takes",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields replace(word, 'o', '0', 'x') as swapped",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Opening("Too Many Arguments (["),
+            Detail::Compiled,
+        ),
+        (
+            // A call the grammar writes in an operand form of its own reads as no expression at
+            // all, which the compiler reports as the fixed undiagnosed sentence — a sentence
+            // with no span after it, so the clause follows the sentence itself.
+            "a call whose operand form the grammar admits no reading of",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields abs() as magnitude",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Exact("Query cannot be compiled".to_string()),
+            Detail::Compiled,
+        ),
+        (
+            "a number no call of the language can be built over",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "stats pct(ms, 101) as at",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Opening("Expression is invalid: 101L (["),
+            Detail::Compiled,
+        ),
+        (
+            // A bound past the most rows a query returns: the count the command asked for and
+            // the maximum are both part of the sentence, so a row writing another count states
+            // another sentence — and the clause closes it either way.
+            "a row bound past the most rows a query returns",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields @message | sort @timestamp asc | limit 100001",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Opening("Row limit exceeded. Specified: 100001. Maximum: 100000 (["),
+            Detail::Compiled,
+        ),
+        (
+            "a row bound far past it",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields @message | limit 250000",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Opening("Row limit exceeded. Specified: 250000. Maximum: 100000 (["),
+            Detail::Compiled,
+        ),
+        (
+            // A command placed before the one whose output it reads: the compiler states the
+            // placement rule, and the whole of that sentence is the rule, with the clause after
+            // it.
+            "a command written before the one whose output it reads",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields @message | diff",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Exact(
+                "Compile Error - Diff compilation Failed : Diff operation has to be used after \
+                 Pattern"
+                    .to_string(),
+            ),
+            Detail::Compiled,
+        ),
+        (
             "a parse command whose regular expression does not compile",
             json!({
                 "logGroupName": GROUP,
@@ -382,6 +491,47 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             ),
         }
     }
+
+    // Every row above was refused, so none of them started a query: the sentences asserted are
+    // refusals and not the messages of queries this service went on to run.
+    let described = logs
+        .ok("DescribeQueries", &json!({"logGroupName": GROUP}))
+        .await;
+    assert_eq!(
+        described["queries"].as_array().map(Vec::len),
+        Some(0),
+        "expected the refused calls to record no query, got {described}"
+    );
+    // The same reader DOES report a query this group was queried under, so the emptiness above
+    // is a fact about the refused calls rather than about the reader.
+    let accepted = logs
+        .ok(
+            START,
+            &json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields @message",
+            }),
+        )
+        .await;
+    let query_id = accepted["queryId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a compiled query is given an id, got {accepted}"))
+        .to_string();
+    let described = logs
+        .ok("DescribeQueries", &json!({"logGroupName": GROUP}))
+        .await;
+    assert_eq!(
+        described["queries"]
+            .as_array()
+            .map(|queries| queries
+                .iter()
+                .filter_map(|query| query["queryId"].as_str())
+                .collect::<Vec<&str>>()),
+        Some(vec![query_id.as_str()]),
+        "expected the started query reported under the id it was given, got {described}"
+    );
 }
 
 /// RULE (the other dimension): two identical calls refused by the COMPILER state the very same

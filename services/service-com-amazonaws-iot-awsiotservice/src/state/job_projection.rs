@@ -6,6 +6,13 @@
 //! The job itself lives in the shared store ([`super::job_store`]); this module is the
 //! only place that turns one into a `Job`, so every reader of a job here (`DescribeJob`,
 //! and whatever else projects the same record) reports one value for one record.
+//!
+//! What its TARGETS are doing about it is counted from the executions the shared store
+//! holds, and counted as of the READ: the per-thing fan-out of a job — handing each
+//! target its execution, and withdrawing the pending ones when the job is cancelled — is
+//! work the service carries out after the call that schedules it returns, so a counter
+//! reports a target only once that fan-out has reached it
+//! (`service_common::iot_job_executions::JobExecutionRecord::progress_counted_at`).
 
 use super::*;
 
@@ -34,7 +41,8 @@ pub fn reported_configuration<Configuration: Default>(
 ///
 /// It is COUNTED from the executions in the shared store rather than stored a second
 /// time on the job, so what a reader of the job says and what a reader of one device's
-/// execution says cannot disagree.
+/// execution says cannot disagree — and counted as of the read, so what it reports is how
+/// far the job's own fan-out has got ([`JobExecutionTally::count`]).
 #[derive(Debug, Clone)]
 pub struct JobProgress {
     /// The `JobStatus` to report.
@@ -56,13 +64,13 @@ pub struct JobProgress {
 ///
 /// Each member of `JobProcessDetails` other than `processingTargets` is "the number of
 /// things" in one `JobExecutionStatus`, so a job whose executions include none in that
-/// status has a count of that many — zero — rather than an unknown, including the status of a
-/// job whose rollout has handed out no execution yet
-/// ([`ROLLOUT_ACCOUNTING_SPAN_SECONDS`]). `processingTargets` is
-/// "the target devices to which the job execution is being rolled out. This value will be
-/// null after the job execution has finished rolling out to all the target devices", and the
-/// real service reports a job whose rollout it has not accounted for with zero counters and no
-/// processing target at all, so the member is reported for no job here either.
+/// status has a count of that many — zero — rather than an unknown, including a job no
+/// execution has been queued for at all, and a job whose fan-out has reached none of its
+/// targets yet. `processingTargets` is "the target devices to which the job execution is
+/// being rolled out. This value will be null after the job execution has finished rolling
+/// out to all the target devices" — a list of devices rather than a count, which this
+/// emulator reports for no job: how far a rollout has got is what the counters beside it
+/// say.
 fn counted_from_no_executions() -> JobProcessDetails {
     JobProcessDetails {
         processing_targets: None,
@@ -76,18 +84,6 @@ fn counted_from_no_executions() -> JobProcessDetails {
         number_of_timed_out_things: Some(0),
     }
 }
-
-/// How long after the call that queued an execution of a job the ROLLOUT that hands it to
-/// its device is accounted for in the job's process details.
-///
-/// `JobProcessDetails$processingTargets` is "the target devices to which the job execution is
-/// being rolled out", so a job's rollout is a process with a duration rather than something a
-/// create finishes: the counters report the executions the rollout has ACCOUNTED FOR, and a
-/// job read before its targets' rollout is accounted reports zero in every one of them. The
-/// span is the one this emulator gives any transition the clock owes; it is never zero, so a
-/// caller reading a job straight after creating it sees the rollout still unaccounted, exactly
-/// as a reader of the real service does.
-pub const ROLLOUT_ACCOUNTING_SPAN_SECONDS: i64 = 3;
 
 /// What ONE job's executions amount to, counted record by record.
 ///
@@ -124,6 +120,24 @@ impl Default for JobExecutionTally {
 
 impl JobExecutionTally {
     /// Count one execution of the job into the tally, as of `now`.
+    ///
+    /// Each per-status counter is "the number of things" in one `JobExecutionStatus`, so
+    /// every execution whose status the job's rollout has REACHED by `now` is counted into
+    /// the bucket of the status it holds AT THE READ: the aggregate a reader of the job gets
+    /// and what a reader of one device's execution gets are the same records, counted rather
+    /// than estimated. An execution a device was handed again as a further attempt is a
+    /// record of its own (`JobExecutionRecord::next_attempt`) and is counted as one, beside
+    /// the attempt it retries.
+    ///
+    /// A status the service's own fan-out has not carried to the target yet counts towards
+    /// NO bucket (`JobExecutionRecord::counts_towards_job_progress`): the counters are a
+    /// projection of a rollout that proceeds after the call that scheduled it returned, so
+    /// what they report is how far that rollout has got rather than what the scheduling call
+    /// wrote. The job's OWN status is not that projection — it is decided from the
+    /// executions the service holds, whether or not each has been carried to its device — so
+    /// such an execution still counts towards the work the job has outstanding
+    /// ([`job_progress_from_tally`]), and a job is never reported as finished while one of
+    /// its targets has work it has not done.
     pub fn count(&mut self, record: &JobExecutionRecord, now: i64) {
         self.total += 1;
         if record.is_pending() {
@@ -135,12 +149,7 @@ impl JobExecutionTally {
                     .max(record.last_updated_at),
             );
         }
-        // The per-status counters are the ROLLOUT's accounting of the things the job has
-        // been handed to ([`ROLLOUT_ACCOUNTING_SPAN_SECONDS`]), so an execution whose
-        // rollout is not accounted yet counts towards none of them — while the totals above,
-        // which decide whether any target still has work of this job to do, are the
-        // executions that EXIST.
-        if record.queued_at.saturating_add(ROLLOUT_ACCOUNTING_SPAN_SECONDS) > now {
+        if !record.counts_towards_job_progress(now) {
             return;
         }
         // The modelled `JobExecutionStatus` values
@@ -198,8 +207,8 @@ pub fn tally_job_executions(
 /// rolled out. This value will be null after the job execution has finished rolling out
 /// to all the target devices" — reported for no job here, as
 /// [`counted_from_no_executions`] states, while the per-status counters report the
-/// rollout the executions' own accounting span has made due
-/// ([`ROLLOUT_ACCOUNTING_SPAN_SECONDS`]).
+/// executions the job's rollout has REACHED by `now`, in the status each one holds
+/// ([`JobExecutionTally::count`]).
 pub fn job_progress(job: &RegisteredJob, executions: &JobExecutionStore, now: i64) -> JobProgress {
     let mut tally = JobExecutionTally::default();
     for record in executions.executions_of_job(&job.job_id) {
@@ -244,7 +253,7 @@ pub fn job_progress_from_tally(job: &RegisteredJob, tally: &JobExecutionTally) -
 /// record — whichever service minted it.
 ///
 /// The members a job CARRIES come from the record, and the members its rollout has
-/// REACHED from the executions ([`job_progress`], counted as of `now`).
+/// REACHED from the executions the store holds for it ([`job_progress`]).
 ///
 /// The CONFIGURATION STRUCTURES a job is deployed under — `presignedUrlConfig`,
 /// `jobExecutionsRolloutConfig`, `schedulingConfig` and `timeoutConfig` — are every one

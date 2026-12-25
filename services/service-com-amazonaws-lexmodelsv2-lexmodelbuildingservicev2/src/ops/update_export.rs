@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateExport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateExport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateExport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Puts the password that protects one export's zip archive in force: the archive the
+//! job assembled is encrypted under it, and that copy is what the pre-signed address
+//! `DescribeExport` announces serves from then on. A call carrying NO password takes the
+//! protection off again, so the plain archive is served, and the job's
+//! `lastUpdatedDateTime` moves to the instant of the call. Nothing else about the job
+//! changes: what it exports, the format and the status are read back off the stored record.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +165,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateExport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateExportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateExport"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateExportErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // `exportId` is "the unique identifier Amazon Lex assigned to the export", so a
+        // value naming no job this store holds — one it never recorded, or one past the
+        // window it keeps one for — names no archive for a password to protect. The archive
+        // is taken out of the critical section as the refcounted handle it is, so nothing is
+        // copied and no guard is held across the encryption.
+        let archive = {
+            let mut store = state.lock();
+            let Some(export) = store.settled_export(&input.export_id) else {
+                return Err(not_found());
+            };
+            export.archive.clone()
+        };
+
+        // "Updates the password used to protect an export zip archive": the archive the job
+        // assembled is encrypted under the new password, which is CPU work over the bytes it
+        // already holds and so runs on the blocking pool, leaving the worker serving this
+        // request free. A call carrying no password protects nothing — "if you don't supply a
+        // password, Amazon Lex generates a zip file that is not protected by a password".
+        let protected = match input.file_password {
+            Some(password) => {
+                // Inside the zip, the protected copy holds the archive under one DIRECTORY
+                // ENTRY named after the job that assembled it, exactly as the create writes
+                // one. Nothing here is a path on the host: the bytes are held as the job's
+                // own archive and served from the store, and the name is reduced to one
+                // segment of the archive's tree before any entry is written
+                // (`crate::state::password_protected_archive`), so it can carry neither a
+                // separator nor a parent reference whatever the request's id held.
+                let named_after = input.export_id.clone();
+                let encrypting = ::tokio::task::spawn_blocking(move || {
+                    crate::state::password_protected_archive(&archive, &password, &named_after)
+                })
+                .await;
+                match encrypting {
+                    Ok(Ok(protected)) => Some(protected),
+                    // The archive could not be re-written, or the encryption did not finish
+                    // at all: the job keeps the protection it had and nothing is reported as
+                    // done.
+                    Ok(Err(_)) | Err(_) => {
+                        return Err(UpdateExportErrorModeled::InternalServerException(
+                            InternalServerException {
+                                message: Some(
+                                    "the export archive could not be protected".to_string(),
+                                ),
+                            },
+                        )
+                        .into())
+                    }
+                }
+            }
+            None => None,
+        };
+
+        // The response is read off the record this call updated, so what it reports is what
+        // a later read reports. The password itself is spent on the bytes above and is
+        // neither stored nor logged.
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(updated) = store.protect_export_archive(&input.export_id, protected, now) else {
+            return Err(not_found());
+        };
+        Ok(UpdateExportOutput {
+            export_id: Some(updated.export_id.clone()),
+            resource_specification: Some(updated.resource_specification.clone()),
+            file_format: Some(updated.file_format.clone()),
+            export_status: Some(updated.export_status.clone()),
+            creation_date_time: Some(crate::state::to_date_time(updated.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                updated.last_updated_date_time,
+            )),
+        })
     }
+}
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the
+/// `exportId` names no job this service holds, stated with the one sentence this service
+/// gives for a resource it does not hold.
+fn not_found() -> UpdateExportError {
+    UpdateExportErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
 }

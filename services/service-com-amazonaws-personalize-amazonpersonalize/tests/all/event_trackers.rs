@@ -1005,9 +1005,19 @@ async fn a_created_tracker_describes_back_and_its_tracking_id_ingests_until_it_i
         "case \"the delete\": expected HTTP 200, got {status} {body:?}"
     );
 
-    for (case, operation) in [
-        ("the describe after the delete", "DescribeEventTracker"),
-        ("a repeated delete", "DeleteEventTracker"),
+    // Both calls are refused as absent — and each in the wording its OWN call words that
+    // class with: the read names no kind, the delete names the event tracker.
+    for (case, operation, expected) in [
+        (
+            "the describe after the delete",
+            "DescribeEventTracker",
+            format!("Resource Arn {arn} does not exist."),
+        ),
+        (
+            "a repeated delete",
+            "DeleteEventTracker",
+            format!("The given event tracker does not exist: {arn}"),
+        ),
     ] {
         let (status, body) = emulator
             .control(operation, json!({"eventTrackerArn": arn}))
@@ -1020,10 +1030,10 @@ async fn a_created_tracker_describes_back_and_its_tracking_id_ingests_until_it_i
             error_code(&body).contains("ResourceNotFoundException"),
             "case {case:?}: expected ResourceNotFoundException, got {body:?}"
         );
+        let message = error_message(&body);
         assert_eq!(
-            error_message(&body),
-            format!("Resource Arn {arn} does not exist."),
-            "case {case:?}: expected the Arn-generic not-found wording"
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
 

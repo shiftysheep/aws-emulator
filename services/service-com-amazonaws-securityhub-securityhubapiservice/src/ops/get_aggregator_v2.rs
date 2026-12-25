@@ -4,8 +4,8 @@
 //! Reports the calling account's cross-Region aggregator, addressed by the ARN the create
 //! answered: the Region findings are aggregated into, the linking mode and the linked
 //! Regions, read back exactly as they were stored. An ARN that names no aggregator of this
-//! account, and an account that holds no V2 subscription at all, are both the modelled
-//! `ResourceNotFoundException`.
+//! account is the modelled `ResourceNotFoundException`; an account that holds no V2
+//! subscription for an aggregator to live in is the modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -172,11 +172,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             ))
         };
-        // The aggregator belongs to the account's V2 service, so an account that has not
-        // enabled it holds none.
+        // The aggregator belongs INSIDE the account's V2 subscription, which is not what
+        // this call addresses: an account that enabled nothing for an aggregator to live in
+        // is refused for the state of the service resource — the modelled
+        // `ConflictException` — rather than told the ARN it named is missing.
         if !store.hubs_v2.contains_key(&hub) {
-            return Err(not_found(
-                crate::state::HUB_V2_NOT_FOUND_MESSAGE.to_string(),
+            return Err(GetAggregatorV2Error::Modeled(
+                GetAggregatorV2ErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::hub_v2_not_enabled_message(&hub.0)),
+                    code: Some("ConflictException".to_string()),
+                }),
             ));
         }
         let aggregator =

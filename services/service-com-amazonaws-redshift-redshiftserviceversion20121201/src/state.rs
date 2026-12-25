@@ -167,6 +167,9 @@ mod data_shares;
 /// The internal producer datashare a namespace registration creates, and the
 /// authorization of it the clock owes.
 mod namespace_data_shares;
+/// The datashares a producer's DATABASE holds, which only SQL creates, read
+/// through the service that owns the engine those databases live in.
+mod producer_data_shares;
 /// The node configurations `DescribeNodeConfigurationOptions` offers for an
 /// action, computed from the published orderable catalog.
 mod node_configurations;
@@ -187,6 +190,7 @@ pub use endpoint_plane::*;
 pub use clusters::*;
 pub use data_shares::*;
 pub use namespace_data_shares::*;
+pub use producer_data_shares::*;
 pub use table_restores::*;
 pub use ec2_subnets::*;
 pub use derived::*;
@@ -3947,6 +3951,27 @@ pub enum AboveWindowMaximum {
     Refused,
 }
 
+/// Whether a `Marker` this service cannot PLACE in the sequence is refused or
+/// served as the sequence's empty end.
+///
+/// Most paginated reads of this service are recorded REFUSING one
+/// ([`invalid_marker_message`]): a cursor nothing issued names no position, and
+/// serving it as the end would turn a refusal into a success and let a pagination
+/// loop report an empty collection instead of the bad cursor it holds.
+/// `DescribeClusters` is recorded doing the other thing — answering HTTP 200 with
+/// an empty `Clusters` collection for a cursor it cannot place — so which of the
+/// two a read does is an attribute of the window it pages under rather than of the
+/// pager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnplaceableMarker {
+    /// A cursor this service cannot place is refused
+    /// ([`invalid_marker_message`]).
+    Refused,
+    /// A cursor this service cannot place names a position past every record, so
+    /// the read serves the empty remainder it reaches.
+    ServedAsTheEnd,
+}
+
 /// The `MaxRecords` window one paginated operation accepts: the page size it
 /// uses when the request carries none, the smallest page a request may ask for,
 /// the largest page the published window names, and what a request for a bigger
@@ -3973,6 +3998,9 @@ pub struct MaxRecordsWindow {
     /// What a `MaxRecords` above [`Self::max`] gets (see
     /// [`page_bounds_within`]).
     pub above_maximum: AboveWindowMaximum,
+    /// What a `Marker` this service cannot place gets (see
+    /// [`page_bounds_within`]).
+    pub unplaceable_marker: UnplaceableMarker,
 }
 
 /// The window [`page_bounds`] applies: the one every paginated Redshift
@@ -3983,6 +4011,19 @@ pub const MAX_RECORDS_WINDOW: MaxRecordsWindow = MaxRecordsWindow {
     min: MAX_RECORDS_MIN,
     max: MAX_RECORDS_MAX,
     above_maximum: AboveWindowMaximum::Served,
+    unplaceable_marker: UnplaceableMarker::Refused,
+};
+
+/// `DescribeClusters`'s own window: the two bounds and the page size the rest of
+/// the `Describe*` family publishes ([`MAX_RECORDS_WINDOW`]), and a `Marker` this
+/// service cannot place SERVED as the sequence's empty end rather than refused.
+///
+/// RECORDED BEHAVIOUR: this read answers HTTP 200 with an empty `Clusters`
+/// collection for a cursor it did not issue, where the reads that page under the
+/// family's own window refuse one ([`UnplaceableMarker`]).
+pub const CLUSTER_MAX_RECORDS_WINDOW: MaxRecordsWindow = MaxRecordsWindow {
+    unplaceable_marker: UnplaceableMarker::ServedAsTheEnd,
+    ..MAX_RECORDS_WINDOW
 };
 
 /// `DescribeSnapshotCopyGrants`'s own `MaxRecords` window.
@@ -4000,6 +4041,7 @@ pub const SNAPSHOT_COPY_GRANT_MAX_RECORDS_WINDOW: MaxRecordsWindow = MaxRecordsW
     min: MAX_RECORDS_MIN,
     max: MAX_RECORDS_MAX,
     above_maximum: AboveWindowMaximum::Refused,
+    unplaceable_marker: UnplaceableMarker::Refused,
 };
 
 /// `DescribeTags`'s own `MaxRecords` window.
@@ -4016,6 +4058,7 @@ pub const TAG_MAX_RECORDS_WINDOW: MaxRecordsWindow = MaxRecordsWindow {
     min: 10,
     max: 50,
     above_maximum: AboveWindowMaximum::Served,
+    unplaceable_marker: UnplaceableMarker::Refused,
 };
 
 /// `ListRecommendations`'s own `MaxRecords` window.
@@ -4038,6 +4081,7 @@ pub const RECOMMENDATION_MAX_RECORDS_WINDOW: MaxRecordsWindow = MaxRecordsWindow
     min: 0,
     max: 0,
     above_maximum: AboveWindowMaximum::Refused,
+    unplaceable_marker: UnplaceableMarker::Refused,
 };
 
 /// Why a `MaxRecords` outside the window the operation publishes is refused.
@@ -4074,11 +4118,13 @@ pub fn max_records_out_of_window_message(window: MaxRecordsWindow) -> String {
 ///
 /// A `Marker` is the OPAQUE cursor a previous page handed out, so one this
 /// service cannot place — a corrupted, truncated or foreign cursor, anything
-/// [`marker_for`] did not write — names no position in the sequence and is
-/// REFUSED with the service's own invalid marker sentence
-/// ([`invalid_marker_message`]). Serving it as the sequence's empty end would
-/// turn a refusal into a success and let a pagination loop report an empty
-/// collection instead of the bad cursor it holds.
+/// [`marker_for`] did not write — names no position in the sequence. What such a
+/// cursor gets is the window's own ([`MaxRecordsWindow::unplaceable_marker`]): the
+/// reads recorded REFUSING one answer the service's invalid marker sentence
+/// ([`invalid_marker_message`]), because serving it as the sequence's empty end
+/// would turn a refusal into a success and let a pagination loop report an empty
+/// collection instead of the bad cursor it holds, while a read recorded SERVING
+/// one reaches the end of the sequence and carries no records.
 ///
 /// A cursor this service DID issue whose position the sequence no longer holds —
 /// records released since the page was cut — still names a position, so it
@@ -4106,7 +4152,10 @@ pub fn page_bounds_within(
         None => 0usize,
         Some(cursor) => match marker_offset(cursor) {
             Some(offset) => offset.min(total),
-            None => return Err(invalid_marker_message(cursor)),
+            None => match window.unplaceable_marker {
+                UnplaceableMarker::Refused => return Err(invalid_marker_message(cursor)),
+                UnplaceableMarker::ServedAsTheEnd => total,
+            },
         },
     };
     let end = (start + page_size as usize).min(total);

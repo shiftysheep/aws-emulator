@@ -350,14 +350,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let availability_zone = input
             .availability_zone
             .unwrap_or_else(|| crate::state::availability_zone_for(&region, 0));
+        let instance_class = input.replication_instance_class;
+        // Storage the order did not ask for is the storage the orderable catalog publishes
+        // for this class, which follows the class's family.
+        let allocated_storage = input
+            .allocated_storage
+            .unwrap_or_else(|| crate::state::default_allocated_storage(&instance_class));
         let record = crate::state::ReplicationInstanceRecord {
             arn: arn.clone(),
             identifier: identifier.clone(),
-            instance_class: input.replication_instance_class,
+            instance_class,
             status: crate::state::INSTANCE_CREATING.to_string(),
-            allocated_storage: input
-                .allocated_storage
-                .unwrap_or(crate::state::DEFAULT_ALLOCATED_STORAGE),
+            allocated_storage,
             create_time: now,
             // A Multi-AZ deployment has a standby in a second zone of the same region.
             secondary_availability_zone: multi_az

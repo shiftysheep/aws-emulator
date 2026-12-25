@@ -85,6 +85,79 @@ pub fn layer_part_size_mismatch_message(
     format!("Provided layer part size {claimed} does not match the blob size {carried}")
 }
 
+/// The list of layer digests as ECR PUBLISHES it, which is what a refusal of that list's
+/// own CONTENT names — `CompleteLayerUpload`'s `layerDigests` targets `LayerDigestList`
+/// (`smithy_query(query="shape", shape="LayerDigestList")`), and a refusal of the list is
+/// stated against the list itself rather than against the member a request spells it in,
+/// the way every other list-valued refusal of this service is
+/// ([`REPOSITORY_NAME_LIST_PARAMETER`]).
+pub const LAYER_DIGEST_LIST_PARAMETER: &str = "LayerDigestList";
+
+/// What a `layerDigests` list naming more than one digest failed: the digests it carries
+/// are not ONE digest. Fixed text — the digests are the caller's own values, so none of
+/// them is stated back.
+pub const NON_UNIQUE_DIGESTS_CONSTRAINT: &str = "Contains non-unique digests";
+
+/// Refuse a completion whose asserted digests are not all the same digest.
+///
+/// A completion asserts THE digest of the layer it closes — "You can optionally provide a
+/// sha256 digest of the image layer for data validation purposes" (`CompleteLayerUpload`),
+/// one layer per completion and therefore one digest — so the list is that one assertion,
+/// however many times it is written: a list that names two or more DIFFERENT digests
+/// identifies no single layer digest and is refused, while a list repeating one digest
+/// asserts the same thing each time and is accepted.
+///
+/// The refusal is this service's parameter refusal ([`invalid_parameter_at`]), naming the
+/// list ECR publishes and the constraint for the class, and it is decided before the upload
+/// is resolved — nothing is committed and nothing is closed, so the client can send the
+/// corrected assertion against the same upload id.
+///
+/// Digests are compared byte for byte as the request spells them: a digest is a content
+/// address, so the same hex under another algorithm label or in another case is another
+/// digest, and a list carrying both of them names two.
+pub fn check_asserted_layer_digests(digests: &[String]) -> Result<(), Fault> {
+    let distinct: BTreeSet<&str> = digests.iter().map(String::as_str).collect();
+    if distinct.len() > 1 {
+        return Err(invalid_parameter_at(
+            LAYER_DIGEST_LIST_PARAMETER,
+            NON_UNIQUE_DIGESTS_CONSTRAINT,
+        ));
+    }
+    Ok(())
+}
+
+/// The pair of parameters a layer part's byte range is declared in, as a refusal of that
+/// RANGE names them: the range is one value made of two members
+/// (`UploadLayerPartRequest$partFirstByte` and `$partLastByte`), so the clause names both
+/// rather than picking one of them.
+pub const PART_BYTE_RANGE_PARAMETER: &str = "FirstByte and LastByte";
+
+/// What a layer part range that does not run forwards failed. Fixed text, with neither byte
+/// position in it.
+pub const PART_BYTE_RANGE_CONSTRAINT: &str = "FirstByte smaller than LastByte";
+
+/// Refuse a layer part whose declared first byte is not BEFORE its declared last byte.
+///
+/// `UploadLayerPart` declares a part's position as `partFirstByte` and `partLastByte`, and
+/// ECR requires the first to be smaller than the last ([`PART_BYTE_RANGE_CONSTRAINT`]): a
+/// first position past the last describes no part at all, and a first position EQUAL to the
+/// last does not satisfy the requirement either. What the two positions say about the SIZE
+/// of the part is a separate question, answered against the blob the request carried
+/// ([`LayerPartRejection::PartSizeMismatch`]).
+///
+/// The refusal is this service's parameter refusal ([`invalid_parameter_at`]) and is
+/// decided before the upload is resolved, so no byte is recorded and the upload's offset
+/// stays where the last accepted part left it.
+pub fn check_part_byte_range(part_first_byte: i64, part_last_byte: i64) -> Result<(), Fault> {
+    if part_first_byte >= part_last_byte {
+        return Err(invalid_parameter_at(
+            PART_BYTE_RANGE_PARAMETER,
+            PART_BYTE_RANGE_CONSTRAINT,
+        ));
+    }
+    Ok(())
+}
+
 impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// Open an in-flight layer upload against `repository_name` in `region` at `now`, and
     /// answer the id a later call addresses it by.

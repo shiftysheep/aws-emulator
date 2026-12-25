@@ -8,13 +8,15 @@
 //! the clock makes it `AVAILABLE`, which is what `ListBackups`, `DescribeBackup` and
 //! `DeleteBackup` then read.
 //!
-//! A table the backup path cannot act on — one still being created, or already being
-//! deleted — carries nothing settled to catalogue, and that is exactly the state this
-//! operation's own `TableInUseException` is declared for: "A target table with the
-//! specified name is either being created or deleted" (that shape's doc). So it is refused
-//! as the in-use conflict a caller retries in place
-//! (`crate::state::backup_path_acts_on`), while a table this endpoint holds none of at all
-//! is the `TableNotFoundException` beside it.
+//! A table the backup path cannot act on carries nothing settled to catalogue
+//! (`crate::state::backup_path_acts_on`), and which refusal that earns follows what this
+//! endpoint holds under the name. A table whose creation has not finished was never
+//! registered here, so there is no table to copy and the answer is the
+//! `TableNotFoundException` a table this endpoint holds none of at all earns. A table whose
+//! DELETION has started is one it did hold and can no longer act on, which is exactly the
+//! state this operation's own `TableInUseException` is declared for: "A target table with
+//! the specified name is either being created or deleted" (that shape's doc) — the in-use
+//! conflict a caller retries in place.
 //!
 //! ## Shape of an operation
 //!
@@ -210,14 +212,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
         // A table the backup path cannot act on is one that is still being created, or has
-        // started being deleted ([`crate::state::backup_path_acts_on`]) — which is exactly
-        // the condition this operation's own `TableInUseException` is declared for: "A
-        // target table with the specified name is either being created or deleted" (that
-        // shape's doc). So it is the in-use conflict a caller retries in place rather than
-        // the terminal miss, and nothing is catalogued. A table being UPDATED is a table,
-        // and is backed up.
+        // started being deleted ([`crate::state::backup_path_acts_on`]). WHICH refusal each
+        // earns follows what this endpoint holds under the name: a table whose creation has
+        // not finished was never registered here, so there is no table to copy and the answer
+        // is the miss this operation models, while a table whose DELETION has started is one
+        // it did hold and can no longer act on — exactly the condition this operation's own
+        // `TableInUseException` is declared for ("A target table with the specified name is
+        // either being created or deleted", that shape's doc) — so that is the in-use
+        // conflict a caller retries in place. Nothing is catalogued either way, and a table
+        // being UPDATED is a table, and is backed up.
         if !crate::state::backup_path_acts_on(table.status(now)) {
-            return Err(table_in_use(&name));
+            return Err(if table.creation_in_flight(now) {
+                table_not_found(&name)
+            } else {
+                table_in_use(&name)
+            });
         }
         // The catalogue is budgeted like every other growth site in this store: by the
         // records it holds, and by the item data they hold — a backup keeps the items its

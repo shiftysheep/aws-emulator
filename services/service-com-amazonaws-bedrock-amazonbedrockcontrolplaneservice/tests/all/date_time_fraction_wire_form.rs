@@ -5,19 +5,23 @@
 //! # The rule under test
 //!
 //! A `date-time` member reports its instant at the fractional-second precision the value
-//! HOLDS: every digit of that fraction, with the trailing zeros trimmed and with no fraction
-//! at all when the instant falls on a whole second. The crate that renders the calendar
-//! states a fraction at MICROSECOND width, so an instant held at a finer precision — a
-//! published record written at nanosecond precision, say — would reach a client three digits
-//! short of the value it carries, and a client that round-trips the instant and compares it
-//! for equality would never match it again.
+//! HOLDS: the digits of that fraction, with no fraction at all when the instant falls on a
+//! whole second. The values this service reports come at two resolutions — an instant it
+//! RECORDED is written at the millisecond resolution an Amazon Bedrock control-plane record
+//! carries, and a PUBLISHED catalogue row carries the instant its own published text states,
+//! which AWS writes at nanosecond resolution — so a value holding digits past the microsecond
+//! is a nanosecond-resolution one and states all nine of them, the last included when it is a
+//! ZERO. The crate that renders the calendar states a fraction at MICROSECOND width and trims
+//! every trailing zero, so such an instant would reach a client short of the value it carries,
+//! and a client that round-trips the instant and compares it for equality would never match it
+//! again.
 //!
 //! # What the tables below generalise over
 //!
-//! 1. The rendering, over instants spanning every fraction width an RFC 3339 instant can
-//!    carry: none at all, a single digit, millisecond and microsecond width, one digit past
-//!    the microsecond, the whole nanosecond, a fraction whose trailing digits are zeros, and
-//!    the smallest fraction an instant can hold.
+//! 1. The rendering, over instants spanning every fraction a value can hold: none at all, a
+//!    single digit, millisecond and microsecond width, a fraction one digit past the
+//!    microsecond, the whole nanosecond, a nanosecond fraction ENDING in a zero, a fraction
+//!    whose trailing digits are zeros, and the smallest fraction an instant can hold.
 //! 2. The published cross-region inference profiles end to end, whose rows carry both
 //!    whole-second instants and one AWS revised at nanosecond precision — each read through
 //!    `ListInferenceProfiles` and through `GetInferenceProfile`, so the listing and the read
@@ -71,14 +75,19 @@ const FRACTION_CASES: &[FractionCase] = &[
         reported: "2024-11-04T18:02:21.191757Z",
     },
     FractionCase {
-        case: "one digit past the microsecond",
+        case: "one digit past the microsecond, which only a nanosecond record holds",
         held: "2024-11-04T18:02:21.1917579Z",
-        reported: "2024-11-04T18:02:21.1917579Z",
+        reported: "2024-11-04T18:02:21.191757900Z",
     },
     FractionCase {
         case: "nanosecond precision",
         held: "2024-11-04T18:02:21.191757959Z",
         reported: "2024-11-04T18:02:21.191757959Z",
+    },
+    FractionCase {
+        case: "a nanosecond fraction ending in a zero",
+        held: "2024-11-04T18:03:02.240465160Z",
+        reported: "2024-11-04T18:03:02.240465160Z",
     },
     FractionCase {
         case: "a fraction whose trailing digits are zeros",

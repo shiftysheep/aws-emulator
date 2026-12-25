@@ -767,15 +767,15 @@ pub fn scheduled_deletion(executes_at: SystemTime) -> PendingTransition {
 }
 
 /// The transition the asynchronous half of a create or an update owes: the resource reaches
-/// `ACTIVE` once the work the call started finishes, which is owed from the instant that
-/// call answers ([`settles_at`]).
+/// `ACTIVE` once the work the call started finishes, which falls due a span past the call that
+/// started it ([`settles_at`]).
 ///
 /// `RuntimeVersionState$CREATING` is "being created" and `RuntimeAliasState$CREATING` "not
 /// yet available for use", with `UPDATING` for an alias "being updated to point to a new
 /// runtime version": each is the state the call that starts the work reports in its own
-/// answer, and the work it stands for is done by that call, so the clock owes the outcome
-/// from then on and the first report taken afterwards materialises it — the same rule the
-/// connectors in [`super`] provision under.
+/// answer AND the state the record carries until the outcome falls due, so a client that reads
+/// the resource next still finds the work in flight — the same rule the connectors in [`super`]
+/// provision under.
 pub fn becomes_active(started: SystemTime) -> PendingTransition {
     PendingTransition {
         due: settles_at(started),

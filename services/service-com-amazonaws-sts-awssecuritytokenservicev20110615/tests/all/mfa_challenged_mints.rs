@@ -46,8 +46,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use sts::state::ComAmazonawsStsAwssecuritytokenservicev20110615State as StsState;
 
 use super::sts_sessions::{
-    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member,
-    query, seed_demo_role, seed_role,
+    authorization_id, call, denial_sentence_alone, element, emulator_account, emulator_with_iam,
+    member, query, seed_demo_role, seed_role, AUTHORIZATION_DETAILS_API,
+    AUTHORIZATION_DETAILS_CONSOLE,
 };
 
 /// The IAM user whose device every row's challenge is decided against.
@@ -501,14 +502,26 @@ async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
             // Every row's trust policy GRANTS this caller the assume and narrows that grant
             // with the clause under test, so a refusal of one is a refusal the clause withheld
             // — and this service states what it refused and never why, so the message is that
-            // sentence and nothing after it.
-            let expected = denial_sentence_alone(
-                &format!(
-                    "User: {user_arn} is not authorized to perform: sts:AssumeRole on resource: \
-                     {role_arn}"
-                ),
-                &message,
+            // sentence and nothing after it. The exception is the credential that answers NO
+            // value for the key: a clause over it can never hold for a long-term access key, so
+            // no grant about the action is in force for that credential at all and its refusal
+            // closes with the pointer at the decision's authorization detail, naming an id
+            // minted for that one request twice.
+            let head = format!(
+                "User: {user_arn} is not authorized to perform: sts:AssumeRole on resource: \
+                 {role_arn}"
             );
+            let expected = if matches!(backing, Backing::LongTermKey) {
+                let id = authorization_id(&message).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the refusal to close with the pointer at its \
+                         authorization detail, got {message:?}"
+                    )
+                });
+                format!("{head}{AUTHORIZATION_DETAILS_CONSOLE}{id}{AUTHORIZATION_DETAILS_API}{id}")
+            } else {
+                denial_sentence_alone(&head, &message)
+            };
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"

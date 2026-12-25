@@ -90,9 +90,10 @@ pub fn effective_trace_header(
 }
 
 /// The tracing header the execution a start creates is ASSOCIATED with, and the one
-/// value every report of that execution carries.
+/// value every report of that execution carries — for a run that belongs to a trace at
+/// all ([`recorded_trace_header`], which is what a start records).
 ///
-/// Every execution belongs to ONE trace chain: the chain the caller named, where the
+/// Every traced execution belongs to ONE trace chain: the chain the caller named, where the
 /// start supplied a header in X-Ray's own form
 /// ([`::service_common::xray_trace::tracing_header`] — the one reading of that form this
 /// workspace has), and a chain STARTED for the run where the caller named none. A start
@@ -129,6 +130,35 @@ pub fn associated_trace_header(
         &::service_common::xray_trace::mint_trace_id(started),
         sampled,
     )
+}
+
+/// The trace header the execution a start creates RECORDS, and so the one every report
+/// of that execution carries — or `None` for a run that belongs to no trace at all.
+///
+/// `traceHeader` is an OPTIONAL member of every report of an execution
+/// (`smithy_query(query="operation",operation="DescribeExecution,StartSyncExecution")`),
+/// and what it reports is the trace the run is correlated by: a run correlated by none
+/// has no value for it to carry, so the member is absent rather than naming a trace no
+/// segment belongs to. A run HAS one when the configuration it ran under records it at
+/// X-Ray (`recorded`, [`super::reported_tracing_configuration`]) — the state machine then
+/// tracing the runs it is asked about ([`super::xray_tracing`]) — or when the start
+/// SUPPLIED a tracing context, the caller's own chain travelling with the run it was
+/// handed to whatever the state machine is configured for. A start that supplied nothing,
+/// or supplied the empty value the modelled `TraceHeader` (len 0..256) admits, named no
+/// context, so a run of a state machine that is not tracing is correlated by nothing.
+///
+/// The value itself, for a run that has one, is the chain the run belongs to
+/// ([`associated_trace_header`]).
+pub fn recorded_trace_header(
+    parts: &::http::request::Parts,
+    from_body: Option<String>,
+    recorded: bool,
+    started: std::time::SystemTime,
+) -> Option<String> {
+    let supplied = effective_trace_header(parts, from_body.clone())
+        .is_some_and(|supplied| !supplied.is_empty());
+    (recorded || supplied)
+        .then(|| associated_trace_header(parts, from_body, recorded, started))
 }
 
 /// The tracing header of a chain this service STARTED: the chain's own trace id and the

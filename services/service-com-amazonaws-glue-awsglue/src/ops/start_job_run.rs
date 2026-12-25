@@ -281,18 +281,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `JobName` is `@required` with `length 1..255`, and `Timeout`'s `range 1..` and
         // the `ExecutionClass` enum are refused at the boundary — so the checks here are the
         // ones the MODEL cannot express, beside the worker type above.
-
-        // "Jobs must have timeout values less than 7 days or 10080 minutes. Otherwise,
-        // the jobs will throw an exception." (`StartJobRun$Timeout`.)
-        if input
-            .timeout
-            .is_some_and(|timeout| timeout > crate::state::MAX_TIMEOUT_MINUTES)
-        {
-            return Err(invalid_input(format!(
-                "Timeout must be at most {} minutes",
-                crate::state::MAX_TIMEOUT_MINUTES
-            )));
-        }
+        //
+        // A `Timeout` above the published seven-day ceiling is NOT among them: "any existing
+        // Glue jobs that had a timeout value greater than 7 days will be defaulted to 7 days.
+        // For instance if you have specified a timeout of 20 days for a batch job, it will be
+        // stopped on the 7th day" (`StartJobRun$Timeout`), so such a start is admitted and the
+        // run's timeout is HELD at that ceiling ([`crate::state::JobRunEntry::start`]).
 
         // "Do not set `MaxCapacity` if using `WorkerType` and `NumberOfWorkers`": the
         // two name the same capacity two ways, so a request carrying both is ambiguous
@@ -387,15 +381,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => None,
             };
 
+            // Auto scaling sizes a run's EXECUTORS while it runs, which the `Standard` worker
+            // type — whose capacity is the DPU figure a run is given once — has none of, so a
+            // start that asks for both asks for a configuration no run has
+            // ([`crate::state::auto_scaling_defect`]). Both halves are read off the run this
+            // start WOULD record: the worker type it named, else the job's, and the arguments
+            // the run would be given — the job's defaults with this request's over them, then
+            // the arguments the job does not let a run override.
+            let worker_type = input
+                .worker_type
+                .clone()
+                .or_else(|| job.worker_type.clone());
+            let run_arguments = crate::state::effective_job_run_arguments(job, input.arguments.as_ref());
+            if let Some(message) = crate::state::auto_scaling_defect(
+                worker_type.as_deref(),
+                run_arguments
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            ) {
+                return Err(invalid_input(message));
+            }
+
             // `ExecutionProperty$MaxConcurrentRuns` is "the maximum number of concurrent
-            // runs allowed for this job", so a start that would exceed it is refused with
-            // this operation's own modelled error ("Too many jobs are being run
-            // concurrently") rather than admitted. The refusal states the ceiling was
-            // reached in the service's own fixed words and discloses neither the job nor
+            // runs allowed for this job", so a start that would exceed it is either QUEUED or
+            // refused: "a value of true means job run queuing is enabled for the job run"
+            // (`StartJobRun$JobRunQueuingEnabled`), and a run queuing is enabled for waits for
+            // a slot to free instead of being lost — it is recorded in the state the model
+            // documents for one ([`crate::state::JOB_RUN_STATE_WAITING`]) and begins when the
+            // run occupying the slot comes to rest ([`crate::state::JobEntry::begin_queued_runs`]).
+            // Only a start that asked for no queuing earns this operation's own modelled
+            // refusal ("Too many jobs are being run concurrently"), which states the ceiling
+            // was reached in the service's own fixed words and discloses neither the job nor
             // the figures ([`crate::state::messages::CONCURRENT_JOB_RUNS_EXCEEDED`]).
             let in_flight = job.runs_in_flight();
             let allowed = job.max_concurrent_runs();
-            if in_flight >= usize::try_from(allowed).unwrap_or(usize::MAX) {
+            let queued = in_flight >= usize::try_from(allowed).unwrap_or(usize::MAX);
+            // "If this field does not match the value set in the job run, then the value from
+            // the job run field will be used" — the run's own flag, which is the start's where
+            // it stated one and the job's otherwise.
+            let queuing_enabled = input
+                .job_run_queuing_enabled
+                .unwrap_or(job.job_run_queuing_enabled);
+            if queued && !queuing_enabled {
                 return Err(
                     StartJobRunErrorModeled::ConcurrentRunsExceededException(
                         ConcurrentRunsExceededException {
@@ -409,7 +436,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let run_id = crate::state::new_job_run_id();
-            let run = crate::state::JobRunEntry::start(
+            let mut run = crate::state::JobRunEntry::start(
                 job,
                 &input,
                 run_id.clone(),
@@ -419,11 +446,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // this one, so no trigger did.
                 None,
             );
+            if queued {
+                run.queue();
+            }
             job.record_run(run);
             ::tracing::info!(
                 operation = "StartJobRun",
                 job = %input.job_name,
                 run = %run_id,
+                queued,
                 "started a Glue job run"
             );
             run_id

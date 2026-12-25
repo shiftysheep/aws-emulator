@@ -520,11 +520,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Server-owned identity. The prefix comes from the environment's provider
         // kind and the suffix is random, so a candidate that is already taken is
-        // re-rolled — a bounded number of times, so the loop cannot spin.
+        // re-rolled — a bounded number of times, so the loop cannot spin
+        // (`crate::state::allocate_free_key`).
         let prefix = crate::state::connection_id_prefix(&environment.provider);
-        let id = (0..crate::state::ID_ALLOCATION_ATTEMPTS)
-            .map(|_| crate::state::new_connection_id(prefix))
-            .find(|candidate| !store.connections.contains_key(candidate));
+        let id = crate::state::allocate_free_key(&store.connections, || {
+            crate::state::new_connection_id(prefix)
+        });
         let Some(id) = id else {
             return Err(CreateConnectionErrorModeled::InterconnectServerException(
                 InterconnectServerException {
@@ -533,7 +534,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let activation_key = crate::state::new_activation_key();
+        // The OTHER server-owned value this call mints that becomes the key of a store
+        // map: the partner-portal `activationKey`, which keys the one index
+        // `DescribeConnectionProposal` and `AcceptConnectionProposal` resolve a proposal
+        // through. So it is drawn by the same rule the identifier above is — a candidate
+        // the index already holds is re-rolled and an index that yields none is a server
+        // fault — because an insert under a key already held would REPLACE the entry the
+        // earlier connection's proposal is reached through, leaving that proposal
+        // reachable through no handle at all and this key describing (and accepting for)
+        // the wrong connection.
+        let activation_key = crate::state::allocate_free_key(
+            &store.activation_keys,
+            crate::state::new_activation_key,
+        );
+        let Some(activation_key) = activation_key else {
+            return Err(CreateConnectionErrorModeled::InterconnectServerException(
+                InterconnectServerException {
+                    message: "could not allocate a free activation key".to_string(),
+                },
+            )
+            .into());
+        };
 
         let connection = Connection {
             id: id.clone(),

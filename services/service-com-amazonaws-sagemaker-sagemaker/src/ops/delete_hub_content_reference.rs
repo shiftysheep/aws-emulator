@@ -3,10 +3,12 @@
 //! @op DeleteHubContentReference
 //! IMPLEMENTED: releases the `ModelReference` content the request's three members name —
 //! every version of it, since the operation names no version — from `crate::state`, so the
-//! hub no longer reports the model it referenced. A hub that does not exist, a content the
-//! hub does not hold and a content that is not a reference (`HubContentType`'s own doc: "the
-//! only supported type of hub content reference to delete is ModelReference") are refused
-//! with the modelled `ResourceNotFound`. This is the ONLY file to touch for this operation.
+//! hub no longer reports the model it referenced. A `HubContentType` that is not the
+//! reference type (`HubContentType`'s own doc: "the only supported type of hub content
+//! reference to delete is ModelReference") is refused as a wrong type before anything is
+//! resolved; a hub that does not exist and a name the hub holds no reference under are
+//! refused with the modelled `ResourceNotFound`. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -156,6 +158,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
+        // This operation releases REFERENCE content and nothing else: `HubContentType`'s own
+        // doc says "the only supported type of hub content reference to delete is
+        // ModelReference", so any other member of the enum names content this operation does
+        // not work on. That is a fact about the VALUE the request provided rather than about
+        // anything in the store — recorded wire behaviour states it for a name the hub holds
+        // no content under at all — so it is judged before the hub and the content are
+        // resolved, and it is stated with HTTP 400 `ValidationException` rather than with the
+        // `ResourceNotFound` this operation models: a caller told the content is absent stops
+        // cleaning up content the hub may still hold, while this refusal sends it to the
+        // content family's own `DeleteHubContent`.
+        if input.hub_content_type != crate::state::HUB_CONTENT_TYPE_MODEL_REFERENCE {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::HUB_CONTENT_TYPE_NOT_A_REFERENCE,
+            ));
+        }
+
         // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
         let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
 
@@ -172,15 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The request names no version, so what it releases is the CONTENT: every version
-        // the hub holds of it. Only a `ModelReference` is one of this operation's
-        // references, so a content of any other type is no reference of that name.
+        // the hub holds of it as a reference. A name the hub holds no reference under — one
+        // it never held, or one it holds only as content of another type — is no reference
+        // of this operation's, which is the fact the modelled `ResourceNotFound` states.
         let released: Vec<(crate::state::HubContentKey, String)> = store
             .hub_contents
             .iter()
             .filter(|(key, _)| {
                 key.hub_name == hub_name
                     && key.hub_content_type == input.hub_content_type
-                    && key.hub_content_type == crate::state::HUB_CONTENT_TYPE_MODEL_REFERENCE
                     && key.hub_content_name == input.hub_content_name
             })
             .map(|(key, content)| (key.clone(), content.arn.clone()))

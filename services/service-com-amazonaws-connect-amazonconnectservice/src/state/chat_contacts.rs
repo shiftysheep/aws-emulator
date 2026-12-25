@@ -378,10 +378,21 @@ pub fn attributes_problem(attributes: &HashMap<String, String>) -> Option<String
              characters; {key} cannot be used as an attribute key"
         ));
     }
-    let bytes: usize = attributes
-        .iter()
-        .map(|(key, value)| key.len() + value.len())
-        .sum();
+    attributes_size_problem(
+        attributes
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum(),
+    )
+}
+
+/// What is wrong with attributes holding `bytes` UTF-8 bytes across all their keys and
+/// values, or `None` when nothing is.
+///
+/// The size half of [`attributes_problem`], stated once because the bound is per CONTACT
+/// rather than per request: the set one request carries is held to it, and so is the set an
+/// update leaves a contact holding ([`super::stored_attributes_problem`]).
+pub fn attributes_size_problem(bytes: usize) -> Option<String> {
     (bytes > MAX_ATTRIBUTES_BYTES).then(|| {
         format!(
             "Attributes can hold up to {MAX_ATTRIBUTES_BYTES} UTF-8 bytes across all \

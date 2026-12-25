@@ -29,7 +29,7 @@
 //! the call (optimized and AWS SDK), the pattern the `Resource` asks for (request-response,
 //! `.sync` and `.sync:2`), the error class the answer names (`EntityNotFoundException` and
 //! `InvalidInputException`), and what makes Glue refuse the start (a job that does not
-//! exist, a previous run that does not, and a timeout past the documented ceiling) — so one
+//! exist, a previous run that does not, and a capacity named twice) — so one
 //! row's sentence differs from another's under the same class.
 //!
 //! Nothing here asserts a request id's VALUE: the id belongs to the one call that was
@@ -95,9 +95,10 @@ const ENTITY_NOT_FOUND: &str = "EntityNotFoundException";
 /// [`REFUSAL_STATUS`].
 const INVALID_INPUT: &str = "InvalidInputException";
 
-/// "Jobs must have timeout values less than 7 days or 10080 minutes" (`StartJobRun$Timeout`):
-/// one minute past that documented ceiling is a value Glue will not start a run with.
-const TIMEOUT_PAST_THE_CEILING: i64 = 10_081;
+/// "Do not set `MaxCapacity` if using `WorkerType` and `NumberOfWorkers`"
+/// (`StartJobRun$MaxCapacity`): the two name one capacity two ways, so a start carrying both is
+/// one Glue will not start a run with.
+const CAPACITY_NAMED_TWICE: (f64, i64) = (10.0, 10);
 
 /// The event a task that submitted work for the run-a-job pattern writes
 /// (`smithy_query(query="shape",shape="HistoryEventType")`), which a refused start writes
@@ -279,8 +280,9 @@ struct Relayed {
     job_exists: bool,
     /// The id of a previous run the start asks to retry, which this suite never creates.
     retries: Option<&'static str>,
-    /// The timeout the start carries, in minutes.
-    timeout: Option<i64>,
+    /// Whether the start names its capacity BOTH ways, which Glue refuses
+    /// ([`CAPACITY_NAMED_TWICE`]).
+    capacity_named_twice: bool,
     /// The class Glue's answer must name, which is the error half of the task's error name.
     code: &'static str,
     /// The sentence that answer must carry, where AWS states it as fixed text; `None` for a
@@ -294,8 +296,10 @@ fn parameters(row: &Relayed, job_name: &str) -> Value {
     if let Some(previous) = row.retries {
         request["JobRunId"] = json!(previous);
     }
-    if let Some(timeout) = row.timeout {
-        request["Timeout"] = json!(timeout);
+    if row.capacity_named_twice {
+        let (max_capacity, workers) = CAPACITY_NAMED_TWICE;
+        request["MaxCapacity"] = json!(max_capacity);
+        request["NumberOfWorkers"] = json!(workers);
     }
     request
 }
@@ -353,7 +357,7 @@ async fn a_relayed_glue_refusal_names_the_request_it_was_answered_for() {
             resource: "arn:aws:states:::glue:startJobRun.sync",
             job_exists: false,
             retries: None,
-            timeout: None,
+            capacity_named_twice: false,
             code: ENTITY_NOT_FOUND,
             sentence: Some(MISSING_METADATA),
         },
@@ -362,7 +366,7 @@ async fn a_relayed_glue_refusal_names_the_request_it_was_answered_for() {
             resource: "arn:aws:states:::glue:startJobRun",
             job_exists: false,
             retries: None,
-            timeout: None,
+            capacity_named_twice: false,
             code: ENTITY_NOT_FOUND,
             sentence: Some(MISSING_METADATA),
         },
@@ -372,16 +376,16 @@ async fn a_relayed_glue_refusal_names_the_request_it_was_answered_for() {
             resource: "arn:aws:states:::glue:startJobRun.sync:2",
             job_exists: true,
             retries: Some("jr_0000000000000000000000000000000000000000000000000000000000000000"),
-            timeout: None,
+            capacity_named_twice: false,
             code: ENTITY_NOT_FOUND,
             sentence: None,
         },
         Relayed {
-            case: "a timeout past the documented ceiling, which is another class entirely",
+            case: "a capacity named twice, which is another class entirely",
             resource: "arn:aws:states:::glue:startJobRun.sync",
             job_exists: true,
             retries: None,
-            timeout: Some(TIMEOUT_PAST_THE_CEILING),
+            capacity_named_twice: true,
             code: INVALID_INPUT,
             sentence: None,
         },
@@ -391,7 +395,7 @@ async fn a_relayed_glue_refusal_names_the_request_it_was_answered_for() {
             resource: "arn:aws:states:::aws-sdk:glue:startJobRun",
             job_exists: false,
             retries: None,
-            timeout: None,
+            capacity_named_twice: false,
             code: ENTITY_NOT_FOUND,
             sentence: Some(MISSING_METADATA),
         },

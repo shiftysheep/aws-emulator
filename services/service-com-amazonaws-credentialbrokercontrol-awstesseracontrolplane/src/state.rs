@@ -1451,14 +1451,16 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// identifier is resolved to the resource it names before the refusal is worded, so
 /// the two spellings a `CredentialProviderPoolIdentifier` admits — the id and the
 /// pool's ARN, which "both refer to the same pool" — are refused with ONE message.
-/// `resourceId` is the other half of that pair and stays as sent: it is "echoed from
-/// the request".
+///
+/// `resourceId` and `resourceType` stay unset, as they do on every not-found this
+/// service words: both are optional members reported only "when present", and this
+/// service reports a resource it cannot find by its message alone.
 pub fn pool_not_found(identifier: &str) -> ResourceNotFoundException {
     let pool_id = resolved_pool_id(identifier);
     ResourceNotFoundException {
         message: format!("CredentialProviderPool [{pool_id}] not found"),
-        resource_id: Some(identifier.to_string()),
-        resource_type: Some(POOL_ARN_TYPE.to_string()),
+        resource_id: None,
+        resource_type: None,
     }
 }
 
@@ -1475,8 +1477,8 @@ pub fn provider_not_found(pool_identifier: &str, identifier: &str) -> ResourceNo
         .unwrap_or_else(|| identifier.to_string());
     ResourceNotFoundException {
         message: format!("CredentialProvider [{provider_id}] not found in pool [{pool_id}]"),
-        resource_id: Some(identifier.to_string()),
-        resource_type: Some(PROVIDER_ARN_TYPE.to_string()),
+        resource_id: None,
+        resource_type: None,
     }
 }
 

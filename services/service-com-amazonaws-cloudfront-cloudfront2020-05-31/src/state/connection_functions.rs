@@ -366,7 +366,9 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///   rule the function path's own check states;
     /// * an association naming a key value store this service does not hold — the ARN is
     ///   compared against the STORED ARN of a key value store
-    ///   ([`Self::key_value_store_by_arn`]), never taken on trust from the request.
+    ///   ([`Self::key_value_store_by_arn`]), never taken on trust from the request, and
+    ///   refused in the sentence CloudFront words an unusable association in
+    ///   ([`super::invalid_key_value_store_association_message`], the one producer of it).
     ///
     /// A whole message rather than a reason fragment, for the reason the function path's own
     /// check states: the caller puts what it is handed on the wire unchanged.
@@ -386,9 +388,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
                 ));
             }
             if self.key_value_store_by_arn(arn).is_none() {
-                return Some(super::invalid_argument_message(format!(
-                    "the key value store {arn} does not exist"
-                )));
+                return Some(super::invalid_key_value_store_association_message(arn));
             }
         }
 

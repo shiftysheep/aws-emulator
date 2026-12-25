@@ -169,6 +169,14 @@ where
 /// the versions of Apache Spark and Python that Glue supports", whose table pairs each Glue
 /// version with the Spark it ships. A version outside that table is one nothing is known
 /// about, and the script is told nothing rather than a version this emulator made up.
+///
+/// Every version this service RUNS has a row ([`super::SUPPORTED_GLUE_VERSIONS`]): a job on the
+/// service's own current version runs on a real Spark release like any other, and a job on the
+/// automatic release channel runs on that version's ([`super::effective_glue_version`]), so a
+/// script that asks its context which release it is on is told one. The rows for the versions
+/// the published table does not name — the newest ones, including the version the service fills
+/// a definition in with ([`DEFAULT_GLUE_VERSION`], itself RECORDED rather than documented) — are
+/// this emulator's own CHOSEN pairings, not published ones.
 fn spark_version_of(glue_version: &str) -> Option<&'static str> {
     match glue_version.trim() {
         "0.9" => Some("2.2.1"),
@@ -176,6 +184,33 @@ fn spark_version_of(glue_version: &str) -> Option<&'static str> {
         "3.0" => Some("3.1.1"),
         "4.0" => Some("3.3.0"),
         "5.0" => Some("3.5.4"),
+        "5.1" => Some("3.5.6"),
+        // CHOSEN, not published: the version the service fills a definition in with, which is
+        // also the release a job on the automatic channel runs on.
+        version if version == crate::state::DEFAULT_GLUE_VERSION => Some("4.0.0"),
+        _ => None,
+    }
+}
+
+/// Which PYTHON release a job's `GlueVersion` runs on, which is what its script reads off
+/// `sys.version_info` — `major.minor`, or `None` for a version nothing is known about.
+///
+/// SOURCE: the same published table [`spark_version_of`] reads — "Glue version determines the
+/// versions of Apache Spark and Python that Glue supports", whose rows pair each Glue version
+/// with both. A Glue version outside the table is one nothing is known about, so the script is
+/// told nothing and reads whatever the interpreter running it reports; so is a version whose
+/// row names a release of an EARLIER language than the one this emulator runs, which this
+/// runtime is not a release of at all. The rows for the versions that table does not name are
+/// this emulator's own CHOSEN pairings, as [`spark_version_of`] sets out.
+#[must_use]
+pub fn python_release_of(glue_version: &str) -> Option<&'static str> {
+    match glue_version.trim() {
+        "1.0" => Some("3.6"),
+        "2.0" | "3.0" => Some("3.7"),
+        "4.0" => Some("3.10"),
+        "5.0" | "5.1" => Some("3.11"),
+        // CHOSEN, not published: see [`spark_version_of`].
+        version if version == crate::state::DEFAULT_GLUE_VERSION => Some("3.12"),
         _ => None,
     }
 }

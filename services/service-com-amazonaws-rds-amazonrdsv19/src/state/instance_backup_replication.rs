@@ -169,19 +169,19 @@ pub fn same_region_backup_replication_message(source_arn: &str) -> String {
     )
 }
 
-/// What `StopDBInstanceAutomatedBackupsReplication` refuses a call whose source instance
-/// EXISTS while the Region the call was made to holds no replication from it with.
+/// What `StopDBInstanceAutomatedBackupsReplication` refuses a call the Region it was made to
+/// holds no replication for with.
 ///
 /// The question that operation asks of the Region of the call — is the instance the ARN names
 /// replicating its automated backups into THIS Region? — has one state it can refuse:
 /// "nothing is replicating here", which is the modelled `InvalidDBInstanceStateFault` ("the
 /// DB instance isn't in a valid state"). It is the answer whether the replication was never
-/// enabled, has already been stopped, or runs into another Region: none of them is a
-/// replication into this Region. It is a refusal over the STATE of an instance that exists —
-/// an ARN naming no DB instance at all names a resource that does not exist, which both legs
-/// of the pair resolve before any state is asked and refuse with `DBInstanceNotFoundFault`
-/// ([`source_db_instance_not_found_message`]). The sentence's one variable part is the
-/// request's `SourceDBInstanceArn`, reproduced whole.
+/// enabled, has already been stopped, runs into another Region, or is named by an ARN of the
+/// Region of the call, which replicates nothing into itself: none of them is a replication
+/// into this Region. The `DBInstanceNotFoundFault` the operation also models
+/// ([`source_db_instance_not_found_message`]) belongs to the CROSS-REGION lookup an ARN
+/// pointing at another Region asks for, which the start leg makes the same way. The
+/// sentence's one variable part is the request's `SourceDBInstanceArn`, reproduced whole.
 pub fn backup_replication_not_to_this_region_message(source_arn: &str) -> String {
     format!("DB Instance {source_arn} is not replicating to the current region.")
 }

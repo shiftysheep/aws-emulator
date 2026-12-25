@@ -30,9 +30,13 @@
 //!    * a subnet with no route off the VPC at all can still reach AMAZON ECR, through the
 //!      endpoints that service publishes: an interface endpoint for `ecr.api`, one for
 //!      `ecr.dkr` and a gateway endpoint for Amazon S3, which the image layers come from
-//!      (Amazon ECR User Guide, "Amazon ECR interface VPC endpoints"). A public registry is
-//!      not an AWS service and publishes no endpoint, so an image held in one needs the
-//!      internet.
+//!      (Amazon ECR User Guide, "Amazon ECR interface VPC endpoints"). An endpoint is created
+//!      for ONE endpoint service, which is a Region's own (`VpcEndpoint$serviceName` is spelled
+//!      `com.amazonaws.<region>.<service>`), so those endpoints carry a pull from the registries
+//!      of THAT Region alone: an image held in another Region's registry is reached only by a
+//!      path off the VPC, exactly as an image in a registry that publishes no endpoint at all
+//!      is ([`endpoints_reach_registry`]). A public registry is not an AWS service and publishes
+//!      no endpoint, so an image held in one needs the internet.
 //!
 //! 2. **an image the registry it names serves**, for an image reference that names a
 //!    registry this emulator HOLDS, which is either of two:
@@ -179,11 +183,25 @@ pub const CANNOT_START_CONTAINER_NO_COMMAND_REASON: &str =
 /// waits on the event bus for its next move — and every one of those steps is a round trip
 /// of that client's own, so a task that had reached its terminal status before the first of
 /// them came back would report a coming-up lifecycle nothing could ever act on, and every
-/// stop asked for during it would arrive at a task that had already stopped. This span is
-/// many client round trips wide and still far below the minutes a real connect timeout and
-/// the retries around it take, so the attempt is one a caller can both observe and interrupt
-/// while the emulator stays quick.
-pub const FAILED_IMAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// stop asked for during it would arrive at a task that had already stopped.
+///
+/// So it is SEVERAL task transitions wide and no wider: the span this service gives every other
+/// clock-owed wait it chooses itself ([`super::CONTAINER_WORK_SPAN`], and the step spans of a
+/// rollout), which is many round trips of an in-process client and still leaves the whole
+/// verdict of such a launch — the attempt, the stop it earns and the release of the interface it
+/// held — inside the ordinary poll budget a client waiting on a task brings, the same budget
+/// that covers a launch whose fetch was ANSWERED. A wait an order of magnitude above the rest
+/// buys no fidelity: what a caller observes is a task still coming up, which one span of this
+/// kind already gives it.
+pub const FAILED_IMAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The relation that span exists to keep, checked here rather than left to the prose: the
+/// attempt outlasts SEVERAL task transitions, so every status such a task publishes while it is
+/// being waited out is one a client reading the task can see.
+const _: () = assert!(
+    FAILED_IMAGE_FETCH_TIMEOUT.as_nanos() >= TRANSITION_SPAN.as_nanos() * 3,
+    "the attempt a fetch nothing answers is waited out for outlasts several task transitions"
+);
 
 /// The destination of the route that carries traffic OFF a VPC: "a route table contains a
 /// set of rules, called routes" and the one for everything not inside the VPC is the
@@ -287,13 +305,27 @@ impl TaskLaunch {
 /// Amazon ECS surfaces for a failed fetch; the variable parts are the image the request
 /// asked for and the registry that reference resolves to ([`registry_host`]), with the
 /// network condition a placement that cannot reach it produces.
+///
+/// A registry endpoint the placement cannot reach ANSWERS NOTHING, so what the fetch reports is
+/// a connection that timed out rather than anything about the image, and the stop closes by
+/// naming the task's own networking as what has to be looked at
+/// ([`CHECK_TASK_NETWORK_CONFIGURATION`]) — the one thing that distinguishes this failure from
+/// a registry that answered the fetch ([`image_not_found_message`] and its siblings), which is
+/// the distinction an operator reading the stop acts on.
 pub fn cannot_pull_container_message(image: &str) -> String {
     let host = registry_host(image);
     format!(
         "CannotPullContainerError: failed to resolve ref {image}: failed to do request: \
-         Get \"https://{host}/v2/\": dial tcp {host}:443: i/o timeout"
+         Get \"https://{host}/v2/\": dial tcp {host}:443: i/o timeout. \
+         {CHECK_TASK_NETWORK_CONFIGURATION}"
     )
 }
+
+/// How Amazon ECS closes the account of a start it could not make because the task could not
+/// REACH what it had to fetch: the attempt timed out with nothing answered, which is a fact
+/// about the placement rather than about the image or the registry, so the reason ends by
+/// telling the operator to look at the task's own network configuration.
+const CHECK_TASK_NETWORK_CONFIGURATION: &str = "Please check your task network configuration.";
 
 /// The `stoppedReason` of a task whose execution role may not obtain the AUTHORIZATION
 /// TOKEN for the Amazon ECR registry its images come from.
@@ -492,6 +524,20 @@ pub fn evaluate_image_pulls<Eng: Send + Sync + 'static>(engine: &Eng) {
     if launches.is_empty() {
         return;
     }
+    // WHICH registry each reference addresses is Amazon ECR's own answer, so the Region of each
+    // is read first, under that service's lock and before Amazon EC2's is taken: the path the
+    // placement has to that Region's endpoints is the question the network half then asks
+    // ([`image_registry_region`]).
+    let registry_regions: Vec<Vec<Option<String>>> = launches
+        .iter()
+        .map(|launch| {
+            launch
+                .images
+                .iter()
+                .map(|image| image_registry_region(engine, launch, image))
+                .collect()
+        })
+        .collect();
     // The network half, under the Amazon EC2 store's lock alone: every launch is answered
     // in one pass, so the lock is taken once however many tasks were placed.
     let mut failures: Vec<ImagePullVerdict> = match ::service_com_amazonaws_ec2_amazonec2::state::service_state(engine) {
@@ -499,10 +545,11 @@ pub fn evaluate_image_pulls<Eng: Send + Sync + 'static>(engine: &Eng) {
             let store = ec2.lock();
             launches
                 .iter()
-                .map(|launch| {
+                .zip(registry_regions.iter())
+                .map(|(launch, regions)| {
                     ImagePullVerdict::of_unreachable_registry(
                         launch,
-                        unfetchable_image(&store, launch),
+                        unfetchable_image(&store, launch, regions),
                     )
                 })
                 .collect()
@@ -1347,6 +1394,7 @@ fn reference_into_this_registry<'image, Eng: Send + Sync + 'static>(
 fn unfetchable_image(
     store: &ComAmazonawsEc2Amazonec2State,
     launch: &TaskLaunch,
+    registry_regions: &[Option<String>],
 ) -> Option<(String, String)> {
     // The subnet the task's elastic network interface was given, which is the one the
     // launch named first
@@ -1355,9 +1403,56 @@ fn unfetchable_image(
     let vpc_id = store.subnets.get(subnet_id)?.vpc_id.clone()?;
     let internet =
         subnet_reaches_internet(store, subnet_id, &vpc_id, launch.assign_public_ip.as_deref());
-    launch.images.iter().find_map(|image| {
-        let reachable = internet || endpoints_reach_registry(store, &vpc_id, image);
-        (!reachable).then(|| (image.clone(), cannot_pull_container_message(image)))
+    launch
+        .images
+        .iter()
+        // `registry_regions` is this launch's own, one per image in the same order
+        // ([`image_registry_region`]); an image it holds no entry for is one nothing stated a
+        // Region for, which the endpoints answer for exactly as they answer a reference into no
+        // Amazon ECR registry at all.
+        .zip(registry_regions.iter().chain(::std::iter::repeat(&None)))
+        .find_map(|(image, registry_region)| {
+            let reachable = internet
+                || endpoints_reach_registry(store, &vpc_id, image, registry_region.as_deref());
+            (!reachable).then(|| (image.clone(), cannot_pull_container_message(image)))
+        })
+}
+
+/// The Region whose Amazon ECR endpoints carry the pull of `image` — the Region of the registry
+/// the reference ADDRESSES — and `None` for a reference that addresses no Amazon ECR registry
+/// at all.
+///
+/// A registry host names the Region its registry is served in
+/// (`<account>.dkr.ecr.<region>.<suffix>`, read by Amazon ECR's own one reading of such a host),
+/// and a reference written on an ADDRESS of this emulator addresses the registry served there,
+/// which is the one that address answers for ([`reference_into_this_registry`] resolves both
+/// spellings into the published one). That Region is what decides which VPC endpoints can carry
+/// the pull, because an endpoint is created for one Region's endpoint service
+/// ([`endpoints_reach_registry`]).
+///
+/// Read with no guard of this service's store or Amazon EC2's held: which registry an address
+/// serves is Amazon ECR's own answer, taken under that service's lock.
+fn image_registry_region<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    launch: &TaskLaunch,
+    image: &str,
+) -> Option<String> {
+    use ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state as ecr_store;
+
+    let resolved = reference_into_this_registry(engine, image, &launch.task_arn);
+    let host = registry_host(&resolved);
+    if let Some(parts) = ecr_store::registry_host_parts(host) {
+        return Some(parts.region.to_string());
+    }
+    // An address of this emulator that was left as written is one Amazon ECR did not rewrite —
+    // it serves no ONE registry, or the reference is the public gallery's — and the registry
+    // reached at an address of this emulator is the one of the Region the task itself runs in,
+    // the same reading the rewrite above falls back to.
+    if !addresses_this_emulators_registry(host) {
+        return None;
+    }
+    ecr_store::registry_region_served_at(engine, host).or_else(|| {
+        ::service_common::arn::region_of(&launch.task_arn, ARN_NAMESPACE).map(str::to_string)
     })
 }
 
@@ -1450,14 +1545,27 @@ fn nat_gateway_reaches_internet(
 /// service's own documentation names: an interface endpoint for the ECR API, one for its
 /// Docker registry, and a gateway endpoint for Amazon S3, which the image layers are
 /// fetched from.
+///
+/// And only the registries of the Region those endpoints were created for: an endpoint is
+/// created for ONE endpoint service and an AWS endpoint service is a Region's own, so the three
+/// above carry the pull of an image held in `registry_region` only where that is the Region they
+/// name ([`endpoint_serves_region`]). A reference into ANOTHER Region's registry has no endpoint
+/// in this VPC and no route to reach one, so nothing carries its fetch — which is the same
+/// answer this gives an image whose registry publishes no endpoint at all. `registry_region` is
+/// the Region the reference addresses ([`image_registry_region`]), and `None` where it addresses
+/// no Amazon ECR registry.
 fn endpoints_reach_registry(
     store: &ComAmazonawsEc2Amazonec2State,
     vpc_id: &str,
     image: &str,
+    registry_region: Option<&str>,
 ) -> bool {
     if !is_ecr_image(image) {
         return false;
     }
+    let Some(registry_region) = registry_region else {
+        return false;
+    };
     [
         (ECR_API_ENDPOINT_SUFFIX, VPC_ENDPOINT_TYPE_INTERFACE),
         (ECR_DKR_ENDPOINT_SUFFIX, VPC_ENDPOINT_TYPE_INTERFACE),
@@ -1468,10 +1576,9 @@ fn endpoints_reach_registry(
         store.vpc_endpoints.values().any(|endpoint| {
             endpoint.vpc_id.as_deref() == Some(vpc_id)
                 && endpoint.vpc_endpoint_type.as_deref() == Some(*endpoint_type)
-                && endpoint
-                    .service_name
-                    .as_deref()
-                    .is_some_and(|name| name.ends_with(*suffix))
+                && endpoint.service_name.as_deref().is_some_and(|name| {
+                    endpoint_serves_region(name, suffix, registry_region)
+                })
                 // An endpoint Amazon EC2 is still bringing into service is one the VPC
                 // has; one that was deleted, rejected or failed is not.
                 && matches!(
@@ -1480,6 +1587,21 @@ fn endpoints_reach_registry(
                 )
         })
     })
+}
+
+/// Whether the endpoint service `service_name` is the one `suffix` names IN `region`.
+///
+/// An AWS endpoint service is named `com.<partition prefix>.<region>.<service labels>`
+/// (`VpcEndpoint$serviceName`, "the name of the service to which the endpoint is associated"),
+/// so the Region is the label immediately ahead of the service's own labels — which is how a
+/// name is read whatever partition prefix it carries and however many labels the service itself
+/// has. The Region labels themselves are compared without regard to case, as a Region's name
+/// is.
+fn endpoint_serves_region(service_name: &str, suffix: &str, region: &str) -> bool {
+    service_name
+        .strip_suffix(suffix)
+        .and_then(|ahead| ahead.rsplit('.').next())
+        .is_some_and(|label| label.eq_ignore_ascii_case(region))
 }
 
 /// Whether `image` names a repository in Amazon ECR, whose registry is an AWS service and

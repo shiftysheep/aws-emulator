@@ -7,13 +7,14 @@
 //!
 //! Two rules, both read off the execution plane rather than off one recorded run:
 //!
-//! * crossing into a stage is a step this engine owes the clock like every other one, so a
-//!   run the pipeline has just admitted is AT the next stage's inbound boundary before it
-//!   is inside it — which is what lets a run started later catch up with it there, and
-//!   `PipelineExecution$status` documents `Superseded` as "while this pipeline execution
-//!   was waiting for the next stage to be completed, a newer pipeline execution advanced
-//!   and continued through the pipeline instead", so the run the CALLER started is the one
-//!   that goes on through a boundary both of them were held at;
+//! * a run the caller starts while the run before it has entered NO stage takes the
+//!   pipeline from it: `PipelineExecution$status` documents `Superseded` as "while this
+//!   pipeline execution was waiting for the next stage to be completed, a newer pipeline
+//!   execution advanced and continued through the pipeline instead", and a stage runs one
+//!   run at a time, so a run that is not inside a stage holds it against nobody \u2014 whether
+//!   it is held out of the stage or has only not crossed into it yet. The run the CALLER
+//!   started is therefore the one that goes on through the pipeline, and the one it caught
+//!   at the boundary is superseded where it stood;
 //! * within a stage, `ActionDeclaration$runOrder` ("the order in which actions are run")
 //!   groups the actions: every action of one group becomes `InProgress` together and an
 //!   approval action then publishes the `ActionExecution$token` that `PutApprovalResult`
@@ -31,12 +32,13 @@
 //! assertion goes through the router the production emulator builds.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
 use crate::execution_engine::{
-    artifact_bucket, declaration, source_stage, status_of, wait_for_terminal, Emulator, WAIT,
+    artifact_bucket, creation_run, declaration, source_stage, status_of, wait_for_terminal,
+    Emulator, WAIT,
 };
 
 /// How long a poll waits before it re-reads what it is waiting for.
@@ -234,9 +236,29 @@ async fn wait_until_the_creation_run_is_superseded(
     }
 }
 
+/// What the run the pipeline's CREATION started is doing when the caller's start arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CreationRun {
+    /// Left to run: the suite waits for it to reach the gate and be superseded there
+    /// before it drives anything.
+    LeftToRun,
+    /// Held at the pipeline's FIRST boundary, so the start arrives while it has entered no
+    /// stage at all — the shape a client produces by creating a pipeline and starting a
+    /// run of it in the next call. Held through the store rather than by waiting a span,
+    /// so which run takes the gate never depends on how fast the host runs.
+    HeldAtTheFirstBoundary,
+}
+
 /// Create a pipeline with an S3 source stage and one gated stage declaring `declared`, hold
-/// the gate's inbound transition, start a run and answer the id that start minted.
-async fn gated_pipeline(emulator: &Emulator, pipeline: &str, declared: &[Declared]) -> String {
+/// the gate's inbound transition where `hold`, start a run and answer the id that start
+/// minted.
+async fn gated_pipeline(
+    emulator: &Emulator,
+    pipeline: &str,
+    declared: &[Declared],
+    hold: bool,
+    creation: CreationRun,
+) -> String {
     emulator.bucket(&artifact_bucket(pipeline)).await;
     emulator.bucket(SOURCE_BUCKET).await;
     emulator
@@ -261,17 +283,23 @@ async fn gated_pipeline(emulator: &Emulator, pipeline: &str, declared: &[Declare
         .await;
     // The gate is held so that the run the creation started and the run started next are
     // both at that boundary: of the runs waiting there, the newest is the one that goes on.
-    emulator
-        .ok(
-            "DisableStageTransition",
-            &json!({
-                "pipelineName": pipeline,
-                "stageName": GATE,
-                "transitionType": "Inbound",
-                "reason": "holding the gate until both runs have reached it",
-            }),
-        )
-        .await;
+    if hold {
+        emulator
+            .ok(
+                "DisableStageTransition",
+                &json!({
+                    "pipelineName": pipeline,
+                    "stageName": GATE,
+                    "transitionType": "Inbound",
+                    "reason": "holding the gate until both runs have reached it",
+                }),
+            )
+            .await;
+    }
+    if creation == CreationRun::HeldAtTheFirstBoundary {
+        let created = creation_run(emulator, pipeline).await;
+        emulator.hold_steps_of(pipeline, &created, SystemTime::now() + WAIT);
+    }
     let started = emulator
         .ok("StartPipelineExecution", &json!({"name": pipeline}))
         .await;
@@ -318,7 +346,8 @@ async fn a_stage_runs_its_approvals_in_run_order_and_records_one_execution_for_e
     for (row, (case, declared)) in rows.iter().enumerate() {
         let emulator = Emulator::new();
         let pipeline = format!("approval-order-{row}");
-        let started = gated_pipeline(&emulator, &pipeline, declared).await;
+        let started = gated_pipeline(&emulator, &pipeline, declared, true, CreationRun::LeftToRun)
+            .await;
 
         // The run the caller started is the one that goes on through the held gate.
         let creation =
@@ -420,6 +449,162 @@ async fn a_stage_runs_its_approvals_in_run_order_and_records_one_execution_for_e
             "case {case:?}: the superseded run keeps the status it reached"
         );
         let superseded = history(&emulator, &pipeline, &creation).await;
+        assert!(
+            superseded
+                .iter()
+                .all(|(name, _)| !declared.iter().any(|(action, _)| action == name)),
+            "case {case:?}: the superseded run never entered the gate, so it records no \
+             approval, got {superseded:?}"
+        );
+    }
+}
+
+/// Poll `ListPipelineExecutions` until the pipeline reports at least `expected` runs,
+/// answering their ids newest first.
+///
+/// This is the only thing a client knows about the run the pipeline's creation started
+/// before it drives the gate: that there is one beside the run it started itself. The wait
+/// is for that CONDITION, with a generous deadline.
+async fn wait_until_runs_are_listed(
+    emulator: &Emulator,
+    pipeline: &str,
+    expected: usize,
+    case: &str,
+) -> Vec<String> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let listed = emulator
+            .ok("ListPipelineExecutions", &json!({"pipelineName": pipeline}))
+            .await;
+        let ids: Vec<String> = listed["pipelineExecutionSummaries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|summary| summary["pipelineExecutionId"].as_str())
+            .map(str::to_string)
+            .collect();
+        if ids.len() >= expected {
+            return ids;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the pipeline never reported {expected} runs, got {listed}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// RULE: a run the caller starts while the run before it has entered NO stage takes the
+/// pipeline from it — the earlier run is superseded where it stood — so the gated stage the
+/// caller then drives is the run the START minted, and `ListActionExecutions` filtered by
+/// THAT id reports one record per action it reached, the source action and every approval,
+/// ordered by when each one started.
+///
+/// This is what a client does when it creates a pipeline and starts a run of it in the next
+/// call: it holds the id the start handed back, reads the gate through `GetPipelineState`,
+/// answers each token with `PutApprovalResult` and then reads that run's own history. The
+/// rows span what the rule generalises over: how many approvals the gate declares and how
+/// its run orders group them, and whether the gate's inbound transition was held closed
+/// while the runs reached it.
+#[tokio::test]
+async fn the_run_a_caller_started_is_the_one_that_runs_the_gate() {
+    // (case, the gate's declared approvals, whether the gate is held closed and released)
+    let rows: Vec<(&str, Vec<Declared>, bool)> = vec![
+        (
+            "two approvals, one per run order, the gate held and released",
+            vec![("ZebraApprove", 1), ("AlphaApprove", 2)],
+            true,
+        ),
+        (
+            "two approvals, one per run order, nothing holding the gate",
+            vec![("ZebraApprove", 1), ("AlphaApprove", 2)],
+            false,
+        ),
+        (
+            "three approvals, one per run order",
+            vec![("ZuluApprove", 1), ("MikeApprove", 2), ("AlphaApprove", 3)],
+            true,
+        ),
+        (
+            "one approval, nothing holding the gate",
+            vec![("ZebraApprove", 1)],
+            false,
+        ),
+    ];
+
+    for (row, (case, declared, hold)) in rows.iter().enumerate() {
+        let emulator = Emulator::new();
+        let pipeline = format!("gate-taken-{row}");
+        let started = gated_pipeline(
+            &emulator,
+            &pipeline,
+            declared,
+            *hold,
+            CreationRun::HeldAtTheFirstBoundary,
+        )
+        .await;
+
+        // All the client knows is that the pipeline has two runs; it releases the gate
+        // without waiting for anything else, exactly as a caller that only ever tracks the
+        // run it started does.
+        let listed = wait_until_runs_are_listed(&emulator, &pipeline, 2, case).await;
+        if *hold {
+            emulator
+                .ok(
+                    "EnableStageTransition",
+                    &json!({
+                        "pipelineName": pipeline,
+                        "stageName": GATE,
+                        "transitionType": "Inbound",
+                    }),
+                )
+                .await;
+        }
+
+        // Group by group, in run order: the tokens the gate publishes belong to the run
+        // the caller started, so answering them settles THAT run.
+        let groups = run_order_groups(declared);
+        for (_, group) in &groups {
+            let tokens = wait_for_tokens(&emulator, &pipeline, group, case).await;
+            for (name, token) in &tokens {
+                approve(&emulator, &pipeline, name, token).await;
+            }
+        }
+
+        let answer = wait_for_terminal(&emulator, &pipeline, &started).await;
+        assert_eq!(
+            answer["pipelineExecution"]["status"].as_str(),
+            Some("Succeeded"),
+            "case {case:?}: the run the caller started ran the gate to its end, got {answer}"
+        );
+
+        // One record per action THAT run reached — the source action plus every approval —
+        // reported by when each one started.
+        let total = declared.len() + 1;
+        let reported = wait_for_history(&emulator, &pipeline, &started, total, case).await;
+        assert_eq!(
+            reported.len(),
+            total,
+            "case {case:?}: expected one record per reached action, got {reported:?}"
+        );
+        let starts: Vec<f64> = reported.iter().map(|(_, start)| *start).collect();
+        assert!(
+            starts.windows(2).all(|pair| pair[0] >= pair[1]),
+            "case {case:?}: expected non-increasing startTimes, got {starts:?}"
+        );
+
+        // And the run the creation started was superseded where it stood, having entered
+        // no stage: it records nothing of the gate.
+        let creation = listed
+            .iter()
+            .find(|id| **id != started)
+            .unwrap_or_else(|| panic!("case {case:?}: the pipeline lists the run it started"));
+        assert_eq!(
+            status_of(&emulator, &pipeline, creation).await,
+            "Superseded",
+            "case {case:?}: the run the start caught at the first boundary is superseded"
+        );
+        let superseded = history(&emulator, &pipeline, creation).await;
         assert!(
             superseded
                 .iter()

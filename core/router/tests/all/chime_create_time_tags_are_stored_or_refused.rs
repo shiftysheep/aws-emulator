@@ -12,14 +12,21 @@
 //! resource, no spent `ClientRequestToken`, and the tags the resource already carried exactly
 //! as they were.
 //!
-//! Why this is a CROSS-SERVICE suite: the merge is refused only when the directory already
-//! holds tags for the ARN the create determines, and an `AppInstanceUser`'s ARN is its
-//! instance's ARN plus the `AppInstanceUserId` the caller chose, so it is known before the
-//! user exists. The member that OWNS the user refuses a tagging call for an ARN of its own
-//! type it holds no resource for, but a SIBLING binding the same shared `/tags` routes cannot
-//! read the owner's store and takes the ARN at its word — so the pre-existing tags below are
-//! written through Chime SDK Messaging, as a client whose SDK is pointed at that endpoint
-//! does.
+//! Why this is a CROSS-SERVICE suite: the two members that bind the shared `/tags` routes have
+//! to answer ONE write against ONE directory the same way. The member that OWNS an
+//! `AppInstanceUser` refuses a tagging call for an ARN of its own kinds it holds no resource
+//! under, and a SIBLING binding those same routes — which cannot read the owner's store —
+//! answers that very refusal, because the owner states the kinds it mints in the shared
+//! directory as it is mounted; so the create's refusal is checked against the answer of each of
+//! them for the same write.
+//!
+//! The tags an ARN already carries are SEEDED straight into the shared directory here, through
+//! the owner's own statement of that write (`state::write_tags`), because no tagging call can
+//! leave them there: an `AppInstanceUser`'s ARN is its instance's ARN plus the
+//! `AppInstanceUserId` the caller chose, so it is known before the user exists, and every
+//! member refuses a tagging call naming it while nothing is held under it. What the rows
+//! exercise is the create's own merge against a directory that already holds tags for the ARN
+//! it mints.
 //!
 //! The table spans what the rule generalises over: how many tags the ARN already carries
 //! (none, short of the maximum, one short of it, at it), how many the create sends (one, a
@@ -37,6 +44,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state as identity_state;
 use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::app_instance_user_arn;
 
 type Identity = service_com_amazonaws_chimesdkidentity_chimeidentityservice::EmulatedService<
@@ -55,8 +63,8 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The Chime SDK Identity endpoint host: the member that owns the resources created below.
 const IDENTITY_HOST: &str = "identity-chime.us-east-1.amazonaws.com";
 
-/// The Chime SDK Messaging endpoint host: the sibling the pre-existing tags are written
-/// through, which holds no record of an identity resource and takes its ARN at its word.
+/// The Chime SDK Messaging endpoint host: the sibling that binds the same shared `/tags`
+/// routes and answers them out of the one directory both members read.
 const MESSAGING_HOST: &str = "messaging-chime.us-east-1.amazonaws.com";
 
 /// How many tags one Chime resource carries at once, and so the most a create can leave on
@@ -66,14 +74,20 @@ const MESSAGING_HOST: &str = "messaging-chime.us-east-1.amazonaws.com";
 const MAX_TAGS_PER_RESOURCE: usize = 50;
 
 /// The two services that answer below, mounted on ONE engine exactly as `build_router` mounts
-/// them, so the tag directory they share is one directory.
-fn router() -> MultiServiceRouter {
+/// them, so the tag directory they share is one directory — and that engine, so a row can seed
+/// and read the directory itself for an ARN no tagging call may address.
+fn router_and_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(Identity::new(Arc::clone(&engine)));
-    router.register_service(Messaging::new(engine));
-    router
+    router.register_service(Messaging::new(Arc::clone(&engine)));
+    (router, engine)
+}
+
+/// [`router_and_engine`] for a case that drives the two members over HTTP alone.
+fn router() -> MultiServiceRouter {
+    router_and_engine().0
 }
 
 /// One answer: the HTTP status, the restJson1 error type a client resolves the shape from,
@@ -375,23 +389,23 @@ async fn a_create_stores_its_tags_or_is_refused_with_none_of_them_stored() {
         merged,
     } in rows
     {
-        let router = router();
+        let (router, shared_engine) = router_and_engine();
         let instance = app_instance(&router, case, &format!("instance-{id}")).await;
         let user_id = format!("alice-{id}");
         let arn = app_instance_user_arn(&instance, &user_id);
 
-        // What the ARN already carries, written through the sibling member: it holds no
-        // record of an identity resource, so it takes the ARN at its word.
+        // What the ARN already carries, seeded into the one directory both members read: no
+        // tagging call can put tags there, because every member refuses a call naming an ARN
+        // the owner holds no resource under (asserted below).
         let before = pairs("held", held, "before");
         if !before.is_empty() {
-            let tagged = tag_resource(&router, MESSAGING_HOST, &arn, &before).await;
+            let directory = identity_state::chime_tags(&*shared_engine)
+                .expect("the shared engine holds the family's tag directory");
+            let seeded = identity_state::write_tags(&mut directory.lock(), &arn, before.clone());
             assert!(
-                tagged.status < 300,
-                "case {case:?}: expected the sibling's TagResource to store the {held} tags \
-                 the ARN starts with, got {} {:?} {:?}",
-                tagged.status,
-                tagged.error_type,
-                tagged.body
+                seeded.is_ok(),
+                "case {case:?}: expected the {held} tags the ARN starts with to be seeded for \
+                 {arn}"
             );
         }
 
@@ -458,17 +472,24 @@ async fn a_create_stores_its_tags_or_is_refused_with_none_of_them_stored() {
             created.body
         );
 
-        // The identical write over the tagging route earns the identical refusal: one
-        // refused write, one answer, whichever route asked for it. Addressed at the sibling,
-        // which takes the ARN of a resource it holds no record of at its word — the owner
-        // refuses a tagging call for an id of its own it holds nothing under, which is the
-        // other refusal and not this one.
+        // The same write over the shared tagging route, addressed at the SIBLING while the
+        // user does not exist, earns the OWNER's absent-resource refusal instead: the owner
+        // states the kinds it mints in the shared directory as it is mounted, so the sibling
+        // — which cannot read the owner's store — answers the owner's class, `Code` and
+        // sentence rather than taking the ARN at its word. One ARN, one verdict, whichever
+        // member serves the call; the resource-limit refusal is what the write earns once the
+        // resource exists (below).
         let tagged = tag_resource(&router, MESSAGING_HOST, &arn, &sent).await;
         assert_eq!(
             tagged.refusal(),
-            expected_refusal,
-            "case {case:?}: expected TagResource to answer the create's refusal for the same \
-             write, got {} {:?} {:?}",
+            (
+                400,
+                "BadRequestException".to_string(),
+                "NotFound".to_string(),
+                format!("resource {arn} does not exist"),
+            ),
+            "case {case:?}: expected the sibling to answer the owner's refusal for an ARN the \
+             owner holds no resource under, got {} {:?} {:?}",
             tagged.status,
             tagged.error_type,
             tagged.body
@@ -476,16 +497,20 @@ async fn a_create_stores_its_tags_or_is_refused_with_none_of_them_stored() {
 
         // Nothing of the refused create is left: the tags the ARN carried are exactly as they
         // were, no user was stored under the id, and the token it was presented with was not
-        // spent — the same token creates the user once the request fits. The listing goes
-        // through the sibling for the same reason the write did: the owner holds no resource
-        // under the ARN, so its own answer for it is the absent-resource refusal.
+        // spent — the same token creates the user once the request fits. The tags are read out
+        // of the shared directory itself, because no member serves a tagging call for an ARN
+        // the owner holds no resource under.
         let expected_before: BTreeMap<String, String> = before.iter().cloned().collect();
-        let (status, listed) = listed_tags(&router, MESSAGING_HOST, &arn).await;
+        let listed: BTreeMap<String, String> = identity_state::chime_tags(&*shared_engine)
+            .expect("the shared engine holds the family's tag directory")
+            .lock()
+            .tags_of(&arn)
+            .into_iter()
+            .collect();
         assert_eq!(
-            (status, &listed),
-            (200, &expected_before),
+            &listed, &expected_before,
             "case {case:?}: expected the {held} tags the ARN carried to be untouched, got \
-             {status} {listed:?}"
+             {listed:?}"
         );
 
         let described = describe_user(&router, &arn).await;

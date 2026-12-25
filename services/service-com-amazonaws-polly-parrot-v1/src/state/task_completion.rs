@@ -41,7 +41,7 @@ use super::{
 };
 use crate::ops::synthesize_speech::{
     content_type_for, default_sample_rate, lexicon::Lexicons, render::Timbre,
-    resolve_sample_rate, Synthesis, SynthesisFailure, SYNTHESIS_TIME_BUDGET,
+    resolve_sample_rate, Speaker, Synthesis, SynthesisFailure, SYNTHESIS_TIME_BUDGET,
 };
 
 /// How many task deliveries this service may have in flight at once.
@@ -297,7 +297,7 @@ fn claim_one(
     // What producing the output needs from the REST of the store — the lexemes of the
     // lexicons the task named, in the Region it was started in, and the timbre of the voice
     // it named — read before the task itself is borrowed mutably.
-    let (region, lexicon_names, voice_id) = {
+    let (region, lexicon_names, voice_id, task_language) = {
         let task = store.synthesis_tasks.get(task_id)?;
         if !delivery_is_due(task, now) {
             return None;
@@ -307,6 +307,7 @@ fn claim_one(
             delivery.region.clone(),
             task.lexicon_names.clone(),
             task.voice_id.clone(),
+            task.language_code.clone(),
         )
     };
     let mut lexicons = Lexicons::default();
@@ -316,6 +317,18 @@ fn claim_one(
         }
     }
     let timbre = Timbre::for_gender(store.voice(&voice_id).map(|voice| voice.gender));
+    // WHO speaks the output, which its samples carry beside the words — the same
+    // declaration the synchronous path writes
+    // (`crate::ops::synthesize_speech::spoken_pcm`): the voice the task named, reading the
+    // language the task selected for it or the voice's own.
+    let speaker = Speaker {
+        voice: voice_id.clone(),
+        language: task_language.or_else(|| {
+            store
+                .voice(&voice_id)
+                .map(|voice| voice.language_code.to_string())
+        }),
+    };
 
     let task = store.synthesis_tasks.get_mut(task_id)?;
     let content_type = content_type_for(&task.output_format)?;
@@ -351,6 +364,7 @@ fn claim_one(
             marks,
             lexicons,
             timbre,
+            speaker,
         },
         sns_topic_arn,
     })

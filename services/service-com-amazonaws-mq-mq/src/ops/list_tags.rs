@@ -4,9 +4,12 @@
 //! Reports the tags of the resource an ARN names.
 //!
 //! The tags recorded on the resource the ARN names are reported, as a map that is
-//! always present: an ARN this service holds no resource for carries no tag, so the
-//! read answers an empty map rather than a failure — only a tag MUTATION on such an ARN
-//! is refused. This operation only reports: it writes nothing.
+//! always present: a resource carrying no tag reads as an empty map. A `ResourceArn`
+//! that addresses a taggable resource of this service's namespace the service does not
+//! hold is refused with the modelled `NotFoundException` (HTTP 404), and a value that
+//! addresses no such resource at all with the modelled `BadRequestException` (HTTP 400)
+//! naming it — the same classification the tag mutations refuse such a value by. This
+//! operation only reports: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -151,16 +154,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = service_state.lock();
-        // A tag READ reports the tags this service holds for the ARN: an ARN it holds
-        // no resource for carries none, so the read answers an empty tag map rather
-        // than a failure — only a tag MUTATION on such an ARN is refused.
-        let tags = store.tags_of(&input.resource_arn);
+        // A tag READ resolves its `ResourceArn` through the same lookup the tag mutations
+        // go through, and is refused in the same class: the resource a well-formed ARN of
+        // a taggable kind names is MISSING when this service does not hold it, and a value
+        // addressing no taggable resource of this service is the request's own fault.
+        let Some(tags) = store.tags_of(&input.resource_arn) else {
+            return Err(match state::unresolved_resource_arn(&input.resource_arn) {
+                state::UnresolvedResourceArn::NotFound => {
+                    ListTagsErrorModeled::NotFoundException(NotFoundException {
+                        error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                        message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                        resource_share_errors: None,
+                    })
+                }
+                state::UnresolvedResourceArn::Malformed => {
+                    ListTagsErrorModeled::BadRequestException(BadRequestException {
+                        error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                        message: Some(state::resource_arn_does_not_exist_message(
+                            &input.resource_arn,
+                        )),
+                        resource_share_errors: None,
+                    })
+                }
+            }
+            .into());
+        };
 
-        // The tag map is ALWAYS reported, exactly as the resource's own read reports
-        // it (`ConfigurationRecord::reported_tags`): a resource carrying no tag, and an
-        // ARN carrying no resource, both read as an empty map.
+        // The tag map is ALWAYS reported for a resource this service holds, exactly as the
+        // resource's own read reports it (`ConfigurationRecord::reported_tags`): a resource
+        // carrying no tag reads as an empty map.
         Ok(ListTagsOutput {
-            tags: Some(tags.map(state::tag_map).unwrap_or_default()),
+            tags: Some(state::tag_map(tags)),
         })
     }
 }

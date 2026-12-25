@@ -74,7 +74,9 @@ const PUBLISHED_TYPE: &str = "AWS:InstanceInformation";
 const AGGREGATABLE_ATTRIBUTES: [&str; 3] = ["PlatformName", "PlatformType", "PlatformVersion"];
 
 /// The inventory types Systems Manager PUBLISHES, in the order a schema read reports them
-/// (ascending type name). Written out here independently of the service, from AWS's published
+/// (the order the catalog publishes them in, which is not a sort of the names: the patch
+/// roll-up precedes the per-patch records and the Windows role inventory precedes the
+/// registry one). Written out here independently of the service, from AWS's published
 /// inventory catalog: the five the model's own doc names
 /// (`smithy_query(query="doc", shape="InventoryItemSchema", member="TypeName")`: "Default
 /// inventory item types include the following: AWS:AWSComponent, AWS:Application,
@@ -93,13 +95,13 @@ const PUBLISHED_TYPES: [&str; 16] = [
     "AWS:InstanceDetailedInformation",
     PUBLISHED_TYPE,
     "AWS:Network",
-    "AWS:PatchCompliance",
     "AWS:PatchSummary",
+    "AWS:PatchCompliance",
     "AWS:ResourceGroup",
     "AWS:Service",
     "AWS:Tag",
-    "AWS:WindowsRegistry",
     "AWS:WindowsRole",
+    "AWS:WindowsRegistry",
     "AWS:WindowsUpdate",
 ];
 

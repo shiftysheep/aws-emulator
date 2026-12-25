@@ -46,30 +46,30 @@
 //!   ShopifyUpdateDraftOrders, ShopifyCreateOrders, and ShopifyUpdatedOrders"), the
 //!   contact records of the contact centre the service is part of, the outbound CAMPAIGNS
 //!   of that contact centre — one per channel a campaign writes an event on — and the web
-//!   analytics whose clickstream is one of the standard objects above;
+//!   analytics whose clickstream is one of the standard objects above, the user directory
+//!   the customer signs in through, the CASES that contact centre records for a customer,
+//!   and the service's own recommendation of what to do for a profile next;
 //! * the objects are the ones the service's PREDEFINED SEARCH KEYS name, each key being
 //!   the identifier of one source object: `_ctrContactId`, `_marketoLeadId`,
 //!   `_salesforceAccountId`, `_salesforceContactId`, `_salesforceAssetId`,
 //!   `_zendeskUserId`, `_zendeskExternalId`, `_zendeskTicketId`, `_serviceNowSystemId`,
 //!   `_serviceNowIncidentId`, `_segmentUserId`, `_shopifyCustomerId`, `_shopifyOrderId`
-//!   (`SearchProfiles$KeyName`, [`super::PREDEFINED_SEARCH_KEYS`]). Each template's UNIQUE
-//!   key is therefore the predefined key of the object it reads, so a profile an ingested
-//!   object attaches to is afterwards searchable by exactly the key the API publishes for
-//!   that source.
+//!   (`SearchProfiles$KeyName`, [`super::PREDEFINED_SEARCH_KEYS`]). Where that list names a
+//!   key for the object a template reads, that key is the template's UNIQUE key, so a
+//!   profile an ingested object attaches to is afterwards searchable by exactly the key the
+//!   API publishes for that source; a template whose object the list names no key for is
+//!   keyed by that object's own identifier instead.
 //!
 //! A connector template's `TemplateId` is its source application and its source object
-//! joined by a hyphen, and the source object is spelled as that application's own API
-//! spells it — `Salesforce-Account` for an application whose objects are named in upper
-//! camel case, `Zendesk-users` for one whose objects are named in lower case and plural.
-//! * the objects are the ones the service's PREDEFINED SEARCH KEYS name, each key being
-//!   the identifier of one source object: `_ctrContactId`, `_marketoLeadId`,
-//!   `_salesforceAccountId`, `_salesforceContactId`, `_salesforceAssetId`,
-//!   `_zendeskUserId`, `_zendeskExternalId`, `_zendeskTicketId`, `_serviceNowSystemId`,
-//!   `_serviceNowIncidentId`, `_segmentUserId`, `_shopifyCustomerId`, `_shopifyOrderId`
-//!   (`SearchProfiles$KeyName`, [`super::PREDEFINED_SEARCH_KEYS`]). Each template's UNIQUE
-//!   key is therefore the predefined key of the object it reads, so a profile an ingested
-//!   object attaches to is afterwards searchable by exactly the key the API publishes for
-//!   that source.
+//! joined by a hyphen, and each half is spelled as its OWN API spells it rather than as
+//! prose names it: the application as the service's own connector type writes it —
+//! `Salesforce`, `Marketo`, `Zendesk`, `Servicenow`, `S3`
+//! (`smithy_query(query="shape", shape="SourceConnectorType")`), so `Servicenow` and not
+//! `ServiceNow` — and the object as that application's API names it: `Salesforce-Account`
+//! for an application whose objects are named in upper camel case, `Zendesk-users` and
+//! `Marketo-leads` for ones whose objects are collections named in lower case, and
+//! `Servicenow-sys_user` for one whose objects are database tables named in lower snake
+//! case.
 //!
 //! The FIELD and KEY maps each template carries, and the timestamp format each source
 //! writes, are this emulator's own rendering of those pairs: AWS's published template
@@ -242,8 +242,11 @@ const CATALOG_CURSOR_WIDTH: usize = 6;
 /// entries, so it is stated here as one list. The standard object types the service
 /// defines come first, with the connector template of the web analytics clickstream
 /// published beside the standard object that clickstream feeds and the contact of the
-/// contact centre closing them; the campaign channels follow; and the remaining connector
-/// templates close the catalog, each application's objects together.
+/// contact centre closing them; the campaign channels follow; and the connector templates
+/// close the catalog, mostly an application's objects together but not always — the
+/// contact-record variants are published around the other applications' objects rather
+/// than in one run — with the user directory, the contact centre's cases and the service's
+/// own recommendation last.
 const CATALOG_ORDER: &[&str] = &[
     "_profile",
     "_asset",
@@ -269,20 +272,26 @@ const CATALOG_ORDER: &[&str] = &[
     "Campaign-WhatsApp",
     "Campaign-WebNotification",
     "Campaign-Orchestration",
-    "Marketo-Lead",
+    "Campaign-Task",
     "Salesforce-Account",
     "Salesforce-Asset",
     "Salesforce-Contact",
     "Segment-Identify",
     "Zendesk-users",
     "Zendesk-tickets",
+    "CTR-AutoAssociateOnly",
     "CTR",
+    "Marketo-leads",
+    "Servicenow-sys_user",
+    "Servicenow-task",
+    "Servicenow-incident",
     "CTR-NoInferred",
-    "ServiceNow-Incident",
-    "ServiceNow-System_User",
     "Shopify-Customer",
     "Shopify-DraftOrder",
     "Shopify-Order",
+    "Cognito-attributes",
+    "Connect-case",
+    "Recommendation",
 ];
 
 /// The template `template_id` names, or `None` for an identifier the service publishes no
@@ -664,6 +673,29 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
             ("_phone", &["PROFILE"], &["customerEndpoint.Address"]),
         ],
     },
+    // The TASK a campaign raises for an agent to work through: a campaign event like the
+    // channels beside it, except that it reaches the customer through a person rather than
+    // an endpoint of the customer's, so it carries no endpoint address to map.
+    TemplateSpec {
+        template_id: "Campaign-Task",
+        source_name: "Campaign",
+        source_object: "Task",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "campaignId",
+                "Attributes.CampaignId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "contactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+        ],
+        keys: &[("_ctrContactId", &["UNIQUE"], &["contactId"])],
+    },
     TemplateSpec {
         template_id: "Campaign-Telephony",
         source_name: "Campaign",
@@ -745,11 +777,63 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
             ("_phone", &["PROFILE"], &["customerEndpoint.Address"]),
         ],
     },
+    // The users of the directory the customer signs in through: the directory's own
+    // attribute names, the subject naming one user, and the person's name, email and
+    // telephone number as that user holds them. A user IDENTIFIES a person, so a user that
+    // matches no profile has one to create.
+    TemplateSpec {
+        template_id: "Cognito-attributes",
+        source_name: "Cognito",
+        source_object: "attributes",
+        allow_profile_creation: true,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        fields: &[
+            (
+                "sub",
+                "Attributes.CognitoSubject",
+                super::CONTENT_TYPE_STRING,
+            ),
+            ("given_name", "FirstName", CONTENT_TYPE_NAME),
+            ("family_name", "LastName", CONTENT_TYPE_NAME),
+            ("email", "EmailAddress", CONTENT_TYPE_EMAIL_ADDRESS),
+            ("phone_number", "PhoneNumber", CONTENT_TYPE_PHONE_NUMBER),
+        ],
+        keys: &[
+            ("_cognitoSubject", &["UNIQUE"], &["sub"]),
+            ("_email", &["PROFILE"], &["email"]),
+        ],
+    },
+    // The cases the contact centre records for a customer: `_caseId` is the predefined key
+    // naming one case, and the customer a case was raised for is the profile it attaches
+    // to, so a case that matches no profile infers none.
+    TemplateSpec {
+        template_id: "Connect-case",
+        source_name: "Connect",
+        source_object: "case",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        fields: &[
+            ("caseId", "Attributes.CaseId", super::CONTENT_TYPE_STRING),
+            ("title", "Attributes.CaseTitle", super::CONTENT_TYPE_STRING),
+            ("status", "Attributes.CaseStatus", super::CONTENT_TYPE_STRING),
+            (
+                "customerId",
+                "Attributes.CaseCustomerId",
+                super::CONTENT_TYPE_STRING,
+            ),
+        ],
+        keys: &[
+            ("_caseId", &["UNIQUE", "CASE"], &["caseId"]),
+            (super::KEY_PROFILE_ID, &["PROFILE"], &["customerId"]),
+        ],
+    },
     // The contact records of the contact centre: `_ctrContactId` is the predefined key
     // naming one contact, and the customer's endpoint is the number it reached the centre
-    // from. The pair of templates differs only in whether a record that matches no profile
-    // infers one, which is what the second identifier states. The source the service names
-    // for both is the contact trace record itself.
+    // from. The three templates differ only in what a record that matches no profile does:
+    // the plain one infers a profile, the auto-associate-only one looks an existing profile
+    // up by that endpoint without ever inferring one, and the no-inferred one maps the
+    // endpoint onto the profile it is already associated with. The source the service names
+    // for all three is the contact trace record itself.
     TemplateSpec {
         template_id: "CTR",
         source_name: "CTR",
@@ -777,6 +861,39 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
         keys: &[
             ("_ctrContactId", &["UNIQUE"], &["ContactId"]),
             ("_phone", &["PROFILE"], &["CustomerEndpoint.Address"]),
+        ],
+    },
+    TemplateSpec {
+        template_id: "CTR-AutoAssociateOnly",
+        source_name: "CTR",
+        source_object: "CTR",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "ContactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "CustomerEndpoint.Address",
+                "PhoneNumber",
+                CONTENT_TYPE_PHONE_NUMBER,
+            ),
+            (
+                "SystemEndpoint.Address",
+                "Attributes.SystemEndpoint",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "InitiationMethod",
+                "Attributes.InitiationMethod",
+                super::CONTENT_TYPE_STRING,
+            ),
+        ],
+        keys: &[
+            ("_ctrContactId", &["UNIQUE"], &["ContactId"]),
+            ("_phone", &["LOOKUP_ONLY"], &["CustomerEndpoint.Address"]),
         ],
     },
     TemplateSpec {
@@ -809,9 +926,9 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
         ],
     },
     TemplateSpec {
-        template_id: "Marketo-Lead",
+        template_id: "Marketo-leads",
         source_name: "Marketo",
-        source_object: "Lead",
+        source_object: "leads",
         allow_profile_creation: true,
         timestamp_format: "yyyy-MM-dd'T'HH:mm:ss'Z'",
         fields: &[
@@ -825,6 +942,37 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
             ("_marketoLeadId", &["UNIQUE"], &["id"]),
             ("_email", &["PROFILE"], &["email"]),
             ("_phone", &["SECONDARY"], &["phone"]),
+        ],
+    },
+    // The service's own recommendation of what to do for a profile next: the source is the
+    // service itself, so the template reads the recommendation it produced for a profile the
+    // domain already holds rather than another application's object.
+    TemplateSpec {
+        template_id: "Recommendation",
+        source_name: "CustomerProfiles",
+        source_object: "Recommendation",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        fields: &[
+            (
+                "recommendationId",
+                "Attributes.RecommendationId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "recommendationType",
+                "Attributes.RecommendationType",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "profileId",
+                "Attributes.RecommendationProfileId",
+                super::CONTENT_TYPE_STRING,
+            ),
+        ],
+        keys: &[
+            ("_recommendationId", &["UNIQUE"], &["recommendationId"]),
+            (super::KEY_PROFILE_ID, &["PROFILE"], &["profileId"]),
         ],
     },
     TemplateSpec {
@@ -917,10 +1065,13 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
             ("_email", &["PROFILE"], &["traits.email"]),
         ],
     },
+    // The tables of the service-management application, each named as that application's own
+    // database names it: the incident, the task it is one kind of, and the system user a
+    // record was opened by or for.
     TemplateSpec {
-        template_id: "ServiceNow-Incident",
-        source_name: "ServiceNow",
-        source_object: "Incident",
+        template_id: "Servicenow-incident",
+        source_name: "Servicenow",
+        source_object: "incident",
         allow_profile_creation: false,
         timestamp_format: "yyyy-MM-dd HH:mm:ss",
         fields: &[
@@ -951,9 +1102,9 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
         ],
     },
     TemplateSpec {
-        template_id: "ServiceNow-System_User",
-        source_name: "ServiceNow",
-        source_object: "System_User",
+        template_id: "Servicenow-sys_user",
+        source_name: "Servicenow",
+        source_object: "sys_user",
         allow_profile_creation: true,
         timestamp_format: "yyyy-MM-dd HH:mm:ss",
         fields: &[
@@ -970,6 +1121,39 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
         keys: &[
             ("_serviceNowSystemId", &["UNIQUE"], &["sys_id"]),
             ("_email", &["PROFILE"], &["email"]),
+        ],
+    },
+    TemplateSpec {
+        template_id: "Servicenow-task",
+        source_name: "Servicenow",
+        source_object: "task",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd HH:mm:ss",
+        fields: &[
+            (
+                "sys_id",
+                "Attributes.ServiceNowTaskId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "number",
+                "Attributes.ServiceNowTaskNumber",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "short_description",
+                "Attributes.ServiceNowTaskDescription",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "opened_by",
+                "Attributes.ServiceNowSystemId",
+                super::CONTENT_TYPE_STRING,
+            ),
+        ],
+        keys: &[
+            ("_caseId", &["UNIQUE", "CASE"], &["sys_id"]),
+            ("_serviceNowSystemId", &["PROFILE"], &["opened_by"]),
         ],
     },
     TemplateSpec {

@@ -636,3 +636,189 @@ fn a_lex_resource_policy_is_identified_by_the_resource_it_is_attached_to() {
         );
     }
 }
+
+/// RULE: the property that DESIGNATES the variant a resource is created as — the FIFO
+/// designator of a queue or a topic — is create-only, so a declaration that states it, stops
+/// stating it or states it differently asks for a resource the one that exists cannot become,
+/// which CloudFormation RECREATES.
+///
+/// The rows span what the rule generalises over: both types that publish such a designator
+/// ([`fifo_variant_property`], the one reading of which property that is), both directions of
+/// the toggle (stated and no longer stated) and the value either way, plus a type with no
+/// variant to designate at all.
+#[test]
+fn the_designator_of_a_resources_variant_recreates_it() {
+    // (case, the type, the declaration, whether the designator is among the properties whose
+    // change recreates the resource)
+    let rows: &[(&str, &str, Value, Option<&str>)] = &[
+        (
+            "a queue declared FIFO",
+            SQS_QUEUE,
+            ::serde_json::json!({ "FifoQueue": true, "VisibilityTimeout": 30 }),
+            Some("FifoQueue"),
+        ),
+        (
+            "a queue that declares the designator no longer",
+            SQS_QUEUE,
+            ::serde_json::json!({ "VisibilityTimeout": 30 }),
+            Some("FifoQueue"),
+        ),
+        (
+            "a queue declared standard by stating the designator false",
+            SQS_QUEUE,
+            ::serde_json::json!({ "FifoQueue": false }),
+            Some("FifoQueue"),
+        ),
+        (
+            "a topic declared FIFO",
+            SNS_TOPIC,
+            ::serde_json::json!({ "FifoTopic": true, "DisplayName": "a topic" }),
+            Some("FifoTopic"),
+        ),
+        (
+            "a topic that declares the designator no longer",
+            SNS_TOPIC,
+            ::serde_json::json!({ "DisplayName": "a topic" }),
+            Some("FifoTopic"),
+        ),
+        (
+            "a type with no variant to designate",
+            SQS_QUEUE_POLICY,
+            ::serde_json::json!({ "PolicyDocument": { "Statement": [] } }),
+            None,
+        ),
+    ];
+    for (case, resource_type, properties, designator) in rows {
+        let variant = fifo_variant_property(resource_type);
+        assert_eq!(
+            variant, *designator,
+            "case {case:?}: expected the designator {designator:?}, got {variant:?}"
+        );
+        let recreating = replacing_properties(resource_type, properties);
+        match designator {
+            Some(property) => assert!(
+                recreating.iter().any(|named| named == property),
+                "case {case:?}: expected {property} among the properties whose change \
+                 recreates the resource, got {recreating:?}"
+            ),
+            None => assert!(
+                !recreating.iter().any(|named| named.starts_with("Fifo")),
+                "case {case:?}: expected no designator among {recreating:?}"
+            ),
+        }
+    }
+}
+
+/// What `expression` resolves to in a scope whose `Conditions` section is `conditions`, for the
+/// tests about an expression that reads another expression's value.
+fn resolved(expression: &Value, conditions: &Value) -> Option<String> {
+    let stack = StackScope {
+        region: "us-east-1",
+        stack_name: "a-stack",
+        stack_id: "a-stack-id",
+        notification_arns: &[],
+    };
+    let parameters = BTreeMap::new();
+    let parameter_types = BTreeMap::new();
+    let resources = BTreeMap::new();
+    let mappings = Value::Null;
+    let imports = BTreeMap::new();
+    let stack_outputs = crate::state::stack_outputs::Values::new();
+    let scope = Scope {
+        stack,
+        parameters: &parameters,
+        parameter_types: &parameter_types,
+        resources: &resources,
+        mappings: &mappings,
+        conditions,
+        imports: &imports,
+        stack_outputs: &stack_outputs,
+        availability_zones: None,
+    };
+    let mut budget = Budget::new();
+    text(expression, &scope, 0, &mut budget)
+}
+
+/// RULE: an element of a LIST that resolves to `AWS::NoValue` is REMOVED from the list, and the
+/// functions that read a list read the remaining elements; an element that resolves to nothing
+/// for any OTHER reason leaves the whole expression unresolved.
+///
+/// The rows span what the rule generalises over: WHERE the removal is spelled (the pseudo
+/// parameter itself, an `Fn::If` that chooses it, an `Fn::If` nested in one), WHICH position it
+/// is in (first, middle, last), how many elements are removed (one, several, all of them), the
+/// function reading the list (`Fn::Join`, which joins what is left, and `Fn::Select`, whose
+/// index counts what is left), and the element that resolves to nothing for another reason.
+#[test]
+fn an_element_resolving_to_no_value_is_removed_from_the_list() {
+    // A condition section with one condition of each truth value, so a row can choose a branch.
+    let conditions = ::serde_json::json!({
+        "Always": { "Fn::Equals": ["same", "same"] },
+        "Never": { "Fn::Equals": ["one", "another"] },
+    });
+    let no_value = ::serde_json::json!({ "Ref": NO_VALUE });
+    // (case, the expression, what it resolves to)
+    let rows: &[(&str, Value, Option<&str>)] = &[
+        (
+            "a conditional head that resolves to no value",
+            ::serde_json::json!({ "Fn::Join": ["-", [
+                { "Fn::If": ["Never", "head", no_value] },
+                "tail",
+            ]]}),
+            Some("tail"),
+        ),
+        (
+            "the same conditional element with its condition holding",
+            ::serde_json::json!({ "Fn::Join": ["-", [
+                { "Fn::If": ["Always", "head", no_value] },
+                "tail",
+            ]]}),
+            Some("head-tail"),
+        ),
+        (
+            "the pseudo parameter written out in the middle of the list",
+            ::serde_json::json!({ "Fn::Join": ["-", ["head", no_value, "tail"]]}),
+            Some("head-tail"),
+        ),
+        (
+            "a removal in the last position",
+            ::serde_json::json!({ "Fn::Join": ["-", ["head", no_value]]}),
+            Some("head"),
+        ),
+        (
+            "two removals in one list",
+            ::serde_json::json!({ "Fn::Join": ["-", [no_value, "only", no_value]]}),
+            Some("only"),
+        ),
+        (
+            "every element removed, which joins nothing",
+            ::serde_json::json!({ "Fn::Join": ["-", [no_value, no_value]]}),
+            Some(""),
+        ),
+        (
+            "a removal chosen by an Fn::If nested in an Fn::If",
+            ::serde_json::json!({ "Fn::Join": [".", [
+                "head",
+                { "Fn::If": ["Always", { "Fn::If": ["Never", "deep", no_value] }, "other"] },
+            ]]}),
+            Some("head"),
+        ),
+        (
+            "Fn::Select, whose index counts the elements that are left",
+            ::serde_json::json!({ "Fn::Select": ["0", [no_value, "second"]]}),
+            Some("second"),
+        ),
+        (
+            "an element that resolves to nothing for another reason",
+            ::serde_json::json!({ "Fn::Join": ["-", [{ "Ref": "NoSuchResource" }, "tail"]]}),
+            None,
+        ),
+    ];
+    for (case, expression, expected) in rows {
+        let actual = resolved(expression, &conditions);
+        assert_eq!(
+            actual.as_deref(),
+            *expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+}

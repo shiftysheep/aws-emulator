@@ -136,6 +136,17 @@ const ACME_WRITE_REQUEST_RATE: f64 = 20.0;
 /// where it is built, and is replaced the moment that row's own figure can be sourced.
 const ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE: f64 = 1.0;
 
+/// The requests per second ACM publishes the rate of an ORDER-READING operation an ACME
+/// endpoint serves on behalf of a certificate authority at.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this rate for the order
+/// read of that sub-class (`L-E5BD64C4`). The endpoint's order operations are published at a
+/// figure of their own rather than at the rate its certificate operations carry
+/// ([`ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE`]), so the order LISTING of the same sub-class
+/// carries this one, marked where it is built, and is replaced the moment its own figure can
+/// be sourced.
+const ACME_ORDER_READ_REQUEST_RATE: f64 = 25.0;
+
 /// The requests per second ACM publishes the rate of the ACCOUNT-KEY change of an ACME
 /// endpoint at.
 ///
@@ -160,9 +171,12 @@ const ACME_ACCOUNT_KEY_REQUEST_RATE: f64 = ACME_WRITE_REQUEST_RATE;
 /// endpoint update (`L-8849A1A8`), the domain-validation create (`L-74BB4A99`), the
 /// certificate revocation an ACME endpoint serves for a public CA (`L-4C8B8B5F`), the
 /// endpoint's NEW-ORDER request for that same CA (`L-201D91CA`), the external-account-binding
-/// create (`L-E8DE0414`) and the `CreateTimeStamp` throttle (`L-274E3CDD`, whose own
+/// create (`L-E8DE0414`), the domain-validation DELETE (`L-A1BB525F`), the order READ the
+/// endpoint serves for a public CA (`L-E5BD64C4`) and the `CreateTimeStamp` throttle
+/// (`L-274E3CDD`, whose own
 /// published sentence that evidence states too) are the rows whose own figure the evidence
-/// behind this catalog states, and each of the others carries the figure of its own
+/// behind this catalog states, and each of the others — the order LISTING of that same
+/// sub-class (`L-B54E258B`) with them — carries the figure of its own
 /// sub-class, marked where it is built. The account-reading rate (`L-12943EEB`), the
 /// endpoint-listing rate (`L-EF1F514F`), the second rate of an operation served for a
 /// certificate authority (`L-67CE8F15`), the domain-validation read (`L-A7EF109F`) and the
@@ -250,6 +264,11 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // The endpoint UPDATE, the row of the write sub-class whose own rate that evidence
         // states.
         acm_api_request_rate("UpdateAcmeEndpoint", ACME_WRITE_REQUEST_RATE).code("L-8849A1A8"),
+        // The DOMAIN-VALIDATION delete, published at the rate the evidence behind this
+        // catalog states for its own code — the figure that evidence states for the
+        // domain-validation create too, rather than the one the endpoint's other writes
+        // carry.
+        acm_api_request_rate("DeleteAcmeDomainValidation", 5.0).code("L-A1BB525F"),
         // The two WRITE operations of the external-account-binding sub-class, each
         // published under the code the evidence behind this catalog states the operation
         // of, at the rate the endpoint's writes are published at.
@@ -261,6 +280,14 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // published at.
         acm_api_request_rate("DescribeAcmeDomainValidation", ACME_READ_REQUEST_RATE)
             .code("L-A7EF109F"),
+        // The ORDER LISTING an ACME endpoint serves for a public CA, published under the
+        // code the evidence behind this catalog states the operation and the CA kind of. It
+        // states no figure of its own for the row, so the row carries the rate that
+        // endpoint's ORDER reads are published at ([`ACME_ORDER_READ_REQUEST_RATE`]) rather
+        // than the figure its certificate operations carry, and is replaced the moment this
+        // code's own figure can be sourced.
+        acm_ca_request_rate("ListOrders", "Public CA", ACME_ORDER_READ_REQUEST_RATE)
+            .code("L-B54E258B"),
         acm_api_request_rate("RevokeAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
             .code("L-C71B9553"),
         // The domain-validation LISTING, the row of the read sub-class the recorded
@@ -268,6 +295,11 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // published at.
         acm_api_request_rate("ListAcmeDomainValidations", ACME_READ_REQUEST_RATE)
             .code("L-DD60D132"),
+        // The ORDER READ an ACME endpoint serves for a public CA, the row of that sub-class
+        // whose name, CA kind, window, call count, sentence, adjustability and own rate the
+        // evidence behind this catalog states member for member.
+        acm_ca_request_rate("GetOrder", "Public CA", ACME_ORDER_READ_REQUEST_RATE)
+            .code("L-E5BD64C4"),
         // The external-account-binding CREATE, the row of the write sub-class whose name,
         // window, call count, sentence, adjustability and own rate the evidence behind this
         // catalog states member for member — the rate that sub-class is published at.

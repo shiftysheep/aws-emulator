@@ -365,6 +365,11 @@ pub use vended_log_dispatch::*;
 mod delivery_destination_policy;
 pub use delivery_destination_policy::*;
 
+/// What ANOTHER service's clock owes the groups of this store, handed over where the consumer
+/// WATCHING a group reads it.
+mod owed_source_deliveries;
+pub use owed_source_deliveries::*;
+
 /// How a refusal about a PAIR of input parameters is worded, for every pair this service
 /// checks across two members.
 pub mod parameter_pairs;
@@ -372,6 +377,10 @@ pub mod parameter_pairs;
 /// What a request's member COLLECTION has to hold beyond the size the model declares: the
 /// entries of a set that each name a separate thing, and the keys a removal acts on.
 pub mod member_collections;
+
+/// Why this service would refuse a value naming a log group by its NAME OR ITS ARN, at the
+/// member a read names the groups it reports on by ([`log_group_identifiers`]).
+pub mod log_group_identifiers;
 
 /// Whether the CALLER's own identity-based IAM policies allow the action an operation whose
 /// model declares `AccessDeniedException` asks to perform.

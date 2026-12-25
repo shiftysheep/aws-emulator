@@ -17,6 +17,14 @@
 //! iterator is the position this call addresses: a request that is wrong in both ways
 //! is refused over the iterator, which is the fault a caller has to fix first.
 //!
+//! The change records are served only to a caller the policies in force ADMIT: the
+//! stream's own resource-based policy and the caller's identity-based policies are
+//! evaluated for `dynamodb:GetRecords` on the ARN of the stream the iterator names,
+//! before any record is read, and a caller neither admits is refused
+//! `AccessDeniedException` ([`crate::state::authorization`]). The action is this call's
+//! own: a document that admits the sibling reads of a stream without admitting this one
+//! does not authorize it, because each action is granted on its own.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -210,7 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The iterator handed in is NOT consumed or advanced: a shard iterator names
         // an immutable position, so replaying one re-reads the same records. What this
         // call mints is the NEXT position's token, which the spec says it returns.
-        let _ = ctx;
+        //
+        // WHO this request speaks for, resolved before this service's store is locked:
+        // the STS and IAM stores are never reached while this service's guard is held.
+        let caller = crate::state::authorization::request_caller(&*self.engine, ctx);
+        let action = crate::state::authorization::action(ctx, Self::NAME);
         let now = std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetRecordsErrorModeled::InternalServerError(InternalServerError {
@@ -261,6 +273,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_some_and(|limit| limit > crate::state::MAX_GET_RECORDS_LIMIT)
         {
             return Err(limit_above_ceiling());
+        }
+
+        // Whether the policies in force let this caller read the change records of the
+        // stream the iterator names, decided BEFORE a record is read: the resource is
+        // that stream, so its own document and the caller's identity-based documents are
+        // read for its ARN.
+        if let Some(denial) = crate::state::authorization::stream_denial(
+            &caller,
+            &action,
+            &cursor.stream_arn,
+            guard
+                .stream(&cursor.stream_arn)
+                .and_then(|stream| stream.resource_policy.as_ref()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
 
         // `Limit`'s declared range (1..) is enforced at the boundary and its upper

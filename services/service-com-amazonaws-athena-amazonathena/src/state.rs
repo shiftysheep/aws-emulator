@@ -129,6 +129,11 @@ pub mod sql_walk;
 /// The Python engine a notebook calculation runs on, and the bounds it is held to.
 pub mod calculation_engine;
 
+/// The task one submitted calculation RUNS on, which the submission starts and does not wait
+/// for.
+mod calculation_run;
+pub use calculation_run::*;
+
 /// Where the SQL a calculation's own Spark session submits is planned and run.
 mod calculation_session_sql;
 pub use calculation_session_sql::*;
@@ -195,6 +200,15 @@ pub use sessions::*;
 /// Where a session's Spark driver output is delivered, and what it carries.
 mod session_logs;
 pub use session_logs::*;
+
+/// Where that same driver output is published as objects, for a session whose monitoring
+/// configuration asks for Amazon S3 log delivery.
+mod session_s3_logs;
+pub use session_s3_logs::*;
+
+/// The Apache Spark framework's own logging, as a session's driver writes it.
+mod spark_driver_log;
+pub use spark_driver_log::*;
 
 /// The interface one session serves, and the ARN that addresses it.
 mod session_dashboards;

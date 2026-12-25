@@ -58,7 +58,15 @@ const PUBLISHED_RULES: [PublishedRule; 6] = [
     PublishedRule {
         provider: "CodeBuild",
         required: &["ProjectName"],
-        optional: &["EnvironmentVariables"],
+        optional: &[
+            "EnvironmentVariables",
+            "EnvironmentExportedVariables",
+            "BuildspecOverride",
+            "PrimarySource",
+            "BatchEnabled",
+            "CombineArtifacts",
+            "ServiceRoleArnOverride",
+        ],
     },
     PublishedRule {
         provider: "Commands",
@@ -232,18 +240,18 @@ async fn every_published_rule_type_is_reported_with_its_configuration_properties
             );
         }
 
-        // `RuleType$inputArtifactDetails` is a REQUIRED member whose two counts are
-        // modelled `@range(min: 0, max: 5)`.
-        let artifacts = &rule_type["inputArtifactDetails"];
-        let count = |member: &str| {
-            artifacts[member]
-                .as_i64()
-                .unwrap_or_else(|| panic!("case {case:?}: {member} is an integer, got {artifacts}"))
-        };
-        let (minimum, maximum) = (count("minimumCount"), count("maximumCount"));
+        // `RuleType$inputArtifactDetails` carries each provider's own published counts;
+        // which counts those are is pinned, entry by entry, in
+        // `published_rule_type_detail`, and the law that a PUBLISHED count is reported
+        // rather than cut down to the bound a submitted one is held to in
+        // `published_rule_type_publication` — so this suite, which is about a rule type's
+        // configuration parameters, asserts nothing about them.
+
+        // `RuleType$settings` is reported by every entry, carrying the links that entry
+        // publishes and nothing else.
         assert!(
-            (0..=5).contains(&minimum) && (0..=5).contains(&maximum) && minimum <= maximum,
-            "case {case:?}: unexpected inputArtifactDetails, got {artifacts}"
+            rule_type["settings"].is_object(),
+            "case {case:?}: every published rule type reports its settings, got {rule_type}"
         );
     }
 

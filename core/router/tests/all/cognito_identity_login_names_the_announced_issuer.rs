@@ -10,11 +10,12 @@
 //!
 //! The RULE the rows assert, one level above the recorded case:
 //!
-//! > A user pool's token issuer is its PROVIDER NAME —
-//! > `https://cognito-idp.<region>.<domain>/<UserPoolId>` — and that issuer is the value an
-//! > identity pool matches a `Logins` provider name against: the issuer read off the minted
-//! > token, without its scheme, is that documented key, while a name that is not an issuer of
-//! > that pool — the documented form of another Region, or the pool's own issuer host under
+//! > A user pool's token issuer is the base this emulator SERVES its OpenID Connect documents
+//! > at — the endpoint the pool was created through with the pool's id as the path — and an
+//! > identity pool matches a `Logins` provider name against every name of that one pool: the
+//! > issuer read off the minted token, without its scheme, and the pool's documented provider
+//! > name `cognito-idp.<region>.<domain>/<UserPoolId>`. A name that is not an issuer of that
+//! > pool — the documented form of another Region, or the pool's own issuer host under
 //! > another pool's id — names no pool of this one, and the login presented under it is
 //! > refused.
 //!
@@ -238,12 +239,12 @@ fn an_identity_pool_admits_the_login_its_user_pools_issuer_names() {
                 .expect("an id token carries a string iss claim")
                 .to_string();
 
-            // The issuer the pool names is its PROVIDER NAME — the documented regional host of
-            // its Region with the pool's id as the whole path — which is the key AWS documents
-            // for a `Logins` entry; the documents under it are SERVED on the endpoint of this
-            // emulator the create reached.
+            // The issuer the pool names is the base this emulator SERVES its documents at —
+            // the endpoint of this emulator the create reached, with the pool's id as the whole
+            // path — and a `Logins` entry keyed by the pool's documented provider name, the key
+            // AWS documents, names the same pool.
             let served_base = format!("https://127.0.0.1:9297/{user_pool_id}");
-            let expected = format!("https://cognito-idp.{REGION}.amazonaws.com/{user_pool_id}");
+            let expected = served_base.clone();
             assert_eq!(
                 announced, expected,
                 "the pool must name iss {expected:?}, got {announced:?}"

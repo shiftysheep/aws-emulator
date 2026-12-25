@@ -379,29 +379,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .map(crate::state::s3_revision::awaits_fetch);
 
-        // The EC2 tag selectors the deployment group carries, read under the store
-        // guard and then released: the instances they name belong to Amazon EC2,
-        // so the fleet is RESOLVED from that service below with this service's
-        // store unlocked — the two stores are never held at once, exactly as a
-        // group's `ecsServices` are loaded (`crate::state::ec2_fleet`). A request
-        // naming no such group resolves no selector, and is answered for the
+        // The EC2 tag selectors the deployment group carries, and the Auto Scaling
+        // groups it deploys to, read under the store guard and then released: the
+        // instances BOTH name belong to other services, so the fleet is RESOLVED
+        // from them below with this service's store unlocked — the two stores are
+        // never held at once, exactly as a group's `ecsServices` are loaded
+        // (`crate::state::ec2_fleet`, `crate::state::auto_scaling_groups`). A
+        // request naming no such group resolves no selector, and is answered for the
         // resource it named inside.
-        let ec2_selectors = crate::state::with_state(&*self.engine, |state| {
-            state
-                .applications
-                .get(&application_name)
-                .and_then(|application| {
-                    application.deployment_groups.get(&deployment_group_name)
-                })
-                .map(crate::state::ec2_fleet::selectors_of)
-        })
-        .flatten()
-        .unwrap_or_default();
+        let (ec2_selectors, group_auto_scaling_groups) =
+            crate::state::with_state(&*self.engine, |state| {
+                state
+                    .applications
+                    .get(&application_name)
+                    .and_then(|application| {
+                        application.deployment_groups.get(&deployment_group_name)
+                    })
+                    .map(|group| {
+                        (
+                            crate::state::ec2_fleet::selectors_of(group),
+                            group.auto_scaling_groups.clone(),
+                        )
+                    })
+            })
+            .flatten()
+            .unwrap_or_default();
         // The RUNNING instances of the account those selectors take in: the fleet
         // this deployment deploys to, as the service that owns instances reports
         // it right now.
         let ec2_fleet =
             crate::state::ec2_fleet::selected_instances(ctx, &region, &ec2_selectors).await;
+        // And the instances the group's Auto Scaling groups HOLD, read from the
+        // service that owns those groups: an Auto Scaling group names its own
+        // membership, and CodeDeploy deploys to the instances it is holding in
+        // service ([`crate::state::auto_scaling_groups::member_instances`]).
+        let auto_scaling_fleet = crate::state::auto_scaling_groups::member_instances(
+            &*self.engine,
+            &group_auto_scaling_groups,
+        );
 
         let outcome = crate::state::with_state(&*self.engine, |state| {
             let Some(application) = state.applications.get(&application_name) else {
@@ -435,8 +450,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let group_style = group.deployment_style.clone();
             let group_id = group.deployment_group_id.clone();
             // The Auto Scaling groups the deployment's own suspensions would act
-            // on, which are the group's.
+            // on, which are the group's, and the options the deployment INHERITS
+            // from it where the request states none of its own.
             let group_auto_scaling_groups = group.auto_scaling_groups.clone();
+            let group_ec2_deployment_options = group.ec2_deployment_options.clone();
             // A deployment group runs ONE deployment at a time: while a
             // deployment of this group has not reached an outcome, a second one
             // is refused rather than started beside it. `with_state` has brought
@@ -461,7 +478,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The targets this deployment group resolves, which is what decides
             // the terminal status the clock owes the deployment, and what the
             // deployment reports as its targets from here on.
-            let mut targets = crate::state::deployment_targets(state, group, &ec2_fleet);
+            let mut targets =
+                crate::state::deployment_targets(state, group, &ec2_fleet, &auto_scaling_fleet);
             // What this deployment owes the original environment: a blue/green
             // group that terminates its instances holds the deployment open for
             // the wait it configured.
@@ -722,7 +740,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 auto_rollback_configuration,
                 target_instances: input.target_instances,
                 override_alarm_configuration: input.override_alarm_configuration,
-                ec2_deployment_options: input.ec2_deployment_options,
+                // The options that control how this deployment manages the group's
+                // Auto Scaling groups: the ones the REQUEST states, else the ones
+                // the deployment group is configured with — a deployment that
+                // states none runs under its group's, so a read of it reports the
+                // processes it will suspend either way.
+                ec2_deployment_options: input
+                    .ec2_deployment_options
+                    .or(group_ec2_deployment_options),
                 // The priority this request asked the deployment to run at, or
                 // the one the service records for a request that named none
                 // (`crate::state::DEPLOYMENT_PRIORITY_NORMAL`), so every

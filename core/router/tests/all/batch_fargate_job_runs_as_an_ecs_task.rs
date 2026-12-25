@@ -241,6 +241,35 @@ async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
     text
 }
 
+/// One Amazon EC2 call that is NOT required to succeed, answered as (status, body text) — the
+/// shape a teardown takes, where a resource the finished run still holds is a refusal to look
+/// again after rather than a failure.
+async fn ec2_attempt(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
+    let mut body = format!("Action={}&Version=2016-11-15", form_encode(action));
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(&form_encode(name));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("ec2.{REGION}.amazonaws.com"))
+        .header("authorization", authorization("ec2"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Bytes::from(body))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(response.body()).to_string();
+    (status, text)
+}
+
 /// The network this suite's compute environments place their tasks in: one VPC with an attached
 /// internet gateway, a subnet whose route table sends the default route to that gateway (so a
 /// task given a public address reaches the registry), a subnet with no route off the VPC at all,
@@ -867,11 +896,12 @@ async fn the_output_a_placed_jobs_container_writes_is_in_the_stream_it_reports()
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
-    // And the estate the job ran in can be TORN DOWN once it has: the stream a client holds
-    // the name of is deletable, and nothing the run created still holds a place in the network
-    // it ran in — the elastic network interface Amazon ECS created for the task is torn down
-    // WITH the task (`Attachment$status` reaches `DELETED`), so by the time the job reports a
-    // terminal status the address it held is back in its subnet and the subnet itself can go.
+    // And the estate the job ran in can be TORN DOWN once it has: the stream a client holds the
+    // name of is deletable, and the place the run took in the network it ran in is given back —
+    // the elastic network interface Amazon ECS created for the task is torn down WITH that task
+    // (`Attachment$status` reaches `DELETED`), which is the compute plane's own step and trails
+    // the exit the JOB's end is (the job settles on the status its container exited with), so the
+    // subnet's own deletion is looked at again until nothing of the run holds an address in it.
     logs(
         &router,
         case,
@@ -895,9 +925,18 @@ async fn the_output_a_placed_jobs_container_writes_is_in_the_stream_it_reports()
             .iter()
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
-        // The helper asserts the 200 itself, quoting Amazon EC2's own refusal when a resource
-        // of the finished run still holds the one it names.
-        let _ = resource;
-        ec2(&router, action, &borrowed).await;
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let (status, text) = ec2_attempt(&router, action, &borrowed).await;
+            if status == 200 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected {resource} to be deletable once nothing of the run holds \
+                 it any more, Amazon EC2 still answers {status} with {text}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
     }
 }

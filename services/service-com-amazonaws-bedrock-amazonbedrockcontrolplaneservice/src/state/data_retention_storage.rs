@@ -45,20 +45,20 @@ pub const STORAGE_DESTINATION_CUSTOMER_MANAGED: &str = "customer_managed";
 /// Required when storageDestination is customer_managed; rejected with ValidationException
 /// when amazon_managed"
 /// (`smithy_query(query="doc",shape="PutProjectDataRetentionStorageRequest",
-/// member="storageConfiguration")`) — in the service's own prose, naming the two members as
-/// prose rather than by their wire spelling. Wholly FIXED text: it carries no part of the
-/// request.
+/// member="storageConfiguration")`) — naming the two members and the enum value by their
+/// MODELLED spelling, beside the three members a configuration carries
+/// (`smithy_query(query="shape",shape="DataRetentionStorageConfiguration")`). Wholly FIXED
+/// text: it carries no part of the request.
 pub const STORAGE_CONFIGURATION_REQUIRED: &str =
-    "You must provide a storage configuration when the storage destination is \
-     customer_managed.";
+    "storageConfiguration with s3BucketArn, kmsKeyArn, and s3BucketOwner is required when \
+     storageDestination is customer_managed.";
 
 /// What a retention storage write answers for an `amazon_managed` destination that carries a
 /// `storageConfiguration` — the other half of the rule [`STORAGE_CONFIGURATION_REQUIRED`]
 /// states, worded as that recorded sentence's own negative, so one rule reads as one pair of
-/// sentences.
+/// sentences naming the same modelled members.
 pub const STORAGE_CONFIGURATION_NOT_SUPPORTED: &str =
-    "You must not provide a storage configuration when the storage destination is \
-     amazon_managed.";
+    "storageConfiguration must not be provided when storageDestination is amazon_managed.";
 
 /// What a project-scoped retention storage operation answers for a `projectIdentifier`
 /// naming the account's DEFAULT project.
@@ -67,12 +67,15 @@ pub const STORAGE_CONFIGURATION_NOT_SUPPORTED: &str =
 /// account in this AWS Region. The default project is not supported; use the account-level
 /// retention storage operations instead"
 /// (`smithy_query(query="doc",shape="PutProjectDataRetentionStorageRequest",
-/// member="projectIdentifier")`) — and it is the account-level operations that serve that
-/// scope, so the refusal states that documented rule and tells the caller where to go,
-/// carrying no part of the request.
+/// member="projectIdentifier")`).
+///
+/// RECORDED behaviour: the corpus records Amazon Bedrock refusing both the write and the read
+/// of that scope with this sentence, which states the documented rule as what the default
+/// project cannot hold and which scope governs it instead. The default project is named by the
+/// literal scope token, so the sentence is wholly FIXED text carrying no part of the request.
 pub const DEFAULT_PROJECT_RETENTION_STORAGE_NOT_SUPPORTED: &str =
-    "The default project is not supported. Use the account-level retention storage \
-     operations instead.";
+    "The default project cannot carry a retention storage configuration; the account scope \
+     applies.";
 
 /// What a retention storage WRITE answers for a project that has been archived.
 ///
@@ -108,6 +111,29 @@ pub const ARCHIVED_PROJECT_RETENTION_STORAGE_NOT_WRITABLE: &str =
 /// the request, so a scope and a provider cannot be read off it.
 pub const RETENTION_STORAGE_CONFIGURATION_NOT_FOUND: &str =
     "No retention storage configuration exists for this scope and provider.";
+
+/// What a retention storage write answers while no applicable approval for a storage-capable
+/// trusted access program of `model_provider` applies to the scope it addresses.
+///
+/// The write "requires applicable project, account, or organization approval for a
+/// storage-capable trusted access program of the provider, with no applicable revocation.
+/// Otherwise, the operation returns ConflictException. Enrollment is not required to save the
+/// configuration" (`smithy_query(query="doc",shape="PutProjectDataRetentionStorage")`), while
+/// the DELETE of the same family is held to no such rule — "you do not need to participate in
+/// the program to delete the configuration"
+/// (`smithy_query(query="doc",shape="DeleteProjectDataRetentionStorage")`) — so this answer
+/// belongs to a write alone.
+///
+/// It reports the thing the request needs and does not have, naming the provider the request
+/// itself carried — the only variable part — and nothing else of it: no project, no account,
+/// no destination.
+#[must_use]
+pub fn retention_storage_not_approved_message(model_provider: &str) -> String {
+    format!(
+        "No applicable approval for a storage-capable trusted access program of \
+         {model_provider} applies to this project."
+    )
+}
 
 /// Which half of the destination/configuration rule a write BREAKS, or `None` for a request
 /// that satisfies it.
@@ -200,6 +226,32 @@ pub fn data_retention_storage_view(
 }
 
 impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
+    /// Whether an applicable approval for a storage-capable trusted access program of
+    /// `model_provider` reaches the project `project_arn`.
+    ///
+    /// The scopes an approval is resolved over are the three the write names — "applicable
+    /// project, account, or organization approval" — and a grant at ANY of them applies to the
+    /// project, since the broader scopes carry the account and its organization. An approval is
+    /// the provider's to grant rather than a preference a scope stores, so a stored enrollment
+    /// is not consulted here: "enrollment is not required to save the configuration".
+    #[must_use]
+    pub fn retention_storage_approval_applies(
+        &self,
+        project_arn: &str,
+        model_provider: &str,
+    ) -> bool {
+        [
+            TrustedAccessEnrollmentScope::Project(project_arn.to_string()),
+            TrustedAccessEnrollmentScope::Account,
+            TrustedAccessEnrollmentScope::Organization,
+        ]
+        .into_iter()
+        .any(|scope| {
+            self.retention_storage_approvals
+                .contains(&(scope, model_provider.to_string()))
+        })
+    }
+
     /// The retention storage record the project `project_arn` holds for `model_provider`, or
     /// `None` while it holds none.
     ///

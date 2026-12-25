@@ -1111,7 +1111,10 @@ const FOREIGN_ENVELOPE_REASON: &str = "invalid payload wrapping schema 31354";
 
 /// The error SHAPE `x-amzn-errortype` names, stripped of the optional `namespace#` prefix
 /// and `:sdk-url` suffix the restJson1 protocol allows around it.
-fn error_shape(reply: &crate::channel_membership::Reply) -> &str {
+///
+/// `pub(crate)` because the sibling suite that pins the scope of a channel flow's callback
+/// reads the answer this emulator does not serve through the same one reader.
+pub(crate) fn error_shape(reply: &crate::channel_membership::Reply) -> &str {
     let shape = reply
         .error_type
         .split('#')

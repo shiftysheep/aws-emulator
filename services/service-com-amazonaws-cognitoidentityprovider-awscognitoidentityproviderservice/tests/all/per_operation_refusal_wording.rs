@@ -53,14 +53,17 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// `ClientId` that names no app client at all: fixed text in full.
 const APP_CLIENT_NOT_FOUND: &str = "User pool client does not exist.";
 
-/// The sentence both pair-addressed domain operations answer when the pair names
-/// a stored pool and a domain name another stored pool holds.
-const DOMAIN_OF_OTHER_POOL: &str = "The domain is not configured for this user pool.";
+/// The sentence both pair-addressed domain operations answer when the pool they
+/// name is not configured with the domain they name: `DeleteUserPoolDomain` for
+/// every name a domain can have that the pool holds no domain under, and
+/// `UpdateUserPoolDomain` for a name another stored pool holds.
+const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
 
 /// The sentence `CreateUserPoolDomain` answers for a name ANOTHER pool holds.
 const DOMAIN_OF_ANOTHER_POOL_EXISTS: &str = "Domain already associated with another user pool.";
 
-/// The sentence `DeleteUserPoolDomain` answers for a pair that resolves nothing.
+/// The sentence `DeleteUserPoolDomain` answers for a value no domain of a user
+/// pool could ever be named by.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
 
 /// The sentence `UpdateUserPoolDomain` answers for a pair that resolves nothing.
@@ -512,22 +515,30 @@ async fn a_domain_of_another_pool_is_a_parameter_mismatch_not_a_missing_resource
                 "DeleteUserPoolDomain",
                 json!({ "UserPoolId": claimant, "Domain": domain }),
                 "InvalidParameterException",
-                DOMAIN_OF_OTHER_POOL,
+                DOMAIN_NOT_CONFIGURED,
             ),
             (
                 "reconfiguring a name another pool holds",
                 "UpdateUserPoolDomain",
                 json!({ "UserPoolId": claimant, "Domain": domain, "ManagedLoginVersion": 1 }),
                 "InvalidParameterException",
-                DOMAIN_OF_OTHER_POOL,
+                DOMAIN_NOT_CONFIGURED,
             ),
-            // The controls: a pair that resolves NOTHING is each operation's own
-            // not-found refusal, which the mismatch above must not be flattened
-            // into.
+            // The controls: a name the claimant holds no domain under is each
+            // operation's own refusal, which the mismatch above must not be
+            // flattened into — and for the delete, a value no domain name could
+            // ever be is a third sentence again.
             (
                 "removing a name nothing created",
                 "DeleteUserPoolDomain",
                 json!({ "UserPoolId": claimant, "Domain": "pair-never-created" }),
+                "InvalidParameterException",
+                DOMAIN_NOT_CONFIGURED,
+            ),
+            (
+                "removing a value no domain name could be",
+                "DeleteUserPoolDomain",
+                json!({ "UserPoolId": claimant, "Domain": "pair_never_created" }),
                 "InvalidParameterException",
                 NO_SUCH_DOMAIN,
             ),

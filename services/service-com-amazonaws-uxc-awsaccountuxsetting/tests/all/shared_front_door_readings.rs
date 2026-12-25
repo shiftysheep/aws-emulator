@@ -15,7 +15,10 @@
 //!   first segment, the top-level member the whole subtree hangs off;
 //! * a `@pattern` requirement is quoted as the expression a value has to satisfy,
 //!   without the whole-value anchors Smithy wraps it in, while every other kind of
-//!   requirement stays exactly as the framework states it.
+//!   requirement stays exactly as the framework states it;
+//! * every one of those readings is made of the body with the content codings it
+//!   TRAVELLED under undone, so one request is answered the same whichever coding its
+//!   body arrived under.
 //!
 //! The two operations between them cover both halves: every input of
 //! `UpdateAccountCustomizations` travels in the body, and both inputs of
@@ -39,8 +42,9 @@ use crate::support::{
     BODY_MEMBERS, PATTERN_CLAUSE,
 };
 use crate::wire::{
-    build_router, call, catalog_services, encode_query_value, get_customizations, legal_region,
-    list_page, list_services_uri, update_customizations,
+    build_router, call, catalog_services, encode_query_value, get_customizations, gzipped,
+    legal_region, list_page, list_services_uri, update_customizations,
+    update_customizations_bytes, update_customizations_encoded,
 };
 use serde_json::{json, Value};
 
@@ -386,6 +390,168 @@ async fn the_requests_each_operation_serves_are_unchanged() {
         reset,
         json!({"accountColor": "teal"}),
         "a nulled list setting must read back as an absent member, got {reset:?}"
+    );
+}
+
+/// What one request got: the answer as a suite reads it, and the record a read
+/// reported afterwards — the whole of what a caller can see about one call.
+type Outcome = (Answer, Value);
+
+/// Send `raw` to `UpdateAccountCustomizations` under the stated transport `codings`
+/// against a freshly-primed record, and answer what the caller sees: the answer, and
+/// the record a following `GetAccountCustomizations` reports.
+async fn outcome(codings: &[&str], raw: &[u8]) -> Outcome {
+    let router = build_router();
+    prime(&router).await;
+    let (status, error_type, body) = if codings.is_empty() {
+        update_customizations_bytes(&router, raw).await
+    } else {
+        update_customizations_encoded(&router, codings, raw).await
+    };
+    let (_, _, fetched) = get_customizations(&router).await;
+    (answer(status, &error_type, &body), fetched)
+}
+
+/// RULE: `content-encoding` says how a request's body TRAVELLED, not what it says,
+/// so every reading this service makes of a body is made of the bytes with that
+/// coding undone: one request earns the same answer, and leaves the same record,
+/// whichever coding its body arrived under.
+///
+/// The rows span what the readings of a body decide between — a member carried as an
+/// explicit `null` (the documented reset), a member carried with a value, a body that
+/// carries no member, a document whose JSON type is not the object an input structure
+/// is read from, a body that is not well-formed JSON at all, a value outside a
+/// modelled constraint — and the sizes a body takes, up past one gzip block so a
+/// multi-block stream is read whole. Each is sent under the spellings a coding travels
+/// in (the token alone, among a list, across repeated fields, in another case) and,
+/// the other way round, as it ARRIVED while stating a coding: a body that did not
+/// travel compressed is still read as the document the client sent.
+#[tokio::test]
+async fn a_body_is_read_as_the_document_it_carries_whichever_coding_it_travelled_under() {
+    // A list of Region codes long enough to carry the body past one gzip block, drawn
+    // from the harness's generator for the member's own `@pattern`.
+    let many_regions: Vec<String> = (0..64).map(legal_region).collect();
+    let large = json!({"visibleRegions": many_regions}).to_string();
+    let rows: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a member carried as an explicit null",
+            br#"{"visibleServices":null}"#.to_vec(),
+        ),
+        (
+            "both lists carried as null beside a colour",
+            br#"{"accountColor":"orange","visibleServices":null,"visibleRegions":null}"#.to_vec(),
+        ),
+        (
+            "a member carried with a value",
+            br#"{"accountColor":"teal"}"#.to_vec(),
+        ),
+        ("the empty object", b"{}".to_vec()),
+        // The one document the JSON codec reads rather than failing on, which the
+        // front door has to place on its own.
+        ("the literal null document", b"null".to_vec()),
+        ("an array document", br#"[{"accountColor":"red"}]"#.to_vec()),
+        ("a string document", br#""red""#.to_vec()),
+        ("a body that is not well-formed JSON", b"{not json".to_vec()),
+        (
+            "a value outside the modelled enum",
+            br#"{"accountColor":"chartreuse"}"#.to_vec(),
+        ),
+        (
+            "a member whose JSON type the model does not give it",
+            br#"{"visibleServices":"s3"}"#.to_vec(),
+        ),
+        ("a body past one gzip block", large.into_bytes()),
+    ];
+
+    for (case, raw) in rows {
+        let plain = outcome(&[], &raw).await;
+        // The coding stated as the token alone, among a list, across repeated header
+        // fields, and in another case — a content coding is named case-insensitively.
+        for codings in [
+            &["gzip"][..],
+            &["identity, gzip"][..],
+            &["identity", "gzip"][..],
+            &["GZIP"][..],
+        ] {
+            let travelled = outcome(codings, &gzipped(&raw)).await;
+            assert_eq!(
+                travelled, plain,
+                "case {case:?} under {codings:?}: expected the answer and record the same body \
+                 gets uncompressed, {plain:?}, got {travelled:?}"
+            );
+        }
+        // The other direction: a body that travelled UNCOMPRESSED while stating a
+        // coding is read from the document it carries too, so reading the header can
+        // only add a reading of a body, never take one away.
+        let as_it_arrived = outcome(&["gzip"], &raw).await;
+        assert_eq!(
+            as_it_arrived, plain,
+            "case {case:?} sent as it arrived under a stated coding: expected the answer and \
+             record the same body gets with no coding stated, {plain:?}, got {as_it_arrived:?}"
+        );
+    }
+}
+
+/// The two readings the rule protects, asserted absolutely under a coding rather
+/// than only against the answer the same body gets plain: a gzipped body stating the
+/// documented reset is SERVED and the setting goes back to unconfigured
+/// (`smithy_query(query="doc", shape="UpdateAccountCustomizations")`: "To reset a
+/// setting to its default behavior, set the value to null for visible Regions and
+/// visible services"), and a gzipped body carrying the one non-object document the
+/// codec reads rather than failing on is REFUSED with nothing written.
+#[tokio::test]
+async fn a_gzipped_body_earns_the_reset_and_the_refusal_its_document_states() {
+    let router = build_router();
+    let services = catalog_services(&router, 3).await;
+    let (status, _, configured) = update_customizations(
+        &router,
+        json!({"accountColor": "red", "visibleServices": services.clone()}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "configuring the setting: expected 200, got {status} ({configured})"
+    );
+    assert_eq!(
+        configured.get("visibleServices"),
+        Some(&reported_owned(&services)),
+        "configuring the setting must store the supplied members, got {configured:?}"
+    );
+
+    // The reset, under the coding: the member goes away, which is how
+    // `GetAccountCustomizations` reports an unconfigured list setting.
+    let (status, error_type, reset) =
+        update_customizations_encoded(&router, &["gzip"], &gzipped(br#"{"visibleServices":null}"#))
+            .await;
+    assert_eq!(
+        status, 200,
+        "a gzipped reset must be served, got {status} [{error_type}] ({reset})"
+    );
+    assert_eq!(
+        reset,
+        json!({"accountColor": "red"}),
+        "a gzipped reset must leave only the colour configured, got {reset:?}"
+    );
+    let (_, _, fetched) = get_customizations(&router).await;
+    assert_eq!(
+        fetched, reset,
+        "a later read must report what the gzipped reset stored, got {fetched:?}"
+    );
+
+    // The refusal, under the same coding: the literal `null` document declares no
+    // member of the input structure however it travelled.
+    let (status, error_type, refused) =
+        update_customizations_encoded(&router, &["gzip"], &gzipped(b"null")).await;
+    assert_eq!(
+        (status, error_type.as_str()),
+        (400, crate::support::BAD_REQUEST_EXCEPTION),
+        "a gzipped non-object document must be refused as a bad request body, got {status} \
+         [{error_type}] ({refused})"
+    );
+    let (_, _, after) = get_customizations(&router).await;
+    assert_eq!(
+        after, fetched,
+        "a refused gzipped body must leave the record untouched, got {after:?}"
     );
 }
 

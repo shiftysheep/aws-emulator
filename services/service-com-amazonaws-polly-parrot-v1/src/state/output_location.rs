@@ -32,7 +32,13 @@
 //!   already talking to, port included, and a request a front end re-addressed to this
 //!   process carries the address the client dialled in what that front end states about it,
 //!   which is the only statement of it that survives the hop;
-//! * else, for a caller that resolves AWS's own hostnames, the address this process is
+//! * else, for a client that resolves one of AWS's own hostnames onto this deployment, this
+//!   process's own host carrying the PORT it dialled that host at — AWS answers its own
+//!   endpoints at the default port of the scheme they are dialled over, so any other port is
+//!   the front door of THIS emulator the client reached, and the pathway is rooted there
+//!   rather than at the port this process is served on internally;
+//! * else, for a caller that resolves AWS's own hostnames and states no port of this
+//!   emulator's, the address this process is
 //!   SERVED at — the one address a client on this machine can reach it at, which is what
 //!   the caller whose request names a host of AWS's own is announced, in-process callers of
 //!   this service included;
@@ -114,8 +120,10 @@ mod tests {
     }
 
     /// RULE: an announced output location is rooted at the EMULATOR'S OWN endpoint the
-    /// answering request arrived on, at the address this process is SERVED at for a caller
-    /// that resolves AWS's own hostnames, and at the unserved base for an emulator served
+    /// answering request arrived on, at this process's own host carrying the PORT a client
+    /// that resolves AWS's own hostnames dialled one of them at, at the address this process
+    /// is SERVED at for a caller that states no address of this emulator at all, and at the
+    /// unserved base for an emulator served
     /// on no port at all — never at a host AWS publishes — over the scheme that address is
     /// dialled over, with the object addressed path-style beneath it.
     #[test]
@@ -127,7 +135,8 @@ mod tests {
 
         // The rows differ along what the reading generalises over: what the request states
         // about where it arrived (nothing, a loopback literal, a loopback name on another
-        // port, a bracketed IPv6 literal, one of AWS's own endpoint hosts, and what a front
+        // port, a bracketed IPv6 literal, one of AWS's own endpoint hosts, one of AWS's own
+        // endpoint hosts dialled at a port of this emulator's front door, and what a front
         // end states ahead of all of those, over each scheme it can state) crossed with the
         // base this process is served at (a loopback literal with its port, a loopback name,
         // a base written with a trailing separator, and the base of a process served on no
@@ -144,6 +153,20 @@ mod tests {
                 "a caller that addressed the object store's own published host",
                 SERVED,
                 Some("s3.us-east-1.amazonaws.com"),
+                &[],
+                SERVED,
+            ),
+            (
+                "the object store's own published host, dialled at this emulator's front door",
+                SERVED,
+                Some("s3.us-east-1.amazonaws.com:37623"),
+                &[],
+                "https://127.0.0.1:37623",
+            ),
+            (
+                "that host dialled at the port its own scheme serves",
+                SERVED,
+                Some("s3.us-east-1.amazonaws.com:443"),
                 &[],
                 SERVED,
             ),
@@ -244,6 +267,13 @@ mod tests {
                 "https://localhost:9297",
             ),
             (
+                "a served base naming the loopback zone, dialled at another port",
+                "https://localhost:9297",
+                Some("s3.eu-west-1.amazonaws.com:43379"),
+                &[],
+                "https://localhost:43379",
+            ),
+            (
                 "a served base with a trailing separator",
                 "https://127.0.0.1:9297/",
                 None,
@@ -254,6 +284,13 @@ mod tests {
                 "served on no port at all",
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
                 Some("s3.us-east-1.amazonaws.com"),
+                &[],
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+            ),
+            (
+                "served on no port at all, dialled at a port on one of AWS's own hosts",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                Some("s3.us-east-1.amazonaws.com:43379"),
                 &[],
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
             ),

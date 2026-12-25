@@ -6,7 +6,12 @@
 //! alias a request asks about: the same name, and a wildcard alternate domain name on either side
 //! of the overlap. One page of them, read from the stored distributions.
 //!
-//! The conflicts are listed only for an alias this account has shown control of
+//! The alias asked about is read as a DOMAIN NAME before anything is searched
+//! ([`crate::state::domain_name_refusal`]): a value of no domain shape names no association any
+//! CloudFront resource could hold, so it is refused as the alternate domain name parameter this
+//! operation will not act on rather than answered as a search that found nothing.
+//!
+//! The conflicts are then listed only for an alias this account has shown control of
 //! ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::alias_control_is_shown`]). What
 //! shows it is read from the store: the names the distributions of this account hold. A viewer
 //! certificate named by ARN belongs to another service, whose covered names this service holds no
@@ -182,15 +187,30 @@ fn conflict_position(conflict: &ConflictingAlias) -> (String, String) {
     )
 }
 
-/// The sentence CloudFront refuses a `ListConflictingAliases` for an alias the caller has shown
-/// no control of with — the one it states for an alternate domain name parameter it will not act
-/// on, naming the member the alias travels in a distribution configuration as (`CNAME`, the XML
-/// name of `AliasList`'s member).
+/// The sentence CloudFront refuses a `ListConflictingAliases` whose `Alias` it will not act on
+/// with — the one it states for an alternate domain name parameter it will not act on, naming the
+/// member the alias travels in a distribution configuration as (`CNAME`, the XML name of
+/// `AliasList`'s member).
+///
+/// ONE sentence for both readings of that parameter this operation refuses: a value that is no
+/// domain name at all ([`crate::state::domain_name_refusal`]) and a domain name the caller has
+/// shown no control of
+/// ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::alias_control_is_shown`]).
+/// Either way the parameter is one this listing will not search on.
 ///
 /// Fixed service text: it states what was wrong with the parameter rather than which value
 /// carried it, so nothing the request supplied reaches the wire.
-const ALIAS_NOT_CONTROLLED_MESSAGE: &str =
+const INVALID_ALIAS_PARAMETER_MESSAGE: &str =
     "The parameter CNAME contains one or more parameters that are not valid.";
+
+/// The modelled `InvalidArgument` (HTTP 400) this listing refuses an `Alias` it will not search
+/// on with ([`INVALID_ALIAS_PARAMETER_MESSAGE`]).
+fn invalid_alias_parameter() -> ListConflictingAliasesError {
+    ListConflictingAliasesErrorModeled::InvalidArgument(InvalidArgument {
+        message: Some(INVALID_ALIAS_PARAMETER_MESSAGE.to_string()),
+    })
+    .into()
+}
 
 /// The `ListConflictingAliases` operation.
 ///
@@ -264,6 +284,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The alias (also called a CNAME) to search for conflicting aliases" is modelled as a
+        // plain string bounded only in length, so the SHAPE of a DNS name is read here, before
+        // anything is searched: a value that is no domain name names no association any
+        // CloudFront resource could hold, so it is the alternate domain name parameter this
+        // operation will not act on rather than a search that happens to overlap something. The
+        // one rule every operation of this service that reads a domain out of a parameter shares
+        // ([`crate::state::domain_name_refusal`]); a wildcard alternate domain name is one of
+        // the inputs this operation documents ("If you provide *.example.com as input") and is a
+        // domain name of the same shape.
+        if crate::state::domain_name_refusal(&input.alias).is_some() {
+            return Err(invalid_alias_parameter());
+        }
+
         // "The ID of a standard distribution in your account that has an attached TLS certificate
         // that includes the provided alias": the conflicts of an alias name the resources that
         // hold it, so they are reported only to a caller that has shown the alias is its own to
@@ -272,12 +305,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account overlaps, is the alternate domain name parameter this operation will not act
         // on — the one argument error it models, rather than a page reporting nothing.
         if !store.alias_control_is_shown(&input.distribution_id, &input.alias) {
-            return Err(ListConflictingAliasesErrorModeled::InvalidArgument(
-                InvalidArgument {
-                    message: Some(ALIAS_NOT_CONTROLLED_MESSAGE.to_string()),
-                },
-            )
-            .into());
+            return Err(invalid_alias_parameter());
         }
 
         // Every alias association of a STANDARD distribution that conflicts with the alias asked

@@ -554,7 +554,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if destination_tip != merge_commit_id {
             // The reference moves through the one place a branch tip moves, so
             // every OPEN pull request reading from it follows the new tip.
-            published = repository.set_branch_tip(
+            published = repository.commit_on_branch(
                 &destination_branch,
                 &merge_commit_id,
                 now,

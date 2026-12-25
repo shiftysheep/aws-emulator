@@ -141,136 +141,6 @@ pub fn description_too_long() -> String {
     format!("Template format error: 'Description' length is greater than {MAX_DESCRIPTION_BYTES}.")
 }
 
-/// How the service refuses a `Mappings` member that is not a map: "Mappings: a mapping of keys
-/// and associated values", so each member of the section is a mapping of its top-level keys to
-/// the mappings that hold their values, and the refusal names the member that is not one.
-fn mappings_member_not_a_map(name: &str) -> String {
-    format!("Template format error: Every Mappings member {name} must be a map")
-}
-
-/// How the service refuses a `Mappings` entry whose value is no literal: "the keys and values
-/// in mappings must be literal strings" and "you can't use parameters, pseudo parameters, or
-/// intrinsic functions in the Mappings section", so a value stated as an expression is no
-/// mapping value at all.
-///
-/// FIXED text, naming the two spellings a value may have: nothing of the template reaches it.
-const MAPPINGS_ATTRIBUTE_NOT_LITERAL: &str =
-    "Template format error: Every Mappings attribute must be a String or a List.";
-
-/// Whether one member of the `Mappings` section states a VALUE the section may not carry:
-/// anything but a literal — a scalar, or a list of scalars — under one of its second-level
-/// keys.
-///
-/// `Fn::Transform` is the one function the section admits ("you can use the AWS::Include
-/// transform … anywhere within the Mappings section"), and a key that is a language-extensions
-/// DIRECTIVE ([`FOR_EACH_PREFIX`]) is a loop over entries rather than one of them: both are
-/// answered by the rules about transforms, so neither is read as a value here.
-fn holds_a_non_literal_value(stated: &Value) -> bool {
-    let Some(declared) = stated.as_object() else {
-        return false;
-    };
-    declared.iter().any(|(key, entries)| {
-        !section_directive(key)
-            && entries.as_object().is_some_and(|entries| {
-                entries
-                    .iter()
-                    .any(|(key, value)| !section_directive(key) && !is_a_literal(value))
-            })
-    })
-}
-
-/// Whether a key inside the `Mappings` section names a directive the transforms own rather
-/// than an entry of the section ([`holds_a_non_literal_value`]).
-fn section_directive(key: &str) -> bool {
-    key.starts_with(FOR_EACH_PREFIX) || key == FN_TRANSFORM
-}
-
-/// Whether a value a `Mappings` entry states is a literal: a scalar, or a list of scalars.
-///
-/// A key stated with NOTHING under it states no value rather than a wrong one, exactly as an
-/// empty top-level key does ([`is_a_mapping`]).
-fn is_a_literal(value: &Value) -> bool {
-    match value {
-        Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null => true,
-        Value::Array(items) => items.iter().all(|item| {
-            matches!(
-                item,
-                Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
-            )
-        }),
-        Value::Object(_) => false,
-    }
-}
-
-/// Whether one member of the `Mappings` section is spelled as a mapping is: an object whose
-/// own members are the mappings a lookup's second key reads
-/// (`Mappings` → map name → top-level key → second-level key → value).
-///
-/// A top-level key whose value is EMPTY (a YAML key with nothing under it) states no entry
-/// rather than a wrong structure, exactly as an empty SECTION does ([`section_map`]), and a
-/// top-level key whose name is a language-extensions DIRECTIVE ([`FOR_EACH_PREFIX`]) is a loop
-/// over entries rather than one of them — answered by the rules about that directive.
-fn is_a_mapping(stated: &Value) -> bool {
-    stated.as_object().is_some_and(|declared| {
-        declared.iter().all(|(key, value)| {
-            value.is_object() || value.is_null() || key.starts_with(FOR_EACH_PREFIX)
-        })
-    })
-}
-
-/// `Some(message)` for a template document whose SECTIONS are spelled in a way the template
-/// format does not admit, or `None` for one whose spelling it does.
-///
-/// These are template-FORMAT rules: each is decided from the document alone, with nothing
-/// resolved and nothing deployed, which is why every operation that READS a body — the ones
-/// that submit it, the one that validates it and the ones that only report on it — gives the
-/// same verdict, worded once here.
-///
-/// * `Description` "must be a literal string that's between 0 and 1024 bytes in length"
-///   ([`MAX_DESCRIPTION_BYTES`]);
-/// * each member of `Mappings` is "a mapping of keys and associated values", so a member that
-///   is not one — one that is no object, or whose own top-level keys do not hold the mappings
-///   a lookup reads ([`is_a_mapping`]) — declares no mapping at all. The member reported is
-///   the FIRST one the body declares ([`super::declaration_order`]), which is where its author
-///   reads it; a member whose name is a language-extensions DIRECTIVE ([`FOR_EACH_PREFIX`])
-///   declares no mapping either way and is answered by the rules about that directive.
-/// * the VALUE a mapping's entry holds is a literal: "the keys and values in mappings must be
-///   literal strings", and "you can't use parameters, pseudo parameters, or intrinsic
-///   functions in the Mappings section" — so a value stated as an expression is refused
-///   ([`holds_a_non_literal_value`]), whatever that expression would have resolved to.
-///
-/// The sections are checked in the order a template states them.
-pub fn format_refusal(body: &str, declared: &Template) -> Option<String> {
-    if declared
-        .description
-        .as_deref()
-        .is_some_and(|description| description.len() > MAX_DESCRIPTION_BYTES)
-    {
-        return Some(description_too_long());
-    }
-    let members: Vec<(&String, &Value)> = declared.mappings.as_object()?.iter().collect();
-    let declared_order = super::declaration_order::as_declared(
-        body,
-        super::declaration_order::MAPPINGS,
-        &members,
-        |(name, _)| name.as_str(),
-    );
-    // A member that is no mapping at all first: what a member HOLDS is a question about a
-    // mapping, so it is asked of the members that are one.
-    if let Some((name, _)) = declared_order
-        .iter()
-        .find(|(name, stated)| !is_a_mapping(stated) && !name.starts_with(FOR_EACH_PREFIX))
-    {
-        return Some(mappings_member_not_a_map(name));
-    }
-    declared_order
-        .iter()
-        .find(|(name, stated)| {
-            !name.starts_with(FOR_EACH_PREFIX) && holds_a_non_literal_value(stated)
-        })
-        .map(|_| MAPPINGS_ATTRIBUTE_NOT_LITERAL.to_string())
-}
-
 /// The most attributes one provisioned resource records for `Fn::GetAtt` to read.
 ///
 /// A resource's attributes are its type's published return values, the conventional
@@ -2667,6 +2537,7 @@ pub fn adopt_identity(resource: &mut StoredResource, identity: String) {
         }
     }
     resource.physical_resource_id = identity;
+    adopted_identity::repoint_arn_attributes(resource);
 }
 
 /// The attributes the uniform convention reads off a resource's PHYSICAL ID: its
@@ -2712,13 +2583,13 @@ fn type_segments(resource_type: &str) -> Option<(&str, &str)> {
 /// disagreeing with the ARN that type really publishes (`AWS::SNS::Topic`'s `TopicArn`,
 /// `AWS::SQS::Queue`'s `Arn`).
 fn known_arn(resource: &StoredResource) -> Option<String> {
-    if resource.physical_resource_id.starts_with("arn:") {
+    if resource.physical_resource_id.starts_with(ARN_PREFIX) {
         return Some(resource.physical_resource_id.clone());
     }
     let mut published = resource
         .attributes
         .iter()
-        .filter(|(attribute, value)| names_an_arn(attribute) && value.starts_with("arn:"));
+        .filter(|(attribute, value)| names_an_arn(attribute) && value.starts_with(ARN_PREFIX));
     let (_, only) = published.next()?;
     // Two published ARNs and no rule for which is "the" ARN: the convention mints the
     // resource's own rather than choosing one of them.
@@ -4490,7 +4361,7 @@ fn reference(name: &str, scope: &Scope<'_>) -> Option<Resolved> {
         "AWS::URLSuffix" => return Some(Resolved::Text(URL_SUFFIX.to_string())),
         // "AWS::NoValue … removes the corresponding resource property" — there is no
         // value to substitute.
-        "AWS::NoValue" => return None,
+        NO_VALUE => return None,
         _ => {}
     }
     if let Some(value) = scope.parameters.get(name) {
@@ -4771,8 +4642,9 @@ pub const FN_TRANSFORM: &str = "Fn::Transform";
 /// The member of `Fn::FindInMap`'s optional fourth argument that carries "the value to be
 /// returned if the key is not found".
 pub const FIND_IN_MAP_DEFAULT_VALUE: &str = "DefaultValue";
-/// `Fn::Sub`, whose template string is where a loop identifier is read inside a value.
-const FN_SUB: &str = "Fn::Sub";
+/// `Fn::Sub`, whose template string is where a loop identifier is read inside a value, and
+/// whose `${…}` variables are held to the characters a variable name may carry.
+pub const FN_SUB: &str = "Fn::Sub";
 /// `Fn::ImportValue`, whose argument names the EXPORT a template imports.
 pub const FN_IMPORT_VALUE: &str = "Fn::ImportValue";
 /// `Fn::GetAZs`, which answers the Availability Zones of a Region rather than anything the
@@ -4782,6 +4654,9 @@ pub const FN_GET_AZS: &str = "Fn::GetAZs";
 pub const FN_SELECT: &str = "Fn::Select";
 /// `Ref`, the other way a loop's output map reads the loop identifier.
 const REF_FUNCTION: &str = "Ref";
+/// The pseudo parameter that stands for the ABSENCE of a value: "removes the corresponding
+/// resource property", and removes the element it is inside a list.
+pub(crate) const NO_VALUE: &str = "AWS::NoValue";
 
 /// How a transform declaration this service cannot read is named in the refusal that
 /// reports it.
@@ -4963,7 +4838,11 @@ mod replacement_properties;
 mod read_only_properties;
 mod write_only_properties;
 mod identities_in_force;
+mod adopted_identity;
+pub(crate) use adopted_identity::ARN_PREFIX;
 mod language_extensions;
+mod section_format;
+pub use section_format::*;
 pub use language_extensions::*;
 pub(crate) use identities_in_force::*;
 pub use read_only_properties::*;

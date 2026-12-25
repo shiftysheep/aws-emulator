@@ -159,7 +159,10 @@ async fn nodes_until(config: &Kubeconfig, case: &str, wanted: usize) -> Vec<Valu
 /// service's own `DescribeImages` ("the image digest associated with the image manifest",
 /// `ImageDetail$imageDigest`) — so what a container is asserted to have run is the
 /// registry's resolution rather than a shape written here.
-async fn imported_digest(
+///
+/// Reachable from the sibling suites of this test binary, so a suite that checks what a
+/// cached pull imported reads the digest through this one call rather than a copy of it.
+pub(crate) async fn imported_digest(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
     repository: &str,

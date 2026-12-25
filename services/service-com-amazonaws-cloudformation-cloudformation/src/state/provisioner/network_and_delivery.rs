@@ -2060,7 +2060,8 @@ pub(super) const SCHEDULER_INSTANT_MEMBERS: &[&str] = &["StartDate", "EndDate"];
 /// publishes answers with the stack's tags and the `aws:cloudformation:*` ones.
 ///
 /// The group's ARN is reported back as its `Arn` attribute, so the handle the stack
-/// publishes is the one that service really minted.
+/// publishes is the one that service really minted — and so are the other values that
+/// service COMPUTES for a group ([`schedule_group_attributes`]), read off the group itself.
 pub(super) async fn create_schedule_group(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2100,7 +2101,74 @@ pub(super) async fn create_schedule_group(
         })?;
     let mut attributes = BTreeMap::new();
     attributes.insert("Arn".to_string(), arn.to_string());
+    // ...and every other value a read of the group ANSWERS, taken from that read
+    // ([`schedule_group_attributes`]): none of them is a member of any call of the type, so
+    // the group that service holds is the only place they can come from.
+    attributes
+        .extend(group_attributes_in_force(ctx, region, &resource.physical_resource_id).await?);
     Ok(Created::attributes(attributes))
+}
+
+/// The attributes the schedule group of `name` publishes, read off the group EventBridge
+/// Scheduler holds for it; empty for a group that service no longer holds, which publishes
+/// nothing of its own.
+async fn group_attributes_in_force(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    Ok(read_schedule_group(ctx, region, name)
+        .await?
+        .as_ref()
+        .map(schedule_group_attributes)
+        .unwrap_or_default())
+}
+
+/// The properties of `AWS::Scheduler::ScheduleGroup` its schema marks READ-ONLY: the values
+/// `GetScheduleGroup` ANSWERS for a group and no handler of the type accepts — the `Arn` that
+/// service minted, the `State` it holds the group in and the two instants it stamps it with
+/// (`smithy_query(operation="GetScheduleGroup,CreateScheduleGroup")`: that read answers all
+/// four, while the create's input is `{Name, Tags, ClientToken}`, with no member for any of
+/// them).
+///
+/// They are therefore neither sent anywhere nor judged as a configuration change
+/// ([`schedule_group_configuration`]), and what a reader of the resource reports for one is
+/// the group's own value ([`schedule_group_attributes`]).
+pub(super) const SCHEDULE_GROUP_READ_ONLY_PROPERTIES: &[&str] =
+    &["Arn", "CreationDate", "LastModificationDate", "State"];
+
+/// Which of those a read answers as a TIMESTAMP rather than as text (`CreationDate` and
+/// `LastModificationDate`, each `@timestamp` in that model), which a JSON protocol carries as
+/// a number and an attribute publishes as the instant it names ([`instant_text`]).
+const SCHEDULE_GROUP_INSTANT_PROPERTIES: &[&str] = &["CreationDate", "LastModificationDate"];
+
+/// One `GetScheduleGroup` answer as the attributes the type publishes for the group.
+///
+/// Built from the group EventBridge Scheduler really holds, never from a declaration that
+/// states a property of the same name: a read-only property is no input, so a template
+/// carrying one is deployed as though it had not and every reader of the resource — an
+/// `Fn::GetAtt`, a stack output, another resource's property — reports that service's own
+/// value rather than the template's literal. A member the answer does not carry publishes
+/// nothing.
+pub(super) fn schedule_group_attributes(group: &Value) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    for property in SCHEDULE_GROUP_READ_ONLY_PROPERTIES {
+        let Some(answered) = group.get(*property) else {
+            continue;
+        };
+        let reported = if SCHEDULE_GROUP_INSTANT_PROPERTIES.contains(property) {
+            instant_text(answered)
+        } else {
+            answered
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(ToString::to_string)
+        };
+        if let Some(reported) = reported {
+            attributes.insert((*property).to_string(), reported);
+        }
+    }
+    attributes
 }
 
 /// Delete the schedule group a stack created, addressed by its name — this resource's
@@ -2212,28 +2280,47 @@ pub(super) async fn read_schedule_group(
 /// Apply a CHANGED `AWS::Scheduler::ScheduleGroup` declaration to the group the stack
 /// already has.
 ///
-/// The type publishes exactly two properties. Its `Name` IS the group's identity — the
-/// physical id a change to which replaces the resource rather than reaching here — and its
+/// The type publishes exactly two SETTABLE properties. Its `Name` IS the group's identity —
+/// the physical id a change to which replaces the resource rather than reaching here — and its
 /// `Tags` are no member of any call that changes a group that exists, so they travel
-/// through that service's own tagging calls instead ([`retag_schedule_group`]). A
-/// declaration whose change is its tags is therefore applied with nothing asked of
-/// EventBridge Scheduler here, and one that states some other property differently is
-/// reported as NOT applied rather than as a success that dropped it.
-pub(super) fn update_schedule_group(resource: &StoredResource, declared: &Value) -> Option<Created> {
+/// through that service's own tagging calls instead ([`retag_schedule_group`]). The rest of
+/// what a declaration may carry is the properties the type's schema marks READ-ONLY
+/// ([`SCHEDULE_GROUP_READ_ONLY_PROPERTIES`]), which no handler of the type accepts either: a
+/// change confined to them asks for nothing at all, exactly as the create ignores them.
+///
+/// A declaration whose change is its tags or a read-only property is therefore applied with
+/// nothing asked of EventBridge Scheduler here, and one that states some other property
+/// differently is reported as NOT applied rather than as a success that dropped it.
+///
+/// What it reports back is the group as that service now holds it
+/// ([`schedule_group_attributes`]), so a read-only attribute published for the resource is
+/// that service's own value rather than the value the changed declaration stated for it.
+pub(super) async fn update_schedule_group(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
     if schedule_group_configuration(&resource.properties) != schedule_group_configuration(declared)
     {
-        return None;
+        return Ok(None);
     }
-    Some(Created::attributes(BTreeMap::new()))
+    let attributes = group_attributes_in_force(ctx, region, &resource.physical_resource_id).await?;
+    Ok(Some(Created::attributes(attributes)))
 }
 
-/// One schedule-group declaration less its `Tags`: the half of it a configuration change is
-/// judged on, the other half being the one the tagging calls carry.
+/// One schedule-group declaration less the members no call of the type carries: its `Tags`,
+/// which the tagging calls carry instead, and the properties its schema marks READ-ONLY
+/// ([`SCHEDULE_GROUP_READ_ONLY_PROPERTIES`]), which reach no call at all. What is left is the
+/// half of the declaration a configuration change is judged on.
 pub(super) fn schedule_group_configuration(properties: &Value) -> Map<String, Value> {
     match properties {
         Value::Object(object) => object
             .iter()
-            .filter(|(member, _)| member.as_str() != "Tags")
+            .filter(|(member, _)| {
+                member.as_str() != "Tags"
+                    && !SCHEDULE_GROUP_READ_ONLY_PROPERTIES.contains(&member.as_str())
+            })
             .map(|(member, value)| (member.clone(), value.clone()))
             .collect(),
         _ => Map::new(),
@@ -2400,7 +2487,9 @@ pub(super) async fn update_schedule(
 
 /// The request body `CreateSchedule` and `UpdateSchedule` take for one declaration: the
 /// evaluated property document itself, less the `Name` both of them bind to their URI, with
-/// each timestamp member carried as the wire carries a timestamp ([`epoch_seconds`]).
+/// each timestamp member carried as the wire carries a timestamp ([`epoch_seconds`]) and each
+/// member whose WIRE name is not the property's own carried under that wire name
+/// ([`SCHEDULE_TARGET_WIRE_MEMBERS`]).
 ///
 /// The one place a declaration becomes a request, so the create and the in-place update of
 /// the same declaration cannot build two different schedules out of it.
@@ -2426,7 +2515,125 @@ pub(super) fn schedule_request(properties: &Value) -> Result<Value, Refusal> {
         })?;
         request.insert((*member).to_string(), instant);
     }
-    Ok(Value::Object(request))
+    let mut request = Value::Object(request);
+    respelled_for_the_wire(&mut request, SCHEDULE_TARGET_WIRE_MEMBERS);
+    Ok(request)
+}
+
+/// One structure of an `AWS::Scheduler::Schedule` target whose members the WIRE names
+/// differently from the type's own property reference.
+#[derive(Debug, Clone, Copy)]
+struct WireSpelling {
+    /// The chain of members leading from the property document down to the structure that
+    /// carries them, each spelled identically on both sides. A step the declaration states a
+    /// LIST at is taken over every element of it.
+    structure: &'static [&'static str],
+    /// `(the property's own name, that member's name on the wire)` for each member of that
+    /// structure the two sides spell differently.
+    members: &'static [(&'static str, &'static str)],
+}
+
+/// Every member of an `AWS::Scheduler::Schedule` target whose name on the WIRE is not the name
+/// the type's property reference spells the property with.
+///
+/// EventBridge Scheduler's model spells four of its target's nested structures' members in
+/// lowerCamel while the template spells them upper-camel: `NetworkConfiguration$
+/// awsvpcConfiguration`, the three members of a `CapacityProviderStrategyItem`
+/// (`capacityProvider`, `weight`, `base`), and the members of a `PlacementConstraint` (`type`,
+/// `expression`) and of a `PlacementStrategy` (`type`, `field`) — `smithy_query(query=
+/// "closure", operation="CreateSchedule")`. Every other member of the type's properties is
+/// named identically on both sides. A member sent under the property's own spelling is a member
+/// that service's request does not have, so the whole structure under it is dropped on the way
+/// in and every later read of the schedule reports it empty: the request carries the wire name.
+const SCHEDULE_TARGET_WIRE_MEMBERS: &[WireSpelling] = &[
+    WireSpelling {
+        structure: &["Target", "EcsParameters", "NetworkConfiguration"],
+        members: &[("AwsvpcConfiguration", "awsvpcConfiguration")],
+    },
+    WireSpelling {
+        structure: &["Target", "EcsParameters", "CapacityProviderStrategy"],
+        members: &[
+            ("CapacityProvider", "capacityProvider"),
+            ("Weight", "weight"),
+            ("Base", "base"),
+        ],
+    },
+    WireSpelling {
+        structure: &["Target", "EcsParameters", "PlacementConstraints"],
+        members: &[("Type", "type"), ("Expression", "expression")],
+    },
+    WireSpelling {
+        structure: &["Target", "EcsParameters", "PlacementStrategy"],
+        members: &[("Type", "type"), ("Field", "field")],
+    },
+];
+
+/// Rewrite `document` so that every member a row of `rows` names is carried under the WIRE
+/// name that row gives it, leaving every other member exactly as the declaration stated it.
+///
+/// One pass per row, each stepping the row's member chain down to the structure that carries
+/// the renamed members — over every element where the declaration states a LIST at a step, so
+/// a list of structures is rewritten entry by entry. The recursion is as deep as the longest
+/// chain and no deeper, whatever the declaration nests, because a step reads at most one list
+/// level.
+fn respelled_for_the_wire(document: &mut Value, rows: &[WireSpelling]) {
+    for row in rows {
+        respelled_at(document, row.structure, row.members);
+    }
+}
+
+/// One row of [`respelled_for_the_wire`]: `chain` stepped down `document`, renaming `members`
+/// of every structure it leads to.
+fn respelled_at(document: &mut Value, chain: &[&str], members: &[(&str, &str)]) {
+    let reached: Vec<&mut Value> = match document {
+        Value::Array(elements) => elements.iter_mut().collect(),
+        value => vec![value],
+    };
+    match chain.split_first() {
+        None => {
+            for element in reached {
+                respell_members(element, members);
+            }
+        }
+        Some((member, rest)) => {
+            for element in reached {
+                if let Some(nested) = element.get_mut(*member) {
+                    respelled_at(nested, rest, members);
+                }
+            }
+        }
+    }
+}
+
+/// One structure with each member of `members` moved from the property's own spelling to the
+/// wire's. A value that is not an object, and a member the declaration does not state, is left
+/// exactly as it is: what reaches the owning operation is what the declaration said, so a
+/// document its own validation refuses is refused THERE.
+fn respell_members(document: &mut Value, members: &[(&str, &str)]) {
+    let Some(object) = document.as_object_mut() else {
+        return;
+    };
+    for (property, member) in members {
+        let Some(stated) = object.remove(*property) else {
+            continue;
+        };
+        object.insert((*member).to_string(), stated);
+    }
+}
+
+/// Every member that service spells in lowerCamel reported back under the name the type's
+/// property reference spells it with: the reverse of [`respelled_for_the_wire`], so a drift
+/// comparison holds the declaration against a document of the same shape rather than reporting
+/// a difference that is only the two sides' spelling.
+fn respelled_as_declared(document: &mut Value, rows: &[WireSpelling]) {
+    for row in rows {
+        let as_declared: Vec<(&str, &str)> = row
+            .members
+            .iter()
+            .map(|(property, member)| (*member, *property))
+            .collect();
+        respelled_at(document, row.structure, &as_declared);
+    }
 }
 
 /// The `Arn` attribute a schedule write reports: the `ScheduleArn` the named call answered
@@ -2485,9 +2692,11 @@ pub(super) async fn delete_schedule_in(
 /// `GetSchedule`'s own record, read by the same name-and-group pair the delete uses. One it
 /// no longer holds (`ResourceNotFoundException`) was deleted.
 ///
-/// Every member that read reports is spelled exactly as this type's property is, so the
-/// comparison is the declaration against what the service really holds; a property the read
-/// does not report is not evidence of anything ([`super::drift`]).
+/// Every member that read reports is spelled exactly as this type's property is — the nested
+/// ones that service spells in lowerCamel reported back under the property's own spelling
+/// ([`respelled_as_declared`]) — so the comparison is the declaration against what the service
+/// really holds; a property the read does not report is not evidence of anything
+/// ([`super::drift`]).
 pub(super) async fn describe_schedule(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2498,20 +2707,24 @@ pub(super) async fn describe_schedule(
         &scheduled_group_of(&resource.properties),
     );
     match call_rest_json(ctx, SCHEDULER_SIGNING_NAME, region, "GET", &uri, None).await {
-        Ok(answer) => Ok(Some(reported_as_properties(
-            &answer,
-            &[
-                ("Description", "Description"),
-                ("FlexibleTimeWindow", "FlexibleTimeWindow"),
-                ("GroupName", "GroupName"),
-                ("KmsKeyArn", "KmsKeyArn"),
-                ("Name", "Name"),
-                ("ScheduleExpression", "ScheduleExpression"),
-                ("ScheduleExpressionTimezone", "ScheduleExpressionTimezone"),
-                ("State", "State"),
-                ("Target", "Target"),
-            ],
-        ))),
+        Ok(answer) => {
+            let mut reported = reported_as_properties(
+                &answer,
+                &[
+                    ("Description", "Description"),
+                    ("FlexibleTimeWindow", "FlexibleTimeWindow"),
+                    ("GroupName", "GroupName"),
+                    ("KmsKeyArn", "KmsKeyArn"),
+                    ("Name", "Name"),
+                    ("ScheduleExpression", "ScheduleExpression"),
+                    ("ScheduleExpressionTimezone", "ScheduleExpressionTimezone"),
+                    ("State", "State"),
+                    ("Target", "Target"),
+                ],
+            );
+            respelled_as_declared(&mut reported, SCHEDULE_TARGET_WIRE_MEMBERS);
+            Ok(Some(reported))
+        }
         Err(refusal) if refusal.code == SCHEDULER_RESOURCE_NOT_FOUND => Ok(None),
         Err(refusal) => Err(refusal),
     }

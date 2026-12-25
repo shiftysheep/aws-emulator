@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UnassignIpv6Addresses
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UnassignIpv6Addresses`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: takes the IPv6 addresses — and the IPv6 Prefix Delegation prefixes — the
+//! request names off the named network interface, so a later `DescribeNetworkInterfaces`
+//! reports only what it still holds and the subnet's IPv6 block gets that space back.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UnassignIpv6Addresses::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! The exact reverse of `crate::ops::assign_ipv6_addresses`, through the two takers-off this
+//! crate has ([`crate::state::ComAmazonawsEc2Amazonec2State::unassign_ipv6_address`] and
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::unassign_ipv6_prefix`]): the entry leaves
+//! the interface record (`NetworkInterface$Ipv6Addresses` / `$Ipv6Prefixes`), which is the
+//! in-use pool as well, so the address or the range becomes one something else of the account
+//! can be given.
+//!
+//! What it refuses, and why:
+//!
+//! * `InvalidNetworkInterfaceId.Malformed` (400) — the value is not a network interface id
+//!   at all, so there is nothing to look up
+//!   ([`crate::state::network_interface_id_is_well_formed`]).
+//! * `InvalidNetworkInterfaceID.NotFound` (400) — a well-formed id the account holds no
+//!   interface for.
+//! * `MissingParameter` (400) — a request that names neither addresses nor prefixes asks for
+//!   nothing to be unassigned.
+//! * `InvalidParameterValue` (400) — a value that is not an IPv6 address or an IPv6 CIDR
+//!   block; the interface's PRIMARY IPv6 address, which stays until the interface is detached
+//!   or the instance terminated ([`crate::state::primary_ipv6_is_not_unassignable`]); or an
+//!   address or prefix the interface does not hold at all — one it never held, one an earlier
+//!   call already took off, or one another resource holds
+//!   ([`crate::state::ipv6_not_assigned_to_interface`]). The whole call is refused and nothing
+//!   comes off the interface.
 //!
 //! ## Shape of an operation
 //!
@@ -139,18 +159,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UnassignIpv6Addresses` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UnassignIpv6AddressesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UnassignIpv6Addresses"))
+        // `ctx` carries request metadata only, and this operation reads none of it: the
+        // interface is named by the request, and every address and prefix it names is judged
+        // against that interface's own record. The store is reached through the engine held on
+        // `self`.
+        let _ = ctx;
+        use crate::state;
+
+        let network_interface_id = input.network_interface_id.as_str();
+
+        // A value that is not a network interface id at all is refused BEFORE the store is
+        // asked about it, the way the service orders the two: there is nothing to look up.
+        if !state::network_interface_id_is_well_formed(network_interface_id) {
+            return Err(state::invalid_network_interface_id_malformed(
+                network_interface_id,
+            ));
+        }
+
+        // "The IPv6 addresses to unassign from the network interface" (`Ipv6Addresses`) and
+        // "The IPv6 prefixes to unassign from the network interface" (`Ipv6Prefixes`) are what
+        // the call acts on, so a request carrying neither asks for nothing to be unassigned.
+        // Worded through the one site this crate states an absent parameter by, in the sentence
+        // EC2's CORE parameter validator answers for the surfaces of the original EC2 and VPC
+        // objects, which the network interface is one of
+        // ([`crate::state::missing_wire_parameter_message`]).
+        let named_addresses: Vec<&str> = input
+            .ipv6_addresses
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let named_prefixes: Vec<&str> = input
+            .ipv6_prefixes
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if named_addresses.is_empty() && named_prefixes.is_empty() {
+            return Err(state::missing_parameter(
+                state::missing_wire_parameter_message(state::IPV6_ADDRESSES_PARAMETER),
+            ));
+        }
+
+        // Each value has to BE an IPv6 address, or an IPv6 CIDR block, asked before the store
+        // is read: the form of a value is wrong in itself, where a value of the right form the
+        // interface does not hold is a fact about the interface. One address has many
+        // spellings, so each is canonicalised into the one form the store records
+        // ([`crate::state::canonical_ipv6_address`] /
+        // [`crate::state::canonical_ipv6_cidr`]) before it is compared with what the interface
+        // holds. A value named twice names one thing to take off, so each list is reduced to
+        // the set it describes — through a set rather than a scan of what is already there, so
+        // the work this walk does stays proportional to the list a caller sent (neither
+        // `Ipv6AddressList` nor `IpPrefixList` carries a `@length`) rather than to its square.
+        let mut wanted_addresses: Vec<String> = Vec::new();
+        let mut seen: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+        for address in &named_addresses {
+            let Some(canonical) = state::canonical_ipv6_address(address) else {
+                return Err(state::invalid_ipv6_address_value(address));
+            };
+            if seen.insert(canonical.clone()) {
+                wanted_addresses.push(canonical);
+            }
+        }
+        let mut wanted_prefixes: Vec<String> = Vec::new();
+        let mut seen_prefixes: ::std::collections::BTreeSet<String> =
+            ::std::collections::BTreeSet::new();
+        for prefix in &named_prefixes {
+            let Ok(canonical) = state::canonical_ipv6_cidr(prefix) else {
+                return Err(state::invalid_ipv6_prefix_value(prefix));
+            };
+            if seen_prefixes.insert(canonical.clone()) {
+                wanted_prefixes.push(canonical);
+            }
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // The clock-owed transitions every path that reads an interface and its subnet
+        // applies, whether or not anybody called.
+        store.materialize_due_transitions();
+
+        // "The ID of the network interface" (`NetworkInterfaceId`): an id the account holds no
+        // interface for is a refusal — there is nothing to unassign from. WHICH noun the
+        // sentence names the resource by belongs to THIS operation, and the IPv6 half of this
+        // surface says `interface ID` ([`crate::state::invalid_interface_id_not_found`]), as
+        // `AssignIpv6Addresses` beside it does.
+        if !store.network_interfaces.contains_key(network_interface_id) {
+            return Err(state::invalid_interface_id_not_found(network_interface_id));
+        }
+
+        // What may come off the interface is what it HOLDS, and the two ways a named value can
+        // be outside that set are refused SEPARATELY, because the service answers them
+        // differently: the PRIMARY IPv6 address, which stays with the interface until it is
+        // detached or the instance terminated, and a value the interface does not hold at all.
+        // Both are judged BEFORE anything is written, so a call naming one such value leaves
+        // every address and prefix it named exactly where it was.
+        let held_addresses = store.ipv6_addresses_of_interface(network_interface_id);
+        let held_prefixes = store.ipv6_prefixes_of_interface(network_interface_id);
+        if let Some(primary) = store.primary_ipv6_of_interface(network_interface_id) {
+            // EC2 quotes the VALUE it is refusing, so the refusal names the address the
+            // request listed rather than any resource of the store.
+            if wanted_addresses.contains(&primary) {
+                return Err(state::primary_ipv6_is_not_unassignable(&primary));
+            }
+        }
+        if wanted_addresses
+            .iter()
+            .any(|address| !held_addresses.contains(address))
+            || wanted_prefixes
+                .iter()
+                .any(|prefix| !held_prefixes.contains(prefix))
+        {
+            return Err(state::ipv6_not_assigned_to_interface(network_interface_id));
+        }
+
+        // The writes, under the one lock this handler holds. Each value was read off this
+        // interface a moment ago under this same lock, so a `false` here is the store losing a
+        // record between two reads of one lock.
+        for address in &wanted_addresses {
+            if !store.unassign_ipv6_address(network_interface_id, address) {
+                return Err(state::internal_error(
+                    "the network interface checked a moment ago no longer holds the IPv6 \
+                     address the request unassigns",
+                ));
+            }
+        }
+        for prefix in &wanted_prefixes {
+            if !store.unassign_ipv6_prefix(network_interface_id, prefix) {
+                return Err(state::internal_error(
+                    "the network interface checked a moment ago no longer holds the IPv6 \
+                     prefix the request unassigns",
+                ));
+            }
+        }
+
+        // "The IPv6 addresses that have been unassigned from the network interface"
+        // (`UnassignedIpv6Addresses`), so the answer is what THIS call took off — and nothing
+        // at all for the half of the request that named nothing.
+        Ok(UnassignIpv6AddressesOutput {
+            network_interface_id: Some(network_interface_id.to_string()),
+            unassigned_ipv6_addresses: (!wanted_addresses.is_empty()).then_some(wanted_addresses),
+            unassigned_ipv6_prefixes: (!wanted_prefixes.is_empty()).then_some(wanted_prefixes),
+        })
     }
 }

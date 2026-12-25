@@ -45,24 +45,74 @@ use service_common::audited_operation::AuditedTable;
 use service_common::unapplied_patterns::{
     stated_together_keeping_clause_order, unapplied_violations_under, NestedBodyShapes,
 };
+use service_common::validation::{InstantRendering, PrintedStructures};
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refused, ServerHttpProtocol, Service,
     Violation,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::management_events::{call_kind, AcmAudit};
 use super::StatedBy;
 
 /// How this layer reads one request for the violations the framework's own walk finds, bound
-/// to ONE operation's input schema.
+/// to ONE operation's input schema — and, with them, the COLLECTIONS the request carried,
+/// rendered and keyed by the member path a clause about each is stated at.
 ///
 /// Held as a function POINTER rather than reached through a type parameter: everything else
 /// about stating a refusal is the same work for every operation, so the body below is
 /// compiled ONCE instead of once per operation this service serves — which is what keeps the
 /// integration-test binary that links every service crate inside the size an x86-64 link
 /// admits.
-type Collect = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+type Collect =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> (Vec<Violation>, HashMap<String, String>);
+
+/// How this layer prints a STRUCTURE inside the value a clause quotes: the shape's name over
+/// EVERY member the shape declares, in declaration order, with one the request left unset
+/// stated as the fleet's unset marker — the form the validation layer in front of a service
+/// prints a modelled structure in.
+const PRINTED_STRUCTURES: PrintedStructures = PrintedStructures::MembersDeclared;
+
+/// How this layer renders an INSTANT inside that value: the printed date.
+///
+/// The same layer choice as [`PRINTED_STRUCTURES`], for the other rendering a structure's
+/// members need — the layer that prints every declared member of a structure is the one that
+/// prints a date-valued member as a printed date rather than in the model's wire form.
+const PRINTED_INSTANTS: InstantRendering = ::service_common::validation::printed_instant;
+
+/// The member POSITIONS the collecting walk may visit while composing the collections a
+/// clause of this service quotes.
+///
+/// A collection renders only when every one of its children was walked, so the ceiling is
+/// read off the MODEL: the largest collection it declares admits 500 scalar elements
+/// (`AccountScope$AccountIds`,
+/// `smithy_query(query="shape", shape="com.amazonaws.acm#AccountIdList")`), a request refused
+/// by that bound carries at least one more, and the largest collection of STRUCTURES admits
+/// 50 two-member elements (`TagList`), which occupy three positions each. 1024 covers both
+/// with room for the rest of the request, and is a model constant rather than a request-sized
+/// one: a caller sending more than it covers gets the framework's own count summary back,
+/// which is the fail-safe direction.
+const RENDERED_POSITIONS: usize = 1024;
+
+/// Read `req` for `O`'s violations and the collections it carried, through the tree's shared
+/// collecting walk.
+///
+/// The one body that is generic in the operation, and deliberately the smallest: it names
+/// `O`'s input schema and nothing else, so what is compiled per operation is this call and
+/// not the walk behind it.
+fn collect_for<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> (Vec<Violation>, HashMap<String, String>) {
+    ::service_common::validation::refusing_violations_with_rendered_collections_over::<O>(
+        protocol,
+        req,
+        RENDERED_POSITIONS,
+        PRINTED_STRUCTURES,
+        PRINTED_INSTANTS,
+    )
+}
 
 /// How this layer reads one request for the expressions the framework's own walk DECLARES and
 /// cannot APPLY, bound to ONE operation's input schema. A function pointer for the reason
@@ -87,7 +137,7 @@ impl ServedOperation {
     fn of<O: Operation>(stated_by: StatedBy) -> Self {
         Self {
             input_schema: O::INPUT_SCHEMA,
-            collect: ::service_common::validation::refusing_violations::<O>,
+            collect: collect_for::<O>,
             unapplied: unapplied_violations_under::<O>,
             stated_by,
         }
@@ -183,13 +233,13 @@ fn stated_refusal(
         req,
         super::declared_patterns::NESTED_BODY_SHAPES,
     ));
-    let walked =
-        super::enforced_expressions::as_this_service_applies_them((served.collect)(protocol, req));
+    let (walked, collections) = (served.collect)(protocol, req);
+    let walked = super::enforced_expressions::as_this_service_applies_them(walked);
     if walked.is_empty() && unapplied.is_empty() {
         return None;
     }
     let violations = stated_together_keeping_clause_order(served.input_schema, walked, unapplied);
-    let message = super::refusal_message(&violations, served.stated_by)?;
+    let message = super::refusal_message(&violations, served.stated_by, &collections)?;
     Some((
         violations,
         Refused {

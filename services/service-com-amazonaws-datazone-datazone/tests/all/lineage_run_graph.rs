@@ -10,7 +10,9 @@
 //!    alternate id is the job's dotted identifier, then `/`, then the `runId` — and that run
 //!    names the datasets the event listed as read as its own upstream; a dataset the run read
 //!    names the run downstream of itself. The JOB node is not the dataset's neighbour: it
-//!    stands above its runs, reporting the same two sides at job granularity.
+//!    stands above its runs, reporting the same two sides at job granularity — so a WALK
+//!    upstream from a written dataset reaches the run and then what that run read, and
+//!    reaches the job on no hop of that path.
 //! 2. A run is ONE execution, named by the `runId` its events repeat, so a later event about
 //!    that same run moves the node it already has — its history still holds exactly one node,
 //!    whose `JobRunForm` reports the latest `OpenLineageRunState` — while another `runId` of
@@ -407,6 +409,111 @@ async fn an_output_dataset_names_the_run_that_wrote_it_and_the_run_names_what_it
                 "case {case:?}: the job must not be the written dataset's upstream node, \
                  got {:?}",
                 read.body
+            );
+        }
+    }
+}
+
+/// How many hops the upstream WALK below follows.
+///
+/// The dataset-to-dataset path one run event states is two hops long
+/// (`dataset -> run -> dataset`), so a walk given one hop more than that reaches everything
+/// the event wired above a written dataset and still has a hop left over to show the walk is
+/// finished.
+const MAX_UPSTREAM_HOPS: usize = 3;
+
+/// Every node reached by following `upstreamNodes` from `start`, as its `sourceIdentifier`
+/// and `typeName`.
+///
+/// Sorted, so what the walk reaches does not depend on the order one node happens to list its
+/// neighbours in, and each node is visited once however many ways it is reachable.
+async fn walk_upstream(
+    dz: &Emulator,
+    domain: &str,
+    case: &str,
+    start: &Answer,
+) -> Vec<(String, String)> {
+    let mut frontier: Vec<String> = references(start, "upstreamNodes");
+    let mut seen: Vec<String> = Vec::new();
+    let mut reached: Vec<(String, String)> = Vec::new();
+    for _ in 0..MAX_UPSTREAM_HOPS {
+        let mut next: Vec<String> = Vec::new();
+        for id in std::mem::take(&mut frontier) {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id.clone());
+            let read = await_node(dz, domain, case, &id).await;
+            reached.push((read.s("sourceIdentifier"), read.s("typeName")));
+            next.extend(references(&read, "upstreamNodes"));
+        }
+        frontier = next;
+    }
+    assert!(
+        frontier.iter().all(|id| seen.contains(id)),
+        "case {case:?}: the walk upstream reached further than {MAX_UPSTREAM_HOPS} hops, \
+         still to visit {frontier:?}"
+    );
+    reached.sort();
+    reached
+}
+
+/// RULE 1, WALKED: following `upstreamNodes` from a dataset the run wrote reaches the RUN that
+/// produced it and, one hop on, the datasets that run read — and nothing else, so the JOB node
+/// is on no hop of the dataset-to-dataset path and a client doing impact analysis recovers
+/// which execution produced the data.
+#[tokio::test]
+async fn walking_upstream_from_a_written_dataset_reaches_the_run_then_what_it_read() {
+    let dz = Emulator::new();
+    let domain = dz.available_domain("lineage upstream walk").await;
+
+    for row in rows() {
+        post_event(
+            &dz,
+            &domain,
+            row.case,
+            &run_event(
+                row.state,
+                row.job,
+                row.run_id,
+                &row.inputs,
+                &row.outputs,
+                row.event_time,
+            ),
+        )
+        .await;
+    }
+
+    for row in rows() {
+        let case = row.case;
+        // What the walk must reach: the run the event reported, by the identifier a run is
+        // published under, then every dataset that run read.
+        let mut want: Vec<(String, String)> = vec![(
+            row.job.run_identifier(row.run_id),
+            JOB_RUN_NODE_TYPE.to_string(),
+        )];
+        for input in &row.inputs {
+            want.push((input.dataset_identifier(), DATASET_NODE_TYPE.to_string()));
+        }
+        want.sort();
+
+        for output in &row.outputs {
+            let start = await_node(&dz, &domain, case, &output.dataset_identifier()).await;
+            let reached = walk_upstream(&dz, &domain, case, &start).await;
+            assert_eq!(
+                reached, want,
+                "case {case:?}: walking upstream from {:?} reached {reached:?}, expected {want:?}",
+                output.dataset_identifier()
+            );
+            // The job the run belongs to is a node of its own, addressable by its own dotted
+            // identifier — it is just not one of the nodes the walk above reaches.
+            let job_read = await_node(&dz, &domain, case, &row.job.job_identifier()).await;
+            assert!(
+                !reached.contains(&(row.job.job_identifier(), JOB_NODE_TYPE.to_string()))
+                    && job_read.s("typeName") == JOB_NODE_TYPE,
+                "case {case:?}: the job must stand above its runs, not on the path between \
+                 the datasets, got {reached:?} and {:?}",
+                job_read.body
             );
         }
     }

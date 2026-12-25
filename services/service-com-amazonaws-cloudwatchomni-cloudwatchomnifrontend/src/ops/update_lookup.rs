@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateLookup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateLookup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateLookup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: replaces a lookup table's content, its description, or both, and persists the
+//! result — this is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +155,161 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateLookup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateLookupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateLookup"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateLookupError::from(UpdateLookupErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CloudWatchOmni store is unavailable".to_string(),
+                    error_code: None,
+                },
+            ))
+        })?;
+
+        // A query a table's content is filled from is one the CALLER submitted, as the create
+        // that first filled one reads it: a query record is scoped to the principal that
+        // started it.
+        let owner = crate::state::caller_principal(ctx);
+
+        // "At most one of body and queryId may be specified" (`body`) is a rule about the
+        // REQUEST, judged before the store is touched: a request naming both names two
+        // contents to replace one table's content with, which is no replacement at all, while
+        // a request naming neither leaves the content where it is.
+        if input.body.is_some() && input.query_id.is_some() {
+            audit(ctx, &input.identifier, "refused_source_not_at_most_one");
+            return Err(refused(
+                crate::state::LOOKUP_SOURCE_AT_MOST_ONE.to_string(),
+            ));
+        }
+
+        let mut store = state.lock();
+
+        // The same miss `GetLookup` reports for an id the store holds nothing under: there is
+        // no table whose content this call could replace. Checked before the content is read,
+        // because a table that is not there is not a question about the content.
+        if !store.lookups.contains_key(&input.identifier) {
+            drop(store);
+            audit(ctx, &input.identifier, "refused_unknown_lookup");
+            return Err(not_found(&input.identifier));
+        }
+
+        // The replacement content, read as the CSV it has to be through the SAME reading the
+        // create goes through — so a table whose content was replaced reads back exactly as a
+        // table created from that content does. This operation models no quota failure and no
+        // miss for a query, so content that describes no table, an id this caller submitted
+        // no query under, and content the account's tables could not hold together are each a
+        // parameter specified incorrectly.
+        let requested = if let Some(body) = input.body.as_deref() {
+            Some(crate::state::read_lookup_body(body))
+        } else {
+            input
+                .query_id
+                .as_deref()
+                .map(|query_id| crate::state::lookup_content_from_query(&store, &owner, query_id))
+        };
+        let content = match requested.transpose() {
+            Ok(content) => content,
+            Err(reason) => {
+                drop(store);
+                audit(ctx, &input.identifier, "refused_unreadable_content");
+                return Err(refused(reason));
+            }
+        };
+
+        // How much content the account's tables hold together once this one's is replaced:
+        // the bytes this table holds now make way for the bytes it would hold
+        // ([`crate::state::lookup_bytes_refusal`]), because a replacement replaces them rather
+        // than adding to them.
+        if let Some(content) = content.as_ref() {
+            let held = store
+                .lookups
+                .get(&input.identifier)
+                .map_or(0, |stored| stored.body.len());
+            let prospective_bytes = store
+                .lookup_bytes()
+                .saturating_sub(held)
+                .saturating_add(content.body.len());
+            if let Some(message) = crate::state::lookup_bytes_refusal(prospective_bytes) {
+                drop(store);
+                audit(ctx, &input.identifier, "refused_quota_exceeded");
+                return Err(refused(message));
+            }
+        }
+
+        let written_at = crate::state::now();
+        let stored = store
+            .lookups
+            .get_mut(&input.identifier)
+            .ok_or_else(|| not_found(&input.identifier))?;
+
+        // "Only the fields you provide are changed", so every member the request omits comes
+        // through the patch untouched — and a content replacement replaces the WHOLE table:
+        // the body a read answers, the columns its header record names, the data records under
+        // that header and the content's byte length all move together, which is what
+        // [`crate::state::StoredLookup::write_content`] does.
+        if let Some(content) = content {
+            stored.write_content(content, written_at);
+        }
+        // "Omit to leave the description unchanged, or supply an empty string to remove it,
+        // leaving the table with no description" (`description`).
+        if let Some(description) = input.description {
+            stored.description = (!description.is_empty()).then_some(description);
+        }
+        // "The ARN of a customer managed KMS key used to encrypt the lookup table's content"
+        // (`kmsKeyArn`): a request that names one re-keys the table, and one that names none
+        // leaves the key the table already holds.
+        if input.kms_key_arn.is_some() {
+            stored.kms_key_arn = input.kms_key_arn;
+        }
+
+        // Read off the RECORD, so this write and the reads that follow it report one table.
+        // `updatedAt` is "The timestamp when the lookup table's content was last written", so
+        // a call that replaced no content answers the instant the content the table still
+        // holds was written.
+        let output = UpdateLookupOutput {
+            arn: stored.arn.clone(),
+            updated_at: stored.updated_at,
+        };
+        drop(store);
+
+        audit(ctx, &input.identifier, "updated");
+        Ok(output)
     }
+}
+
+/// The miss an id the store holds no lookup table under earns, worded as every other lookup
+/// operation of this service words it.
+fn not_found(identifier: &str) -> UpdateLookupError {
+    UpdateLookupErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::lookup_not_found_message(identifier),
+        resource_type: Some(crate::state::LOOKUP_RESOURCE_TYPE.to_string()),
+        resource_id: Some(identifier.to_string()),
+        error_code: None,
+    })
+    .into()
+}
+
+/// The refusal for a request this service will not write the table from, carrying the whole
+/// reason as its own text.
+fn refused(message: String) -> UpdateLookupError {
+    UpdateLookupErrorModeled::ValidationException(ValidationException {
+        message,
+        error_code: None,
+    })
+    .into()
+}
+
+/// Record this state change, or the refusal of one, the way this service's other lookup
+/// operations do: which access key id the request presented, what it asked for, and the
+/// outcome.
+///
+/// No secret is logged — an access key id is the public half the request already carries in
+/// its SigV4 credential scope — and the table's CONTENT, which is the caller's own data,
+/// never reaches the record.
+fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, identifier: &str, outcome: &str) {
+    ::tracing::info!(
+        operation = "UpdateLookup",
+        access_key_id = %::emulator_server::extract_akid(&ctx.parts().headers),
+        lookup_id = %identifier,
+        outcome = %outcome,
+        "cloudwatchomni state change"
+    );
 }

@@ -38,12 +38,15 @@ use super::*;
 ///   their instance ids. Two selectors resolve, each against the records that
 ///   hold the instances it names: the on-premises registry this service keeps,
 ///   through the group's `onPremisesInstanceTagFilters` and `onPremisesTagSet`
-///   (see [`group_selects_instance`]), and the account's Amazon EC2 fleet,
+///   (see [`group_selects_instance`]), the account's Amazon EC2 fleet,
 ///   through the group's `ec2TagFilters` and `ec2TagSet` — those instances
 ///   belong to Amazon EC2, so they are RESOLVED from that service before this is
-///   called and handed in as `ec2_fleet` ([`ec2_fleet`]). An Auto Scaling group
-///   names Amazon EC2 Auto Scaling's own membership, which this emulator reads
-///   from no service, so that selector resolves nothing. What a deployment then
+///   called and handed in as `ec2_fleet` ([`ec2_fleet`]) — and the MEMBERSHIP of
+///   the group's `autoScalingGroups`, which belongs to Amazon EC2 Auto Scaling and
+///   is resolved from that service the same way and handed in as
+///   `auto_scaling_fleet` ([`auto_scaling_groups::member_instances`]). An instance
+///   two of those selectors take in is ONE target: the fleet is a set of hosts,
+///   not a count of the ways each was selected. What a deployment then
 ///   DOES on each of those instances is the agent's work on that host
 ///   ([`instance_lifecycle`], driven by [`agent_deployment`]).
 ///
@@ -62,6 +65,7 @@ pub fn deployment_targets(
     state: &ComAmazonawsCodedeployCodedeploy20141006State,
     group: &DeploymentGroup,
     ec2_fleet: &[ec2_fleet::Ec2Instance],
+    auto_scaling_fleet: &[String],
 ) -> Vec<DeploymentTargetSnapshot> {
     match group.compute_platform.as_str() {
         "ECS" => group
@@ -99,8 +103,13 @@ pub fn deployment_targets(
             let ec2 = ec2_fleet
                 .iter()
                 .map(|instance| instance.instance_id.clone());
+            let scaled = auto_scaling_fleet.iter().cloned();
+            let mut selected: ::std::collections::HashSet<String> =
+                ::std::collections::HashSet::new();
             on_premises
                 .chain(ec2)
+                .chain(scaled)
+                .filter(|instance_id| selected.insert(instance_id.clone()))
                 .map(|instance_id| DeploymentTargetSnapshot {
                     target_id: Some(instance_id),
                     target_type: DEPLOYMENT_TARGET_TYPE_INSTANCE.to_string(),
@@ -161,7 +170,7 @@ pub(super) fn deployment_target_count(
     state: &ComAmazonawsCodedeployCodedeploy20141006State,
     group: &DeploymentGroup,
 ) -> usize {
-    deployment_targets(state, group, &[]).len()
+    deployment_targets(state, group, &[], &[]).len()
 }
 
 /// Whether `group` deploys blue/green, which is what gives its targets an

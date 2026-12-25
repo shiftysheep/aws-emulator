@@ -32,7 +32,7 @@ use service_com_amazonaws_resourcegroups_ardi::state::{
 };
 
 use super::group_tags::{filler, group_arn, stored_tags, tag, tag_json, tag_pairs};
-use super::resource_group_lifecycle::{error_code, Emulator};
+use super::resource_group_lifecycle::{error_code, queried_group, Emulator};
 
 /// `prefix` with every other character upper-cased.
 ///
@@ -136,9 +136,9 @@ async fn create_group_refuses_a_reserved_tag_key_and_creates_nothing() {
             ("Legal".to_string(), "yes".to_string()),
             (key.clone(), "system".to_string()),
         ]);
-        let (status, body) = emulator
-            .call("/groups", &json!({ "Name": name, "Tags": tags }))
-            .await;
+        let mut request = queried_group(&name);
+        request["Tags"] = tags;
+        let (status, body) = emulator.call("/groups", &request).await;
         assert_eq!(
             (status, error_code(&body)),
             (400, "BadRequestException"),
@@ -160,12 +160,9 @@ async fn create_group_refuses_a_reserved_tag_key_and_creates_nothing() {
 #[tokio::test]
 async fn tag_refuses_a_reserved_tag_key_and_stores_nothing() {
     let emulator = Emulator::new();
-    emulator
-        .ok(
-            "/groups",
-            &json!({ "Name": "reserved-tag-target", "Tags": { "Stage": "Test" } }),
-        )
-        .await;
+    let mut target = queried_group("reserved-tag-target");
+    target["Tags"] = json!({ "Stage": "Test" });
+    emulator.ok("/groups", &target).await;
     let arn = group_arn("us-east-1", "reserved-tag-target");
     let expected: BTreeMap<String, String> = [("Stage".to_string(), "Test".to_string())]
         .into_iter()
@@ -197,19 +194,16 @@ async fn tag_refuses_a_reserved_tag_key_and_stores_nothing() {
 #[tokio::test]
 async fn a_key_outside_the_reserved_namespace_is_stored_by_both_write_paths() {
     let emulator = Emulator::new();
-    emulator.ok("/groups", &json!({ "Name": "outside-tagged" })).await;
+    emulator.ok("/groups", &queried_group("outside-tagged")).await;
     let tagged_arn = group_arn("us-east-1", "outside-tagged");
     let mut merged: BTreeMap<String, String> = BTreeMap::new();
 
     for (index, (case, key, value)) in accepted_keys().into_iter().enumerate() {
         let name = format!("outside-create-{index}");
         let pairs = vec![(key.clone(), value.clone())];
-        let created = emulator
-            .ok(
-                "/groups",
-                &json!({ "Name": name, "Tags": tag_json(&pairs) }),
-            )
-            .await;
+        let mut request = queried_group(&name);
+        request["Tags"] = tag_json(&pairs);
+        let created = emulator.ok("/groups", &request).await;
         let expected: BTreeMap<String, String> =
             [(key.clone(), value.clone())].into_iter().collect();
         let reported = tag_pairs(&case, &created["Tags"]);

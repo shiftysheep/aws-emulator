@@ -433,7 +433,7 @@ async fn the_registry_bounds_the_caller_bytes_it_retains() {
     let mut fresh_uploads: Vec<String> = Vec::new();
     let mut expected_bytes = 0_usize;
     for (case, size) in [
-        ("a one-byte part", 1_usize),
+        ("a two-byte part, the smallest ECR admits", 2_usize),
         ("a kilobyte part", 1024),
         ("a sixty-four kilobyte part", 64 * 1024),
     ] {

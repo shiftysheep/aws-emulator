@@ -297,9 +297,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::SEARCH_TEXT_MAX_RESULTS.check(input.max_results),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
-            // `SearchTextRequest$QueryText` is modeled `len 1..200`; enforced here
-            // too, so an in-process caller is held to the same ceiling as a client
-            // on the wire.
+            // `SearchTextRequest$QueryText` is modeled `len 1..200`; both ends are
+            // enforced here too, so an in-process caller is held to the same length
+            // as a client on the wire.
             crate::state::check_query_text(input.query_text.as_deref(), "QueryText"),
         ] {
             if let Err(invalid) = invalid {

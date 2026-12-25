@@ -6,7 +6,8 @@
 //! RULE. `InvokeDataAutomationLibraryIngestionJob` is handed Amazon S3 locations — the
 //! prefix its results go under (`outputConfiguration.s3Uri`) and, where the submission
 //! reads its entities from an object rather than from an inline payload, that object
-//! (`inputConfiguration.s3Object.s3Uri`). The modelled `S3Uri`
+//! (`inputConfiguration.s3Object.s3Uri`). A location the job does not USE is no
+//! pre-condition of the submission at all. The modelled `S3Uri`
 //! (`smithy_query(query="shape",shape="S3Uri")`) constrains only the FORM of such a value,
 //! `^s3://[a-z0-9][\.\-a-z0-9]{1,61}[a-z0-9](/.*)?$`, so the constraint walk that runs
 //! ahead of the handler can say a value is a well-formed `s3://` URI and nothing more.
@@ -67,7 +68,10 @@ impl<'a> SubmittedLocation<'a> {
 /// output prefix every submission carries, then the input object when it reads one.
 ///
 /// A submission whose source is an `inlinePayload` carries its entities in the request
-/// itself and so names no input location; `outputConfiguration` is modelled `@required`
+/// itself and so names no input location — and that holds however the request spells it:
+/// where BOTH members are filled the job ingests the inline payload
+/// ([`super::ingested_payload::resolve`]), so the object beside it is a location the job
+/// never reads and nothing is asked about it. `outputConfiguration` is modelled `@required`
 /// with a `@required` `s3Uri`, so there is always one location to ask about.
 #[must_use]
 pub fn submitted_locations<'a>(
@@ -77,7 +81,13 @@ pub fn submitted_locations<'a>(
     let mut locations = vec![SubmittedLocation::Written(
         output_configuration.s3_uri.as_str(),
     )];
-    if let Some(object) = input_configuration.s3_object.as_ref() {
+    // The object is a location the job READS only when it is the payload's source: where the
+    // request carries an inline payload beside it, that payload is what the job ingests.
+    let read = input_configuration
+        .s3_object
+        .as_ref()
+        .filter(|_| input_configuration.inline_payload.is_none());
+    if let Some(object) = read {
         locations.push(SubmittedLocation::Read(object.s3_uri.as_str()));
     }
     locations
@@ -131,6 +141,23 @@ mod tests {
             vec![SubmittedLocation::Written("s3://output-bucket/out/")],
             "case \"a submission with no input object\": only the output location is named, as \
              a location the job writes"
+        );
+        let both_arms = InputConfiguration {
+            s3_object: Some(crate::ops::types::S3Object {
+                s3_uri: "s3://input-bucket/beside-the-payload.json".to_string(),
+                version: None,
+            }),
+            inline_payload: Some(crate::ops::types::InlinePayload::deleteEntitiesInfo(
+                crate::ops::types::DeleteEntitiesInfo {
+                    entity_ids: vec!["vocab-1".to_string()],
+                },
+            )),
+        };
+        assert_eq!(
+            submitted_locations(&both_arms, &output),
+            vec![SubmittedLocation::Written("s3://output-bucket/out/")],
+            "case \"a submission carrying both arms\": the job ingests the inline payload, so \
+             the object beside it is no location it reads"
         );
         let from_object = InputConfiguration {
             s3_object: Some(crate::ops::types::S3Object {

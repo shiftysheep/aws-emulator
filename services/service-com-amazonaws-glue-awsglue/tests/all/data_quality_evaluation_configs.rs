@@ -666,11 +666,14 @@ async fn an_update_patches_the_stored_configuration() {
     let updated = ok(
         &router,
         "UpdateDataQualityEvaluationConfig",
+        // Every update that states more than `PauseRuns` names the role the evaluations are
+        // performed as (`crate::data_quality_evaluation_config_role_precondition`).
         &json!({
             "Name": name,
             "Triggers": ["SCHEDULE"],
             "ScheduleExpression": "cron(0 6 * * ? *)",
             "PauseRuns": true,
+            "Role": ROLE,
         }),
     )
     .await;
@@ -700,7 +703,7 @@ async fn an_update_patches_the_stored_configuration() {
     let updated = ok(
         &router,
         "UpdateDataQualityEvaluationConfig",
-        &json!({ "Name": name, "RulesetName": "patched-ruleset" }),
+        &json!({ "Name": name, "RulesetName": "patched-ruleset", "Role": ROLE }),
     )
     .await;
     assert_eq!(

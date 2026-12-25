@@ -611,9 +611,11 @@ async fn completing_a_layer_the_repository_already_holds_is_refused() {
 /// expected — `None` for a completion that must be accepted.
 type ScopeRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>);
 
-/// What a completion is addressed to has to exist: the upload id, the repository it was
-/// issued for, and the registry the request names. Each row names one of them wrongly and
-/// expects the modelled refusal for it; the last rows name them all correctly.
+/// What a completion is addressed to has to exist: the upload id and the repository it was
+/// issued for, in the registry the request names. Each row names one of them wrongly and
+/// expects the modelled refusal for it — a registry this service does not serve holds no
+/// repository of the name, which is the repository-level miss — and the last rows name them
+/// all correctly.
 #[tokio::test]
 async fn a_completion_is_scoped_to_the_upload_repository_and_registry_it_names() {
     let (router, _engine) = service_with_engine();
@@ -644,14 +646,14 @@ async fn a_completion_is_scoped_to_the_upload_repository_and_registry_it_names()
             "scoped-one",
             &filled,
             Some("123456789012"),
-            Some("RegistryNotFoundException"),
+            Some("RepositoryNotFoundException"),
         ),
         (
             "a registry alias that is not this one",
             "scoped-one",
             &filled,
             Some("someone-else"),
-            Some("RegistryNotFoundException"),
+            Some("RepositoryNotFoundException"),
         ),
         (
             "an upload id this registry never minted",
@@ -703,6 +705,19 @@ async fn a_completion_is_scoped_to_the_upload_repository_and_registry_it_names()
                     error_code(&parsed).contains(code),
                     "case {row:?}: expected {code}, got {parsed}"
                 );
+                // A repository looked for in a registry this service does not serve is
+                // stated AT that registry: the clause names the `registryId` the request
+                // asked about, not the account this emulator answers for.
+                if let Some(registry) = registry
+                    .filter(|registry| *registry != REGISTRY_ID && *registry != alias.as_str())
+                {
+                    let message = parsed["message"].as_str().unwrap_or_default();
+                    assert!(
+                        message.contains(registry),
+                        "case {row:?}: the clause names the registry the request asked \
+                         about ({registry:?}), got {message:?}"
+                    );
+                }
             }
             None => {
                 assert_eq!(

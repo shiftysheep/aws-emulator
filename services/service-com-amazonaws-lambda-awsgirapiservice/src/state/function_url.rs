@@ -125,6 +125,12 @@ impl<'r> AddressedFunctionUrl<'r> {
 /// publishes a function URL in ([`published_in_zone`]). Any userinfo and port are stripped
 /// first, because a `Host` header may carry them.
 ///
+/// Every label is read WITHOUT REGARD TO CASE, because a DNS name is compared that way (RFC
+/// 4343): the case a consumer wrote the host in carries nothing for resolution, so a host a
+/// client, a rewriter or an origin's `DomainName` spelled in another case names the same
+/// address — the reading [`super::function_url_endpoint::FunctionUrlEndpoint::answers_at`]
+/// already applies to the url id it reads off a host here.
+///
 /// The ZONE is checked rather than left open: this reading decides, off the HOST ALONE and
 /// before any store is touched, that a request is this plane's ([`named_endpoint`]), so a zone
 /// this service never announces in must not resolve here — a host under another AWS service's
@@ -138,7 +144,7 @@ pub fn function_url_host_parts(host: &str) -> Option<(&str, &str)> {
         return None;
     }
     let (label, rest) = rest.split_once('.')?;
-    if label != FUNCTION_URL_LABEL {
+    if !label.eq_ignore_ascii_case(FUNCTION_URL_LABEL) {
         return None;
     }
     let (region, zone) = rest.split_once('.')?;
@@ -319,6 +325,15 @@ pub struct AddressedUrl<'r> {
     pub request_path: &'r str,
     /// The region the address names, for the addressings that carry one.
     pub region: Option<&'r str>,
+    /// Whether [`Self::url_id`] was read off a HOST ([`function_url_host_parts`]) rather than
+    /// off a path segment.
+    ///
+    /// It decides how that id is matched against the configurations this store holds
+    /// ([`held_function_url`]): a DNS name is compared without regard to case (RFC 4343), so a
+    /// host names the same address however the consumer spelled it, while a path segment is
+    /// matched exactly — a URI path is case-sensitive, and the marked local addressing this
+    /// service announces carries the id exactly as it minted it.
+    pub names_a_host: bool,
 }
 
 /// The function URL `addressed` names, read from the address alone, or `None` when it names
@@ -345,7 +360,7 @@ pub fn addressed_url<'r>(
         return None;
     }
     let (url_id, request_path) = split_first_segment(addressed.path)?;
-    named(url_id, request_path, None)
+    named(url_id, request_path, None, false)
 }
 
 /// The function URL `addressed` names by one of the two addressings that name THIS plane and
@@ -377,7 +392,7 @@ pub fn named_endpoint<'r>(
         .as_deref()
         .and_then(function_url_host_parts)
     {
-        return named(url_id, addressed.path, Some(region));
+        return named(url_id, addressed.path, Some(region), true);
     }
     // On every OTHER host, this service's own CONTROL-plane path space is never a function
     // URL's: a request whose first segment is one of `crate::ROUTE_PATH_SEGMENTS` is a
@@ -387,8 +402,9 @@ pub fn named_endpoint<'r>(
         return None;
     }
     // LOCAL-ENDPOINT style, whose marker is unambiguous on every other host.
-    if let Some((url_id, request_path, region)) = local_endpoint_path(addressed.path) {
-        return named(url_id, request_path, region);
+    if let Some((url_id, request_path, region, names_a_host)) = local_endpoint_path(addressed.path)
+    {
+        return named(url_id, request_path, region, names_a_host);
     }
     None
 }
@@ -404,11 +420,13 @@ fn named<'r>(
     url_id: &'r str,
     request_path: &'r str,
     region: Option<&'r str>,
+    names_a_host: bool,
 ) -> Option<AddressedUrl<'r>> {
     (!url_id.is_empty()).then_some(AddressedUrl {
         url_id,
         request_path,
         region,
+        names_a_host,
     })
 }
 
@@ -453,7 +471,10 @@ pub struct FunctionUrlTarget {
     /// regional resource ([`crate::state::function_store`]), so the Region the function is
     /// resolved in is carried here rather than taken from the address.
     pub function_region: String,
-    /// The region the ADDRESS named, for the addressings that carry one.
+    /// The region the ADDRESS named, for the addressings that carry one, folded to lower case:
+    /// a Region label of a host is a DNS label, compared without regard to case (RFC 4343), while
+    /// the Region a function is held under is the one it was created in
+    /// ([`crate::state::function_store`]).
     pub addressed_region: Option<String>,
     /// The HOST of the address this URL was PUBLISHED at ([`announced_function_url`], as
     /// stored on the configuration): the NAME a client was handed, carrying no port — which
@@ -554,7 +575,11 @@ pub fn held_function_url(
         function
             .url_configs
             .iter()
-            .find(|(_, config)| config.url_id == addressed.url_id)
+            .find(|(_, config)| match addressed.names_a_host {
+                // A HOST names this URL however it was spelled ([`AddressedUrl::names_a_host`]).
+                true => config.url_id.eq_ignore_ascii_case(addressed.url_id),
+                false => config.url_id == addressed.url_id,
+            })
             .map(|(qualifier, config)| {
                 target_of_record(
                     function,
@@ -588,7 +613,7 @@ fn target_of_record(
         cors: config.cors.clone(),
         request_path: normalized_path(request_path),
         function_region: function.region.clone(),
-        addressed_region: region.map(str::to_string),
+        addressed_region: region.map(str::to_ascii_lowercase),
         announced_host: announced_host(&config.url, &function.region, &config.url_id),
         announced_authority: announced_authority(&config.url, &function.region, &config.url_id),
     }
@@ -662,20 +687,21 @@ fn normalized_path(path: &str) -> String {
 /// the url id (`/_aws/lambda-url/<url-id>/…`) and the endpoint HOST itself
 /// (`/_aws/<url-id>.lambda-url.<region>.on.aws/…`) — because what a rewriter has to carry
 /// across is the host, and those are the two ways to write it. Only the second carries the
-/// region.
-fn local_endpoint_path(path: &str) -> Option<(&str, &str, Option<&str>)> {
+/// region, and only it is a HOST, which is what decides how its url id is matched
+/// ([`AddressedUrl::names_a_host`]).
+fn local_endpoint_path(path: &str) -> Option<(&str, &str, Option<&str>, bool)> {
     let (marker, rest) = split_first_segment(path)?;
     if marker != ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE {
         return None;
     }
     let (endpoint, rest) = split_first_segment(rest)?;
     if let Some((url_id, region)) = function_url_host_parts(endpoint) {
-        return Some((url_id, rest, Some(region)));
+        return Some((url_id, rest, Some(region), true));
     }
     (endpoint == FUNCTION_URL_LABEL)
         .then(|| split_first_segment(rest))
         .flatten()
-        .map(|(url_id, rest)| (url_id, rest, None))
+        .map(|(url_id, rest)| (url_id, rest, None, false))
 }
 
 /// The first path segment and the path that follows it, with the leading `/` kept on the
@@ -1005,8 +1031,9 @@ mod tests {
     /// such a host can lead here in — the one AWS serves function URLs in and the loopback zone.
     /// The rows span what the reading generalises over: the minted form, a host carrying a
     /// port and userinfo, the announced loopback form with and without a port, the region
-    /// label, and every way the shape can fail — including a host under another AWS service's
-    /// zone and one under a zone this service announces nothing in.
+    /// label, the CASE the name is spelled in (a DNS name is compared without regard to case,
+    /// RFC 4343), and every way the shape can fail — including a host under another AWS
+    /// service's zone and one under a zone this service announces nothing in.
     #[test]
     fn a_function_url_host_names_its_url_id() {
         let minted = function_url(DEFAULT_REGION, "0123456789abcdef0123456789abcdef");
@@ -1023,6 +1050,11 @@ mod tests {
             // because such a name does lead back to this process.
             ("abc.lambda-url.us-west-2.localhost", Some("abc")),
             ("abc.lambda-url.us-west-2.localhost:39313", Some("abc")),
+            // The same names spelled in another case, which name the same addresses: the id is
+            // answered as the host wrote it, and every reader compares it without regard to case
+            // (`held_function_url`, `FunctionUrlEndpoint::answers_at`).
+            ("ABC.LAMBDA-URL.US-WEST-2.ON.AWS", Some("ABC")),
+            ("Abc.Lambda-Url.Us-West-2.LocalHost:39313", Some("Abc")),
             // Not a function URL endpoint at all.
             ("abc.lambda-urlx.us-west-2.on.aws", None),
             ("lambda-url.us-west-2.on.aws", None),

@@ -13,13 +13,21 @@
 //! which reads no source. `ListProfileObjectTypeTemplateItem` is what makes them optional
 //! (`smithy_query(query="shape", shape="ListProfileObjectTypeTemplateItem")`).
 //!
+//! Each half of a connector entry's `TemplateId` is spelled as its OWN API spells it: the
+//! source application as the service's connector type names it
+//! (`smithy_query(query="shape", shape="SourceConnectorType")` lists `Salesforce`,
+//! `Marketo`, `Zendesk`, `Servicenow`, `S3`) and the source object as that application's
+//! API names its objects.
+//!
 //! The rows below span the classes the rule generalises over: an entry with no source at
 //! all, a family of entries of one source whose objects are the channels of that source,
-//! entries whose source object is spelled in upper camel case and entries whose source
-//! object is spelled in lower case and plural, and a source whose name repeats in the
-//! object it reads. The near-miss rows differ from a published identifier only in case or
-//! in number, which is what a client that guesses an identifier instead of reading it off
-//! the listing gets wrong.
+//! entries whose source object is spelled in upper camel case, entries whose source object
+//! is spelled in lower case and plural, entries whose source objects are the lower
+//! snake-case tables of the application's own database, a source whose name repeats in the
+//! object it reads, and an entry whose source application is the service itself. The
+//! near-miss rows differ from a published identifier only in case or in number, which is
+//! what a client that guesses an identifier — or spells an application the way prose names
+//! it rather than the way its API does — instead of reading it off the listing gets wrong.
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing is this crate's one test harness, in
@@ -46,9 +54,14 @@ struct Published {
 /// The contact of the contact centre reads no source and so carries neither member; the
 /// campaign entries are one per channel a campaign writes an event on (the event types the
 /// campaign service's own API names); the Salesforce entries spell their source objects as
-/// that application spells them, in upper camel case, and the Zendesk entries spell theirs
-/// in lower case and plural, as that application spells them; the contact-trace-record
-/// entries name the record itself as both the source and the object it reads.
+/// that application spells them, in upper camel case, the Zendesk and Marketo entries spell
+/// theirs in lower case and plural, and the service-management entries spell theirs as the
+/// tables of that application's own database, in lower snake case, under the application
+/// name the service's connector type publishes; the contact-trace-record entries name the
+/// record itself as both the source and the object they read, one per rule for associating
+/// a record with a profile; and the last entries read the directory a customer signs in
+/// through, the cases the contact centre records, and the service's own recommendation,
+/// whose source application is the service itself.
 const PUBLISHED: &[Published] = &[
     Published {
         template_id: "_contact",
@@ -86,6 +99,11 @@ const PUBLISHED: &[Published] = &[
         source_object: Some("Orchestration"),
     },
     Published {
+        template_id: "Campaign-Task",
+        source_name: Some("Campaign"),
+        source_object: Some("Task"),
+    },
+    Published {
         template_id: "Salesforce-Account",
         source_name: Some("Salesforce"),
         source_object: Some("Account"),
@@ -116,9 +134,34 @@ const PUBLISHED: &[Published] = &[
         source_object: Some("tickets"),
     },
     Published {
+        template_id: "CTR-AutoAssociateOnly",
+        source_name: Some("CTR"),
+        source_object: Some("CTR"),
+    },
+    Published {
         template_id: "CTR",
         source_name: Some("CTR"),
         source_object: Some("CTR"),
+    },
+    Published {
+        template_id: "Marketo-leads",
+        source_name: Some("Marketo"),
+        source_object: Some("leads"),
+    },
+    Published {
+        template_id: "Servicenow-sys_user",
+        source_name: Some("Servicenow"),
+        source_object: Some("sys_user"),
+    },
+    Published {
+        template_id: "Servicenow-task",
+        source_name: Some("Servicenow"),
+        source_object: Some("task"),
+    },
+    Published {
+        template_id: "Servicenow-incident",
+        source_name: Some("Servicenow"),
+        source_object: Some("incident"),
     },
     Published {
         template_id: "CTR-NoInferred",
@@ -139,6 +182,21 @@ const PUBLISHED: &[Published] = &[
         template_id: "Shopify-Order",
         source_name: Some("Shopify"),
         source_object: Some("Order"),
+    },
+    Published {
+        template_id: "Cognito-attributes",
+        source_name: Some("Cognito"),
+        source_object: Some("attributes"),
+    },
+    Published {
+        template_id: "Connect-case",
+        source_name: Some("Connect"),
+        source_object: Some("case"),
+    },
+    Published {
+        template_id: "Recommendation",
+        source_name: Some("CustomerProfiles"),
+        source_object: Some("Recommendation"),
     },
 ];
 
@@ -287,6 +345,14 @@ async fn a_near_miss_of_a_published_identifier_is_no_template() {
         "_Contact",
         // A channel of a published family that the family does not carry.
         "Campaign-Fax",
+        // An application spelled the way prose names it rather than the way the service's
+        // own connector type and that application's API spell it.
+        "ServiceNow-Incident",
+        "ServiceNow-System_User",
+        "Servicenow-Incident",
+        "Marketo-Lead",
+        "Cognito-Attributes",
+        "Connect-Case",
         // A standard object type without the underscore the service writes it with.
         "contact",
     ] {

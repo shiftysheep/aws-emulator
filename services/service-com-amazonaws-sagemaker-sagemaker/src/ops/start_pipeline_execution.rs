@@ -4,7 +4,9 @@
 //! IMPLEMENTED: resolves the pipeline the request names (by name or by ARN) in
 //! `crate::state`, refuses a run the stored pipeline cannot support — an unknown or
 //! deleted pipeline, an unknown version, a parameter its definition does not declare, a
-//! selected step or reference execution that does not resolve — then records one
+//! selected step or reference execution that does not resolve, a `RoleArn` named for a run
+//! that is performed as the pipeline's own role
+//! ([`crate::state::execution_role_arn_refusal`]) — then records one
 //! `PipelineExecution` under a minted `PipelineExecutionArn` and stamps the pipeline's
 //! `LastRunTime`. A start that supplies no `PipelineExecutionDisplayName` records the one
 //! the service derives for the run
@@ -430,6 +432,19 @@ fn start_run(
         })
         .into());
     };
+    // `RoleArn` is "the Amazon Resource Name (ARN) of the IAM role that the execution uses.
+    // You must specify this parameter when you start an execution of a pipeline that Amazon
+    // Web Services manages. You can't specify it for a pipeline that you create, because its
+    // executions use the pipeline's role." So the member is read against the pipeline this
+    // start RESOLVED: a run of a pipeline the caller's own account holds is performed as the
+    // role that pipeline carries, so a start naming a role for it states an identity the run
+    // would never be performed as and is refused here — before anything of the run is
+    // recorded (see `crate::state::pipeline_execution_role`).
+    if let Some(refusal) =
+        crate::state::execution_role_arn_refusal(&pipeline.arn, input.role_arn.as_deref())
+    {
+        return Err(crate::scaffolded::Scaffolded::validation(refusal));
+    }
     // The version to run may be named by ALIAS instead of by id: "if no version of the
     // pipeline has this alias, the request fails with a `ResourceNotFound` error". Resolved
     // against the aliases the pipeline's versions hold, the way its describe resolves the

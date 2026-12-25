@@ -15,26 +15,24 @@
 //!
 //! The RULE asserted here is that split, as WAF words each step:
 //!
-//! * a value whose WIDTH is not one a key is rendered at is a parameter whose text WAF
+//! * a value whose WIDTH is not the one a key is published at is a parameter whose text WAF
 //!   cannot read in the form that parameter takes — "The parameter contains formatting that
-//!   is not valid." A key's widths are the ones the service MINTS a key at, so a value the
-//!   model's own `APIKey` bounds admit (up to 2048 characters) is still not a key's width
-//!   when no definition seals that wide;
-//! * a value of a width a key IS rendered at, which this service did not seal — a value
+//!   is not valid." A key's width is the one the service PUBLISHES a key at, so a value the
+//!   model's own `APIKey` bounds admit (up to 2048 characters) is still not a key's width;
+//! * a value of the width a key IS published at, which this service did not seal — a value
 //!   nothing was ever minted for, and a minted key whose sealed bytes were altered — is a
 //!   value WAF read and did not accept: "Your request in not valid.", WAF's own grammatical
 //!   slip included.
 //!
-//! Both suites assert that over a TABLE spanning the class: each published bound of a key's
-//! envelope (the narrowest and the widest) and one byte past each of them, a value at
+//! Both suites assert that over a TABLE spanning the class: the width a key is published at
+//! and widths either side of it, the same bytes with their padding dropped, a value at
 //! `APIKey`'s own length ceiling, a minted key with one character altered, and values that
 //! are no base64 rendering at all — driven through BOTH operations that take a key, because
 //! the step a value fails at is a property of the value and not of the call.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    is_api_key_shaped, MAX_API_KEY_ENVELOPE_LEN, MIN_API_KEY_ENVELOPE_LEN, SCOPE_CLOUDFRONT,
-    SCOPE_REGIONAL,
+    is_api_key_shaped, API_KEY_ENVELOPE_LEN, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
 
 use crate::parameter_validation::error_message;
@@ -56,13 +54,14 @@ const FORMAT_NOT_VALID: &str = "The parameter contains formatting that is not va
 /// [`FORMAT_NOT_VALID`]; the grammatical slip is WAF's own.
 const NOT_VALID: &str = "Your request in not valid.";
 
-/// An envelope of `bytes` zero bytes, rendered the way a key is published (RFC 4648
-/// section 4, the standard base64 alphabet, unpadded): a value of a key's own rendering
-/// that nothing sealed.
+/// A blob of `bytes` zero bytes, rendered the way a key is published (RFC 4648
+/// section 4, the standard base64 alphabet, padded): at the width a key is published at it
+/// is a value of a key's own rendering that nothing sealed, and at any other width it is no
+/// blob at all.
 fn envelope_of(bytes: usize) -> String {
     use base64::Engine as _;
 
-    base64::engine::general_purpose::STANDARD_NO_PAD.encode(vec![0_u8; bytes])
+    base64::engine::general_purpose::STANDARD.encode(vec![0_u8; bytes])
 }
 
 /// `api_key` with its middle character replaced by another of the same alphabet: the same
@@ -103,21 +102,11 @@ async fn minted_key(waf: &Waf) -> String {
 async fn rows(waf: &Waf) -> Vec<(String, String, &'static str)> {
     let minted = minted_key(waf).await;
     vec![
-        // The published bounds of a key's envelope: at each of them the value has a key's
-        // own width, so it is read as an envelope and fails the authentication.
+        // The one width a key is published at: at it the value has a key's own width, so
+        // it is read as a blob and fails the authentication.
         (
-            "an envelope at the narrowest width a key is rendered at".to_string(),
-            envelope_of(MIN_API_KEY_ENVELOPE_LEN),
-            NOT_VALID,
-        ),
-        (
-            "an envelope at the widest width a key is rendered at".to_string(),
-            envelope_of(MAX_API_KEY_ENVELOPE_LEN),
-            NOT_VALID,
-        ),
-        (
-            "an envelope between the two widths".to_string(),
-            envelope_of((MIN_API_KEY_ENVELOPE_LEN + MAX_API_KEY_ENVELOPE_LEN) / 2),
+            "a blob at the width a key is published at".to_string(),
+            envelope_of(API_KEY_ENVELOPE_LEN),
             NOT_VALID,
         ),
         (
@@ -125,21 +114,31 @@ async fn rows(waf: &Waf) -> Vec<(String, String, &'static str)> {
             with_an_altered_byte(&minted),
             NOT_VALID,
         ),
-        // One byte past each bound: no key is rendered that wide or that narrow, so the
-        // value is not an envelope WAF reads at all.
+        // Off that width in either direction: no key is published that wide or that
+        // narrow, so the value is not a blob WAF reads at all.
         (
-            "one byte narrower than the narrowest envelope".to_string(),
-            envelope_of(MIN_API_KEY_ENVELOPE_LEN - 1),
+            "one byte narrower than a published key".to_string(),
+            envelope_of(API_KEY_ENVELOPE_LEN - 1),
             FORMAT_NOT_VALID,
         ),
         (
-            "one byte wider than the widest envelope".to_string(),
-            envelope_of(MAX_API_KEY_ENVELOPE_LEN + 1),
+            "one byte wider than a published key".to_string(),
+            envelope_of(API_KEY_ENVELOPE_LEN + 1),
             FORMAT_NOT_VALID,
         ),
         (
-            "well past the widest envelope, inside APIKey's own ceiling".to_string(),
-            envelope_of(MAX_API_KEY_ENVELOPE_LEN + 200),
+            "well past a published key, inside APIKey's own ceiling".to_string(),
+            envelope_of(API_KEY_ENVELOPE_LEN + 200),
+            FORMAT_NOT_VALID,
+        ),
+        (
+            "far narrower than a published key".to_string(),
+            envelope_of(API_KEY_ENVELOPE_LEN / 2),
+            FORMAT_NOT_VALID,
+        ),
+        (
+            "a published key's bytes with its padding dropped".to_string(),
+            envelope_of(API_KEY_ENVELOPE_LEN).trim_end_matches('=').to_string(),
             FORMAT_NOT_VALID,
         ),
         // A value the model's own `APIKey` bounds admit, at its very ceiling: inside what

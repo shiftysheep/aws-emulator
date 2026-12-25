@@ -227,11 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's modelled `ResourceNotFoundException`, worded the way every lookup of a
-/// solution words the class.
+/// This operation's modelled `ResourceNotFoundException`, worded the way a DELETE words a
+/// lookup that resolves to no solution ([`crate::state::delete_not_found_message`]).
 fn not_found(arn: &str) -> DeleteSolutionError {
     DeleteSolutionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::resource_not_found_message(
+        message: Some(crate::state::delete_not_found_message(
             crate::state::MissingResource::Solution,
             arn,
         )),

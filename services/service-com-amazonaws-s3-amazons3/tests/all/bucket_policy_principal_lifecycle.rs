@@ -442,8 +442,23 @@ async fn a_grant_to_a_deleted_role_reaches_nothing_while_the_document_survives()
     );
 
     // The role is deleted: the document survives, and the session it had minted speaks for
-    // nobody, so the request is refused at credential resolution.
+    // nobody once that going has reached the services that resolve a credential — a span after
+    // the delete, which this case crosses on the emulator's own clock — so the request is then
+    // refused at credential resolution.
     delete_entity(&emulator, Entity::Role { path: None }, role).await;
+    let still_live = emulator
+        .s3(&first_session, "GET", &format!("/{bucket}/{key}"), b"")
+        .await;
+    assert_eq!(
+        (still_live.status, still_live.body.as_str()),
+        (200, String::from_utf8_lossy(body).as_ref()),
+        "case {:?}: the session issued before the delete must still be served on the call right \
+         after it, got {} with {}",
+        "a session of the role on the call right after the delete",
+        still_live.status,
+        still_live.body
+    );
+    emulator.past_the_withdrawal_propagation();
     let dead = emulator
         .s3(&first_session, "GET", &format!("/{bucket}/{key}"), b"")
         .await;

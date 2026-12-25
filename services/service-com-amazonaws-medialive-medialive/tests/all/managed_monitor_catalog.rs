@@ -44,8 +44,9 @@ const TEMPLATES: &str = "/prod/cloudwatch-alarm-templates";
 /// for. This is the catalog's own data — a client resolves a published group by
 /// exactly these names — spelled here so the suite pins the published set rather
 /// than echoing the table the service builds it from.
-pub const PUBLISHED_GROUPS: [&str; 10] = [
+pub const PUBLISHED_GROUPS: [&str; 11] = [
     "AWS-CloudFrontGeneralWorkflows",
+    "AWS-ElementalInferenceFeedWorkflows",
     "AWS-MediaConnectArqProtocolWorkflows",
     "AWS-MediaConnectCdiJpegxsWorkflows",
     "AWS-MediaConnectInputFailoverWorkflows",
@@ -61,8 +62,9 @@ pub const PUBLISHED_GROUPS: [&str; 10] = [
 /// it under. This is the catalog's own data — a client pins a published group by
 /// this id, and by the ARN built from it — spelled here so the suite pins the
 /// published pairing rather than echoing the table the service builds it from.
-const PUBLISHED_GROUP_IDS: [(&str, &str); 10] = [
+const PUBLISHED_GROUP_IDS: [(&str, &str); 11] = [
     ("AWS-CloudFrontGeneralWorkflows", "aws-1160891"),
+    ("AWS-ElementalInferenceFeedWorkflows", "aws-9837364"),
     ("AWS-MediaConnectArqProtocolWorkflows", "aws-4336130"),
     ("AWS-MediaConnectCdiJpegxsWorkflows", "aws-2587288"),
     ("AWS-MediaConnectInputFailoverWorkflows", "aws-5128237"),
@@ -215,7 +217,7 @@ fn assert_published_identity(case: &str, region: &str, resource_kind: &str, entr
 /// the instant it was published; and a `GetCloudWatchAlarmTemplateGroup` on
 /// either identifier form reports the same entry.
 ///
-/// The rows are the ten published groups, each read through the listing, through
+/// The rows are every published group, each read through the listing, through
 /// a get by id and through a get by name.
 #[tokio::test]
 async fn a_fresh_account_reads_every_published_group() {
@@ -293,7 +295,7 @@ async fn a_fresh_account_reads_every_published_group() {
 /// in the service-owned form, and the id resolves that group through every read
 /// path a client reaches a published group by.
 ///
-/// The rows are the ten published name/id pairs, crossed with the regions they
+/// The rows are every published name/id pair, crossed with the regions they
 /// are read through and with the two identifier forms a get documents.
 #[tokio::test]
 async fn every_published_group_carries_its_catalog_id() {
@@ -350,7 +352,7 @@ async fn every_published_group_carries_its_catalog_id() {
         }
 
         // No two published groups share an id, and the catalog publishes no id
-        // beside the ten above.
+        // beside the published pairs above.
         let ids: BTreeSet<String> = published
             .values()
             .map(|summary| summary["id"].as_str().unwrap_or_default().to_string())

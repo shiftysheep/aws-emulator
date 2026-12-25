@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PopulateIntermediateTable
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PopulateIntermediateTable`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PopulateIntermediateTable::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Runs the stored query of an intermediate table: this handler starts the ANALYSIS that
+//! configuration names and records the VERSION that analysis populates. What the analysis
+//! produced is written onto the version by the run itself, and the version's status, its
+//! table's status and the table's schema follow that analysis — see
+//! [`crate::state::intermediate_table_versions`].
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +167,438 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PopulateIntermediateTable` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PopulateIntermediateTableErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PopulateIntermediateTable"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                PopulateIntermediateTableErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let caller = st::caller_account_id();
+        let membership_id = input.membership_identifier;
+        let table_id = input.intermediate_table_identifier;
+
+        // The populations the clock already owes are materialized BEFORE the store's guard is
+        // taken, because an analysis's run is work no guard is held for: a table this call then
+        // populates again is the one its earlier populations have already left behind.
+        st::settle_intermediate_table_populations(&self.engine, ctx, ::std::time::SystemTime::now())
+            .await;
+
+        let mut store = state.lock();
+
+        // The table is addressed under the membership that holds it, so an unknown membership
+        // reaches no table at all.
+        let Some(membership) = store.memberships.get(&membership_id).cloned() else {
+            return Err(
+                PopulateIntermediateTableErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(&membership_id, caller),
+                        resource_id: membership_id,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "Only the intermediate table owner can call this operation": a membership belongs to
+        // the ONE account that joined the collaboration with it, and the tables under it are that
+        // account's own, so a membership another account holds names nothing here — and the
+        // refusal says no more than the one an id nothing was minted for gets.
+        if store.membership_owner(&membership.id) != Some(caller) {
+            return Err(
+                PopulateIntermediateTableErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(&membership.id, caller),
+                        resource_id: membership.id,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The analysis runs inside the collaboration the membership joined, so a membership left
+        // behind by a deleted collaboration has nothing to run it against.
+        let Some(record) = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .cloned()
+        else {
+            return Err(
+                PopulateIntermediateTableErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: format!(
+                            "collaboration {} of membership {} not found",
+                            membership.collaboration_id, membership.id
+                        ),
+                        resource_id: membership.collaboration_id.clone(),
+                        resource_type: st::RESOURCE_TYPE_COLLABORATION.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Scoped to the membership in the path: a table of another membership is not reachable
+        // here, and one a delete removed is not found either.
+        let Some(table) = store.intermediate_table_in(&membership.id, &table_id).cloned() else {
+            return Err(
+                PopulateIntermediateTableErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::intermediate_table_not_found_message(&table_id, &membership.id),
+                        resource_id: table_id,
+                        resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The intermediate table is owned by the member with the CAN_QUERY ability"
+        // (`CreateIntermediateTable`), so that ability is what makes this caller the owner who
+        // may run the table's stored query — the same one that let it create the table.
+        let holds = |ability: &str| {
+            record.grant_for(caller).is_some_and(|grant| {
+                grant
+                    .member_abilities
+                    .iter()
+                    .any(|granted| granted == ability)
+            })
+        };
+        if !holds(st::ABILITY_CAN_QUERY) {
+            return Err(PopulateIntermediateTableErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    // Worded as every member-ability refusal of this service is
+                    // (`st::member_ability_denied_message`): the decision was taken on the
+                    // membership's GRANT, not on the caller's IAM policy, so it names the
+                    // membership, the collaboration that grants in it and the ability to add.
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_QUERY,
+                    )),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // Which ANALYSIS populates the table is what its stored configuration names: a SQL
+        // analysis for the `sqlParameters` variant and a PySpark job for `jobParameters`, which
+        // is "what you use instead of sqlParameters when you populate the intermediate table with
+        // results from a PySpark job" — so that variant decides both the kind of analysis this
+        // call starts and the `analysisType` it reports.
+        let job_analysis = matches!(
+            table.population_analysis_configuration,
+            PopulationAnalysisConfiguration::jobParameters(_)
+        );
+        // Running a PySpark job is the `CAN_RUN_JOB` ability the collaboration granted, so a
+        // table whose population is a job is populated only by a member that may run one.
+        if job_analysis && !holds(st::ABILITY_CAN_RUN_JOB) {
+            return Err(PopulateIntermediateTableErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_RUN_JOB,
+                    )),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A named payer has to be an account of this collaboration: the compute cost of the
+        // analysis cannot be assigned to an account the collaboration does not hold — the rule
+        // every start of an analysis in this service applies to the payer it is given.
+        if let Some(payer) = input
+            .analysis_payer_account_id
+            .as_deref()
+            .filter(|payer| record.grant_for(payer).is_none())
+        {
+            let message = format!(
+                "account {payer} is not a member of collaboration {}",
+                record.id
+            );
+            return Err(PopulateIntermediateTableErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message.clone()),
+                    reason: Some(st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: ANALYSIS_PAYER_MEMBER.to_string(),
+                        message,
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // The analysis a PySpark population runs has to EXIST in the collaboration it runs in:
+        // the stored `jobParameters.analysisTemplateArn` names it, and an analysis template
+        // reaches exactly one collaboration — through the membership it was created under — so an
+        // ARN naming none of that collaboration's templates references a resource that is gone.
+        if let PopulationAnalysisConfiguration::jobParameters(parameters) =
+            &table.population_analysis_configuration
+        {
+            let template_arn = parameters.analysis_template_arn.clone();
+            if store
+                .analysis_template_at_arn_in_collaboration(&record.id, &template_arn)
+                .is_none()
+            {
+                return Err(
+                    PopulateIntermediateTableErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: st::analysis_template_not_found_in_collaboration_message(
+                                &template_arn,
+                                &record.id,
+                            ),
+                            resource_id: st::analysis_template_id_of_arn(&template_arn).to_string(),
+                            resource_type: st::RESOURCE_TYPE_ANALYSIS_TEMPLATE.to_string(),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Last, AFTER the resource and request checks, so an unknown table still answers 404 and
+        // a bad request still answers 400 at the cap: "each call creates a new version" and every
+        // version lives for the life of the process, so past the cap the service answers the
+        // quota error this operation models rather than accepting another one
+        // (`st::MAX_INTERMEDIATE_TABLE_VERSIONS` is the emulator's own bound).
+        if store.intermediate_table_versions.len() >= st::MAX_INTERMEDIATE_TABLE_VERSIONS {
+            return Err(
+                PopulateIntermediateTableErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "the number of intermediate table versions would exceed the limit of {}",
+                            st::MAX_INTERMEDIATE_TABLE_VERSIONS
+                        ),
+                        quota_name: "IntermediateTableVersions".to_string(),
+                        quota_value: st::MAX_INTERMEDIATE_TABLE_VERSIONS as f64,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let started_at = ::std::time::SystemTime::now();
+        let analysis_id = st::new_uuid();
+        // A version is identified by the INSTANT it was populated at, and that instant is the
+        // one no other version already carries (`st::intermediate_table_version_id`).
+        let Some((version_id, populated_at)) = store.new_intermediate_table_version_at(started_at)
+        else {
+            return Err(
+                PopulateIntermediateTableErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "a version of this intermediate table could not be identified"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let analysis_type = if job_analysis {
+            st::POPULATE_ANALYSIS_TYPE_JOB
+        } else {
+            st::POPULATE_ANALYSIS_TYPE_QUERY
+        };
+        // Where the analysis writes what it computes: INTO this table, which is what the model
+        // calls "the intermediate table output configuration, present when the protected query
+        // was triggered by a populate operation". It is the stored configuration of the analysis,
+        // so a read of that analysis reports the table it populates.
+        let populates = IntermediateTableOutputConfiguration {
+            id: table.id.clone(),
+            arn: table.arn.clone(),
+            name: table.name.clone(),
+        };
+
+        match &table.population_analysis_configuration {
+            PopulationAnalysisConfiguration::sqlParameters(sql) => {
+                let query = ProtectedQuery {
+                    id: analysis_id.clone(),
+                    membership_id: membership.id.clone(),
+                    membership_arn: membership.arn.clone(),
+                    // Stated to the millisecond, as every instant this service reports is.
+                    create_time: st::to_timestamp(started_at),
+                    // The STORED query of the table, with the runtime values this call carried:
+                    // `PopulateIntermediateTableInput$parameters` is "the runtime parameter
+                    // values that override the defaults in the stored query".
+                    sql_parameters: Some(ProtectedQuerySQLParameters {
+                        query_string: sql.query_string.clone(),
+                        analysis_template_arn: sql.analysis_template_arn.clone(),
+                        parameters: input.parameters.clone(),
+                    }),
+                    // The clock owes this analysis its run; until then it is the analysis the
+                    // service has accepted but not finished.
+                    status: st::PROTECTED_QUERY_STATUS_SUBMITTED.to_string(),
+                    result_configuration: Some(ProtectedQueryResultConfiguration {
+                        output_configuration: ProtectedQueryOutputConfiguration::intermediateTable(
+                            populates,
+                        ),
+                    }),
+                    // Nothing has run yet, so there is no duration to report and no outcome to
+                    // point at; the completion the clock owes fills them in.
+                    statistics: None,
+                    result: None,
+                    error: None,
+                    differential_privacy: Some(st::differential_privacy_parameters()),
+                    // Every member of the worker configuration carries a declared default, so the
+                    // compute the population runs on is determinate and reported.
+                    compute_configuration: Some(st::effective_compute_configuration(
+                        match input.compute_configuration {
+                            Some(IntermediateTableComputeConfiguration::queryComputeConfiguration(
+                                worker,
+                            )) => Some(ComputeConfiguration::Worker(worker)),
+                            // The other member of the union configures the compute of a PySpark
+                            // job, which is not what a SQL population runs on.
+                            _ => None,
+                        },
+                    )),
+                    query_compute_payer_account_id: input
+                        .analysis_payer_account_id
+                        .clone()
+                        .or_else(|| st::query_compute_payer(&record)),
+                };
+                store.protected_queries.insert(
+                    analysis_id.clone(),
+                    st::ProtectedQueryRecord {
+                        query,
+                        terminal_due: Some(started_at + st::PROTECTED_QUERY_SETTLE_DELAY),
+                        // The run falls due a span after this call, and the status the clock owes
+                        // this analysis is the one its own run reaches.
+                        terminal_status: st::PROTECTED_QUERY_STATUS_SUCCESS.to_string(),
+                    },
+                );
+                store.protected_query_order.push(analysis_id.clone());
+            }
+            PopulationAnalysisConfiguration::jobParameters(parameters) => {
+                let job = ProtectedJob {
+                    id: analysis_id.clone(),
+                    membership_id: membership.id.clone(),
+                    membership_arn: membership.arn.clone(),
+                    create_time: st::to_timestamp(started_at),
+                    job_parameters: Some(ProtectedJobParameters {
+                        analysis_template_arn: parameters.analysis_template_arn.clone(),
+                        // "Runtime configuration values passed to the PySpark analysis script"
+                        // (`ProtectedJobParameters$parameters`): the values this call carried, and
+                        // the EMPTY map where it carried none, because a job started with none ran
+                        // with none.
+                        parameters: Some(input.parameters.clone().unwrap_or_default()),
+                    }),
+                    status: st::PROTECTED_JOB_STATUS_SUBMITTED.to_string(),
+                    result_configuration: Some(ProtectedJobResultConfigurationOutput {
+                        output_configuration:
+                            ProtectedJobOutputConfigurationOutput::intermediateTable(populates),
+                    }),
+                    statistics: None,
+                    result: None,
+                    error: None,
+                    // Every member of `ProtectedJobWorkerComputeConfiguration` is required and the
+                    // model declares no default for either, so the compute a job runs on is the
+                    // one the request named and nothing where it named none.
+                    compute_configuration: match input.compute_configuration {
+                        Some(IntermediateTableComputeConfiguration::jobComputeConfiguration(
+                            compute,
+                        )) => Some(compute),
+                        _ => None,
+                    },
+                    job_compute_payer_account_id: input
+                        .analysis_payer_account_id
+                        .clone()
+                        .or_else(|| st::job_compute_payer(&record)),
+                };
+                store.protected_jobs.insert(
+                    analysis_id.clone(),
+                    st::ProtectedJobRecord {
+                        job,
+                        terminal_due: Some(started_at + st::PROTECTED_JOB_SETTLE_DELAY),
+                        terminal_status: st::PROTECTED_JOB_STATUS_SUCCESS.to_string(),
+                        // The results of this job go into the intermediate table rather than to
+                        // an Amazon S3 location, so there is no format, no role and no location
+                        // for a write of one.
+                        result_format: None,
+                        run_as_role_arn: None,
+                        result_target: None,
+                    },
+                );
+                store.protected_job_order.push(analysis_id.clone());
+            }
+        }
+
+        store.insert_intermediate_table_version(st::IntermediateTableVersionRecord {
+            summary: IntermediateTableVersionSummary {
+                version_id: version_id.clone(),
+                table_id: table.id.clone(),
+                create_time: st::to_timestamp(populated_at),
+                analysis_id: analysis_id.clone(),
+                // The analysis has been started and nothing has run yet, which is the status the
+                // version catalog opens with.
+                status: st::VERSION_STATUS_POPULATE_STARTED.to_string(),
+                analysis_type: analysis_type.to_string(),
+                // The data of this version is encrypted with the table's own key, where the table
+                // was created with one.
+                kms_key_arn: table.kms_key_arn.clone(),
+                // "The time when this version expires based on the retention period", which is
+                // the retention the table states for its populated data.
+                expiration_time: st::version_expiration(populated_at, table.retention_in_days),
+            },
+            membership_id: membership.id.clone(),
+            parameters: input.parameters,
+            // What a version inherits is what the analysis rules of its parent tables state about
+            // the columns it holds. The one such constraint a configured table's analysis rule
+            // states per column is the set its `custom` rule disallows in output — and those
+            // columns are not exposed to the population at all (the run loads only the columns a
+            // rule allows a query to read), so no column this version holds carries one.
+            inherited_constraints: IntermediateTableInheritedConstraints::default(),
+            // The base tables the analysis read, the columns it answered with and the rows it
+            // computed are what the RUN reports; until it has run, the version holds none of
+            // them.
+            dependencies: None,
+            columns: Vec::new(),
+            rows: Vec::new(),
+            bytes: 0,
+        });
+
+        // The table is being populated until that analysis settles, which is what a read of it
+        // reports meanwhile.
+        if let Some(stored) = store.intermediate_tables.get_mut(&table.id) {
+            stored.status = st::INTERMEDIATE_TABLE_STATUS_POPULATE_STARTED.to_string();
+            stored.status_reason = None;
+            stored.update_time = st::to_timestamp(started_at);
+        }
+
+        // Answered out of the STORED version, so this response cannot differ from what a listing
+        // reports for the same population.
+        let Some(version) = store.intermediate_table_versions.get(&version_id) else {
+            return Err(
+                PopulateIntermediateTableErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "intermediate table version {version_id} was not persisted"
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(PopulateIntermediateTableOutput {
+            analysis_id: version.summary.analysis_id.clone(),
+            analysis_type: version.summary.analysis_type.clone(),
+            version_id: version.summary.version_id.clone(),
+        })
     }
 }
+
+/// The member whose value names the account that pays for the analysis compute, as the refusal
+/// about it names it.
+const ANALYSIS_PAYER_MEMBER: &str = "analysisPayerAccountId";

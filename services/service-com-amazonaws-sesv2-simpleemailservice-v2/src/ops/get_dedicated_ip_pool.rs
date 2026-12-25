@@ -144,6 +144,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // A name SES keeps for one of its own pools describes no pool of this account, so
+        // the read is refused the input error rather than answered from the store
+        // (`crate::state::addressed_pool_name_refusal`).
+        if let Some(refusal) = crate::state::addressed_pool_name_refusal(&input.pool_name) {
+            return Err(GetDedicatedIpPoolErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         // Reporting only: nothing here writes, so a read leaves every later caller
         // seeing exactly what it saw.
         let store = state.lock();

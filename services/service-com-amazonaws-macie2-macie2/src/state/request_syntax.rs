@@ -151,7 +151,12 @@ pub fn over_ceiling_refusal(member: &str, value: i32, ceiling: usize) -> Option<
 /// # Errors
 ///
 /// The sentence a failed conversion states, for the caller to refuse the request
-/// with: the value it sent and the type that value could not become.
+/// with: the value it sent and the type that value could not become. Such a
+/// value never BECAME a value, so the refusal it travels in is the class of the
+/// layer that READS a request
+/// ([`crate::scaffolded::Scaffolded::unreadable_request_value`]) rather than the
+/// modelled constraint refusal a value that was read and then broke a rule
+/// earns.
 pub fn boolean_query_value(value: &str) -> Result<bool, String> {
     if value.eq_ignore_ascii_case("true") {
         return Ok(true);

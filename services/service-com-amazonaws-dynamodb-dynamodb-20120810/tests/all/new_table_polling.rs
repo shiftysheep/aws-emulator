@@ -6,91 +6,63 @@
 //! `CreateTable`, `RestoreTableFromBackup` and `RestoreTableToPointInTime` all register a
 //! table the clock still owes its `CREATING` -> `ACTIVE` transition, and a client confirms
 //! the table is usable by polling `DescribeTable` — the operation the SDK's own
-//! `table_exists` waiter polls, at an interval orders of magnitude longer than the span
-//! this emulator compresses that transition into. The rules pinned here:
+//! `table_exists` waiter polls. The rules pinned here:
 //!
-//! 1. the creating call's own response reports the table `CREATING`, and the FIRST
-//!    `DescribeTable` sent after it — with no wait before it, which is what a waiter's
-//!    first probe is — reports the table `ACTIVE`, in no more than one transition span,
-//!    for every one of the three calls that create a table and whatever shape the table
-//!    has;
-//! 2. a transition a LATER call asks for is reported by the rule the CALLER's wait follows:
-//!    an update is reported as it stands, because the table goes on serving and nothing is
-//!    gated on that span, while an accepted DELETE is the transition a teardown waiter is
-//!    blocked on — the name is not free and `DescribeTable` is the only way to observe the
-//!    removal — so that poll is answered once the removal has fallen due, which is the
-//!    `ResourceNotFoundException` a completed delete is observed by;
-//! 3. so the documented backup-and-restore sequence converges in one probe per table: the
-//!    backup restored to a free name carries the source items, and a restore onto the name
-//!    of a settled table is refused HTTP 400 `TableAlreadyExistsException` with the
-//!    sentence AWS states for it — `Table already exists: <TargetTableName>`, the only
-//!    variable part being the name the REQUEST carried — leaving that table's identity,
-//!    status and items exactly as they were.
+//! 1. the creating call's own response reports the table `CREATING`, the reader reports it
+//!    `CREATING` for as long as the clock owes that transition, and a client's bounded poll
+//!    converges on `ACTIVE` — for every one of the three calls that create a table and
+//!    whatever shape the table has — after which the table serves the data plane;
+//! 2. a transition a LATER call asks for is reported the same way: an update is reported as
+//!    it stands, because the table goes on serving, and an accepted DELETE is reported
+//!    `DELETING` until the removal falls due, which a teardown waiter observes as the
+//!    `ResourceNotFoundException` a completed delete is answered by;
+//! 3. so the documented backup-and-restore sequence converges: the backup restored to a free
+//!    name carries the source items, and a restore onto the name of a settled table is
+//!    refused HTTP 400 `TableAlreadyExistsException` with the sentence AWS states for it —
+//!    `Table already exists: <TargetTableName>`, the only variable part being the name the
+//!    REQUEST carried — leaving that table's identity, status and items exactly as they
+//!    were.
 //!
-//! Every rule is asserted over a SET of inputs rather than one example, and every request
-//! goes over the wire through the same `MultiServiceRouter` the emulator's front doors
-//! use.
-
-use std::time::{Duration, Instant};
+//! Every rule is asserted over a SET of inputs rather than one example, every wait is a
+//! bounded poll for the condition it waits on, and every request goes over the wire through
+//! the same `MultiServiceRouter` the emulator's front doors use.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, emulator, error_code, message, ok};
-
-use service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION;
-
-/// How many probes a poll in this suite may take before it is a failure. A client's
-/// waiter is allowed many more; one is what these rules require.
-const MAX_PROBES: usize = 4;
-
-/// Wait out one transient span, so whatever the clock owes a table or a backup is due.
-/// This stands in for the interval a client's waiter sleeps between probes.
-async fn settle() {
-    tokio::time::sleep(STATUS_TRANSITION + Duration::from_millis(150)).await;
-}
+use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok,
+                      table_when_gone, ACTIVE_DEADLINE, POLL_INTERVAL};
 
 /// The stored table as `DescribeTable` reports it.
 async fn described(router: &MultiServiceRouter, name: &str) -> Value {
     ok(router, "DescribeTable", json!({"TableName": name})).await["Table"].clone()
 }
 
-/// Create one table and wait out its transient span, so it is settled before it is read
+/// Create one table and poll until it serves requests, so it is settled before it is read
 /// or written: "You can perform read and write operations only on an ACTIVE table".
 async fn active_table(router: &MultiServiceRouter, name: &str, create: &Value) {
     let mut body = create.clone();
     body["TableName"] = json!(name);
     ok(router, "CreateTable", body).await;
-    settle().await;
+    describe_when_active(router, name, name).await;
 }
 
-/// The loop an SDK `table_exists` waiter runs: poll `DescribeTable` until it reports the
-/// table `ACTIVE`, sleeping its interval between probes. Returns how many probes it took
-/// and the description the successful one answered.
-async fn table_exists_probes(
-    router: &MultiServiceRouter,
-    case: &str,
-    name: &str,
-) -> (usize, Value) {
+/// Poll `DescribeBackup` until the backup `arn` names reports `AVAILABLE` — "the backup is
+/// created asynchronously", and only an `AVAILABLE` backup is a source a restore accepts.
+async fn backup_when_available(router: &MultiServiceRouter, case: &str, arn: &str) -> Value {
+    let started = std::time::Instant::now();
     let mut last = Value::Null;
-    for probes in 1..=MAX_PROBES {
-        last = described(router, name).await;
-        if last["TableStatus"] == json!("ACTIVE") {
-            return (probes, last);
+    while started.elapsed() < ACTIVE_DEADLINE {
+        let described = ok(router, "DescribeBackup", json!({"BackupArn": arn})).await
+            ["BackupDescription"]["BackupDetails"]
+            .clone();
+        if described["BackupStatus"] == json!("AVAILABLE") {
+            return described;
         }
-        settle().await;
+        last = described;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
-    panic!(
-        "case {case}: {name} was not reported ACTIVE within {MAX_PROBES} probes, last \
-         answer {last}"
-    );
-}
-
-/// `DescribeTable` with the time it took to answer, which is what a poller spends on it.
-async fn timed_describe(router: &MultiServiceRouter, name: &str) -> (Duration, Value) {
-    let started = Instant::now();
-    let table = described(router, name).await;
-    (started.elapsed(), table)
+    panic!("case {case}: the backup {arn} never became AVAILABLE, last {last}")
 }
 
 /// Which asynchronous call registers the table under test.
@@ -216,13 +188,14 @@ async fn start_creation(router: &MultiServiceRouter, row: &Row, target: &str) ->
             )
             .await["BackupDetails"]
                 .clone();
-            settle().await;
+            let arn = details["BackupArn"].as_str().unwrap_or_default().to_string();
+            backup_when_available(router, row.case, &arn).await;
             ok(
                 router,
                 "RestoreTableFromBackup",
                 json!({
                     "TargetTableName": target,
-                    "BackupArn": details["BackupArn"].clone(),
+                    "BackupArn": arn,
                 }),
             )
             .await["TableDescription"]
@@ -239,24 +212,38 @@ async fn start_creation(router: &MultiServiceRouter, row: &Row, target: &str) ->
                 }),
             )
             .await;
-            settle().await;
-            ok(
-                router,
-                "RestoreTableToPointInTime",
-                json!({
-                    "SourceTableName": &source,
-                    "TargetTableName": target,
-                    "UseLatestRestorableTime": true,
-                }),
-            )
-            .await["TableDescription"]
-                .clone()
+            // The newest restorable point TRAILS the clock, so a restore to it is refused
+            // until the recovery has caught up: the runbook's own loop is to look again
+            // until the call is accepted.
+            let started = std::time::Instant::now();
+            loop {
+                let (status, body) = call(
+                    router,
+                    "RestoreTableToPointInTime",
+                    json!({
+                        "SourceTableName": &source,
+                        "TargetTableName": target,
+                        "UseLatestRestorableTime": true,
+                    }),
+                )
+                .await;
+                if status == 200 {
+                    break body["TableDescription"].clone();
+                }
+                assert!(
+                    started.elapsed() < ACTIVE_DEADLINE,
+                    "case {}: the restorable window never reached a point a restore accepts, \
+                     last {body}",
+                    row.case
+                );
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
         }
     }
 }
 
 #[tokio::test]
-async fn the_first_poll_after_a_table_is_created_reports_it_settled() {
+async fn a_client_polling_a_new_table_sees_it_settle_and_then_serve() {
     for (position, row) in rows().into_iter().enumerate() {
         let router = emulator();
         let case = row.case;
@@ -272,26 +259,20 @@ async fn the_first_poll_after_a_table_is_created_reports_it_settled() {
             "case {case}: the creating call must report the table CREATING, got {started}"
         );
 
-        // The first probe a client's waiter sends, with no wait before it.
-        let (elapsed, first) = timed_describe(&router, &target).await;
+        // The waiter's own loop, which converges on the settled table.
+        let settled = describe_when_active(&router, case, &target).await;
         assert_eq!(
-            first["TableStatus"],
+            settled["TableStatus"],
             json!("ACTIVE"),
-            "case {case}: the first poll must report the table settled, got \
-             {first} after {elapsed:?}"
-        );
-        assert!(
-            elapsed <= STATUS_TRANSITION * 3,
-            "case {case}: the first poll must be answered within the transition span, took \
-             {elapsed:?}"
+            "case {case}: the poll must converge on the settled table, got {settled}"
         );
 
-        // A table the clock owes nothing is reported with no wait at all.
-        let (again, settled) = timed_describe(&router, &target).await;
-        assert!(
-            again < STATUS_TRANSITION && settled["TableStatus"] == json!("ACTIVE"),
-            "case {case}: a settled table must be reported at once, took {again:?} for \
-             {settled}"
+        // A table the clock owes nothing goes on being reported settled.
+        let again = described(&router, &target).await;
+        assert_eq!(
+            again["TableStatus"],
+            json!("ACTIVE"),
+            "case {case}: a settled table stays settled, got {again}"
         );
 
         // ...and the table the poll reported settled serves the data plane: the write
@@ -325,18 +306,17 @@ async fn a_transition_a_later_call_asked_for_is_reported_by_the_rule_its_wait_fo
         "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1},
     });
 
-    // Rows: the two transitions a call makes on a table that ALREADY serves requests. The
-    // update leaves the table serving, so the reader reports it in flight; the delete is the
-    // removal a teardown waiter polls for, so the reader answers it once that removal has
-    // fallen due — which is the not-found, since the status enum has no terminal deleted
-    // value.
+    // Rows: the two transitions a call makes on a table that ALREADY serves requests. Both
+    // are reported as they stand — the update leaves the table serving, and the delete is
+    // the removal a teardown waiter polls for, which is observed as the not-found once it
+    // has fallen due, since the status enum has no terminal deleted value.
     let rows: [(&str, &str, &str, Value, Option<&str>); 2] = [
         (
             "a delete in flight",
             "Dropping",
             "DeleteTable",
             json!({}),
-            None,
+            Some("DELETING"),
         ),
         (
             "a capacity update in flight",
@@ -353,19 +333,23 @@ async fn a_transition_a_later_call_asked_for_is_reported_by_the_rule_its_wait_fo
         ok(&router, operation, body).await;
 
         let (status, reported) = call(&router, "DescribeTable", json!({"TableName": name})).await;
-        match expected {
-            Some(in_flight) => assert_eq!(
+        if let Some(in_flight) = expected {
+            assert_eq!(
                 (status, reported["Table"]["TableStatus"].clone()),
                 (200, json!(in_flight)),
                 "case {case}: the reader must report the transition in flight, got {status} \
                  with {reported}"
-            ),
-            None => assert_eq!(
-                (status, error_code(&reported).as_str()),
-                (400, "ResourceNotFoundException"),
+            );
+        }
+        if operation == "DeleteTable" {
+            // ...and the waiter that polls through that span observes the removal complete.
+            let gone = table_when_gone(&router, case, name).await;
+            assert_eq!(
+                error_code(&gone).as_str(),
+                "ResourceNotFoundException",
                 "case {case}: the reader must answer the poll once the removal has fallen \
-                 due, got {status} with {reported}"
-            ),
+                 due, got {gone}"
+            );
         }
     }
 }
@@ -392,12 +376,7 @@ async fn the_backup_and_restore_sequence_converges_and_refuses_a_taken_target_na
             json!("CREATING"),
             "case {name}: the create must report the table CREATING, got {created}"
         );
-        let (probes, _) = table_exists_probes(&router, name, name).await;
-        assert_eq!(
-            probes, 1,
-            "case {name}: a client's waiter must see the new table ACTIVE on its first \
-             probe, it took {probes}"
-        );
+        describe_when_active(&router, name, name).await;
         ok(
             &router,
             "PutItem",
@@ -406,8 +385,8 @@ async fn the_backup_and_restore_sequence_converges_and_refuses_a_taken_target_na
         .await;
     }
 
-    // "Continuous backups are ENABLED on all tables at table creation", so the poll that
-    // waits for that is satisfied by its first probe too.
+    // "Continuous backups are ENABLED on all tables at table creation", which the reader
+    // reports from the table's first instant.
     let backups = ok(
         &router,
         "DescribeContinuousBackups",
@@ -430,21 +409,11 @@ async fn the_backup_and_restore_sequence_converges_and_refuses_a_taken_target_na
     .await["BackupDetails"]
         .clone();
     let arn = details["BackupArn"].as_str().unwrap_or_default().to_string();
-    let mut status = details["BackupStatus"].clone();
-    for _ in 0..MAX_PROBES {
-        if status == json!("AVAILABLE") {
-            break;
-        }
-        settle().await;
-        status = ok(&router, "DescribeBackup", json!({"BackupArn": &arn})).await
-            ["BackupDescription"]["BackupDetails"]["BackupStatus"]
-            .clone();
-    }
+    let available = backup_when_available(&router, "backup", &arn).await;
     assert_eq!(
-        status,
+        available["BackupStatus"],
         json!("AVAILABLE"),
-        "case backup: the backup must become AVAILABLE within {MAX_PROBES} probes, got \
-         {status}"
+        "case backup: the backup must become AVAILABLE, got {available}"
     );
 
     // The positive control: the same backup restored to a FREE name converges and carries
@@ -462,13 +431,7 @@ async fn the_backup_and_restore_sequence_converges_and_refuses_a_taken_target_na
         "case restore to a free name: the restore must report the table CREATING, got \
          {restored}"
     );
-    let (probes, settled) = table_exists_probes(&router, "restore to a free name", "RestoredFree")
-        .await;
-    assert_eq!(
-        probes, 1,
-        "case restore to a free name: the waiter must see the restored table ACTIVE on its \
-         first probe, it took {probes}"
-    );
+    let settled = describe_when_active(&router, "restore to a free name", "RestoredFree").await;
     ok(
         &router,
         "TagResource",

@@ -152,11 +152,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         // `ModelPackageGroupName` is modelled `ArnOrName`: the caller may address the group
-        // by name or by its full ARN, and both name the same stored record — the same
-        // resolution `DescribeModelPackageGroup` performs, the ARN FORM's own grammar included
-        // (`crate::state::arn_or_name`).
+        // by name or by its full ARN, and both name the same stored record. A value in ARN form
+        // is RESOLVED BY PARSING it here, so the resource-TYPE segment is mapped onto a resource
+        // type first and a segment that is no type of this service at all stops that parse
+        // before the group's own grammar is reached (`crate::state::arn_or_name`, which states
+        // the two refusals a malformed ARN earns and why they differ). An ARN that parses and
+        // names another KIND is then held to the group's ARN grammar, as
+        // `DescribeModelPackageGroup` holds it.
         if let Some(refusal) =
-            crate::state::model_package_group_arn_form_refusal(&input.model_package_group_name)
+            crate::state::arn_resource_type_refusal(&input.model_package_group_name).or_else(|| {
+                crate::state::model_package_group_arn_form_refusal(
+                    &input.model_package_group_name,
+                )
+            })
         {
             return Err(crate::scaffolded::Scaffolded::validation(refusal));
         }

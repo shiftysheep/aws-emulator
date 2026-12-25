@@ -300,7 +300,8 @@ fn format_gbps(gbps: f64) -> String {
     }
 }
 
-/// Rule: the core counts a type publishes are the ones its processor offers at that width.
+/// Rule: the core counts a type publishes are the ones published for THAT type at its width —
+/// the counts its hardware is offered with, which two types sharing one processor need not share.
 #[tokio::test]
 async fn published_core_counts_are_the_ones_the_processor_offers() {
     let (router, _engine) = ec2_query::emulator();
@@ -333,9 +334,10 @@ async fn published_core_counts_are_the_ones_the_processor_offers() {
             (2..=32).map(|pair| pair * 2).collect(),
         ),
         (
-            "an accelerated size holding every core of both of its host's processors",
+            "an accelerated size holding every core of both of its host's processors, whose own \
+             published column steps in twelfths of them",
             "p5.48xlarge",
-            vec![8, 12, 16, 20, 24, 28, 32, 64, 96],
+            vec![12, 24, 36, 48, 60, 72, 84, 96],
         ),
     ];
 

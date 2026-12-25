@@ -84,7 +84,10 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// A `CallbackId` of the modelled length (`CallbackIdType`, `len 32..64`), padded out from a
 /// short seed so each case carries its own token.
-fn callback_id(seed: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that pins WHICH message a callback answers for
+/// mints its tokens from this ONE statement of the modelled length rather than copying it.
+pub(crate) fn callback_id(seed: &str) -> String {
     let mut id = format!("callback-{seed}");
     while id.len() < 32 {
         id.push('0');

@@ -183,10 +183,44 @@ pub fn semantic_error(problem: &str, item: &str, value: Option<&str>) -> Validat
     })])
 }
 
+/// The modelled `ValidationException` reporting ONE `SemanticError` per value in `values`,
+/// all of them the same `problem` with the same `item`: a request that fails one semantic
+/// rule in several places is refused once, naming each place, because `errors` is "A list of
+/// specific field-level validation errors".
+///
+/// `values` carries "The value that caused the problem" of each error, in the order the
+/// service found them.
+pub fn semantic_errors<'a>(
+    problem: &str,
+    item: &str,
+    values: impl IntoIterator<Item = &'a str>,
+) -> ValidationException {
+    validation_failure(
+        values
+            .into_iter()
+            .map(|value| {
+                ValidationError::semanticError(SemanticError {
+                    problem: problem.to_string(),
+                    item: Some(item.to_string()),
+                    value: Some(value.to_string()),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// The `problem` code for an `approve` entry naming a capability the extension version
 /// does not declare — the code the model itself gives as an example of one
 /// (`SemanticError$problem`: "such as `UNKNOWN_CAPABILITY`").
 pub const PROBLEM_UNKNOWN_CAPABILITY: &str = "UNKNOWN_CAPABILITY";
+
+/// The `problem` code for a capability the extension declares as mandatory ("Whether this
+/// capability is mandatory for the extension to function") that the request's `approve` does
+/// not name: "Capabilities must be explicitly approved by the deployer before the extension
+/// can use them", so a binding that approves none of them grants the extension nothing it
+/// cannot function without.
+pub const PROBLEM_REQUIRED_CAPABILITY_REQUIRES_APPROVAL: &str =
+    "REQUIRED_CAPABILITY_REQUIRES_APPROVAL";
 
 /// The `problem` code for a `settings` member naming a setting the extension version does
 /// not declare. The submitted settings "will be validated against the extension's

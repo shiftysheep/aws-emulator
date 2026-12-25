@@ -211,6 +211,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the services that own those resources, and this service holds no lock
         // of its own while it does (see `crate::state::discoverable_accounts`).
         let discoverable = crate::state::discoverable_accounts(&*self.engine, &region);
+        // The accounts AWS Organizations records as belonging to the caller's
+        // organization, read here for the same lock-order reason: that read takes
+        // the Organizations store's lock, so it is made before this store's guard
+        // is (see `crate::state::caller_organization_accounts`).
+        let roster = crate::state::caller_organization_accounts(&*self.engine);
         let mut store = state.lock();
         // The authorization gate, BEFORE the resource set is looked up and before
         // any item is examined.
@@ -272,7 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } = crate::state::resource_set_batch_basis(&store, &id)
             .map_err(BatchDisassociateResourceErrorModeled::ResourceNotFoundException)?;
         let partition = crate::state::emulator_partition();
-        let accounts = crate::state::organization_accounts(&store, discoverable, now);
+        let accounts = crate::state::organization_member_accounts(
+            roster,
+            crate::state::organization_accounts(&store, discoverable, now),
+        );
         let mut failed_items = Vec::new();
         let mut disassociated = Vec::new();
         for uri in &input.items {

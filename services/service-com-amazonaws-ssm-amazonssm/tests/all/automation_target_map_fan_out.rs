@@ -358,3 +358,161 @@ async fn a_childs_parameters_carry_every_binding_of_its_map() {
         "case {case:?}: expected the child to carry every binding of its map, got {child}"
     );
 }
+
+/// Every value every map of `maps` binds, which is what a fan-out step's identity must NOT
+/// carry.
+fn bound_values(maps: &[Value]) -> Vec<String> {
+    maps.iter()
+        .flat_map(|map| map.as_object().cloned().unwrap_or_default())
+        .flat_map(|(_parameter, values)| values.as_array().cloned().unwrap_or_default())
+        .map(|value| value.as_str().unwrap_or_default().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+/// What the parent's fan-out step for the map at `position` is named: the fixed text
+/// `Target_` and the map's 1-based place in the list the start submitted.
+///
+/// SOURCE: the form AWS names a target-map fan-out's parent steps in — fixed text plus the
+/// index, where the index is the only part that varies with the request.
+fn fan_out_step_name(position: usize) -> String {
+    format!("Target_{}", position + 1)
+}
+
+/// RULE: a target map is identified in the parent by its own PLACE in the submitted
+/// `TargetMaps` list — the fan-out step for the map at index n is named `Target_<n+1>`, and
+/// its `StepExecutionId` is the id of the child execution that invocation began — so what the
+/// map BINDS belongs to the child alone: the keys and values a map names appear in the
+/// child's `Parameters` and in no part of the parent's step identity.
+///
+/// The rows differ along what the rule generalises over: how many maps the start names, how
+/// many parameters each binds, how many values it binds them to, the order the keys arrive
+/// in, and maps that bind the very same values as each other — which a name read off the
+/// payload could not tell apart at all.
+///
+/// (The other way a start fans out — `Targets` bound to a `TargetParameterName`, where ONE
+/// value identifies each unit — names its steps by that value, which
+/// `all/rate_control_fan_out_steps.rs` asserts.)
+#[tokio::test]
+async fn a_fan_out_steps_identity_is_its_maps_place_and_the_child_it_began() {
+    let (router, engine) = router_with_engine();
+    runbook(
+        &router,
+        "PerMap",
+        &json!({
+            "Hold": {"type": "String", "default": "PT0S"},
+            "Label": {"type": "StringList", "default": ["none"]},
+        }),
+    )
+    .await;
+
+    // (case, the maps the start names)
+    let rows: Vec<(&str, Value)> = vec![
+        ("one map binding one parameter", json!([{"Hold": ["PT0S"]}])),
+        (
+            "two maps binding one parameter each",
+            json!([{"Hold": ["PT0S"]}, {"Hold": ["PT1S"]}]),
+        ),
+        (
+            "maps binding two parameters each",
+            json!([
+                {"Hold": ["PT0S"], "Label": ["first"]},
+                {"Hold": ["PT1S"], "Label": ["second"]},
+            ]),
+        ),
+        (
+            "maps binding several values for one parameter",
+            json!([{"Label": ["left", "right"]}, {"Label": ["only"]}]),
+        ),
+        (
+            "maps whose keys arrive in the other order",
+            json!([
+                {"Label": ["second"], "Hold": ["PT1S"]},
+                {"Hold": ["PT0S"], "Label": ["first"]},
+            ]),
+        ),
+        (
+            "three maps binding the very same values",
+            json!([{"Hold": ["PT0S"]}, {"Hold": ["PT0S"]}, {"Hold": ["PT0S"]}]),
+        ),
+    ];
+
+    for (case, maps) in rows {
+        let declared = maps.as_array().cloned().unwrap_or_default();
+        let expected_names: Vec<String> = (0..declared.len()).map(fan_out_step_name).collect();
+        let parent_id = started(
+            &router,
+            case,
+            &json!({"DocumentName": "PerMap", "TargetMaps": maps.clone()}),
+        )
+        .await;
+
+        let parent = read(&router, case, &parent_id).await;
+        let steps = parent["StepExecutions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let names: Vec<String> = steps.iter().map(|step| text(step, "StepName")).collect();
+        assert_eq!(
+            names, expected_names,
+            "case {case:?}: expected one fan-out step per map, named for its place in the \
+             submitted list, got {parent}"
+        );
+        // Nothing a map binds is part of the parent's step identity.
+        for value in bound_values(&declared) {
+            for name in &names {
+                assert!(
+                    !name.contains(&value),
+                    "case {case:?}: expected no fan-out step name to carry the bound value \
+                     {value:?}, got {name:?}"
+                );
+            }
+        }
+
+        // Each step's `StepExecutionId` is the child execution that invocation began, in the
+        // one fan-out order.
+        let children = children_of(&engine, &parent_id);
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| text(step, "StepExecutionId"))
+                .collect::<Vec<String>>(),
+            children,
+            "case {case:?}: expected each fan-out step to name the child it began, got {parent}"
+        );
+        for (position, (step, map)) in steps.iter().zip(declared.iter()).enumerate() {
+            let followed = text(step, "StepExecutionId");
+            let child = read(&router, case, &followed).await;
+            assert_eq!(
+                text(&child, "ParentAutomationExecutionId"),
+                parent_id,
+                "case {case:?}: expected the run {followed} the step {} began to name its \
+                 parent, got {child}",
+                fan_out_step_name(position)
+            );
+            for (parameter, values) in map.as_object().cloned().unwrap_or_default() {
+                assert_eq!(
+                    child["Parameters"][&parameter], values,
+                    "case {case:?}: expected the map's binding {parameter}={values} to be the \
+                     child's own parameter, got {child}"
+                );
+            }
+        }
+
+        // The identity is the map's place, not a status: the walk leaves the names where they
+        // were once every child has run.
+        let settled = settled(&router, &engine, case, &parent_id).await;
+        assert_eq!(
+            settled["StepExecutions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|step| text(step, "StepName"))
+                .collect::<Vec<String>>(),
+            expected_names,
+            "case {case:?}: expected the fan-out steps to keep their names once the children \
+             ran, got {settled}"
+        );
+    }
+}

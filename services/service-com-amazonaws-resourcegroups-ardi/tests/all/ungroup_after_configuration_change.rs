@@ -42,18 +42,17 @@ struct StrandCase {
     members: usize,
     /// How many of them the first removal names.
     ungroup: usize,
-    /// Whether the replacement configuration still declares a type
-    /// `GroupResources` can be used with — which is what decides whether an
-    /// ADDITION is served afterwards.
-    replacement_serves_grouping: bool,
 }
 
 /// Every configuration change the rule is asserted over. The rows differ along the
-/// NUMBER of configuration items the put carries (none at all, one, two), whether
-/// the item carries parameters, which type the group was created with, which type
-/// the put leaves behind (one no static-membership operation serves, none at all,
-/// and another one that does), and how many of the group's memberships one call
-/// removes (one of several, some, all).
+/// NUMBER of configuration items the put carries (one, two), whether an item carries
+/// parameters, which type the group was created with, which item the put adds beside
+/// the service item, and how many of the group's memberships one call removes (one of
+/// several, some, all).
+///
+/// Every replacement keeps the item the group is associated with its service
+/// through, because an update that dropped it would leave the group associated with
+/// none and is refused ([`super::put_group_configuration`] is that rule).
 ///
 /// The configuration item types and parameter names are AWS service-configuration
 /// vocabulary from the "Service configurations for resource groups" reference,
@@ -66,58 +65,54 @@ struct StrandCase {
 fn strand_cases() -> Vec<StrandCase> {
     vec![
         StrandCase {
-            label: "a put leaving one type no static-membership operation serves",
+            label: "a put adding the group's own generic item beside the service item",
             created: json!([{ "Type": "AWS::EC2::HostManagement" }]),
-            replacement: Some(json!([{ "Type": "AWS::ResourceGroups::Generic" }])),
+            replacement: Some(json!([
+                { "Type": "AWS::EC2::HostManagement" },
+                { "Type": "AWS::ResourceGroups::Generic" }
+            ])),
             members: 3,
             ungroup: 1,
-            replacement_serves_grouping: false,
         },
         StrandCase {
-            label: "a put carrying an empty configuration list, which configures nothing",
+            label: "a put re-sending the one item the group holds",
             created: json!([{ "Type": "AWS::EC2::CapacityReservationPool" }]),
-            replacement: Some(json!([])),
+            replacement: Some(json!([{ "Type": "AWS::EC2::CapacityReservationPool" }])),
             members: 2,
             ungroup: 2,
-            replacement_serves_grouping: false,
         },
         StrandCase {
-            label: "a put with no Configuration member at all",
+            label: "a put adding parameters to the service item itself",
             created: json!([{ "Type": "AWS::ResourceGroups::ApplicationGroup" }]),
-            replacement: None,
-            members: 1,
-            ungroup: 1,
-            replacement_serves_grouping: false,
-        },
-        StrandCase {
-            label: "a put leaving a type that carries parameters but serves no membership",
-            created: json!([{ "Type": "AWS::EC2::HostManagement" }]),
             replacement: Some(json!([{
-                "Type": "AWS::ResourceGroups::Generic",
+                "Type": "AWS::ResourceGroups::ApplicationGroup",
                 "Parameters": [{ "Name": "deletion-protection", "Values": ["DISABLED"] }]
             }])),
-            members: 4,
-            ungroup: 2,
-            replacement_serves_grouping: false,
+            members: 1,
+            ungroup: 1,
         },
         StrandCase {
-            label: "a put leaving two items, neither serving static membership",
+            label: "a put leaving two items, the second carrying parameters",
+            created: json!([{ "Type": "AWS::EC2::HostManagement" }]),
+            replacement: Some(json!([
+                { "Type": "AWS::EC2::HostManagement" },
+                {
+                    "Type": "AWS::ResourceGroups::Generic",
+                    "Parameters": [{ "Name": "deletion-protection", "Values": ["DISABLED"] }]
+                }
+            ])),
+            members: 4,
+            ungroup: 2,
+        },
+        StrandCase {
+            label: "a put adding a second static-membership type",
             created: json!([{ "Type": "AWS::EC2::CapacityReservationPool" }]),
             replacement: Some(json!([
-                { "Type": "AWS::ResourceGroups::Generic" },
-                { "Type": "AWS::NetworkFirewall::RuleGroup" }
+                { "Type": "AWS::EC2::CapacityReservationPool" },
+                { "Type": "AWS::EC2::HostManagement" }
             ])),
             members: 6,
             ungroup: 5,
-            replacement_serves_grouping: false,
-        },
-        StrandCase {
-            label: "a put replacing one static-membership type with another",
-            created: json!([{ "Type": "AWS::EC2::HostManagement" }]),
-            replacement: Some(json!([{ "Type": "AWS::ResourceGroups::ApplicationGroup" }])),
-            members: 3,
-            ungroup: 3,
-            replacement_serves_grouping: true,
         },
     ]
 }
@@ -244,69 +239,19 @@ async fn memberships_stay_removable_after_the_configuration_that_served_them_is_
             "case {label:?}: expected every membership to be removable, got {emptied:?}",
         );
 
-        // The catalog rule the ADDITION documents is untouched: a group whose
-        // configuration no longer declares one of the types `GroupResources` serves
-        // refuses an addition, even though it served the removals above.
+        // The catalog rule the ADDITION documents is untouched: the group's
+        // configuration still declares one of the types `GroupResources` serves, so an
+        // addition is served after the removals above.
         let (status, answered) = emulator
             .call(
                 "/group-resources",
                 &json!({ "Group": name, "ResourceArns": [RESOURCES[0]] }),
             )
             .await;
-        if case.replacement_serves_grouping {
-            assert_eq!(
-                status, 200,
-                "case {label:?}: a configuration that still declares a supported type must \
-                 serve an addition, got {status} {answered}",
-            );
-        } else {
-            assert_eq!(
-                (status, error_code(&answered)),
-                (400, "BadRequestException"),
-                "case {label:?}: expected an addition to a group outside the documented \
-                 catalog to be refused, got {status} {answered}",
-            );
-        }
-    }
-}
-
-/// A group that was NEVER populated through `GroupResources` keeps the documented
-/// refusal once its configuration no longer declares a type a static-membership
-/// operation serves: there is no membership it holds and none it ever held.
-#[tokio::test]
-async fn a_group_that_was_never_grouped_is_still_refused_when_its_configuration_drops_the_type() {
-    for (label, replacement) in [
-        (
-            "a type no static-membership operation serves",
-            Some(json!([{ "Type": "AWS::ResourceGroups::Generic" }])),
-        ),
-        ("an empty configuration list", Some(json!([]))),
-        ("no Configuration member at all", None),
-    ] {
-        let emulator = Emulator::new();
-        let name = "never-grouped";
-        emulator
-            .ok(
-                "/groups",
-                &json!({
-                    "Name": name,
-                    "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
-                }),
-            )
-            .await;
-        put_configuration_in_effect(&emulator, label, name, replacement.as_ref()).await;
-
-        let (status, answered) = emulator
-            .call(
-                "/ungroup-resources",
-                &json!({ "Group": name, "ResourceArns": [RESOURCES[0]] }),
-            )
-            .await;
         assert_eq!(
-            (status, error_code(&answered)),
-            (400, "BadRequestException"),
-            "case {label:?}: expected 400 BadRequestException for a group that holds and \
-             held no static membership, got {status} {answered}",
+            status, 200,
+            "case {label:?}: a configuration that still declares a supported type must \
+             serve an addition, got {status} {answered}",
         );
     }
 }
@@ -331,10 +276,13 @@ async fn a_put_that_adds_deletion_protection_is_lifted_by_emptying_the_group() {
         &emulator,
         "protection added by a put",
         name,
-        Some(&json!([{
-            "Type": "AWS::ResourceGroups::Generic",
-            "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
-        }])),
+        Some(&json!([
+            { "Type": "AWS::ResourceGroups::ApplicationGroup" },
+            {
+                "Type": "AWS::ResourceGroups::Generic",
+                "Parameters": [{ "Name": "deletion-protection", "Values": ["UNLESS_EMPTY"] }]
+            }
+        ])),
     )
     .await;
 

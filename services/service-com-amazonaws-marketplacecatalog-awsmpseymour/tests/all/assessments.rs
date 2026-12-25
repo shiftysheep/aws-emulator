@@ -425,6 +425,11 @@ async fn list_assessments_reports_the_store_through_every_modelled_filter() {
             // separator is in it, a dot is not.
             json!({"Catalog": CATALOG, "FrameworkId": format!("{framework}@1")}),
         ));
+    }
+    // `FrameworkFilters` declares a member for two of the frameworks only, so only
+    // those two can be filtered by (`smithy_query(query="shape",
+    // shape="FrameworkFilters")`).
+    for framework in ["AMISecurity", "ContainerSecurity"] {
         rows.push((
             format!("the {framework} framework's own filters"),
             json!({
@@ -691,6 +696,11 @@ fn emulator_holding(records: Vec<AssessmentRecord>) -> MultiServiceRouter {
     router
 }
 
+/// The two frameworks whose `FrameworkSummary` member reports the quality tier of the
+/// LISTING rather than the delivery option that was evaluated
+/// (`smithy_query(query="shape", shape="FrameworkSummary")`).
+const LISTING_FRAMEWORKS: &[&str] = &["ListingQuality", "ListingRecommendations"];
+
 /// One assessment record, for the record-level rules below. `region` is what its ARN
 /// names; `framework` is which `FrameworkSummary` member the report must carry.
 fn record(
@@ -721,6 +731,15 @@ fn record(
         }],
         // A finished assessment: nothing of it is still running.
         runs_until: None,
+        // The tier a listing framework reports, and the entity revision it read the
+        // listing at; a security framework reports a delivery option instead and holds
+        // neither.
+        tier: LISTING_FRAMEWORKS
+            .contains(&framework)
+            .then(|| "STRONG".to_string()),
+        entity_revision: LISTING_FRAMEWORKS
+            .contains(&framework)
+            .then(|| "3".to_string()),
         tags: Vec::new(),
     }
 }
@@ -1055,27 +1074,42 @@ fn an_assessment_record_projects_the_framework_its_id_names() {
             Some("ent-1"),
             "case {framework:?}: the summary must name the entity assessed, got {summary:?}"
         );
-        let reported = match summary.framework_summary.as_ref() {
-            Some(FrameworkSummary::AMISecuritySummary(summary)) => {
-                ("AMISecurity", summary.delivery_option_id.as_deref())
-            }
-            Some(FrameworkSummary::ContainerSecuritySummary(summary)) => {
-                ("ContainerSecurity", summary.delivery_option_id.as_deref())
-            }
-            // The two framework summaries of the LISTING frameworks carry no
-            // delivery option: this catalog assesses neither, so no record
-            // reports one of them.
-            Some(FrameworkSummary::ListingQualitySummary(_)) => ("ListingQuality", None),
-            Some(FrameworkSummary::ListingRecommendationsSummary(_)) => {
-                ("ListingRecommendations", None)
-            }
-            None => ("none", None),
+        let reported: (&str, Option<String>, Option<String>) =
+            match summary.framework_summary.as_ref() {
+                Some(FrameworkSummary::AMISecuritySummary(member)) => (
+                    "AMISecurity",
+                    member.delivery_option_id.clone(),
+                    None,
+                ),
+                Some(FrameworkSummary::ContainerSecuritySummary(member)) => (
+                    "ContainerSecurity",
+                    member.delivery_option_id.clone(),
+                    None,
+                ),
+                // The two framework summaries of the LISTING frameworks carry no
+                // delivery option: what they report is the tier the listing reached and
+                // the revision it was read at.
+                Some(FrameworkSummary::ListingQualitySummary(member)) => (
+                    "ListingQuality",
+                    Some(member.tier.clone()),
+                    member.entity_revision.clone(),
+                ),
+                Some(FrameworkSummary::ListingRecommendationsSummary(member)) => (
+                    "ListingRecommendations",
+                    Some(member.tier.clone()),
+                    member.entity_revision.clone(),
+                ),
+                None => ("none", None, None),
+            };
+        let expected = if LISTING_FRAMEWORKS.contains(framework) {
+            (*framework, held.tier.clone(), held.entity_revision.clone())
+        } else {
+            (*framework, Some("do-1".to_string()), None)
         };
         assert_eq!(
-            reported,
-            (*framework, Some("do-1")),
+            reported, expected,
             "case {framework:?}: the summary must carry that framework's own member with \
-             its delivery option, got {reported:?}"
+             what the record holds, got {reported:?}"
         );
     }
 

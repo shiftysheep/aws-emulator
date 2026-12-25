@@ -11,9 +11,11 @@
 //! The rule under test: CloudFront delivers a standard access log by writing an object into
 //! the bucket the configuration names, as the log-delivery account — so
 //!
-//! 1. a configuration that ENABLES logging to a bucket whose ACLs are DISABLED (Object
-//!    Ownership `BucketOwnerEnforced`) is refused with `InvalidArgument` (HTTP 400) naming
-//!    that bucket, and nothing is created;
+//! 1. a configuration that ENABLES logging to a bucket that can carry no such grant — one
+//!    whose ACLs are DISABLED (Object Ownership `BucketOwnerEnforced`, which is also what a
+//!    create naming no setting leaves a bucket on), and one the object store answers it holds
+//!    none of — is refused with `InvalidArgument` (HTTP 400) naming the bucket as the request
+//!    specified it, and nothing is created;
 //! 2. a configuration accepted against a bucket whose ACLs are ENABLED leaves the
 //!    log-delivery account holding `FULL_CONTROL` on that bucket, beside the grants the
 //!    bucket already carried;
@@ -24,14 +26,17 @@
 //!    untouched.
 //!
 //! The rows differ along everything the rule generalises over: which Object Ownership
-//! setting the bucket carries (every value `ObjectOwnership` admits, plus a bucket whose
-//! controls were withdrawn), the FORM of the bucket's endpoint host (the global one and a
-//! regional one), whether the bucket's name carries dots, and whether the configuration
-//! names a prefix and asks for cookies.
+//! setting the bucket carries (every value `ObjectOwnership` admits, the setting a create
+//! naming none leaves, a bucket whose controls were withdrawn, and a bucket the store does not
+//! hold), the FORM of the bucket's endpoint host (the global one and a regional one), the
+//! Region the bucket LIVES in beside the one its address states, whether the bucket's name
+//! carries dots, and whether the configuration names a prefix and asks for cookies.
 //!
 //! The harness below — CloudFront mounted beside the object store, and the bucket reads every
 //! assertion is made through — is reused by [`crate::standard_logging_grant_paths`], which
-//! takes the same rule to the other calls that store a logging configuration.
+//! takes the same rule to the other calls that store a logging configuration, and by
+//! [`crate::standard_logging_bucket_region`], which takes it to an emulator that VERIFIES
+//! request signatures.
 
 use aws_sdk_s3::types::{ObjectOwnership, Permission, Type};
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
@@ -63,10 +68,25 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     pub(crate) fn new() -> Self {
+        Self::mounted(false)
+    }
+
+    /// The same two services over one engine, on a router that VERIFIES every request
+    /// signature — which is how the emulator serves traffic, and the one configuration in
+    /// which the key pair this process publishes is the pair its own in-process calls sign
+    /// with. See [`crate::standard_logging_bucket_region`], which is about what Amazon S3
+    /// then judges about those calls.
+    pub(crate) fn verifying() -> Self {
+        Self::mounted(true)
+    }
+
+    /// CloudFront and Amazon S3 on one engine, with the callback into the same router, which
+    /// verifies request signatures or does not.
+    fn mounted(verifying: bool) -> Self {
         let engine: std::sync::Arc<engine::InMemoryEngine> =
             std::sync::Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
-        router.set_request_authentication(false);
+        router.set_request_authentication(verifying);
         router.register_service(
             service_com_amazonaws_cloudfront_cloudfront2020_05_31::EmulatedService::new(
                 std::sync::Arc::clone(&engine),
@@ -82,21 +102,64 @@ impl Emulator {
     /// The Amazon S3 client, built by the one shared constructor over the in-process
     /// callback, so this suite's buckets are the ones the handler reads.
     pub(crate) fn s3(&self) -> aws_sdk_s3::Client {
-        service_common::s3_client::s3_client(&self.callback, REGION)
+        self.s3_in(REGION)
+    }
+
+    /// The same client, addressed to `region` — the endpoint a client of a bucket living in
+    /// THAT Region addresses it at, which is what a suite whose buckets live outside
+    /// [`REGION`] reads them through.
+    pub(crate) fn s3_in(&self, region: &str) -> aws_sdk_s3::Client {
+        service_common::s3_client::s3_client(&self.callback, region)
+    }
+
+    /// The SigV4 key pair this emulator's router VENDS, or `None` for one that verifies
+    /// nothing: the pair a client of it signs with, and the pair its own in-process calls
+    /// carry.
+    pub(crate) fn vended_key_pair(&self) -> Option<(String, String)> {
+        self.router.vended_credentials().into_iter().find_map(|vended| match vended {
+            ::emulator_server::request_authentication::VendedCredentials::AwsAccessKey {
+                access_key_id,
+                secret_access_key,
+            } => Some((access_key_id, secret_access_key)),
+            // Every other kind of vended credential is one no SigV4 signature is derived
+            // from, so it names no key pair to sign with here.
+            _ => None,
+        })
     }
 
     /// Create `bucket` with the Object Ownership setting `ownership` asks for.
     pub(crate) async fn bucket(&self, bucket: &str, ownership: Ownership) {
-        let mut create = self.s3().create_bucket().bucket(bucket);
+        self.bucket_in(bucket, ownership, None).await;
+    }
+
+    /// The same create, placing the bucket in `created_in` — the Region it LIVES in — or in
+    /// the suite's own where that names none.
+    pub(crate) async fn bucket_in(
+        &self,
+        bucket: &str,
+        ownership: Ownership,
+        created_in: Option<&str>,
+    ) {
+        let mut create = self
+            .s3_in(created_in.unwrap_or(REGION))
+            .create_bucket()
+            .bucket(bucket);
         if let Some(setting) = ownership.object_ownership() {
             create = create.object_ownership(setting);
+        }
+        if let Some(region) = created_in {
+            create = create.create_bucket_configuration(
+                aws_sdk_s3::types::CreateBucketConfiguration::builder()
+                    .location_constraint(aws_sdk_s3::types::BucketLocationConstraint::from(region))
+                    .build(),
+            );
         }
         create
             .send()
             .await
             .unwrap_or_else(|error| panic!("creating {bucket} must succeed, got {error:?}"));
         if ownership == Ownership::ControlsWithdrawn {
-            self.s3()
+            self.s3_in(created_in.unwrap_or(REGION))
                 .delete_bucket_ownership_controls()
                 .bucket(bucket)
                 .send()
@@ -110,8 +173,17 @@ impl Emulator {
     /// Every `(canonical user id, permission)` pair the bucket's access control list grants,
     /// as Amazon S3 reports it.
     pub(crate) async fn acl_grants(&self, bucket: &str) -> Vec<(String, String)> {
+        self.acl_grants_in(bucket, REGION).await
+    }
+
+    /// The same read, addressed to the Region the bucket lives in.
+    pub(crate) async fn acl_grants_in(
+        &self,
+        bucket: &str,
+        region: &str,
+    ) -> Vec<(String, String)> {
         let answered = self
-            .s3()
+            .s3_in(region)
             .get_bucket_acl()
             .bucket(bucket)
             .send()
@@ -138,7 +210,12 @@ impl Emulator {
 
     /// How many grants of `bucket`'s ACL are the log-delivery account's `FULL_CONTROL`.
     pub(crate) async fn log_delivery_grants(&self, bucket: &str) -> usize {
-        self.acl_grants(bucket)
+        self.log_delivery_grants_in(bucket, REGION).await
+    }
+
+    /// The same count, read at the endpoint of the Region the bucket lives in.
+    pub(crate) async fn log_delivery_grants_in(&self, bucket: &str, region: &str) -> usize {
+        self.acl_grants_in(bucket, region)
             .await
             .into_iter()
             .filter(|(id, permission)| {
@@ -157,12 +234,14 @@ impl Emulator {
 ///
 /// The three values are `ObjectOwnership`'s own
 /// (`smithy_query(query="shape",shape="ObjectOwnership")`: `BucketOwnerEnforced`,
-/// `BucketOwnerPreferred`, `ObjectWriter`), plus the two states that are not a value at all:
-/// a bucket whose ownership controls were WITHDRAWN, and a bucket the object store does not
-/// hold.
+/// `BucketOwnerPreferred`, `ObjectWriter`), plus the setting a create that NAMES none leaves a
+/// bucket on ("by default, `ObjectOwnership` is set to `BucketOwnerEnforced` and ACLs are
+/// disabled") and the two states that are not a value at all: a bucket whose ownership
+/// controls were WITHDRAWN, and a bucket the object store does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ownership {
     BucketOwnerEnforced,
+    NoSettingNamed,
     BucketOwnerPreferred,
     ObjectWriter,
     ControlsWithdrawn,
@@ -175,6 +254,7 @@ impl Ownership {
     fn object_ownership(self) -> Option<ObjectOwnership> {
         match self {
             Self::BucketOwnerEnforced => Some(ObjectOwnership::BucketOwnerEnforced),
+            Self::NoSettingNamed => None,
             // A bucket whose controls are withdrawn is created with ACLs enabled first:
             // what is under test is the WITHDRAWN state, not the create's own setting.
             Self::BucketOwnerPreferred | Self::ControlsWithdrawn => {
@@ -185,10 +265,20 @@ impl Ownership {
         }
     }
 
-    /// Whether a bucket with this setting has ACLs DISABLED, which is what decides the
-    /// refusal.
-    fn acls_disabled(self) -> bool {
-        self == Self::BucketOwnerEnforced
+    /// Whether a bucket with this setting can carry the log-delivery grant at all, which is
+    /// what decides the refusal: a bucket whose ACLs are DISABLED has no grant to carry, and
+    /// neither has a bucket the object store does not hold.
+    fn carries_no_grant(self) -> bool {
+        matches!(
+            self,
+            Self::BucketOwnerEnforced | Self::NoSettingNamed | Self::NoSuchBucket
+        )
+    }
+
+    /// Whether the object store HOLDS such a bucket, which is what decides whether its access
+    /// control list can be read at all.
+    fn holds_a_bucket(self) -> bool {
+        self != Self::NoSuchBucket
     }
 }
 
@@ -199,6 +289,10 @@ struct Row {
     case: &'static str,
     bucket: &'static str,
     ownership: Ownership,
+    /// The `LocationConstraint` the bucket is CREATED with — the Region it lives in — or
+    /// `None` for the suite's own Region, which a create naming no constraint places a bucket
+    /// in.
+    created_in: Option<&'static str>,
     /// The Region the bucket's endpoint host addresses, or `None` for the GLOBAL host form
     /// (`<bucket>.s3.amazonaws.com`), which addresses none.
     host_region: Option<&'static str>,
@@ -223,13 +317,17 @@ impl Row {
 }
 
 /// The rows: every Object Ownership state a log bucket can be in, across both forms of the
-/// endpoint host, with a dotted bucket name among them.
+/// endpoint host, with a dotted bucket name among them — and, since the answer is about the
+/// BUCKET rather than about where its address pointed, buckets living in the suite's own
+/// Region and in another one, each named by an address that states that Region and by one
+/// that states none.
 fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "ACLs disabled, global endpoint host",
             bucket: "cf-logs-enforced",
             ownership: Ownership::BucketOwnerEnforced,
+            created_in: None,
             host_region: None,
             include_cookies: false,
             prefix: "",
@@ -238,22 +336,54 @@ fn rows() -> Vec<Row> {
             case: "ACLs disabled, regional endpoint host, dotted bucket name",
             bucket: "cf.logs.enforced.regional",
             ownership: Ownership::BucketOwnerEnforced,
+            created_in: None,
             host_region: Some(OTHER_REGION),
             include_cookies: true,
             prefix: "cdn/",
         },
         Row {
+            case: "ACLs disabled, a bucket living in another Region named by the region-less \
+                   global host",
+            bucket: "cf-logs-enforced-elsewhere",
+            ownership: Ownership::BucketOwnerEnforced,
+            created_in: Some(OTHER_REGION),
+            host_region: None,
+            include_cookies: false,
+            prefix: "elsewhere/",
+        },
+        Row {
+            case: "ACLs disabled by the create's own default, no setting named",
+            bucket: "cf-logs-default-ownership",
+            ownership: Ownership::NoSettingNamed,
+            created_in: None,
+            host_region: None,
+            include_cookies: false,
+            prefix: "edge-logs/",
+        },
+        Row {
             case: "ACLs enabled, the bucket owner preferred",
             bucket: "cf-logs-preferred",
             ownership: Ownership::BucketOwnerPreferred,
+            created_in: None,
             host_region: None,
             include_cookies: true,
             prefix: "preferred/",
         },
         Row {
+            case: "ACLs enabled, a bucket living in another Region named by the region-less \
+                   global host",
+            bucket: "cf-logs-preferred-elsewhere",
+            ownership: Ownership::BucketOwnerPreferred,
+            created_in: Some(OTHER_REGION),
+            host_region: None,
+            include_cookies: false,
+            prefix: "",
+        },
+        Row {
             case: "ACLs enabled, the object writer owns, regional endpoint host",
             bucket: "cf-logs-object-writer",
             ownership: Ownership::ObjectWriter,
+            created_in: None,
             host_region: Some(OTHER_REGION),
             include_cookies: false,
             prefix: "",
@@ -262,6 +392,7 @@ fn rows() -> Vec<Row> {
             case: "ACLs enabled, the bucket's ownership controls withdrawn",
             bucket: "cf.logs.withdrawn",
             ownership: Ownership::ControlsWithdrawn,
+            created_in: None,
             host_region: None,
             include_cookies: false,
             prefix: "withdrawn/",
@@ -270,6 +401,7 @@ fn rows() -> Vec<Row> {
             case: "a bucket the object store does not hold",
             bucket: "cf-logs-absent",
             ownership: Ownership::NoSuchBucket,
+            created_in: None,
             host_region: None,
             include_cookies: false,
             prefix: "",
@@ -356,8 +488,9 @@ pub(crate) fn acl_access_not_enabled(specified: &str) -> String {
 // The rules
 // ---------------------------------------------------------------------------
 
-/// RULE 1 and 2, over the create: a configuration enabling standard logging to a bucket with
-/// ACLs disabled is refused and creates nothing, and one accepted against a bucket with ACLs
+/// RULE 1 and 2, over the create: a configuration enabling standard logging to a bucket that
+/// can carry no log-delivery grant — its ACLs are disabled, or the object store holds no such
+/// bucket — is refused and creates nothing, and one accepted against a bucket with ACLs
 /// enabled leaves the log-delivery account holding `FULL_CONTROL` on it — beside the owner's
 /// own grant, which is not taken away.
 #[tokio::test]
@@ -365,13 +498,15 @@ async fn a_create_enabling_standard_logging_is_judged_against_the_log_bucket() {
     let emulator = Emulator::new();
     for row in rows() {
         let case = row.case;
-        if row.ownership != Ownership::NoSuchBucket {
-            emulator.bucket(row.bucket, row.ownership).await;
+        let region = row.created_in.unwrap_or(REGION);
+        if row.ownership.holds_a_bucket() {
+            emulator
+                .bucket_in(row.bucket, row.ownership, row.created_in)
+                .await;
         }
-        let owner_grants = if row.ownership == Ownership::NoSuchBucket {
-            Vec::new()
-        } else {
-            emulator.acl_grants(row.bucket).await
+        let owner_grants = match row.ownership.holds_a_bucket() {
+            true => emulator.acl_grants_in(row.bucket, region).await,
+            false => Vec::new(),
         };
 
         let answered = create(
@@ -380,7 +515,7 @@ async fn a_create_enabling_standard_logging_is_judged_against_the_log_bucket() {
         )
         .await;
 
-        if row.ownership.acls_disabled() {
+        if row.ownership.carries_no_grant() {
             assert_eq!(
                 answered.status, 400,
                 "case {case:?}: expected the create to be refused 400, got {} and {}",
@@ -404,11 +539,14 @@ async fn a_create_enabling_standard_logging_is_judged_against_the_log_bucket() {
                 "case {case:?}: expected no distribution to be reported, got {}",
                 answered.raw
             );
-            let after = emulator.acl_grants(row.bucket).await;
-            assert_eq!(
-                after, owner_grants,
-                "case {case:?}: expected a refused create to leave the ACL alone, got {after:?}"
-            );
+            if row.ownership.holds_a_bucket() {
+                let after = emulator.acl_grants_in(row.bucket, region).await;
+                assert_eq!(
+                    after, owner_grants,
+                    "case {case:?}: expected a refused create to leave the ACL alone, got \
+                     {after:?}"
+                );
+            }
             continue;
         }
 
@@ -417,19 +555,14 @@ async fn a_create_enabling_standard_logging_is_judged_against_the_log_bucket() {
             "case {case:?}: expected the create to be accepted 201, got {} and {}",
             answered.status, answered.raw
         );
-        if row.ownership == Ownership::NoSuchBucket {
-            // Nothing was established about a bucket the store does not hold, so the create
-            // is neither refused nor followed by a grant on a bucket that is not there.
-            continue;
-        }
-        let granted = emulator.log_delivery_grants(row.bucket).await;
+        let granted = emulator.log_delivery_grants_in(row.bucket, region).await;
         assert_eq!(
             granted, 1,
             "case {case:?}: expected the log-delivery account to hold FULL_CONTROL once, got \
              {granted} in {:?}",
-            emulator.acl_grants(row.bucket).await
+            emulator.acl_grants_in(row.bucket, region).await
         );
-        let after = emulator.acl_grants(row.bucket).await;
+        let after = emulator.acl_grants_in(row.bucket, region).await;
         for grant in &owner_grants {
             assert!(
                 after.contains(grant),
@@ -447,11 +580,14 @@ async fn a_configuration_that_enables_no_logging_touches_no_bucket() {
     let emulator = Emulator::new();
     for row in rows()
         .into_iter()
-        .filter(|row| row.ownership != Ownership::NoSuchBucket)
+        .filter(|row| row.ownership.holds_a_bucket())
     {
         let case = row.case;
-        emulator.bucket(row.bucket, row.ownership).await;
-        let before = emulator.acl_grants(row.bucket).await;
+        let region = row.created_in.unwrap_or(REGION);
+        emulator
+            .bucket_in(row.bucket, row.ownership, row.created_in)
+            .await;
+        let before = emulator.acl_grants_in(row.bucket, region).await;
 
         let answered = create(
             &emulator.router,
@@ -465,7 +601,7 @@ async fn a_configuration_that_enables_no_logging_touches_no_bucket() {
              and {}",
             answered.status, answered.raw
         );
-        let after = emulator.acl_grants(row.bucket).await;
+        let after = emulator.acl_grants_in(row.bucket, region).await;
         assert_eq!(
             after, before,
             "case {case:?}: expected the bucket's ACL to be untouched, got {after:?}"
@@ -478,12 +614,14 @@ async fn a_configuration_that_enables_no_logging_touches_no_bucket() {
 #[tokio::test]
 async fn the_create_that_carries_tags_judges_the_log_bucket_the_same_way() {
     let emulator = Emulator::new();
-    for row in rows()
-        .into_iter()
-        .filter(|row| row.ownership != Ownership::NoSuchBucket)
-    {
+    for row in rows() {
         let case = row.case;
-        emulator.bucket(row.bucket, row.ownership).await;
+        let region = row.created_in.unwrap_or(REGION);
+        if row.ownership.holds_a_bucket() {
+            emulator
+                .bucket_in(row.bucket, row.ownership, row.created_in)
+                .await;
+        }
 
         let answered = create_with_tags(
             &emulator.router,
@@ -491,7 +629,7 @@ async fn the_create_that_carries_tags_judges_the_log_bucket_the_same_way() {
         )
         .await;
 
-        if row.ownership.acls_disabled() {
+        if row.ownership.carries_no_grant() {
             assert_eq!(
                 answered.status, 400,
                 "case {case:?}: expected the tagged create to be refused 400, got {} and {}",
@@ -504,6 +642,12 @@ async fn the_create_that_carries_tags_judges_the_log_bucket_the_same_way() {
                 answered.error_code(),
                 answered.raw
             );
+            let message = answered.root().find_text("Message").unwrap_or_default();
+            assert_eq!(
+                message,
+                acl_access_not_enabled(&row.logging_host()),
+                "case {case:?}: expected the refusal to name the bucket, got {message:?}"
+            );
             continue;
         }
         assert_eq!(
@@ -511,7 +655,7 @@ async fn the_create_that_carries_tags_judges_the_log_bucket_the_same_way() {
             "case {case:?}: expected the tagged create to be accepted 201, got {} and {}",
             answered.status, answered.raw
         );
-        let granted = emulator.log_delivery_grants(row.bucket).await;
+        let granted = emulator.log_delivery_grants_in(row.bucket, region).await;
         assert_eq!(
             granted, 1,
             "case {case:?}: expected the log-delivery account to hold FULL_CONTROL once, got \
@@ -528,10 +672,13 @@ async fn an_update_that_turns_standard_logging_on_is_judged_the_same_way() {
     let emulator = Emulator::new();
     for row in rows()
         .into_iter()
-        .filter(|row| row.ownership != Ownership::NoSuchBucket)
+        .filter(|row| row.ownership.holds_a_bucket())
     {
         let case = row.case;
-        emulator.bucket(row.bucket, row.ownership).await;
+        let region = row.created_in.unwrap_or(REGION);
+        emulator
+            .bucket_in(row.bucket, row.ownership, row.created_in)
+            .await;
         let reference = format!("logging-update-{}", row.bucket);
 
         let created = create(&emulator.router, &row.config(&reference, false)).await;
@@ -558,7 +705,7 @@ async fn an_update_that_turns_standard_logging_on_is_judged_the_same_way() {
         )
         .await;
 
-        if row.ownership.acls_disabled() {
+        if row.ownership.carries_no_grant() {
             assert_eq!(
                 answered.status, 400,
                 "case {case:?}: expected the update to be refused 400, got {} and {}",
@@ -571,7 +718,7 @@ async fn an_update_that_turns_standard_logging_on_is_judged_the_same_way() {
                 answered.error_code(),
                 answered.raw
             );
-            let granted = emulator.log_delivery_grants(row.bucket).await;
+            let granted = emulator.log_delivery_grants_in(row.bucket, region).await;
             assert_eq!(
                 granted, 0,
                 "case {case:?}: expected a refused update to grant nothing, got {granted}"
@@ -584,7 +731,7 @@ async fn an_update_that_turns_standard_logging_on_is_judged_the_same_way() {
             "case {case:?}: expected the update to be accepted 200, got {} and {}",
             answered.status, answered.raw
         );
-        let granted = emulator.log_delivery_grants(row.bucket).await;
+        let granted = emulator.log_delivery_grants_in(row.bucket, region).await;
         assert_eq!(
             granted, 1,
             "case {case:?}: expected the log-delivery account to hold FULL_CONTROL once, got \
@@ -603,7 +750,7 @@ async fn an_update_that_turns_standard_logging_on_is_judged_the_same_way() {
             "case {case:?}: expected a second logging distribution to be accepted, got {} and {}",
             second.status, second.raw
         );
-        let granted = emulator.log_delivery_grants(row.bucket).await;
+        let granted = emulator.log_delivery_grants_in(row.bucket, region).await;
         assert_eq!(
             granted, 1,
             "case {case:?}: expected exactly one log-delivery grant after a second \
@@ -622,6 +769,7 @@ async fn the_log_delivery_grant_names_a_canonical_user() {
         case: "the canonical user the grant names",
         bucket: "cf-logs-grantee-type",
         ownership: Ownership::BucketOwnerPreferred,
+        created_in: None,
         host_region: None,
         include_cookies: false,
         prefix: "",

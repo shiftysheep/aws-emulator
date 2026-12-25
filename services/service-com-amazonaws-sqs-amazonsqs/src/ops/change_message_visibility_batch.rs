@@ -335,11 +335,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // A handle this queue minted for a message it still holds that a later
                 // receive replaced is a lease that has run out, for that entry alone.
                 Err(sqs::VisibilityRefusal::ExpiredHandle) => {
+                    let (code, message) = sqs::expired_receipt_handle_batch_failure();
                     failed.push(BatchResultErrorEntry {
                         id: entry.id.clone(),
                         sender_fault: true,
-                        code: crate::scaffolded::INVALID_PARAMETER_VALUE.to_string(),
-                        message: Some(sqs::receipt_handle_expired_message(&entry.receipt_handle)),
+                        code: code.to_string(),
+                        message,
                     })
                 }
             }

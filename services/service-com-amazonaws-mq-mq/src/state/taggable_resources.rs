@@ -6,14 +6,15 @@
 //! records this service holds ([`super::ComAmazonawsMqMqState::tags_of`]), which answers
 //! "is this resource here" — an ARN naming something of a kind this service tags nothing
 //! of and an ARN naming a resource of a taggable kind that is simply not held both fail
-//! that lookup. A caller that must tell the two apart — to report the second as a resource
-//! of THIS service that was not found, rather than as a value of some other kind — asks
-//! [`addresses_taggable_resource`] first.
+//! that lookup. The two are told apart by [`addresses_taggable_resource`], which is what
+//! [`unresolved_resource_arn`] classifies a failed lookup with.
 //!
-//! RULE: an ARN that resolves to nothing is a BAD REQUEST on the tagging path, not a
-//! missing resource: a tag mutation names the ARN it could not resolve
-//! ([`resource_arn_does_not_exist_message`]) and is refused 400, while a tag READ
-//! reports the tags this service holds for the ARN, which is none.
+//! RULE: a tag operation whose `ResourceArn` addresses a taggable resource of this
+//! service's namespace that the service does not hold is refused as a MISSING RESOURCE —
+//! `NotFoundException`, HTTP 404, [`RESOURCE_NOT_FOUND_MESSAGE`] — on every tag operation,
+//! read and write alike, while a value that addresses no taggable resource of this service
+//! at all is the request's own fault and stays a BAD REQUEST naming that value
+//! ([`resource_arn_does_not_exist_message`]) at HTTP 400.
 //!
 //! The ARN itself is read by the one shared parse (`service_common::arn`), held to this
 //! service's own namespace, so both resource forms AWS writes (`<type>:<id>` and
@@ -31,14 +32,48 @@ pub const ARN_RESOURCE_TYPE_CONFIGURATION: &str = "configuration";
 pub const TAGGABLE_RESOURCE_TYPES: &[&str] =
     &[ARN_RESOURCE_TYPE_BROKER, ARN_RESOURCE_TYPE_CONFIGURATION];
 
-/// The sentence Amazon MQ refuses a tag MUTATION whose `ResourceArn` resolves to no
-/// resource with. The tagging path states that failure as a bad request naming the ARN
-/// it could not resolve — the value the request sent, verbatim — rather than as the
-/// resource's own not-found sentence, which is the read paths' (a `ConfigurationId` that
-/// resolves to nothing still reads as [`super::configuration_not_found_message`]).
+/// The sentence Amazon MQ refuses a tag operation whose `ResourceArn` addresses no
+/// taggable resource of this service at all with ([`UnresolvedResourceArn::Malformed`]):
+/// a bad request naming the value it could not resolve — the one the request sent,
+/// verbatim. An ARN that DOES address such a resource and is merely not held is the
+/// missing resource it is, and reads as [`RESOURCE_NOT_FOUND_MESSAGE`] instead.
 #[must_use]
 pub fn resource_arn_does_not_exist_message(resource_arn: &str) -> String {
     format!("The resource name (ARN) [{resource_arn}] does not exist")
+}
+
+/// How Amazon MQ states that the resource a tag operation's `ResourceArn` addresses is
+/// not there.
+///
+/// The sentence is ENTIRELY fixed: it interpolates nothing from the request — no ARN, no
+/// id, no account — so every tag operation of this service answers this one text for a
+/// resource it does not hold.
+pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
+/// Why a tag operation's `ResourceArn` resolved to no resource of this service — the
+/// classification every tag operation refuses such an ARN by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedResourceArn {
+    /// The ARN addresses a taggable resource of this service's own namespace
+    /// ([`addresses_taggable_resource`]) that the service does not hold: the resource the
+    /// request names is MISSING, which is the not-found class.
+    NotFound,
+    /// The value addresses no taggable resource of this service at all — it is no ARN, no
+    /// ARN of this namespace, or it names a kind this service holds no tag set for: the
+    /// request itself is at fault, which is the bad-request class.
+    Malformed,
+}
+
+/// Which class a `ResourceArn` that [`super::ComAmazonawsMqMqState::tags_of`] resolved to
+/// nothing falls into. Shared by every tag operation, so the read and the two mutations
+/// classify one ARN identically.
+#[must_use]
+pub fn unresolved_resource_arn(resource_arn: &str) -> UnresolvedResourceArn {
+    if addresses_taggable_resource(resource_arn) {
+        UnresolvedResourceArn::NotFound
+    } else {
+        UnresolvedResourceArn::Malformed
+    }
 }
 
 /// Whether `resource_arn` is ADDRESSED to one of [`TAGGABLE_RESOURCE_TYPES`] of this
@@ -132,6 +167,74 @@ mod tests {
                 got, *want,
                 "case {case:?}: expected addresses_taggable_resource({value:?}) to be {want}, \
                  got {got}"
+            );
+        }
+    }
+
+    /// RULE: a `ResourceArn` that resolves to no resource is classified as a MISSING
+    /// resource when it addresses a taggable resource of this service's namespace, and as
+    /// a bad request only when it addresses no such resource at all.
+    #[test]
+    fn an_arn_addressing_a_taggable_record_is_unresolved_as_a_missing_resource() {
+        // The same rows the addressing rule spans, read as the refusal class each takes:
+        // both taggable kinds and both separator forms, another partition, another
+        // Region-and-account spelling, a kind this service tags nothing of, an id-less
+        // and an empty-id resource field, another vendor, and a value that is no ARN.
+        let rows: &[(&str, &str, UnresolvedResourceArn)] = &[
+            (
+                "a configuration, colon form",
+                "arn:aws:mq:eu-west-2:123456789012:configuration:c-1111",
+                UnresolvedResourceArn::NotFound,
+            ),
+            (
+                "a configuration, slash form",
+                "arn:aws:mq:eu-west-2:123456789012:configuration/c-1111",
+                UnresolvedResourceArn::NotFound,
+            ),
+            (
+                "a broker, colon form",
+                "arn:aws:mq:us-east-1:123456789012:broker:b-2222",
+                UnresolvedResourceArn::NotFound,
+            ),
+            (
+                "the broker resource form this service mints",
+                "arn:aws:mq:us-east-1:000000000000:broker:primary:b-3333",
+                UnresolvedResourceArn::NotFound,
+            ),
+            (
+                "another partition",
+                "arn:aws-us-gov:mq:us-gov-west-1:123456789012:broker:b-4444",
+                UnresolvedResourceArn::NotFound,
+            ),
+            (
+                "a kind this service holds no tag set for",
+                "arn:aws:mq:us-east-1:123456789012:user:b-2222:admin",
+                UnresolvedResourceArn::Malformed,
+            ),
+            (
+                "a resource field naming a kind with no id",
+                "arn:aws:mq:us-east-1:123456789012:configuration",
+                UnresolvedResourceArn::Malformed,
+            ),
+            (
+                "a resource field whose id is empty",
+                "arn:aws:mq:us-east-1:123456789012:configuration:",
+                UnresolvedResourceArn::Malformed,
+            ),
+            (
+                "another vendor's broker",
+                "arn:aws:somethingelse:us-east-1:123456789012:broker:b-2222",
+                UnresolvedResourceArn::Malformed,
+            ),
+            ("a value that is no ARN", "c-1111", UnresolvedResourceArn::Malformed),
+            ("an empty value", "", UnresolvedResourceArn::Malformed),
+        ];
+        for (case, value, want) in rows {
+            let got = unresolved_resource_arn(value);
+            assert_eq!(
+                got, *want,
+                "case {case:?}: expected unresolved_resource_arn({value:?}) to be {want:?}, \
+                 got {got:?}"
             );
         }
     }

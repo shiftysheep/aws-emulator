@@ -29,10 +29,15 @@
 //! the same span every other clock-owed transition of this service uses, and every stage-gated
 //! operation is refused for them because the directory is no longer `Active`.
 //!
-//! What the final removal leaves behind is NOTHING: from that instant the account holds no
-//! directory under the id, so every call that resolves it — a read filtered by it as much as a
-//! mutation of it — is refused the way one naming an id that was never issued is. That
-//! refusal is the END of the teardown a delete-and-wait client's poll settles on.
+//! What the final removal leaves behind is the ID ITSELF, and nothing more: from that instant
+//! the account holds no directory under it, so every call whose SUBJECT that directory is — a
+//! mutation of it as much as a read of the directory itself — is refused the way one naming an
+//! id that was never issued is. That refusal is the END of the teardown a delete-and-wait
+//! client's poll settles on. The id stays KNOWN to the account, though
+//! ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::issued_directory_id`]): a
+//! reporting call that resolves it as one of the ids it is FILTERED by reports nothing under
+//! it rather than reporting the value as an invalid directory id, which this service keeps for
+//! an id it never issued.
 //!
 //! Everything that describes nothing without the directory goes with its record: the snapshots
 //! taken of it, the trusts it is one party to and the shares consumer accounts hold on it.
@@ -130,6 +135,28 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         Some(teardown)
     }
 
+    /// Whether `directory_id` is an id this account was ISSUED: one it holds a directory
+    /// under now, or one whose directory has been through the whole teardown above and left
+    /// the store.
+    ///
+    /// THE one question a reporting call filtered by directory ids asks of a value it cannot
+    /// resolve: an id this account was issued names a directory that is GONE, which such a
+    /// call reports nothing under, while an id it was never issued is a value the caller has
+    /// to fix and is reported as an invalid directory id
+    /// ([`crate::state::invalid_directory_ids`]). A call whose SUBJECT is the directory asks
+    /// a different question — whether the account holds one NOW — because there is no
+    /// directory for it to act on or report either way.
+    ///
+    /// The scan is over at most [`MAX_RETIRED_DIRECTORY_IDS`] remembered ids, the cap
+    /// `Self::retire_directory` keeps that memory at.
+    pub fn issued_directory_id(&self, directory_id: &str) -> bool {
+        self.directories.contains_key(directory_id)
+            || self
+                .retired_directory_ids
+                .iter()
+                .any(|retired| retired == directory_id)
+    }
+
     /// Materialise every leg of a teardown chain the clock has already made due at `now`.
     ///
     /// Called from [`Self::advance_clock`], so a reporting call reports the leg the clock owed
@@ -179,12 +206,23 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// so it stays reserved against the id it was created for and a later `CreateAlias`
     /// asking for it is refused.
     ///
-    /// Nothing of the id is kept: from this instant the account holds no directory under it,
-    /// so every call that resolves it — a read filtered by it as much as a mutation of it —
-    /// is refused the way one naming an id that was never issued is.
+    /// What is kept of the id is the ID: the account holds no directory under it from this
+    /// instant, so every call whose subject that directory is — a read of the directory
+    /// itself as much as a mutation of it — is refused the way one naming an id that was
+    /// never issued is, while the id stays one this account was ISSUED
+    /// ([`Self::issued_directory_id`]) for the reporting calls that resolve it as a FILTER
+    /// value.
     fn retire_directory(&mut self, directory_id: &str) {
         if self.directories.remove(directory_id).is_none() {
             return;
+        }
+        // THE one write of the memory of an issued id, so the cap that keeps it from growing
+        // without end is enforced in one place: the oldest id is forgotten to make room, the
+        // way a bounded queue of the most recent entries is kept.
+        self.retired_directory_ids
+            .push_back(directory_id.to_string());
+        while self.retired_directory_ids.len() > MAX_RETIRED_DIRECTORY_IDS {
+            self.retired_directory_ids.pop_front();
         }
         // A snapshot is a snapshot OF this directory, so it does not outlive it: real
         // Directory Service deletes a directory's snapshots with the directory ("all

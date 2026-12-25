@@ -117,7 +117,7 @@ const PUBLISHED_US_NAMES: &[PublishedName] = &[
 /// The rows span the three classes of publication day the catalogue carries — a profile
 /// published the day cross-region profiles began being published, one published with its
 /// own model, and one published later than either — and both the revised and the
-/// never-revised case.
+/// never-revised case, with both sizes of the one line AWS revised in a single pass.
 struct PublishedInstants {
     model_id: &'static str,
     created_at: &'static str,
@@ -137,6 +137,11 @@ const PUBLISHED_US_INSTANTS: &[PublishedInstants] = &[
     },
     PublishedInstants {
         model_id: "meta.llama3-1-8b-instruct-v1:0",
+        created_at: "2024-11-01T00:00:00Z",
+        revised: true,
+    },
+    PublishedInstants {
+        model_id: "meta.llama3-1-70b-instruct-v1:0",
         created_at: "2024-11-01T00:00:00Z",
         revised: true,
     },

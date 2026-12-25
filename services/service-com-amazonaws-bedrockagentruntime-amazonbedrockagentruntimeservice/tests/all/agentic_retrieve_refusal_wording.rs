@@ -144,9 +144,10 @@ async fn an_incomplete_memory_configuration_names_the_member_and_both_alternativ
     }
 
     // A configuration that DOES say what it reads is past this rule: the memory it names is
-    // then resolved in the plane that owns one, and a memory the account does not hold is
-    // reported as the missing resource it is — so the sentence above belongs to the
-    // incompleteness class rather than to every memory configuration.
+    // then resolved in the plane that owns one, and a `memoryId` that plane does not resolve
+    // is refused on the member itself, naming the account the container was looked for in — so
+    // the sentence above belongs to the incompleteness class rather than to every memory
+    // configuration.
     let case = "a memory configuration naming the session to continue";
     let reply = plane
         .agentic(json!({
@@ -159,21 +160,25 @@ async fn an_incomplete_memory_configuration_names_the_member_and_both_alternativ
         .await;
     assert_eq!(
         reply.status,
-        404,
-        "case {case:?}: expected 404, got {} {:?}",
+        400,
+        "case {case:?}: expected 400, got {} {:?}",
         reply.status,
         String::from_utf8_lossy(&reply.body)
     );
     assert_eq!(
         reply.error_code(case),
-        "ResourceNotFoundException",
-        "case {case:?}: expected the modelled ResourceNotFoundException, got {:?}",
+        "ValidationException",
+        "case {case:?}: expected the modelled ValidationException, got {:?}",
         reply.message(case)
     );
     assert_eq!(
         reply.message(case),
-        "Memory not found: absentMemory-9f8e7d6c5b",
-        "case {case:?}: expected the sentence naming the memory that did not resolve, got {:?}",
+        format!(
+            "Memory resource absentMemory-9f8e7d6c5b not found in account {}",
+            engine::EMULATOR_ACCOUNT_ID
+        ),
+        "case {case:?}: expected the sentence naming the memory that did not resolve and the \
+         account it was looked for in, got {:?}",
         reply.message(case)
     );
 }

@@ -612,8 +612,10 @@ struct Row {
     /// The status the stage answers with: the integration's own, or the api's refusal for a
     /// path the deployment carries no method for.
     status: u16,
-    /// The resource path the record names, which for a request that matched no method is
-    /// the path the client addressed.
+    /// The resource path the record names, which for a request that matched no method is the
+    /// STAGE-QUALIFIED path the client addressed: such a request matched no resource at all, so
+    /// there is no deployed template to name and API Gateway reports the stage and then the path
+    /// asked for (`crate::stage_access_log_refusal_context` owns that rule).
     resource_path: &'static str,
     /// The group the record lands in: the destination THIS stage names.
     group: &'static str,
@@ -652,7 +654,7 @@ fn rows() -> Vec<Row> {
             stage: PROD,
             path: "/nothing-here",
             status: 403,
-            resource_path: "/nothing-here",
+            resource_path: "/prod/nothing-here",
             group: PROD_GROUP,
         },
     ]

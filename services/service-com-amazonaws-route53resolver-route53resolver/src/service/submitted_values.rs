@@ -14,9 +14,11 @@
 //! owns that restoring rule and every bound on what one clause may quote
 //! ([`QuotedRefusals`]).
 //!
-//! The WORDING is not restated here: the wrapper renders through this service's own refusal
-//! seam and the generated envelope, exactly as the framework's walk would, so a refusal the
-//! wrapper answers and one the walk answers differ in nothing but a clause's value half.
+//! The WORDING is not restated here: the wrapper renders through this service's own statement
+//! of a grouped refusal ([`super::element_constraint_clauses`]) and the generated envelope,
+//! exactly as the framework's walk would, so a refusal the wrapper answers and one the walk
+//! answers differ in nothing but a clause's value half and where an ELEMENT's broken
+//! constraint is stated.
 
 use ::service_common::quoted_refusals::QuotedRefusals;
 use smithy_server_runtime::{ErasedOperation, OperationRoutingTable};
@@ -45,24 +47,29 @@ const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
 /// the routing key `ServerHttpProtocol::routing_key` resolves and the generated table is
 /// keyed by, so this resolves the operation that table would and never re-routes a request.
 ///
-/// [`QuotedRefusals::over_restoring_elided_values_and_collections_quoting_up_to`] is the mode
-/// these refusals need: the clause whose stored text is the framework's ELISION of a value is
-/// restored to that value, the clause whose stored text is the framework's size SUMMARY of a
-/// collection is restored to the collection the request carried, and every other clause keeps
-/// the framework's own text. The ceiling is [`MAX_QUOTED_VALUE`], because this model declares
-/// members longer than the shared default.
+/// [`QuotedRefusals::over_grouping_elements_quoting_up_to`] is the mode these refusals need:
+/// the clause whose stored text is the framework's ELISION of a value is restored to that
+/// value, the clause whose stored text is the framework's size SUMMARY of a collection is
+/// restored to the collection the request carried, a constraint one ELEMENT of a list broke is
+/// stated at the LIST quoting that collection ([`super::element_constraint_clauses`], which
+/// words the whole refusal because only this wrapper holds the request the collection is read
+/// from), and every other clause keeps the framework's own text. The ceiling is
+/// [`MAX_QUOTED_VALUE`], because this model declares members longer than the shared default.
 macro_rules! quoting_submitted_values {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
                 ::std::boxed::Box::new(
-                    QuotedRefusals::over_restoring_elided_values_and_collections_quoting_up_to::<
+                    QuotedRefusals::over_grouping_elements_quoting_up_to::<
                         MAX_QUOTED_VALUE,
                         crate::ops::$module::$operation<Eng>,
-                    >(::std::boxed::Box::new(
-                        crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                    )),
+                    >(
+                        ::std::boxed::Box::new(
+                            crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                        ),
+                        super::element_constraint_clauses::as_stated,
+                    ),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+

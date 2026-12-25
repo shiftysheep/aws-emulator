@@ -123,6 +123,22 @@ pub fn profile_membership(
     // read here; a SQL query is criteria for an engine this service does not run, so
     // nothing can be said about it.
     let groups = definition.segment_groups.as_ref()?;
+    segment_group_membership(definitions, groups, profile)
+}
+
+/// Whether the criteria a segment-group structure states hold of `profile`, or `None` when
+/// they say something this service cannot read off the stored profile (see the module docs).
+///
+/// The criteria are read the same way whether a stored definition holds them or a call
+/// carried them: a segment IS its criteria, so an operation that states them in the request
+/// ([`super::segment_estimates`]) reads them against the domain's profiles exactly as a
+/// stored definition's are read. `definitions` are the segment definitions of the domain the
+/// profile belongs to, in which a group's `SourceSegments` references are resolved.
+pub fn segment_group_membership(
+    definitions: &BTreeMap<String, StoredSegmentDefinition>,
+    groups: &SegmentGroup,
+    profile: &Profile,
+) -> Option<bool> {
     let mut walk = Walk {
         definitions,
         profile,

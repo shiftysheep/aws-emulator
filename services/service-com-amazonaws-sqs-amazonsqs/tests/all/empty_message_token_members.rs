@@ -15,7 +15,8 @@
 //!    the member publishes ("the length of MessageGroupId is 128 characters. Valid values:
 //!    alphanumeric characters and punctuation", and the same 1-to-128 rule for
 //!    `MessageDeduplicationId`), which no empty value satisfies — so it draws the
-//!    invalid-value refusal naming the parameter and the value, not the branch an OMITTED
+//!    invalid-value refusal, naming the parameter and the value on a single send and stating
+//!    the rule alone wherever the fault is one BATCH ENTRY's, not the branch an OMITTED
 //!    member takes;
 //! 3. only an OMITTED member reaches that absent branch: the token a queue derives under
 //!    `ContentBasedDeduplication`, the complaint that the queue derives none, or the tag a
@@ -250,7 +251,10 @@ fn rows() -> Vec<Row> {
             }),
             expected: Expected::Refused {
                 code: "InvalidParameterValue",
-                message: bad_token("", "MessageDeduplicationId"),
+                // A FIFO batch refuses the whole request for one entry's fault, and that
+                // refusal explains the ENTRY: the rule alone, as the entry's own result
+                // would carry it. RECORDED behaviour for exactly this request.
+                message: bad_token_entry("MessageDeduplicationId"),
             },
         },
         Row {

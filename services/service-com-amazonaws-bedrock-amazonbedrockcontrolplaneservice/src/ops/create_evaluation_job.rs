@@ -33,12 +33,13 @@
 //! dataset its `evaluationConfig` names, evaluated on the model its `inferenceConfig` names
 //! and saved under `outputDataConfig.s3Uri` ([`crate::state::evaluation_run`]) — and this
 //! call PERFORMS that run before it answers, so by the time the 202 goes out the results are
-//! saved and the terminal status the run ended in is the one the job is HEADED for
-//! ([`crate::state::EvaluationJobRecord::record_run`]). WHEN the job reaches it stays with
-//! the clock: the non-terminal `InProgress` this operation mints is the status the job is
-//! reported in until its completion is due
-//! ([`crate::state::EVALUATION_JOB_COMPLETE_AFTER`]), so a client that reads or stops the job
-//! straight after this answer observes the running job the real service reports.
+//! saved and the job carries the terminal status that run ended in
+//! ([`crate::state::EvaluationJobRecord::record_run`]): a run that has ENDED leaves the job
+//! no transition for the clock to make due. The non-terminal `InProgress` this operation
+//! mints is what a job whose run nothing performed is reported in until its completion is
+//! due ([`crate::state::EVALUATION_JOB_COMPLETE_AFTER`]) — a `human` evaluation, whose
+//! records its own workers rate — so a client reads and stops that running job the way the
+//! real service reports it.
 //! `GetEvaluationJob` reads the job back.
 //!
 //! ## Shape of an operation
@@ -294,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // service shares ([`crate::state::unresolved_model`]).
             let refusal =
                 crate::state::unresolved_model(&identifier, crate::state::EVALUATION_MODEL_RESOURCES);
-            let message = Some(refusal.message(&identifier));
+            let message = Some(refusal.message_stated_by(Self::NAME, &identifier));
             return Err(if refusal.missing_resource() {
                 CreateEvaluationJobErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException { message },
@@ -471,9 +472,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 output_data_config: input.output_data_config,
                 tags: input.job_tags.unwrap_or_default(),
                 // The job is STORED running, which is the only status this operation mints:
-                // the run below is what decides the terminal status it ends in, and the
-                // clock owes it that move only for as long as that run has not been
-                // performed.
+                // the run below is what decides the terminal status it carries, and the
+                // clock owes it that move only for as long as no run has been performed.
                 status: crate::state::EVALUATION_JOB_STATUS_IN_PROGRESS,
                 // The RUN itself is owed from here: an accepted job evaluates its configured
                 // datasets on the model its `inferenceConfig` names and saves the results
@@ -520,16 +520,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The run is performed HERE, before this call answers: the records of every dataset
         // the job names, evaluated on the model its `inferenceConfig` names and saved under
         // `outputDataConfig.s3Uri`. So the results are saved by the time the 202 goes out,
-        // and the status the job will settle in is the one that run ended in
-        // (`crate::state::EvaluationJobRecord::record_run`) — while the job itself is still
-        // reported `InProgress` until the clock makes its completion due, which is what the
-        // FIRST `GetEvaluationJob` a client takes after this answer reports.
+        // and the status the job carries from that moment is the one that run ended in
+        // (`crate::state::EvaluationJobRecord::record_run`) — a run that has ENDED leaves no
+        // completion for the clock to owe, which is what the FIRST `GetEvaluationJob` a
+        // client takes after this answer reports.
         if let Some(due) = due {
             let outcome =
                 crate::state::evaluation_run::run_evaluation(&*self.engine, ctx.callback(), &due)
                     .await;
+            // The instant that run ENDED, which is when the record it is written back to
+            // changed: the work took the span between it and the `now` above.
+            let ran_at = ::std::time::SystemTime::now();
             if let Some(job) = state.lock().evaluation_jobs.get_mut(&due.arn) {
-                job.record_run(outcome);
+                job.record_run(ran_at, outcome);
             }
         }
 

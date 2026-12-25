@@ -157,6 +157,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// serves. The token is opaque to the caller, so one this service never minted is a
     /// parameter that does not comply with its constraints and is refused with the
     /// modelled `InvalidParameterException`, as every paginated SNS listing refuses it.
+    /// A token the call CARRIED but left EMPTY is a different fault: this listing reads
+    /// the member as a parameter value of its own rather than as a cursor that may be
+    /// absent, so an empty one is an invalid parameter in the request, which this
+    /// operation models its own `ValidationException` for.
     async fn handle(
         &self,
         input: Self::Input,
@@ -177,6 +181,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // A `NextToken` this call CARRIED but left EMPTY: an empty value of a parameter
+        // this listing reads as a value of its own, refused ahead of any page being cut —
+        // where the listings this service serves itself read it as the request having
+        // named no page at all. This operation models `ValidationException` for a
+        // parameter of the request that is invalid, and states SNS's own sentence for the
+        // member the value arrived in.
+        if state::listing_continuation::carried_empty(input.next_token.as_deref()) {
+            return Err(ListOriginationNumbersErrorModeled::ValidationException(
+                ValidationException {
+                    message: state::INVALID_NEXT_TOKEN_REFUSAL.to_string(),
+                },
+            )
+            .into());
         }
 
         let Some(store) = state::service_state(&*self.engine) else {

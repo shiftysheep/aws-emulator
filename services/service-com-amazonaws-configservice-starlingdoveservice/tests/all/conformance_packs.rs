@@ -29,7 +29,8 @@ use service_com_amazonaws_configservice_starlingdoveservice::state::{
     CONFIG_RULES_QUOTA, CONFORMANCE_PACKS_QUOTA, CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER,
     CONFORMANCE_PACK_SERVICE_PRINCIPAL, CONFORMANCE_PACK_STACK_NAME_PREFIX,
     CONFORMANCE_PACK_STATE_CREATE_COMPLETE, CONFORMANCE_PACK_STATE_CREATE_FAILED,
-    CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS, CONFORMANCE_PACK_TYPE_CUSTOM,
+    CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS, CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
+    CONFORMANCE_PACK_STATE_UPDATE_FAILED, CONFORMANCE_PACK_TYPE_CUSTOM,
     DESCRIBE_CONFORMANCE_PACK_STATUS_PAGE_SIZE,
 };
 
@@ -629,7 +630,8 @@ async fn a_template_declaring_a_resource_the_account_cannot_create_fails_the_dep
         let redeployed = settled(case, &emulator, name).await;
         assert_eq!(
             redeployed["ConformancePackState"].as_str(),
-            Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
+            // The pack is already there, so the redeploy UPDATES it.
+            Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
             "case {case:?}: a redeploy the account can perform completes, got {redeployed}"
         );
         assert!(
@@ -1378,7 +1380,8 @@ async fn a_pack_reports_a_stack_only_once_a_deployment_of_it_has_created_one() {
         let redeployed = settled(case, &emulator, name).await;
         assert_eq!(
             redeployed["ConformancePackState"].as_str(),
-            Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
+            // The pack is already there, so the redeploy UPDATES it.
+            Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
             "case {case:?}: the redeploy the account can perform completes, got {redeployed}"
         );
         let stack_arn = stack_of(case, &emulator.region, name, &redeployed);
@@ -1400,7 +1403,7 @@ async fn a_pack_reports_a_stack_only_once_a_deployment_of_it_has_created_one() {
                 failed_again["StackArn"].as_str(),
             ),
             (
-                Some(CONFORMANCE_PACK_STATE_CREATE_FAILED),
+                Some(CONFORMANCE_PACK_STATE_UPDATE_FAILED),
                 Some(stack_arn.as_str()),
             ),
             "case {case:?}: a failed redeploy keeps the stack the pack already has, got \

@@ -152,10 +152,10 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         // CloudWatch publishes beside the call rate of the same API: the quota counts
         // datapoints rather than calls, so it carries no API call-count series. The recorded
         // listing publishes it under this code at 396 000 datapoints a second, as a hard
-        // limit, and words the age of the metrics it covers as a request `StartTime` of more
-        // than three hours rather than as the metrics' own age; its sentence is otherwise
-        // worded in this service's per-second voice, which is this catalog's choice and is
-        // replaced the moment the row's own sentence is sourced.
+        // limit, words the age of the metrics it covers as a request `StartTime` of more
+        // than three hours rather than as the metrics' own age, and states the sentence the
+        // row carries: the datapoints a request of that age may FETCH per second on the
+        // account's Region plane.
         quota(
             "Rate of GetMetricData datapoints for metrics older than three hours",
             396_000.0,
@@ -164,9 +164,9 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         .fixed()
         .period(1, "SECOND")
         .describe(
-            "The maximum number of GetMetricData datapoints that you can request, per \
-             second, with a StartTime of more than three hours ago, in this account in the \
-             current region.",
+            "The maximum number of GetMetricData datapoints that you can fetch, per \
+             second, for a request with a StartTime of more than three hours in this account \
+             in the current region.",
         ),
         // The ALARM MUTE RULE plane of the account: a plain count of the rules one account
         // may hold in a Region, published under this code as a hard limit and metered by the

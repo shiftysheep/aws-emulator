@@ -29,7 +29,8 @@
 //! Overlap, stated rather than hidden: the sibling suite `cloudformation_provisions_sqs_queues`
 //! holds the CloudFormation/Amazon SQS half of the in-place update (that the change is a
 //! `SetQueueAttributes` plus a `TagQueue`/`UntagQueue`, and that a property an update stops
-//! declaring is refused rather than dropped) over those two services alone. What only this suite
+//! declaring is reset to the value a queue created without it carries) over those two services
+//! alone. What only this suite
 //! reaches is the same update READ BACK through the facade over the type's handlers, the range
 //! the owning service publishes for the property as the one thing that can fail the resource,
 //! and the teardown's handler not-found — the flow a client drives when it retunes a queue

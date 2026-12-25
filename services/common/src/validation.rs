@@ -155,6 +155,10 @@
 //!   [`unanchored_keeping_a_pair_the_expression_needs`] for the services that quote the
 //!   model's own text wherever the expression inside the pair would state no requirement
 //!   without it,
+//!   [`unanchored_unless_published_as_declared`] and
+//!   [`unanchored_grouping_alternation_unless_published_as_declared`] for the services that
+//!   publish SOME of their expressions as the model declares them and name those in a list of
+//!   their own, over each of the two drops,
 //!   [`unanchored_wrapping_an_anchored_expression`] for the services whose refusals quote
 //!   the expression inside the pair only where what the pair encloses carries an anchor of
 //!   its own,
@@ -634,7 +638,7 @@ fn violations_echoed(
 
 /// [`violations_echoed`] for an entry point that answers the collections a clause can quote
 /// beside those pairs ([`echoed_with_collections`]).
-fn violations_echoed_with_collections(
+pub(crate) fn violations_echoed_with_collections(
     read: ReadInput,
     schema: &'static Schema,
     protocol: &dyn ServerHttpProtocol,
@@ -4941,3 +4945,8 @@ mod tests;
 /// The walk that re-reads a request's own values ([`submitted_values`]).
 mod submitted_values;
 use submitted_values::*;
+/// The rendering that takes a service's own list of the expressions it publishes as the
+/// model declares them, over the drop that keeps a top-level alternation grouped
+/// ([`published_expressions`]).
+mod published_expressions;
+pub use published_expressions::*;

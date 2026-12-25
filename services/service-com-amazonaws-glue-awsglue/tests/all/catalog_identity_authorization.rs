@@ -31,7 +31,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every request of this suite is signed for.
-const REGION: &str = "us-east-1";
+///
+/// `pub(crate)` with the harness: a suite that asserts the ARN a refusal names builds that ARN
+/// for the Region the harness signs into, so the two cannot drift.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The account every ARN of this suite names: the one canonical account id this emulator
 /// presents.
@@ -189,7 +192,11 @@ pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
 
 /// Create the role `name` carrying `document` as its one inline policy (none for a role that
 /// carries no document at all), open a session of it, and answer that session's access key id.
-async fn session_of(
+///
+/// `pub(crate)` with the rest of this harness: every suite that drives a Glue call as a session
+/// of a role with a known policy opens that session HERE, so what a row is judged against is
+/// always a document IAM persisted.
+pub(crate) async fn session_of(
     router: &MultiServiceRouter,
     name: &str,
     document: Option<Value>,
@@ -247,7 +254,7 @@ async fn session_of(
 }
 
 /// A policy allowing `actions` on `resources`.
-fn allow(actions: &[&str], resources: &[String]) -> Value {
+pub(crate) fn allow(actions: &[&str], resources: &[String]) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": resources }],

@@ -519,6 +519,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             work_fully_read,
             // Nothing has run the job yet, so no worker holds a session on it.
             sessions: ::std::collections::HashMap::new(),
+            // A membership is assigned by a call of its own, so a job starts holding none.
+            members: ::std::collections::HashMap::new(),
         };
 
         let Some(queue) = store.queue_mut(&input.farm_id, &input.queue_id) else {

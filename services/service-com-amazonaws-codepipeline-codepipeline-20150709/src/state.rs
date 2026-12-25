@@ -102,6 +102,8 @@ mod blocker_declarations;
 /// What one ACTION EXECUTION reports: the record `ListActionExecutions` pages through,
 /// and the status an action carries while its own run has reported no outcome.
 mod action_executions;
+/// How each paginated operation words its refusal of a cursor it did not issue.
+mod next_token_refusals;
 /// What an execution reports about the revisions it was STARTED for, projected the same
 /// way for every call that starts one.
 mod started_revisions;
@@ -110,6 +112,7 @@ mod started_revisions;
 mod variable_references;
 pub use variable_references::validate_variable_references;
 pub use action_executions::*;
+pub use next_token_refusals::*;
 pub use started_revisions::*;
 pub use blocker_declarations::*;
 pub use declaration_defaults::*;
@@ -4295,19 +4298,6 @@ pub fn authentication_configuration_single_property_message(property: &str) -> S
 /// its configuration may contain nothing at all.
 pub const AUTHENTICATION_CONFIGURATION_NO_PROPERTY_MESSAGE: &str =
     "Optional['authenticationConfig' should contain no properties]";
-
-/// The message `InvalidNextTokenException` carries, for every paginated operation of
-/// this service.
-///
-/// Built from the request: the rejected cursor is quoted back so a paginating client can
-/// log WHICH cursor it lost, and nothing else — the sentence states only that the token
-/// presented is not one this service issued. One formatter for every listing, so two
-/// paginated operations cannot disagree about the wording of one rule: the token is the
-/// only part that varies, and the operation that refused it is already named by the
-/// request it answers.
-pub fn invalid_next_token_message(token: &str) -> String {
-    format!("The next token '{token}' is not valid.")
-}
 
 /// The message `TooManyTagsException` carries: which RESOURCE the tag limit was
 /// exceeded for.

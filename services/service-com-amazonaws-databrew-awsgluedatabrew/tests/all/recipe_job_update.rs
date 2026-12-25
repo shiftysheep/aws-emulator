@@ -452,11 +452,13 @@ async fn an_update_that_selects_no_output_is_refused_and_leaves_the_job_as_it_wa
     }
 }
 
-/// An update that resolves no RECIPE job of the account modifies nothing: the operation
-/// addresses "an existing DataBrew recipe job" at `PUT /recipeJobs/{Name}`, so a name
-/// holding no recipe job — none at all, or a job of the other type — resolves nothing here.
+/// An update this operation cannot apply modifies nothing, and its refusal tells the two
+/// reasons apart: the operation addresses "an existing DataBrew recipe job" at
+/// `PUT /recipeJobs/{Name}`, so a name the account holds NO job under is the missing
+/// resource its 404 is for, while a name holding a job of the OTHER type resolves and is
+/// refused as the bad input it is (400).
 #[tokio::test]
-async fn an_update_of_a_recipe_job_that_resolves_nothing_writes_nothing() {
+async fn an_update_of_a_recipe_job_that_cannot_be_applied_writes_nothing() {
     let emulator = Emulator::new();
     given_dataset(&emulator, "resolves-ds").await;
     assert_eq!(
@@ -482,21 +484,39 @@ async fn an_update_of_a_recipe_job_that_resolves_nothing_writes_nothing() {
         "Outputs": [{"Location": {"Bucket": BUCKET, "Key": "elsewhere/"}}],
         "Timeout": 30,
     });
-    for (case, name) in [
-        ("a name no job holds", "absent-recipe-job"),
-        ("a name a PROFILE job holds", "profile-held-name"),
+    for (case, name, expected_status, expected_code, expected_message) in [
+        (
+            "a name no job holds",
+            "absent-recipe-job",
+            404,
+            "ResourceNotFoundException",
+            "Job absent-recipe-job wasn't found.",
+        ),
+        (
+            "a name a PROFILE job holds",
+            "profile-held-name",
+            400,
+            "ValidationException",
+            "Updates to a recipe job can't be applied to a profile job.",
+        ),
     ] {
         let refused = update_recipe_job(&emulator, name, update.clone()).await;
         assert_eq!(
-            refused.status, 404,
-            "case {case:?}: expected 404, got {} {:?}",
+            refused.status, expected_status,
+            "case {case:?}: expected {expected_status}, got {} {:?}",
             refused.status, refused.body
         );
         assert_eq!(
             refused.error_type.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            Some(expected_code),
+            "case {case:?}: expected {expected_code}, got {:?}",
             refused.error_type
+        );
+        assert_eq!(
+            refused.error_message(),
+            expected_message,
+            "case {case:?}: unexpected message, got {:?}",
+            refused.body
         );
     }
 

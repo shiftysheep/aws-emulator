@@ -150,9 +150,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     /// Report the datashares the request asks about.
     ///
-    /// A READ: the only write is the store's clock-owed settle, which materialises
-    /// the authorization a namespace registration already owed at this instant —
-    /// a datashare carries no other status the clock moves.
+    /// A READ: the only write is the store's clock-owed settle, which
+    /// materialises the authorization a namespace registration already owed at
+    /// this instant — a datashare carries no other status the clock moves. The
+    /// shares a producer's DATABASE holds are read into a copy of the records
+    /// ([`crate::state::account_data_shares`]), so reporting them changes nothing
+    /// a later caller sees.
     ///
     /// "Shows the status of all datashares of the account" for a request that
     /// names none, and the one its `DataShareArn` names otherwise — an ARN that
@@ -181,9 +184,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         store.settle(::service_common::clock::now(&*self.engine));
+        // A datashare is created on the producer's DATABASE, so the datashares of
+        // the account are this store's records together with the shares those
+        // databases hold — read into a COPY, because a read writes nothing.
+        let account: Vec<st::StoredDataShare> =
+            st::account_data_shares(&*self.engine, &store);
         let matched: Vec<st::StoredDataShare> = match input.data_share_arn.as_deref() {
             Some(data_share_arn) => {
-                let Some(held) = store.data_share(data_share_arn) else {
+                let Some(held) = st::data_share_of(&account, data_share_arn) else {
                     return Err(DescribeDataSharesErrorModeled::InvalidDataShareFault(
                         InvalidDataShareFault {
                             message: Some(st::DATA_SHARE_ARN_DOES_NOT_EXIST.to_string()),
@@ -193,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 };
                 vec![held.clone()]
             }
-            None => store.data_shares.clone(),
+            None => account,
         };
 
         let (start, end, next_marker) =

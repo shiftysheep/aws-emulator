@@ -39,6 +39,15 @@ pub use guest_buffer::{BUFFER_SOURCE, CODINGS_MODULE};
 /// this emulator links rather than written out in guest source.
 pub mod text_codings;
 
+/// The standard-library modules a managed Node.js release ships whose whole capability a
+/// guest engine of this emulator has none of: supplied so the IMPORT loads and only the CALL
+/// needing the capability is refused.
+pub mod absent_capability;
+
+/// The WHATWG globals a managed Node.js release defines beside the language's own, which a
+/// consumer installs before a line of the caller's own code is compiled.
+pub mod web_globals;
+
 /// The pure core modules of Node's standard library this emulator supplies to a guest, by
 /// the name a program imports each under.
 ///

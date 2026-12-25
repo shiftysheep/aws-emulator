@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // What this service itself holds for the account, COPIED OUT of its store under its
-        // own lock: the enrollment gate below, the look-back period in force and the refresh
+        // own lock: the enrollment gate below, the preferences in force and the refresh
         // every reader reports. The lock is released at the end of this statement, before the
         // analysis locks the Amazon EC2 inventory and the metric store, so no two stores are
         // ever held at once — the lock order this crate states for every read that spans
@@ -272,11 +272,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-
-        // The look-back period in force for this account's EBS volumes decides which
-        // samples each recommendation analyses, so it is resolved once per request.
-        let look_back_period = analysis_inputs
-            .effective_look_back_period(crate::state::RESOURCE_TYPE_EBS_VOLUME, &account_id);
 
         // When these recommendations were last generated: the analysis the account's
         // enrollment started, which came due one analysis span after the enrollment record
@@ -321,25 +316,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the finding this service derived, not on anything the request supplied — and
         // the finding depends on the look-back period, so it cannot be known earlier.
         //
-        // Whether the savings net of Savings Plans and Reserved Instances discounts are
-        // reported for a volume: the account activates that member by storing the
-        // savings-estimation-mode preference for the volume — "specify the `AfterDiscounts`
-        // status to activate the preference" — and until it does, the member that preference
-        // activates is reported on no option. Resolved per volume through the one resolution
-        // of this service, exactly as the instance, group, database and Amazon ECS service
-        // readers resolve it.
+        // The preferences a volume's recommendation is generated under are resolved per
+        // volume through the one resolution of this service, exactly as the instance, group,
+        // database and Amazon ECS service readers resolve them: the look-back period that
+        // decides which samples the analysis reads, and whether the savings net of Savings
+        // Plans and Reserved Instances discounts are reported for the volume — the account
+        // activates that member by storing the savings-estimation-mode preference for the
+        // volume ("specify the `AfterDiscounts` status to activate the preference"), and
+        // until it does, the member that preference activates is reported on no option.
         let matching: Vec<VolumeRecommendation> = selected
             .into_iter()
             .map(|volume| {
-                let after_discounts = analysis_inputs.reports_savings_after_discounts(
+                let preferences = analysis_inputs.effective_preferences_for(
                     &volume.volume_arn(&region),
                     crate::state::RESOURCE_TYPE_EBS_VOLUME,
                     &volume.account_id,
                 );
                 volume.to_recommendation(
                     &region,
-                    &look_back_period,
-                    after_discounts,
+                    &preferences.look_back_period,
+                    preferences.after_discounts(),
                     last_refresh_timestamp,
                 )
             })

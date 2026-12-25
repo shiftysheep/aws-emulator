@@ -95,22 +95,12 @@ pub const TEST_SETS_PER_ACCOUNT_QUOTA: usize = 100;
 pub const TEST_SET_RESOURCE_LABEL: &str = "Test Set";
 
 /// What `StartImport` states when the name a test-set import asks for is one an existing
-/// test set already holds and the import's merge strategy does not replace it
-/// ([`MERGE_STRATEGY_FAIL_ON_CONFLICT`]: "existing resources are not overwritten and the
-/// import fails").
-///
-/// The refusal is the modelled `ConflictException` (HTTP 409) and the sentence states what
-/// could not be done and why: the fixed text is `Could not perform Import operation, since
-/// the Test Set (id: `, `) with the same name ` and ` already exists`. The variable parts
-/// are the identifier of the test set that holds the name, read off this service's own
-/// state, and the name the REQUEST asked for, copied verbatim — so a caller reads back both
-/// the set in its way and the name it has to change.
+/// test set already holds and the import's merge strategy does not replace it: the one
+/// sentence every kind of resource an import creates is refused with
+/// ([`import_name_taken`]), with this service's name for a test set in it.
 #[must_use]
 pub fn test_set_name_taken(test_set_id: &str, test_set_name: &str) -> String {
-    format!(
-        "Could not perform Import operation, since the Test Set (id: {test_set_id}) with the \
-         same name {test_set_name} already exists"
-    )
+    import_name_taken(TEST_SET_RESOURCE_LABEL, test_set_id, test_set_name)
 }
 
 /// What `StartImport` states when a test-set import that REPLACES what an existing set holds

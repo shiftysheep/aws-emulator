@@ -42,6 +42,12 @@ pub const DEFAULT_EVALUATION_CONFIG_TRIGGER: &str = "ONCE";
 /// (`CreateDataQualityEvaluationConfigRequest$ManagedRulesetName`).
 pub const DEFAULT_EVALUATION_CONFIG_MANAGED_RULESET: &str = "SIMPLE";
 
+/// The zone a configuration's schedule expression is interpreted in when nothing names
+/// another: Coordinated Universal Time, which is the zone the expression itself is documented
+/// in ("a cron or rate expression, in UTC, for the SCHEDULE trigger" —
+/// `CreateDataQualityEvaluationConfigRequest$ScheduleExpression`).
+pub const DEFAULT_EVALUATION_CONFIG_SCHEDULE_TIMEZONE: &str = "UTC";
+
 /// The number of G.1X workers a run uses when the create names none: "The number of G.1X
 /// workers to be used in the run. The default is 5"
 /// (`CreateDataQualityEvaluationConfigRequest$NumberOfWorkers`).
@@ -83,6 +89,12 @@ pub struct DataQualityEvaluationConfigEntry {
     /// "A cron or rate expression, in UTC, for the SCHEDULE trigger", absent for a
     /// configuration with no schedule to run on.
     pub schedule_expression: Option<String>,
+    /// The zone the expression above is interpreted in, which every answer about a
+    /// configuration reports BESIDE that expression. A configuration that runs on a schedule
+    /// is interpreted in [`DEFAULT_EVALUATION_CONFIG_SCHEDULE_TIMEZONE`], the zone the
+    /// expression is documented in, since no member of a create or an update names another;
+    /// a configuration with no schedule has no zone to interpret one in and reports none.
+    pub schedule_expression_timezone: Option<String>,
     /// "The time from which the schedule runs, inclusive", as the create stated it — a client
     /// instant, kept exactly as sent rather than re-stamped.
     pub start_at: Option<::aws_smithy_types::DateTime>,
@@ -140,6 +152,10 @@ impl DataQualityEvaluationConfigEntry {
                 vec![DEFAULT_EVALUATION_CONFIG_TRIGGER.to_string()]
             }),
             schedule_expression: input.schedule_expression.clone(),
+            schedule_expression_timezone: input
+                .schedule_expression
+                .as_ref()
+                .map(|_| DEFAULT_EVALUATION_CONFIG_SCHEDULE_TIMEZONE.to_string()),
             start_at: input.start_at,
             end_at: input.end_at,
             pause_runs: false,
@@ -266,6 +282,11 @@ impl DataQualityEvaluationConfigEntry {
         }
         if let Some(expression) = input.schedule_expression.as_ref() {
             self.schedule_expression = Some(expression.clone());
+            // A schedule is interpreted in a zone, so a configuration that did not run on one
+            // before gains the zone its expression is read in along with the expression; one
+            // that already had a schedule keeps the zone it was interpreted in.
+            self.schedule_expression_timezone
+                .get_or_insert_with(|| DEFAULT_EVALUATION_CONFIG_SCHEDULE_TIMEZONE.to_string());
         }
         if let Some(start_at) = input.start_at {
             self.start_at = Some(start_at);
@@ -293,6 +314,38 @@ impl DataQualityEvaluationConfigEntry {
         }
         self.last_modified_on = now;
     }
+}
+
+/// Whether an update states a member of the configuration other than `PauseRuns`.
+///
+/// `Name` addresses the configuration rather than describing it, and `PauseRuns` only
+/// suspends the runs of the configuration already stored — every OTHER member of the request
+/// states what the evaluations do or what they read, which is work performed as the
+/// configuration's role, so an update carrying one of them has to state the role it is to be
+/// performed as (see the role precondition in
+/// `crate::ops::update_data_quality_evaluation_config`). Reading PRESENCE, not difference: a
+/// member the request carries is a member the update states, whatever the stored record holds
+/// for it.
+///
+/// The members are `UpdateDataQualityEvaluationConfigRequest`'s own, in the order
+/// `smithy_query(query="operation", operation="UpdateDataQualityEvaluationConfig")` lists
+/// them, less the `Name` that addresses the configuration, the `PauseRuns` the condition is
+/// about and the `Role` it asks for — so a member a model refresh adds to that request belongs
+/// in this list too.
+pub fn evaluation_update_states_more_than_pause_runs(
+    input: &UpdateDataQualityEvaluationConfigInput,
+) -> bool {
+    input.data_source.is_some()
+        || input.ruleset_name.is_some()
+        || input.managed_ruleset_name.is_some()
+        || input.triggers.is_some()
+        || input.schedule_expression.is_some()
+        || input.start_at.is_some()
+        || input.end_at.is_some()
+        || input.number_of_workers.is_some()
+        || input.timeout.is_some()
+        || input.additional_run_options.is_some()
+        || input.additional_data_sources.is_some()
 }
 
 /// The built-in ruleset a create's configuration profiles with: the one it named, or

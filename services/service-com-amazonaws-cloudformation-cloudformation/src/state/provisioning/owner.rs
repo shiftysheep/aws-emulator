@@ -791,8 +791,9 @@ impl Owner {
                 ))
                 .await
             }
-            // A function's `Arn` is the one its create answered with, so a resource this
-            // owner created has every attribute it publishes already, and neither a layer
+            // A function's `Arn` and the two members of its `SnapStartResponse` are the ones
+            // its create answered with, so a resource this owner created has every attribute
+            // it publishes already, and neither a layer
             // version nor a policy statement publishes one at all.
             // A mapping publishes the id its own create answered, which the resource already
             // carries as its physical id, so there is nothing left to read for it either; and
@@ -2743,8 +2744,16 @@ impl Owner {
             // InvalidRequest)`). Every refusal of this type that falls in that class is
             // worded this way, whichever call made it, and a refusal of any other class is
             // reported as it came.
+            //
+            // The wording belongs to the refusals AWS LAMBDA ANSWERED: a refusal this provider
+            // raised ITSELF before it called that service
+            // ([`lambda_event_source_mapping::refused_before_the_call`]) — its own model
+            // validation against the type's schema ([`model_validation`]) among them — is its own
+            // report of the declaration, and the class's opener would attribute it to a call that
+            // was never made and throw away the sentence that names the template property.
             Self::LambdaEventSourceMapping
-                if class == super::HANDLER_ERROR_INVALID_REQUEST =>
+                if class == super::HANDLER_ERROR_INVALID_REQUEST
+                    && !lambda_event_source_mapping::refused_before_the_call(code) =>
             {
                 format!(
                     "{}{message}",

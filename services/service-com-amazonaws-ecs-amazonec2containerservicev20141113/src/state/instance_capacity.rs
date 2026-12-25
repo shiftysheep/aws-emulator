@@ -60,6 +60,24 @@ pub const RESOURCE_MEMORY: &str = "MEMORY";
 /// this resource ([`super::host_port_bindings`], which reads what a host holds).
 pub const RESOURCE_PORTS: &str = "PORTS";
 
+/// `Resource$name` of the UDP ports it has in use, the other string-set port resource of the
+/// documented set ("the name of the resource, such as `CPU`, `MEMORY`, `PORTS`, `PORTS_UDP`,
+/// or a user-defined resource").
+///
+/// A host reserves TCP and UDP ports SEPARATELY — `PortMapping$protocol` is "the protocol
+/// that's used for the port mapping. Valid values are `tcp` and `udp` ... The default is
+/// `tcp`" — so the two sets are reported under their own names and a container bound to a UDP
+/// port is reported here rather than beside the TCP ones.
+pub const RESOURCE_PORTS_UDP: &str = "PORTS_UDP";
+
+/// `Resource$type` for a resource measured as a whole number ("the type of the resource.
+/// Valid values: `INTEGER`, `DOUBLE`, `LONG`, or `STRINGSET`").
+pub const RESOURCE_TYPE_INTEGER: &str = "INTEGER";
+
+/// `Resource$type` for a resource that is a SET OF STRINGS, which is how the ports a host
+/// holds are reported — one of the same four values.
+pub const RESOURCE_TYPE_STRING_SET: &str = "STRINGSET";
+
 /// The prefix the structured `Failure$reason` of a placement short of a resource carries,
 /// which the resource's own name completes ([`resource_failure_reason`]).
 pub const RESOURCE_FAILURE_PREFIX: &str = "RESOURCE:";
@@ -334,28 +352,28 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// is where they are published: "any host port that was previously specified in a running
     /// task is also reserved while the task is running. That is, after a task stops, the host
     /// port is released. The current reserved ports are displayed in the `remainingResources`
-    /// of `DescribeContainerInstances`" (`PortMapping$hostPort`) — so the set reported here is
-    /// the one a placement is held to ([`Self::instance_held_host_ports`]): the agent's own
-    /// reserved ports and the ports the tasks on the host are bound to.
+    /// of `DescribeContainerInstances`" (`PortMapping$hostPort`) — so each port resource the
+    /// registration reported carries the agent's own reserved ports and the ports the tasks on
+    /// the host are bound to over that resource's protocol ([`Self::reserved_port_set`]).
     ///
-    /// Every other resource the registration reported is carried through as it stands.
+    /// Every other resource the registration reported is carried through as it stands. A port
+    /// resource it reported NONE of is reported all the same once the tasks on the host hold
+    /// ports over that protocol: the reservation exists, and a scheduler reading the remainder
+    /// to pick a host port has to be able to see it, so it is reported under the name its
+    /// protocol carries rather than under the other one or nowhere
+    /// ([`Self::held_port_resources`]).
     pub fn remaining_instance_resources(&self, instance: &ContainerInstanceRecord) -> Vec<Resource> {
         let reserved = self.reserved_instance_resources(&instance.arn);
-        instance
+        let mut remaining: Vec<Resource> = instance
             .registered_resources
             .iter()
             .map(|resource| {
                 let held = match resource.name.as_deref() {
                     Some(RESOURCE_CPU) => reserved.cpu,
                     Some(RESOURCE_MEMORY) => reserved.memory,
-                    Some(RESOURCE_PORTS) => {
-                        let mut ports: Vec<i32> =
-                            self.instance_held_host_ports(instance).into_iter().collect();
-                        ports.sort_unstable();
+                    Some(name @ (RESOURCE_PORTS | RESOURCE_PORTS_UDP)) => {
                         return Resource {
-                            string_set_value: Some(
-                                ports.iter().map(i32::to_string).collect(),
-                            ),
+                            string_set_value: Some(self.reserved_port_set(instance, resource, name)),
                             ..resource.clone()
                         };
                     }
@@ -370,7 +388,72 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     ..resource.clone()
                 }
             })
+            .collect();
+        remaining.extend(self.held_port_resources(instance));
+        remaining
+    }
+
+    /// The port resources a host holds ports over that its REGISTRATION reported none of: one
+    /// per such protocol, carrying the ports the tasks on it are bound to over that protocol.
+    ///
+    /// An agent reports both port resources it has, so this is empty for a host its own agent
+    /// registered ([`super::ec2_capacity`]); it is what keeps a reservation visible where a
+    /// registration named only one of the two and a task then bound a port over the other.
+    fn held_port_resources(&self, instance: &ContainerInstanceRecord) -> Vec<Resource> {
+        [RESOURCE_PORTS, RESOURCE_PORTS_UDP]
+            .into_iter()
+            .filter(|name| {
+                !instance
+                    .registered_resources
+                    .iter()
+                    .any(|resource| resource.name.as_deref() == Some(*name))
+            })
+            .filter_map(|name| {
+                let mut bound: Vec<i32> = self
+                    .instance_bound_host_ports(&instance.arn, name == RESOURCE_PORTS_UDP)
+                    .into_iter()
+                    .collect();
+                if bound.is_empty() {
+                    return None;
+                }
+                bound.sort_unstable();
+                Some(Resource {
+                    name: Some(name.to_string()),
+                    r#type: Some(RESOURCE_TYPE_STRING_SET.to_string()),
+                    string_set_value: Some(bound.iter().map(i32::to_string).collect()),
+                    ..Resource::default()
+                })
+            })
             .collect()
+    }
+
+    /// The ports `instance` holds over the protocol the resource `name` reports, as that
+    /// resource's own string set: the ports its REGISTRATION reported in use, in the order the
+    /// agent registered them, and after them the ports the containers of the tasks on it are
+    /// bound to over that protocol, ascending.
+    ///
+    /// The registered values keep their order because they are the agent's own report of its
+    /// machine, carried through rather than re-ordered; what the tasks hold is added to it, so
+    /// an instance running no task reports exactly what it registered.
+    fn reserved_port_set(
+        &self,
+        instance: &ContainerInstanceRecord,
+        registered: &Resource,
+        name: &str,
+    ) -> Vec<String> {
+        let mut reported: Vec<String> = registered.string_set_value.clone().unwrap_or_default();
+        let mut bound: Vec<i32> = self
+            .instance_bound_host_ports(&instance.arn, name == RESOURCE_PORTS_UDP)
+            .into_iter()
+            .filter(|port| {
+                !reported
+                    .iter()
+                    .any(|value| value.trim().parse::<i32>().ok() == Some(*port))
+            })
+            .collect();
+        bound.sort_unstable();
+        reported.extend(bound.iter().map(i32::to_string));
+        reported
     }
 
     /// The `Failures` a placement of a task needing `needs` into `cluster_name` under

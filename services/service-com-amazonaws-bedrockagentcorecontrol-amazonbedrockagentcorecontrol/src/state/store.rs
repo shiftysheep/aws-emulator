@@ -1406,6 +1406,36 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         })
     }
 
+    /// The policies held FOR the id `policy_engine_id` — the rows a METADATA-ONLY
+    /// projection of that id pages over — which is the EMPTY set when this account
+    /// holds no engine of that id.
+    ///
+    /// A metadata-only projection "does not require access to the customer's KMS
+    /// key" and is "suitable for resource discovery, inventory, and integration
+    /// scenarios where only metadata is needed" (`smithy_query doc
+    /// shape=ListPolicySummaries`): it reports the summary rows recorded for the id
+    /// it is asked about rather than resolving the engine that id names, so an id
+    /// that names no engine simply has no row to report. That is what the recorded
+    /// service answers — a summary listing of an id its own `GetPolicyEngine`
+    /// refuses as missing is answered `200` with an empty page (corpus
+    /// `simparity-wire-aws-v1`, fixture
+    /// `bedrock-agentcore-control-policy-summaries-metadata-listing`) — and it is
+    /// what the model admits: the page member is `@required` with `@length(min: 0)`.
+    /// Reading the rows through this one accessor is what keeps every metadata-only
+    /// projection of the policy plane answering by that single rule.
+    ///
+    /// The reads that ADDRESS a resource — the engine itself, or one policy of it —
+    /// resolve it instead and refuse a missing one with the modelled 404; they do
+    /// not come through here.
+    pub fn policy_summary_rows(&self, policy_engine_id: &str) -> &BTreeMap<String, PolicyRecord> {
+        /// The rows an id no engine of this account holds has: none.
+        static NO_ROWS: BTreeMap<String, PolicyRecord> = BTreeMap::new();
+
+        self.policy_engines
+            .get(policy_engine_id)
+            .map_or(&NO_ROWS, |engine| &engine.policies)
+    }
+
     /// Remove every policy ENGINE whose deletion the clock has already made due,
     /// with the policies it held, and — on the engines that remain — every POLICY
     /// whose own deletion the clock has made due.

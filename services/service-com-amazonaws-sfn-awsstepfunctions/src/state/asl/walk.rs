@@ -42,6 +42,16 @@ impl Interpreter<'_> {
         echoed_payload(value, &self.supplied)
     }
 
+    /// Remember that the run a call reached answered NO BYTES AT ALL, so the document that
+    /// answer holds is reported as the nothing it answered ([`super::Supplied`]).
+    ///
+    /// The ANSWER's own bytes, for a call whose result is those bytes
+    /// ([`super::super::integration::CallAnswer`]): they are a document this walk was GIVEN
+    /// in exactly the sense the caller's own input is, so they are reported the same way.
+    pub(super) fn remember_answered_nothing(&mut self, value: &Value) {
+        self.supplied.answered_nothing(value);
+    }
+
     /// Whether this interpretation has run out of the WORK it may do.
     ///
     /// The ceilings on steps, payloads, paths and nesting bound each factor of the
@@ -121,10 +131,10 @@ impl Interpreter<'_> {
         request: &Value,
         within: Option<Duration>,
         alive: Option<&super::super::integration::Alive>,
-    ) -> Option<(super::super::integration::Answer, ::std::time::SystemTime)> {
+    ) -> Option<(super::super::integration::CallAnswer, ::std::time::SystemTime)> {
         if let Some(started) = self.started.take() {
             if !started.is_for(call, request) {
-                return Some((Err(started_another_call(call)), started.began()));
+                return Some(((Err(started_another_call(call)), None), started.began()));
             }
             let began = started.began();
             // The turn has taken the call it was waiting for, so what it does from here
@@ -779,6 +789,18 @@ impl Interpreter<'_> {
             }
             "Wait" => {
                 self.push_entered("WaitStateEntered", name, at, &raw);
+                // An entry the CLOCK made to carry THIS state's own wait on, for a state
+                // that sits inside a `Parallel`: this state's own entry and the entry of
+                // every state around it are events the preserved history already holds,
+                // written by the call that suspended it, so they are what this walk
+                // replayed on its way here rather than events of its own ([`Resumed`],
+                // which the entry that carries a Map Run on marks the same way).
+                if self.depth > 0 && self.continues_this_state(name) && self.resumed.is_none() {
+                    self.resumed = Some(Resumed {
+                        index: self.steps.len(),
+                        at,
+                    });
+                }
                 let declared = self
                     .wait_duration(state, language, &effective, &context, at)
                     .map_err(|failure| wait_failure(name, failure).at(at))?;
@@ -1781,11 +1803,11 @@ impl Interpreter<'_> {
     ///
     /// The span is the work's own duration — the walk was blocked in the call for it —
     /// and it is the span the series that measure a task's run report
-    /// ([`super::super::observability`]). It is kept on the EVENT because that is where
-    /// the walk's knowledge of the call ends: the walk's offsets are a logical clock no
-    /// call advances, and an attempt that was not closed by a call (one whose work was
-    /// never handed over, or one that handed it over and is waiting) carries no span at
-    /// all.
+    /// ([`super::super::observability`]). It is kept on the EVENT because that is where a
+    /// reader of one event finds it: the offsets around it already say when the work began
+    /// and ended ([`Interpreter::task_state`]), and an attempt that was not closed by a
+    /// call (one whose work was never handed over, or one that handed it over and is
+    /// waiting) carries no span at all.
     pub(super) fn stamp_work_span(&mut self, spent: Duration) {
         // A child workflow execution's events are not kept, so the walk's last event is
         // the enclosing execution's and not this work's ([`Interpreter::unheld`]).
@@ -1877,7 +1899,7 @@ impl Interpreter<'_> {
         match outcome {
             Ok(result) => {
                 let mut details = work.naming();
-                details.output = Some(result.to_string());
+                details.output = Some(self.echo(&result));
                 self.push_detailed(work.succeeded(), name, at, details);
                 let value = self
                     .produced(state, language, raw, effective, Some(result), context, true)
@@ -2079,18 +2101,26 @@ impl Interpreter<'_> {
     ///
     /// A walk suspends at a wait that has any span left to run, so the states after it
     /// are run by the continuation the clock starts ([`super::ParkedWait`]) rather than
-    /// here. Four things keep a wait from suspending one:
+    /// here — one inside a `Parallel` BRANCH included, which holds the execution at that
+    /// branch while the branches that finished keep what they produced
+    /// ([`super::ParkedFrame`]). Four things keep a wait from suspending one:
     ///
     /// * a span of NO time, which delays nothing — the state this walk CONTINUES from
     ///   has one ([`Interpreter::span_still_ahead`]), which is what it was started for;
     /// * a SYNCHRONOUS run, which answers the whole outcome in its own call and waits
     ///   the spans out there ([`Interpreter::parks_at_waits`]);
-    /// * this walk being a CONCURRENT unit's — one `Map` iteration's or one `Parallel`
-    ///   branch's, or a Distributed Map child's own run — whose states share the
-    ///   enclosing run's clock, so a span inside one is accumulated as before;
+    /// * this walk being a `Map` ITERATION's, or a Distributed Map child's own run: a
+    ///   `Map` state's items are a FAN-OUT the state reports as it runs them, so an
+    ///   iteration held at a wait would be reported as having finished nothing while the
+    ///   items beside it were not even dispatched — such a span is accumulated on the
+    ///   walk's own clock as before;
     /// * a definition-level `TimeoutSeconds` that runs out before the wait does, which
     ///   ENDS the execution at that instant: the run is the timeout's and there is
     ///   nothing after the wait to run.
+    ///
+    /// And an execution waits at ONE unit of work whose answer comes from outside it, so a
+    /// second wait is not parked while this walk already carries one: the record that holds
+    /// it names one state.
     fn park_at_wait(
         &mut self,
         name: &str,
@@ -2098,10 +2128,20 @@ impl Interpreter<'_> {
         at: Duration,
         waited: Duration,
     ) -> Option<super::ParkedWait> {
-        let ends_at = at.saturating_add(waited);
+        // "A `Wait` state delays the state machine from continuing for a specified time":
+        // the span runs from the instant the state is REACHED, so it is measured from the
+        // later of the walk's own offset and the span this execution has really been
+        // running — a walk whose earlier states did real work (a `Task` state's call) gets
+        // here after its offset says, and a wait that ran out before the state was even
+        // reached would delay the execution by less than the span it asks for.
+        let reached = super::super::now()
+            .duration_since(self.start)
+            .unwrap_or_default()
+            .max(at);
+        let ends_at = reached.saturating_add(waited);
         let parks = waited > Duration::ZERO
             && self.parks_at_waits
-            && self.depth == 0
+            && self.map_depth == 0
             && self.unheld.is_none()
             && self.parked_wait.is_none()
             && self.timeout_left.is_none_or(|left| ends_at <= left);
@@ -2109,6 +2149,9 @@ impl Interpreter<'_> {
             state_name: name.to_string(),
             raw_input: raw.clone(),
             at: ends_at,
+            // Contributed by the `Parallel` states that enclose this one, as the walk
+            // leaves each of them ([`Interpreter::run_branches`]).
+            frames: Vec::new(),
         })
     }
 
@@ -2485,6 +2528,19 @@ impl Interpreter<'_> {
             ))
             .at(at)
         })?;
+        // A `Resource` that names a FUNCTION directly names it where the state machine
+        // itself lives when its ARN leaves the Region or the account field EMPTY: that form
+        // states neither of its own, so the function the task invokes — the one the history
+        // reports as the work's resource, and the one the call is authorized over — is the
+        // one of that name in this execution's own Region and account
+        // ([`super::super::integration::function_in_region`]). Every other `Resource` is
+        // read exactly as the definition wrote it.
+        let resource = super::super::integration::function_in_region(
+            resource,
+            &self.region,
+            &super::super::arn_account(self.state_machine_arn()),
+        );
+        let resource = resource.as_str();
         // The FAMILY of events this state's work is recorded under, and what those
         // events name the work by, read once from the `Resource` they all describe
         // ([`WorkEvents`]) — chosen here so every event below is asked of it rather than
@@ -2901,7 +2957,7 @@ impl Interpreter<'_> {
                 Some(_) => within,
                 None => bounded,
             };
-            let Some((answered, began)) =
+            let Some(((answered, answered_text), began)) =
                 me.perform_call(&call, called, me.call_within(held_to), alive.as_ref())
             else {
                 return (Err(unwound()), at);
@@ -2931,6 +2987,30 @@ impl Interpreter<'_> {
             let spent = super::super::now()
                 .duration_since(began)
                 .unwrap_or_default();
+            // And the execution was HELD at this state for exactly that span: the work the
+            // state handed over occupied it from the instant it was handed over until the
+            // instant it came back, so the walk's own clock stands at the END of the work
+            // from here on. Every event this attempt records after the call — the
+            // submission it reports, the event that closes it — and every state after this
+            // one is stamped from that instant, so a task whose work took a span reports
+            // itself as having taken it rather than as having finished where it began.
+            //
+            // A CONCURRENT unit's own walk is the exception: "the branches run
+            // concurrently" and the iterations of a `Map` do too, so the units of one state
+            // SHARE the clock of the run around them — they all begin together, and what
+            // stops a sibling is the instant a unit failed on that shared clock
+            // ([`Interpreter::stopped_before_entering`]). A call one unit makes must
+            // therefore not move it, or one unit's own work would decide when its siblings'
+            // states happen. The span that call took is on its own event either way
+            // ([`Interpreter::stamp_work_span`]).
+            //
+            // The offsets are accumulated WITHOUT the panic `Duration`'s own `Add` carries,
+            // exactly as a `Wait` state's span is: an offset no duration can represent
+            // holds at the furthest one.
+            let at = match me.depth {
+                0 => at.saturating_add(spent),
+                _ => at,
+            };
             // The identifier of the job a run-a-job call STARTED is read from the
             // answer as the invoked model spells it, before that answer becomes the
             // task's result in the convention the `Resource` reports it in
@@ -2992,6 +3072,15 @@ impl Interpreter<'_> {
                 }
                 Err(failed) => Err(super::reported(failed)),
             };
+            // A run that answered NO BYTES AT ALL produced the null document, and a
+            // `Resource` that named the FUNCTION reports what the run ANSWERED: the task
+            // reports the nothing it answered rather than the four characters this process
+            // writes a null in ([`super::Supplied::answered_nothing`]). A run that answered
+            // bytes produced the document those bytes hold, which this walk reports as it
+            // reports every other document it was given.
+            if let (Some(""), Ok(result)) = (answered_text.as_deref(), &attempt) {
+                me.remember_answered_nothing(result);
+            }
             // What the ANSWER to this attempt's token decided, for a callback task whose
             // token was answered while its call was in flight: it is the attempt's
             // outcome, read below once the submission has been recorded.
@@ -3012,7 +3101,7 @@ impl Interpreter<'_> {
                     match outcome {
                         Ok(result) => {
                             let mut details = work.naming();
-                            details.output = Some(result.to_string());
+                            details.output = Some(me.echo(result));
                             me.push_detailed(work.succeeded(), name, at, details);
                         }
                         Err(failure) => me.push_task_failure(name, &work, failure, at),
@@ -3033,7 +3122,7 @@ impl Interpreter<'_> {
                         return (Err(failure), at);
                     };
                     let mut details = work.naming();
-                    details.output = Some(result.to_string());
+                    details.output = Some(me.echo(result));
                     me.push_detailed(super::super::EVENT_TASK_SUBMITTED, name, at, details);
                     me.parked = Some(ParkedJob {
                         state_name: name.to_string(),
@@ -3068,7 +3157,7 @@ impl Interpreter<'_> {
                 }
                 (Ok(result), None) => {
                     let mut details = work.naming();
-                    details.output = Some(result.to_string());
+                    details.output = Some(me.echo(result));
                     // A CALLBACK integration's call HANDED the work over together
                     // with the token that answers it: the task is not finished by
                     // the call, so what the call answered is recorded as the task's
@@ -3138,11 +3227,11 @@ impl Interpreter<'_> {
                 // outcome of work this state never handed over.
                 (Err(failure), _) => me.push_task_failure(name, &work, failure, at),
             }
-            // The span that call really took belongs to the event that CLOSED this
-            // attempt: the work ran for exactly that span, and a walk OFFSET cannot
-            // carry it — the offsets are the logical clock the definition's own `Wait`
-            // states and `Retry` intervals advance, which the branches of a `Parallel`
-            // share because they all begin together, so no call may move it.
+            // The span that call really took is also stated ON the event that CLOSED this
+            // attempt, which is where the series that measure a task's run read it
+            // ([`Interpreter::stamp_work_span`]): the offsets say WHEN the work began and
+            // ended, and this says how long it ran, so a reader of one event has the span
+            // without having to subtract two of them.
             me.stamp_work_span(spent);
             // A token the work answered before its call came back finished the task:
             // that answer is the attempt's outcome rather than the submission the call
@@ -3665,6 +3754,20 @@ impl Interpreter<'_> {
             return Some((index, kept));
         }
         (0..items.len()).find_map(|position| Some((position, at(position)?)))
+    }
+
+    /// Whether THIS entry into the state `name` is the one the CLOCK made FOR that state:
+    /// the `Map` state whose Map Run is being carried on, or the `Wait` state whose span
+    /// has run out ([`Interpreter::resumed_step`]).
+    ///
+    /// Such an entry re-enters the state the walk that suspended it entered, so what it
+    /// adds to the history begins there and everything on the way is already recorded
+    /// ([`Resumed`]). Every other continuation of an execution — a worker's reply, a job
+    /// that ended, a redrive — is a different entry and answers `false`.
+    pub(super) fn continues_this_state(&self, name: &str) -> bool {
+        self.resumed_step
+            .as_ref()
+            .is_some_and(|(state_name, _)| state_name == name)
     }
 
     /// Where the concurrent unit that SUSPENDED carries on from, for a walk continuing

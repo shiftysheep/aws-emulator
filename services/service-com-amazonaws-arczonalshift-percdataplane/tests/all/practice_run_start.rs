@@ -13,8 +13,10 @@
 //!   `ListZonalShifts` — reports it and the weights it moves, and its expiry time stands
 //!   one minute out (`StartPracticeRunResponse$expiryTime`);
 //! * one practice run at a time per resource, so a second while one is active is refused
-//!   409 `ConflictException`; a customer-initiated zonal shift is a shift of ANOTHER
-//!   type, so it runs beside a practice run and takes precedence over it;
+//!   409 `ConflictException`; a customer-initiated zonal shift OUTRANKS a practice run, so
+//!   it still starts beside one already in progress and takes precedence over it — while a
+//!   practice run is only ever started into a resource no shift holds
+//!   (`practice_run_requires_a_free_resource.rs`);
 //! * a practice run is run against the resource's practice run configuration, so a
 //!   resource that has none is refused 409 `ConflictException`
 //!   (`PracticeConfigurationDoesNotExist`);
@@ -351,8 +353,10 @@ async fn a_practice_run_a_caller_starts_is_persisted_and_read_back() {
 
 /// RULE: a resource has at most one practice run in progress, so a second while one is
 /// active is refused 409 `ConflictException` naming the run it already has; a
-/// customer-initiated zonal shift is a shift of another type, so it runs beside a practice
-/// run and takes precedence over it.
+/// customer-initiated zonal shift OUTRANKS a practice run, so it still starts beside one
+/// already in progress and takes precedence over it. The other direction — a practice run
+/// asked for while a shift of any kind holds the resource — is
+/// `practice_run_requires_a_free_resource.rs`.
 #[tokio::test]
 async fn one_practice_run_at_a_time_per_resource_and_a_zonal_shift_beside_it() {
     let (router, engine) = emulator();

@@ -1220,6 +1220,12 @@ pub const DB_CLUSTER_ENGINES: [&str; 6] = [
     "postgres",
 ];
 
+/// The Amazon Aurora PostgreSQL engine, the second of [`DB_CLUSTER_ENGINES`]: named rather
+/// than spelled out wherever a published record belongs to THAT engine's own build rather
+/// than to every PostgreSQL-compatible engine
+/// (`crate::ops::describe_engine_default_parameters::parameter_published_only_by`).
+pub const AURORA_POSTGRESQL_ENGINE: &str = DB_CLUSTER_ENGINES[1];
+
 /// Refuse an `Engine` outside the value list `CreateDBClusterMessage$Engine` publishes
 /// ([`DB_CLUSTER_ENGINES`]).
 ///

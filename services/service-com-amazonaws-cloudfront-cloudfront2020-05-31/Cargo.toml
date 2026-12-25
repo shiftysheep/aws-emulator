@@ -264,6 +264,12 @@ reqwest = { workspace = true }
 # `ImportCertificate`, so the record CloudFront reads is one a client really created.
 # TEST-ONLY — `src/` reads that service's store directly over the shared engine.
 aws-sdk-acm = { version = "1", default-features = false }
+# SIGN the requests the standard-logging suite sends to an emulator that VERIFIES signatures
+# (`standard_logging_bucket_region`): that emulator is the one configuration in which its own
+# in-process calls carry the key pair it publishes, so the suite signs its calls the way an SDK
+# client does rather than writing an unverified header. TEST-ONLY.
+aws-sigv4 = { workspace = true }
+aws-credential-types = { workspace = true }
 
 [lints]
 workspace = true

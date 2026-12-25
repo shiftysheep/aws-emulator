@@ -194,7 +194,7 @@ pub struct EvaluationJobRecord {
     pub job_type: &'static str,
     /// `EvaluationJobStatus`.
     pub status: &'static str,
-    /// The terminal `EvaluationJobStatus` this job's [`Self::completed_due_at`] moves it to:
+    /// The terminal `EvaluationJobStatus` this job's run leads it to:
     /// [`EVALUATION_JOB_STATUS_COMPLETED`] for a job whose run was performed, and
     /// [`EVALUATION_JOB_STATUS_FAILED`] for one whose configuration could not be run.
     ///
@@ -235,8 +235,12 @@ pub struct EvaluationJobRecord {
     /// is inside that span however late the reporting call arrives, and one whose holder is
     /// gone is taken again by that call ([`Self::overdue_run`]).
     pub run_claimed_at: Option<SystemTime>,
-    /// When [`Self::status`] is owed its move to [`EVALUATION_JOB_STATUS_COMPLETED`], or
-    /// `None` once the run has ended or a caller has stopped or deleted the job.
+    /// When [`Self::status`] is owed its move out of [`EVALUATION_JOB_STATUS_IN_PROGRESS`] by
+    /// the CLOCK, or `None` once the run has ended or a caller has stopped or deleted the job.
+    ///
+    /// What it covers is the job whose run nothing performed: a run that ended decides the
+    /// status itself and clears this ([`Self::record_run`]), so the clock owes a move only
+    /// where no run will make one.
     ///
     /// The due INSTANT, not a timer, for the same reason
     /// [`ModelImportJobRecord::completed_due_at`] is one.
@@ -410,29 +414,27 @@ impl EvaluationJobRecord {
     ///
     /// The terminal status this job ends in is decided here: a job that ran ends
     /// [`EVALUATION_JOB_STATUS_COMPLETED`], and one whose configuration could not be run
-    /// ends [`EVALUATION_JOB_STATUS_FAILED`] with the sentences it failed on. A job the
-    /// clock has ALREADY carried into its terminal status is moved to the one the run
-    /// decided, so no job reports `Completed` for a run that could not be performed. A run
+    /// ends [`EVALUATION_JOB_STATUS_FAILED`] with the sentences it failed on. A run
     /// that established nothing at all leaves the job still owing it, so a later call takes
     /// it again rather than reporting a job that did nothing as having run.
     ///
-    /// WHAT the run decides is the terminal status alone; WHEN the job reaches it stays with
-    /// the clock. An accepted evaluation job is reported in the non-terminal
-    /// [`EVALUATION_JOB_STATUS_IN_PROGRESS`] until the instant its completion is owed
-    /// ([`Self::completed_due_at`], one [`EVALUATION_JOB_COMPLETE_AFTER`] after the create),
-    /// whatever the emulator's own run did in the meantime — so a client that reads or stops
-    /// the job straight after creating it observes the running job the real service reports,
-    /// and its state-dependent refusals, rather than a job that was never observable in any
-    /// status but its last. [`Self::settle`] materialises the move at that instant.
+    /// A run that ENDED decides WHEN the job reaches that status as well as WHICH it is: the
+    /// work the job's completion was owed for has been performed by the time this is called,
+    /// so there is no transition left for the clock to make due and the job carries the
+    /// status its run ended in from here — which the call that accepted the job reaches
+    /// before it answers, so the FIRST read a client takes reports the run rather than a job
+    /// that is still running after its results were saved. `now` is the instant that run
+    /// ended, which is when the record changed.
     ///
-    /// A completion the clock has ALREADY materialised is a different case: the run recorded
-    /// here is one a REPORTING call took after that instant ([`Self::overdue_run`] takes a run
-    /// only once it has passed), so there is no transition left to wait for and the status the
-    /// run decided is the job's from here — which is what keeps a job whose run could not be
-    /// performed from reporting `Completed` with no failure to show for it. A job a caller has
-    /// stopped in the meantime is owed no completion at all and is in neither status this
-    /// reports a run in, so nothing here moves it.
-    pub fn record_run(&mut self, outcome: evaluation_run::RunOutcome) {
+    /// What the clock still owes is the job whose run NOTHING performed
+    /// ([`Self::completed_due_at`], one [`EVALUATION_JOB_COMPLETE_AFTER`] after the create):
+    /// a configuration naming work this emulator runs none of never reaches this at all, so
+    /// it stays in the non-terminal [`EVALUATION_JOB_STATUS_IN_PROGRESS`] for that span and a
+    /// client reads and stops the running job the real service reports
+    /// ([`Self::settle`] materialises that move). A job a caller has stopped in the meantime
+    /// is owed no completion at all and is in neither status this reports a run in, so
+    /// nothing here moves it.
+    pub fn record_run(&mut self, now: SystemTime, outcome: evaluation_run::RunOutcome) {
         // The claim this writes back is settled, however it ended: what the record holds from
         // here on is an outcome, or a run owed again, rather than a claim being waited for.
         self.run_claimed_at = None;
@@ -458,21 +460,29 @@ impl EvaluationJobRecord {
                 self.run_recorded = false;
             }
         }
-        // A completion the clock still OWES is materialised at the instant it is due
-        // ([`Self::completed_due_at`], by [`Self::settle`]), so nothing is moved here for it.
-        // One the clock has already materialised leaves nothing to wait for: the run recorded
-        // above was taken after that instant, so the status it decided is the job's from here,
-        // and a job that has `Failed` reports the sentences it failed on instead of a
-        // completion it never reached. A job in any other status — one a caller stopped or
-        // deleted — is no job this reports a run for and is left as it stands.
-        if self.completed_due_at.is_none() && self.has_begun() {
+        // A run that ended leaves the job nothing to wait for: the status it decided is the
+        // job's from here, so a job that `Failed` reports the sentences it failed on instead
+        // of a completion it never reached, and one that ran reports `Completed` with its
+        // results already saved. A run that established nothing decided no status, and a job
+        // in any other status — one a caller stopped or deleted — is no job this reports a run
+        // for; both are left as they stand.
+        if self.run_recorded && self.has_begun() {
+            // `now` is reported as the last modification only where the status this settles
+            // is a CHANGE to the record, so a call that records a run the job already carries
+            // the outcome of moves nothing.
+            if self.status != self.terminal_status || self.completed_due_at.is_some() {
+                self.last_modified_at = now;
+            }
             self.status = self.terminal_status;
+            self.completed_due_at = None;
         }
     }
 
-    /// Materialise the status move the clock has already made due at `now`: a running job's
-    /// move to the terminal status its run ended in ([`Self::terminal_status`]), or a
-    /// stopping job's to [`EVALUATION_JOB_STATUS_STOPPED`].
+    /// Materialise the status move the clock has already made due at `now`: the move of a job
+    /// whose run nothing performed to the status it was headed for
+    /// ([`Self::terminal_status`]), or a stopping job's to
+    /// [`EVALUATION_JOB_STATUS_STOPPED`]. A job whose run ENDED was carried to its status by
+    /// that run ([`Self::record_run`]) and has no due instant left for this to find.
     ///
     /// The only write a reporting operation on this resource makes: it was owed at the due
     /// instant even if nobody had called, which is why that instant — not `now` — is the

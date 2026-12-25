@@ -7,12 +7,15 @@
 //! entire dataset asynchronously. If `datasetVersion` is absent, deletes all versions and
 //! the dataset record itself. If provided, deletes only that specific version."
 //!
-//! So the call reports `DELETING` — the status in which "read operations are still
-//! allowed" — and what it named is gone from the instant the span passes: the record and
-//! its whole version history for a request carrying no version, that one snapshot for a
-//! request naming a published version, and the working copy's examples for one naming
-//! `DRAFT`, which exists for as long as the dataset record does. Nothing sleeps for it,
-//! and a caller polling the dataset sees `DELETING` and then the modelled 404.
+//! So a request carrying no version reports `DELETING` — the status in which "read
+//! operations are still allowed" — and the record with its whole version history is gone
+//! from the instant the span passes, while one naming a version reports the `UPDATING` of a
+//! dataset being MODIFIED and loses only that snapshot. A specific version is one a
+//! publication produced ("a non-negative integer string representing a published version
+//! number"), so a `datasetVersion` that is not written as a number — `DRAFT`, the working
+//! copy that exists for as long as the dataset record does — is the modelled 400. Nothing
+//! sleeps for any of it, and a caller polling the dataset sees the status the deletion put
+//! it in and then the modelled 404 or the status it was settled in.
 //!
 //! `@idempotent`, so a repeat while the deletion is still under way reports that same
 //! deletion instead of re-arming the clock or refusing the call. A dataset BUSY with
@@ -174,7 +177,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // WHICH deletion this request asks for is decided by whether it carries
+        // the `datasetVersion` member at all, read off the request itself: a
+        // request naming the member asks for a version-scoped delete even when the
+        // value it bound is one no version can be spelled as, and answering that
+        // as a delete of the whole record would remove far more than it asked for.
+        let requested = carried_dataset_version(&input, ctx.parts());
+
+        // "If provided, deletes only that specific version", and a specific
+        // version is one a publication produced: a value that is not a version
+        // number at all names nothing this delete could remove, so it is the
+        // modelled 400 — stated BEFORE the store is reached, because nothing
+        // about the dataset can make such a request serveable.
+        if let Some(version) = requested.as_deref() {
+            if !crate::state::names_a_version_number(version) {
+                return Err(DeleteDatasetErrorModeled::ValidationException(
+                    crate::state::dataset_version_not_an_integer(),
+                )
+                .into());
+            }
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteDatasetErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the dataset store is unavailable".to_string()),
@@ -194,32 +217,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "Optional version to delete. If absent, deletes the entire dataset. If
-        // provided, deletes only that specific version." Every spelling
-        // `DatasetVersion` admits beside `DRAFT` is a PUBLISHED version number,
-        // which names a version `CreateDatasetVersion` published from this
-        // dataset, so a number no published version of it carries is the
-        // modelled 404 — the same resolution `GetDataset` performs.
-        let requested = input.dataset_version.as_deref();
-        if let Some(version) = requested.filter(|v| *v != crate::state::DATASET_VERSION_DRAFT) {
-            // The member's pattern admits only `DRAFT` or digits, so anything
-            // else was already refused before this handler ran.
-            let published = version
-                .parse::<u32>()
-                .ok()
-                .and_then(|version| record.version(version));
-            if published.is_none() {
-                return Err(DeleteDatasetErrorModeled::ResourceNotFoundException(
-                    crate::state::dataset_version_not_found(version, &input.dataset_id),
-                )
-                .into());
-            }
-        }
+        // provided, deletes only that specific version." The value was already
+        // read as a version NUMBER above, so what is left is whether this dataset
+        // published the version that number names: one it never published, and
+        // one past the range a version number is held in, are both the modelled
+        // 404 — the same resolution `GetDataset` performs.
+        let requested_version = match requested.as_deref() {
+            None => None,
+            Some(version) => Some(
+                version
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|number| record.version(*number).is_some())
+                    .ok_or_else(|| {
+                        DeleteDatasetErrorModeled::ResourceNotFoundException(
+                            crate::state::dataset_version_not_found(version, &input.dataset_id),
+                        )
+                    })?,
+            ),
+        };
 
         // The version this response reports as deleted: the one the request
         // named, or the working copy every dataset route resolves to when a
         // request names none — which is what a delete of the whole record takes
         // with it.
         let reported_version = requested
+            .as_deref()
             .unwrap_or(crate::state::DATASET_VERSION_DRAFT)
             .to_string();
 
@@ -231,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deletion answers for. A dataset whose WHOLE deletion is under way is
         // taking every version with it, so a request naming one of them is
         // answered by that deletion.
-        let already_under_way = match requested {
+        let already_under_way = match requested_version {
             None => record.is_deleting(),
             Some(version) => record.is_deleting() || record.version_deletion_accepted(version),
         };
@@ -251,10 +274,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The deletion is ACCEPTED here (202) and the dataset reports
-        // `DELETING`; what the request named goes when the span the clock owes
-        // passes.
-        match requested {
+        // The deletion is ACCEPTED here (202); what the request named goes when
+        // the span the clock owes passes. A delete of the whole record reports
+        // `DELETING`, while one of a single version reports the `UPDATING` of a
+        // dataset being modified — the record itself survives it.
+        match requested_version {
             None => record.accept_deletion(now),
             Some(version) => record.accept_version_deletion(version, now),
         }
@@ -262,3 +286,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(record.delete_output(&reported_version, now))
     }
 }
+
+/// The `datasetVersion` this delete carries, as the request spells it.
+///
+/// Read from the deserialized member, and from the request's own query when the
+/// member is bound to a value the member cannot hold: a request that names the
+/// member at all asks for a version-scoped delete, and answering it as a delete of
+/// the WHOLE dataset — which is what a request carrying no version asks for —
+/// would destroy a record the caller only asked to drop one version of.
+fn carried_dataset_version(
+    input: &DeleteDatasetInput,
+    parts: &::http::request::Parts,
+) -> Option<String> {
+    input.dataset_version.clone().or_else(|| {
+        ::service_common::bound_query_parameter(
+            parts.uri.query().unwrap_or_default(),
+            DATASET_VERSION_QUERY_PARAMETER,
+        )
+    })
+}
+
+/// The query parameter `datasetVersion` is bound to
+/// (`smithy_query operation=DeleteDataset`: `httpQuery: "datasetVersion"`).
+const DATASET_VERSION_QUERY_PARAMETER: &str = "datasetVersion";

@@ -514,44 +514,118 @@ async fn a_rotation_issues_the_named_tunnel_a_certificate_it_has_never_presented
 // RULE 3: a pre-shared key connection has no certificate to modify
 // ---------------------------------------------------------------------------
 
+/// The refusal sentence AWS words for a connection whose two ends authenticate with a pre-shared
+/// key, as a template: fixed text either side of the connection the request named, which is the
+/// ONLY part that varies between calls.
+fn not_certificate_based_message(vpn_connection_id: &str) -> String {
+    format!("The VPN Connection {vpn_connection_id} is not a Certificate Based VPN.")
+}
+
+/// One row of the pre-shared-key table: how a connection whose ends hold a pre-shared key was
+/// brought up. Which authentication the ends use is a property of the customer gateway device,
+/// so every row below runs to a gateway carrying no certificate of its own, and differs only in
+/// what else the connection was created with.
+struct PreSharedKeyCase {
+    /// What makes this row a different input.
+    case: &'static str,
+    /// The extra `CreateVpnConnection` fields the connection was brought up with.
+    created_with: Vec<Param>,
+}
+
+/// The rows: a connection brought up with nothing but its two gateways, one with static routes
+/// only (the shape the reported run used), one carrying pre-shared keys and inside CIDRs of the
+/// caller's own for both tunnels, and one brought up with per-tunnel lifetimes. Each row is a
+/// connection of its own, so each refusal names a different `VpnConnectionId` and the fixed text
+/// around it is what has to be identical.
+fn pre_shared_key_cases() -> Vec<PreSharedKeyCase> {
+    vec![
+        PreSharedKeyCase {
+            case: "a connection brought up with nothing but its two gateways",
+            created_with: Vec::new(),
+        },
+        PreSharedKeyCase {
+            case: "a connection brought up with static routes only",
+            created_with: vec![param("Options.StaticRoutesOnly", "true")],
+        },
+        PreSharedKeyCase {
+            case: "a connection whose tunnels carry pre-shared keys of the caller's own",
+            created_with: vec![
+                param("Options.TunnelOptions.1.PreSharedKey", "first.tunnel_key1"),
+                param("Options.TunnelOptions.1.TunnelInsideCidr", "169.254.41.0/30"),
+                param("Options.TunnelOptions.2.PreSharedKey", "second.tunnel_key2"),
+                param("Options.TunnelOptions.2.TunnelInsideCidr", "169.254.42.0/30"),
+            ],
+        },
+        PreSharedKeyCase {
+            case: "a connection brought up with per-tunnel lifetimes",
+            created_with: vec![
+                param("Options.TunnelOptions.1.Phase1LifetimeSeconds", "28800"),
+                param("Options.TunnelOptions.1.Phase2LifetimeSeconds", "3600"),
+                param("Options.TunnelOptions.2.Phase1LifetimeSeconds", "28800"),
+                param("Options.TunnelOptions.2.Phase2LifetimeSeconds", "3600"),
+            ],
+        },
+    ]
+}
+
 #[tokio::test]
 async fn a_connection_that_authenticates_with_a_pre_shared_key_has_no_certificate_to_modify() {
-    let case = "a connection to a customer gateway that carries no certificate";
     let (router, _engine) = super::ec2_query::emulator();
-    let (vpn_connection_id, addresses) = create_connection(case, &router, None, &[]).await;
+    // Each row's refusal with its own connection id cut back out of it, so the rows can be
+    // compared for the fixed text they share.
+    let mut templates: Vec<(&str, String)> = Vec::new();
 
-    // Either tunnel of it: what the request got wrong is the connection, so both are refused the
-    // same way.
-    for address in &addresses {
-        let before = held_telemetry(case, &router, &vpn_connection_id, address).await;
-        let (status, body) = rotate(&router, &vpn_connection_id, address, &[]).await;
+    for PreSharedKeyCase { case, created_with } in pre_shared_key_cases() {
+        let (vpn_connection_id, addresses) =
+            create_connection(case, &router, None, &created_with).await;
+
+        // Either tunnel of it: what the request got wrong is the connection, so both are refused
+        // the same way.
+        for address in &addresses {
+            let before = held_telemetry(case, &router, &vpn_connection_id, address).await;
+            let (status, body) = rotate(&router, &vpn_connection_id, address, &[]).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400 for the tunnel at {address}, got {status} with \
+                 body {body}"
+            );
+            let actual = error_code(&body);
+            assert_eq!(
+                actual, UNSUPPORTED_OPERATION,
+                "case {case:?}: expected the code {UNSUPPORTED_OPERATION}, got {actual} in {body}"
+            );
+            let expected = not_certificate_based_message(&vpn_connection_id);
+            let actual = error_message(&body);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the message {expected:?}, got {actual:?} in {body}"
+            );
+            assert!(
+                actual.contains(&vpn_connection_id),
+                "case {case:?}: the refusal names the connection the request sent, got {actual:?}"
+            );
+            templates.push((case, actual.replace(&vpn_connection_id, "{id}")));
+
+            let after = held_telemetry(case, &router, &vpn_connection_id, address).await;
+            assert_eq!(
+                after, before,
+                "case {case:?}: a refused rotation writes nothing, got {after:?} after {before:?}"
+            );
+            assert_eq!(
+                certificate_of(&after),
+                None,
+                "case {case:?}: the refused tunnel still presents no certificate, got {after:?}"
+            );
+        }
+    }
+
+    // The connection id is the ONLY part of the sentence that varies: with it taken out, every
+    // row answered the same fixed text.
+    let fixed = not_certificate_based_message("{id}");
+    for (case, template) in &templates {
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400 for the tunnel at {address}, got {status} with body \
-             {body}"
-        );
-        let actual = error_code(&body);
-        assert_eq!(
-            actual, UNSUPPORTED_OPERATION,
-            "case {case:?}: expected the code {UNSUPPORTED_OPERATION}, got {actual} in {body}"
-        );
-        let expected = format!(
-            "The VPN connection {vpn_connection_id} is not a Certificate Based VPN connection"
-        );
-        let actual = error_message(&body);
-        assert_eq!(
-            actual, expected,
-            "case {case:?}: expected the message {expected:?}, got {actual:?} in {body}"
-        );
-        let after = held_telemetry(case, &router, &vpn_connection_id, address).await;
-        assert_eq!(
-            after, before,
-            "case {case:?}: a refused rotation writes nothing, got {after:?} after {before:?}"
-        );
-        assert_eq!(
-            certificate_of(&after),
-            None,
-            "case {case:?}: the refused tunnel still presents no certificate, got {after:?}"
+            template, &fixed,
+            "case {case:?}: expected the fixed text {fixed:?}, got {template:?}"
         );
     }
 }

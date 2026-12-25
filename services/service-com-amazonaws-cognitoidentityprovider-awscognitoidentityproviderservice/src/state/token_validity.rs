@@ -116,6 +116,62 @@ pub fn token_validity_defect(requested: &RequestedTokenValidity<'_>) -> Option<&
     out_of_range.then_some(INVALID_TOKEN_VALIDITY_RANGE_MESSAGE)
 }
 
+/// The message `InvalidParameterException` carries for an app client whose access
+/// or ID token would outlive the refresh token that renews it: the fixed sentence
+/// Amazon Cognito answers, which names neither the member nor the durations the
+/// request submitted.
+pub const TOKEN_VALIDITY_ORDER_MESSAGE: &str = "Access and Id Token expiration times must be less \
+     than or equal to refresh token expiration times.";
+
+/// Why `requested` names lifetimes an app client cannot hold TOGETHER, or `None`
+/// when neither of the tokens a sign-in issues would outlive the refresh token
+/// that renews it.
+///
+/// A refresh token is what renews a session: its holder "can refresh their session
+/// and retrieve new access and ID tokens" until its own limit expires, after which
+/// "your user can't use their refresh token"
+/// (`CreateUserPoolClient.RefreshTokenValidity` in this service's model). So an
+/// access or ID token configured to outlive it would still be valid after the
+/// session it belongs to can no longer be renewed, which is not a configuration an
+/// app client may hold.
+///
+/// Every lifetime is compared as the DURATION it names, through the same reading
+/// [`token_validity_defect`] applies — the member's number counted in the unit the
+/// request chose, or in that member's own default unit — and the refresh lifetime
+/// is the one the app client would HOLD ([`effective_refresh_token_validity`]),
+/// since the modelled default `0` is documented as overridden rather than stored.
+/// A request that names no access or ID lifetime asks for no comparison: each
+/// takes the default the client issues it with, which is inside the shortest
+/// refresh lifetime any client may hold.
+pub fn token_validity_order_defect(
+    requested: &RequestedTokenValidity<'_>,
+) -> Option<&'static str> {
+    let units = requested.token_validity_units;
+    let refresh = validity_seconds(
+        Some(effective_refresh_token_validity(
+            requested.refresh_token_validity,
+        )),
+        units.and_then(|units| units.refresh_token.as_deref()),
+        TokenValidityUnit::Days,
+    )?;
+    let outlives_the_session = [
+        (
+            requested.access_token_validity,
+            units.and_then(|units| units.access_token.as_deref()),
+        ),
+        (
+            requested.id_token_validity,
+            units.and_then(|units| units.id_token.as_deref()),
+        ),
+    ]
+    .into_iter()
+    .any(|(validity, unit)| {
+        validity_seconds(validity, unit, TokenValidityUnit::Hours)
+            .is_some_and(|seconds| seconds > refresh)
+    });
+    outlives_the_session.then_some(TOKEN_VALIDITY_ORDER_MESSAGE)
+}
+
 /// The duration, in seconds, that `validity` names when counted in `unit` — or
 /// in `default_unit` when the request named none — and `None` for a request that
 /// named no validity for this token at all, which asks for no duration to judge.

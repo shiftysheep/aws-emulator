@@ -241,14 +241,14 @@ pub(crate) const MAX_PUT_EVENTS_ENTRIES: usize = 10;
 /// wait is what keeps a bus that is briefly unreachable from being asked again inside one
 /// drain. It is short next to any budget a client polls on, so a retry that succeeds is still
 /// a prompt publication.
-const PUBLICATION_RETRY: Duration = Duration::from_millis(250);
+pub(crate) const PUBLICATION_RETRY: Duration = Duration::from_millis(250);
 
 /// How many attempts one event's publication is given before this emulator gives up on it.
 ///
 /// THE EMULATOR's number too: an event nothing can ever publish — an emulator with no
 /// EventBridge mounted at all — must not be owed for ever, so the attempts are bounded and
 /// the last failure is logged. It is far above what a transient failure costs (one).
-const MAX_PUBLISH_ATTEMPTS: u8 = 8;
+pub(crate) const MAX_PUBLISH_ATTEMPTS: u8 = 8;
 
 /// How many events ONE drain publishes.
 ///
@@ -1339,8 +1339,9 @@ pub(super) async fn publish_pending<Eng: Send + Sync + 'static>(
         if !due_checkpoints.is_empty() {
             // And the checkpoints a running instance refresh has reached, for the same
             // reason: a client waiting for a checkpoint makes no further call of its own
-            // ([`super::refresh_checkpoint_events`]).
-            super::refresh_checkpoint_events::publish(callback, &due_checkpoints).await;
+            // ([`super::refresh_checkpoint_events`]). An announcement the bus did not take is
+            // queued again there, for the reason the instance steps below are.
+            super::refresh_checkpoint_events::publish(callback, engine, &due_checkpoints).await;
         }
         if due.is_empty() {
             continue;
@@ -1406,10 +1407,12 @@ pub(crate) struct OutboundEvent {
 ///
 /// Answers the INDICES of the events the publication could not be made for, so a caller that
 /// still owes them can owe them again ([`AutoScalingState::requeue_unpublished_event`]) —
-/// every index is an index into `events`. A failure is logged as well, naming the subjects of
-/// the batch that did not reach the bus, and nothing about the answer an operation gives
-/// changes either way: an emulator with no EventBridge mounted has nowhere to publish, and a
-/// client's call is served regardless.
+/// every index is an index into `events`. A request that could not be made and an entry the
+/// bus itself did not take ([`::aws_sdk_eventbridge::types::PutEventsResultEntry`]'s
+/// `ErrorCode`) are both reported that way: neither reached the rules watching the group. A
+/// failure is logged as well, naming the subjects of the batch that did not reach the bus, and
+/// nothing about the answer an operation gives changes either way: an emulator with no
+/// EventBridge mounted has nowhere to publish, and a client's call is served regardless.
 pub(crate) async fn publish_events(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     events: &[OutboundEvent],
@@ -1443,18 +1446,48 @@ pub(crate) async fn publish_events(
                 }
                 request = request.entries(entry.build());
             }
-            if let Err(error) = request.send().await {
-                let withheld: Vec<&str> = window
-                    .iter()
-                    .map(|(_, event)| event.subject.as_str())
-                    .collect();
-                ::tracing::warn!(
-                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                    region,
-                    subjects = ?withheld,
-                    "Auto Scaling events could not be published to EventBridge"
-                );
-                unpublished.extend(window.iter().map(|(index, _)| *index));
+            match request.send().await {
+                Err(error) => {
+                    let withheld: Vec<&str> = window
+                        .iter()
+                        .map(|(_, event)| event.subject.as_str())
+                        .collect();
+                    ::tracing::warn!(
+                        error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                        region,
+                        subjects = ?withheld,
+                        "Auto Scaling events could not be published to EventBridge"
+                    );
+                    unpublished.extend(window.iter().map(|(index, _)| *index));
+                }
+                // An answer carries ONE result entry per submitted entry, and an entry the bus
+                // did not take names the reason it did not: "the error code that indicates why
+                // the event submission failed" (`PutEventsResultEntry$ErrorCode`). Such an
+                // entry was not published, so it is reported to the caller exactly as a
+                // request that never reached the bus is — an answered request is not the same
+                // as an event the bus took. An answer that says nothing about an entry is
+                // taken as having taken it, which is what a bus reporting no result entries at
+                // all says.
+                Ok(answered) => {
+                    let results = answered.entries();
+                    for (position, (index, event)) in window.iter().enumerate() {
+                        let Some(refused) = results
+                            .get(position)
+                            .filter(|result| result.error_code().is_some())
+                        else {
+                            continue;
+                        };
+                        ::tracing::warn!(
+                            region,
+                            subject = %event.subject,
+                            detail_type = event.detail_type,
+                            code = refused.error_code().unwrap_or_default(),
+                            message = refused.error_message().unwrap_or_default(),
+                            "an Auto Scaling event was not taken by EventBridge"
+                        );
+                        unpublished.insert(*index);
+                    }
+                }
             }
         }
     }

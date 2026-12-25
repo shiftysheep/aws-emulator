@@ -128,6 +128,10 @@ fn emulator() -> MultiServiceRouter {
                 framework_id: "AMISecurity@1".to_string(),
                 framework: "AMISecurity".to_string(),
                 delivery_option_id: Some("do-1".to_string()),
+                // A security framework reports the delivery option it evaluated
+                // and no listing tier.
+                tier: None,
+                entity_revision: None,
                 entity_id: Some(ENTITY_ID.to_string()),
                 change_set_id: None,
                 result: "PASS".to_string(),

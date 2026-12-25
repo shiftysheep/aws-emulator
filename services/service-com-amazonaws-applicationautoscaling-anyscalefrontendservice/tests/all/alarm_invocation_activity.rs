@@ -6,12 +6,14 @@
 //! The rule under test: an invocation of a scaling policy that ISSUES a capacity change records
 //! exactly ONE activity — the movement itself, described by the capacity it set (`Setting <scaling
 //! property> to <N>.`), caused by the alarm that moved into `ALARM` and the policy its action list
-//! named, and reaching its terminal status once the service that OWNS the scaled resource HOLDS
-//! that capacity. The fixed text that names the trigger instead of a capacity goes on no
+//! named, and reaching its terminal status once the service that OWNS the scaled resource holds
+//! the work that capacity asked it for — and going on reporting the change as outstanding while it
+//! does not. The
+//! fixed text that names the trigger instead of a capacity goes on no
 //! record of such a change: it is the `Description` of a decision that moved NOTHING, the record
 //! carrying `NotScaledReasons` (`crate::not_scaled_activities`). So a client counting scaling
 //! events counts one per capacity change, and the record it reads to learn what the target did
-//! always names a capacity — on an estate whose owning service can place the work the capacity
+//! always names a capacity — on an estate whose owning service can run the work the capacity
 //! asks for and on one that cannot alike.
 //!
 //! The rows span what the rule generalises over rather than one recorded call: the POLICY TYPE
@@ -39,13 +41,18 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
 use crate::emulator::{
     alarm_triggered_cause, describes_the_trigger, resource_id_for, Emulator, PolicyAlarm,
 };
 
-/// The terminal status the movement reaches once the owning service holds its capacity.
+/// The terminal status the movement reaches once the owning service holds the work its capacity
+/// asked for.
 const SUCCESSFUL: &str = "Successful";
+
+/// The non-terminal status it carries until then. See [`SUCCESSFUL`].
+const IN_PROGRESS: &str = "InProgress";
 
 /// How long a row polls for what the clock performs: well past the quarter-second the in-process
 /// clock waits between passes and the span a movement is given, with generous room for a loaded
@@ -54,6 +61,14 @@ const POLL_FOR: Duration = Duration::from_secs(40);
 
 /// How long a poll sleeps between reads.
 const POLL_EVERY: Duration = Duration::from_millis(100);
+
+/// How long a row WATCHES a change whose estate cannot place the work the capacity asks for:
+/// twice the span
+/// this service gives a movement before it may reach a terminal status at all, so a movement that
+/// was going to settle has had that span and many passes of the quarter-second clock to do it in.
+fn unserved_watch() -> Duration {
+    ACTIVITY_FULFILMENT * 2
+}
 
 /// The metric the rows' alarms watch. A customer namespace, so a datapoint for it is published
 /// the way a client publishes one.
@@ -102,10 +117,9 @@ struct Row {
     /// in and the property phrasing its movements are described by.
     dimension: &'static str,
     /// Whether the estate the resource lives on can RUN what the capacity asks for — for `ecs`,
-    /// whether its cluster has a container instance to place the tasks on. Placing the work is the
-    /// owning service's own business and not what the change waits on, so a row whose cluster has
-    /// none settles its one record just the same — which is the estate the one record has to go on
-    /// naming its capacity on all the same.
+    /// whether its cluster has a container instance to place the tasks on. A row whose cluster has
+    /// none is one whose new count no task is ever placed for, so its one record goes on reporting
+    /// the change as outstanding instead of settling — and it is the one record either way.
     runs_work: bool,
     /// What drives the invocation.
     invoked: Invoked,
@@ -138,7 +152,7 @@ const CATALOG: &[Row] = &[
         property: "desired count",
     },
     // The estate of the recorded scenario: a cluster with no container instance, where the EC2
-    // launch type has nowhere to run a task, so the count is held with none of its tasks placed —
+    // launch type has nowhere to run a task, so no task is ever placed for the count it sets —
     // and the one record goes on naming the capacity it set.
     Row {
         case: "a step scale out on an ECS cluster with no container instance",
@@ -286,9 +300,32 @@ async fn drive(row: &Row) {
         ),
     }
 
-    // That same one record settles: the owning service holds the capacity the change set, so the
-    // movement reports its terminal status with the instant it ended — on an estate that can run
-    // the work the capacity asks for and on one that can place none of it alike.
+    // And that same one record reports how far the change GOT. The owning service has to hold the
+    // work the capacity asked for before the movement ends, so an estate that can place it settles
+    // the record with the instant it ended, and one that can place none of it goes on
+    // reporting the change as outstanding — the record a client polling the ledger reads to tell
+    // a capacity change that landed from one that has not.
+    if !row.runs_work {
+        let waiting = watched_in_progress(&emulator, &target, case).await;
+        assert_eq!(
+            waiting["ActivityId"], movements[0]["ActivityId"],
+            "case {case:?}: expected the movement itself to go on waiting, not a second record, \
+             got {waiting:?}"
+        );
+        assert_eq!(
+            waiting["Description"],
+            json!(expected_description),
+            "case {case:?}: expected the waiting record to go on naming the capacity it set, got \
+             {waiting:?}"
+        );
+        assert_eq!(
+            waiting["EndTime"],
+            Value::Null,
+            "case {case:?}: expected a change that has not landed to carry no EndTime, got \
+             {waiting:?}"
+        );
+        return;
+    }
     let settled = awaited_settled_movement(&emulator, &target, case).await;
     assert_eq!(
         settled["ActivityId"], movements[0]["ActivityId"],
@@ -311,6 +348,38 @@ async fn drive(row: &Row) {
         ended >= started,
         "case {case:?}: expected EndTime {ended} at or after StartTime {started}, got {settled:?}"
     );
+}
+
+/// Watch the one movement of `target` for [`unserved_watch`] and answer it as it was last read,
+/// failing the instant it reports anything but [`IN_PROGRESS`].
+///
+/// The wait is on that CONDITION holding rather than on a clock reading: every pass of the clock
+/// is another chance for the movement to settle, so a record that can never be served is caught
+/// settling by whichever pass does it.
+async fn watched_in_progress(emulator: &Emulator, target: &Value, case: &str) -> Value {
+    let deadline = Instant::now() + unserved_watch();
+    loop {
+        let listed = activities(emulator, target, case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !describes_the_trigger(activity))
+            .collect();
+        assert_eq!(
+            movements.len(),
+            1,
+            "case {case:?}: expected the one movement the invocation left, got {listed:?}"
+        );
+        assert_eq!(
+            movements[0]["StatusCode"],
+            json!(IN_PROGRESS),
+            "case {case:?}: expected a change whose work the owning service cannot place to stay \
+             {IN_PROGRESS}, got {listed:?}"
+        );
+        if Instant::now() >= deadline {
+            return movements[0].clone();
+        }
+        tokio::time::sleep(POLL_EVERY).await;
+    }
 }
 
 /// Poll until the one movement of `target` has reached [`SUCCESSFUL`], and answer it.

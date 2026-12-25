@@ -50,11 +50,10 @@
 //!   (`service_common::validation_message::in_pattern_first_order`), because the expression a
 //!   value must match is the shape of that value and every other requirement is a bound on
 //!   it; and
-//! * that expression is quoted as the service ADVERTISES it — without the `^`/`$` pair the
-//!   model writes around it to demand a whole-value match
-//!   (`service_common::validation::unanchored`), so a caller can re-validate its own value
-//!   with the expression the message carries. The CHECK still runs the model's pattern as
-//!   written.
+//! * that expression is quoted as the model DECLARES it, the `^`/`$` pair it wraps around the
+//!   expression to demand a whole-value match included, so a caller can re-validate its own
+//!   value with the expression the message carries against the whole of it. The CHECK runs the
+//!   same expression, as it always did.
 //!
 //! # Why a per-operation wrapper
 //!
@@ -81,7 +80,7 @@ use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::ProtocolError;
 use service_common::validation::{
-    refusing_violations_with_mapped_echoes_and_leaves, unanchored, SubmittedEcho,
+    refusing_violations_with_mapped_echoes_and_leaves, SubmittedEcho,
 };
 use service_common::validation_message::{
     envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
@@ -250,40 +249,13 @@ pub fn stated_violations(refusal: &Refusal) -> Option<Refused> {
 /// is a bound on it, so a request that breaks two requirements of one member is refused with
 /// the expression first — which is the one thing about the report this service owns beside
 /// the sentences above. Only the ORDER changes: each clause is the framework's own
-/// ([`Violation::message`]), and the order itself is the tree's one home for it
-/// ([`in_pattern_first_order`]).
-///
-/// The one half of a clause that is restated is how the expression itself is QUOTED
-/// ([`in_unanchored_pattern_rendering`]).
+/// ([`Violation::message`]) over the model's own expression, as this service states it, and
+/// the order itself is the tree's one home for it ([`in_pattern_first_order`]).
 fn clauses_in_stated_order(stated: &[Violation]) -> Vec<String> {
     in_pattern_first_order(stated)
         .into_iter()
-        .map(|violation| in_unanchored_pattern_rendering(violation).message())
+        .map(Violation::message)
         .collect()
-}
-
-/// `violation` with its `@pattern` requirement quoted the way this service quotes one, and
-/// everything else — the member path, the value half, every other requirement — untouched.
-///
-/// The expression a clause states is the one the service ADVERTISES for that member: the
-/// `^` and `$` a model writes around it are how Smithy turns a find into a whole-value
-/// match, not part of the character grammar, so a caller that lifts the expression out of
-/// the message and re-validates its own value locally gets the expression the service
-/// publishes. Only the RENDERING drops the pair; the check is always the model's pattern as
-/// written, which the validating walk ran before this layer saw anything.
-///
-/// The drop itself is [`unanchored`], the tree's one home for that reading, called rather
-/// than restated here.
-fn in_unanchored_pattern_rendering(violation: &Violation) -> Violation {
-    match &violation.kind {
-        ViolationKind::Pattern(expression) => Violation {
-            path: violation.path.clone(),
-            kind: ViolationKind::Pattern(unanchored(expression)),
-            value: violation.value.clone(),
-            sensitive: violation.sensitive,
-        },
-        _ => violation.clone(),
-    }
 }
 
 /// The modelled client error a value that is not a well-formed ARN of one of this service's

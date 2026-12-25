@@ -9,9 +9,10 @@
 //! carried quoted as the value (`{<key>=<value>, …}`, the entries in the order the request
 //! wrote them) and the requirements a value of that map has to satisfy nested inside `Map
 //! value must satisfy constraint: [ … ]`: the value shape's WHOLE declared set, not just the
-//! constraint that happened to fail, and nothing beyond what the shape declares. So one
-//! offending map is ONE validation error however many of its entries, or of one value's
-//! constraints, were broken.
+//! constraint that happened to fail, closed — where that shape is judged by BOUNDS or an
+//! EXPRESSION rather than by a declared value SET — with the presence requirement an entry of a
+//! map that is not `@sparse` carries. So one offending map is ONE validation error however many
+//! of its entries, or of one value's constraints, were broken.
 //!
 //! The rows differ along what the rule generalises over: the operation carrying the map
 //! (three of them share `versionRevisions`), which constraint of the value shape the entry
@@ -35,17 +36,19 @@ const REVISION_MAP: &str = "versionRevisions";
 /// Every requirement a VALUE of `PackageVersionRevisionMap` has to satisfy, in the order a
 /// clause states them: the `@length` ceiling its value shape declares, its floor, the
 /// `@pattern` as this service ADVERTISES it, and last the presence requirement an entry of a
-/// map that is not `@sparse` carries. Source:
+/// map that is not `@sparse` carries, which closes the set of a value judged by bounds and an
+/// expression. Source:
 /// `smithy_query(query="shape", shape="PackageVersionRevisionMap")` — value
 /// `PackageVersionRevision` (@length 1..50, @pattern `^\S+$`, which is what a value is
 /// CHECKED against); the service advertises that class as the non-control, non-whitespace one
 /// it writes out elsewhere in the same model (`PackageGroupPattern`,
 /// `^[^\p{C}\p{IsWhitespace}]+$`). The KEY shape `PackageVersion` declares bounds of its own
 /// (@length 1..255, @pattern `^[^#/\s]+$`) which no clause about a VALUE states.
-const REVISION_VALUE_REQUIREMENTS: [&str; 3] = [
+const REVISION_VALUE_REQUIREMENTS: [&str; 4] = [
     "Member must have length less than or equal to 50",
     "Member must have length greater than or equal to 1",
     r"Member must satisfy regular expression pattern: [^\p{C}\p{IsWhitespace}]+",
+    VALUE_NOT_NULL,
 ];
 
 /// Every requirement a VALUE of `PackageGroupOriginRestrictionTypeRestrictionsMap` has to
@@ -56,9 +59,10 @@ const REVISION_VALUE_REQUIREMENTS: [&str; 3] = [
 const RESTRICTION_VALUE_REQUIREMENTS: [&str; 1] =
     ["Member must satisfy enum value set: [ALLOW, BLOCK, INHERIT, ALLOW_SPECIFIC_REPOSITORIES]"];
 
-/// A requirement no clause of this service nests: the presence requirement an entry of a map
-/// that is not `@sparse` carries is NOT one of the constraints the value shape declares, so
-/// the nested set never closes with it.
+/// The requirement an entry of a map that is not `@sparse` carries beyond the constraints its
+/// value shape declares: it closes the set of a value judged by BOUNDS or an EXPRESSION, and no
+/// clause nests it after an enumerated type's value SET, which is stated as the model declares
+/// it and nothing besides.
 const VALUE_NOT_NULL: &str = "Member must not be null";
 
 /// The longest revision `PackageVersionRevision` admits, from the same shape.
@@ -387,13 +391,15 @@ struct SetCase {
 }
 
 /// THE NESTED SET: a grouped clause lists exactly the requirements the map's VALUE SHAPE
-/// declares, and nothing beyond them — the presence requirement an entry of a map that is not
-/// `@sparse` carries is not one of them, so no clause of this service closes the set with it.
+/// declares, closed with the presence requirement an entry of a non-sparse map carries where
+/// that shape is judged by BOUNDS or an EXPRESSION — and never after an enumerated type's value
+/// SET, which is stated as the model declares it and nothing besides.
 ///
 /// The rows are every map member this model declares a constrained value shape for, so they
 /// differ along the value shape's CLASS (a bounded string carrying an expression against an
-/// enumerated type), the number of requirements the set therefore holds (three against one),
-/// the operation and its HTTP method, and the number of entries the offending map carries.
+/// enumerated type), the number of requirements the set therefore holds (four against one),
+/// whether the presence requirement closes it, the operation and its HTTP method, and the
+/// number of entries the offending map carries.
 #[tokio::test]
 async fn a_grouped_clause_nests_the_declared_set_alone() {
     let router = emulator();
@@ -456,9 +462,11 @@ async fn a_grouped_clause_nests_the_declared_set_alone() {
             "case {label:?}: expected {expected:?}, got {:?}",
             answer.message()
         );
-        assert!(
-            !answer.message().contains(VALUE_NOT_NULL),
-            "case {label:?}: the nested set carries no presence requirement, got {:?}",
+        assert_eq!(
+            answer.message().contains(VALUE_NOT_NULL),
+            requirements.contains(&VALUE_NOT_NULL),
+            "case {label:?}: only a value judged by bounds or an expression closes its set \
+             with the presence requirement, got {:?}",
             answer.message()
         );
     }

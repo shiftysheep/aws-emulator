@@ -249,14 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // This operation "updates a MANUAL DB snapshot": the snapshots the service took for
-        // an instance's automated backups are not the account's to upgrade, and the
-        // documented way to work with their data is to copy one into a manual snapshot first.
+        // an instance's automated backups are not the account's to upgrade. Amazon RDS refuses
+        // that with a sentence of its own, which names the kinds of snapshot the call does not
+        // serve rather than the snapshot asked for
+        // ([`crate::state::MODIFY_UNMODIFIABLE_SNAPSHOT_MESSAGE`]).
         if automated {
-            return Err(invalid_state(crate::state::db_snapshot_is_automated_message(
-                &identifier,
-                "modified",
-                "modify",
-            )));
+            return Err(invalid_state(
+                crate::state::MODIFY_UNMODIFIABLE_SNAPSHOT_MESSAGE.to_string(),
+            ));
         }
         // Only a finished snapshot can be upgraded: one still being taken or copied is the
         // modelled state fault, which is what a caller that upgrades straight after asking

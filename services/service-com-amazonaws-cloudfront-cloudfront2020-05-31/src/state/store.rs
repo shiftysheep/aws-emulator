@@ -1768,10 +1768,11 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             return Err(CreateRefusal::InvalidArgument(message));
         }
 
-        // A Lambda@Edge association invokes ONE published version of a function, so a
-        // configuration whose association names no version is refused before any
-        // distribution is created carrying it.
-        if let Some(message) = lambda_association_without_version(&config) {
+        // A Lambda@Edge association invokes ONE published version of a function, in the one
+        // Region such a function lives in, so a configuration whose association names no
+        // version — or names one of another Region — is refused before any distribution is
+        // created carrying it.
+        if let Some(message) = lambda_association_arn_refusal(&config) {
             return Err(CreateRefusal::InvalidLambdaFunctionAssociation(message));
         }
 

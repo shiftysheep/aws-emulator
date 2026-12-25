@@ -21,13 +21,15 @@
 //!   configuration, or a Lambda function to score with — must also carry the label its scores
 //!   are reported under, so a client can attribute them to the metric that produced them;
 //! * the Lambda function such an entry names must be one AWS Lambda holds, because the
-//!   optimization invokes it: the refusal states the entry's index and that function, then
-//!   the exception the Lambda client raised for the call it made about it.
+//!   optimization invokes it: the refusal states the entry's index and that function — quoted
+//!   where it states what could not be accessed, and at the version a reference to it resolves
+//!   to where it states what was not found.
 //!
 //! The rows differ along what the rules generalise over: WHICH member brings the metric,
 //! WHICH entry of the file offends (the first, a later one), how the label is withheld
 //! (absent, `null`, blank), how the file is written (one record per line, one array), and
-//! whether the named function exists, was deleted, or was never created.
+//! whether the named function exists, was deleted, or was never created — named bare, at a
+//! published version, or at the unpublished one.
 
 use std::sync::Arc;
 
@@ -276,10 +278,9 @@ impl Emulator {
         );
     }
 
-    /// The sentence AWS Lambda itself answers for the function `function_arn` names — read
-    /// off Lambda's own `GetFunction`, so the reason the control plane relays is that
-    /// service's own rather than one spelled here.
-    async fn lambda_absent_sentence(&self, case: &str, function_arn: &str) -> String {
+    /// That AWS Lambda itself holds no function at `function_arn` — read off Lambda's own
+    /// `GetFunction`, so what the control plane refuses on is that service's own answer.
+    async fn assert_lambda_holds_no_function(&self, case: &str, function_arn: &str) {
         let reply = self
             .call(
                 "lambda",
@@ -295,14 +296,28 @@ impl Emulator {
             reply.status,
             reply.body
         );
-        reply
-            .body
-            .get("Message")
-            .or_else(|| reply.body.get("message"))
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("case {case:?}: Lambda's answer carries a message: {:?}", reply.body))
-            .to_string()
     }
+}
+
+/// The sentence this service words for an entry whose metric function is not one Lambda
+/// holds: fixed text around the entry's own index and the function the entry named — quoted
+/// where it states what could not be accessed, and at the version a reference to it resolves
+/// to (the unpublished version, for a reference naming none) where it states what was not
+/// found. `function_arn` is a well-formed function ARN, which is what every row here names.
+fn unreachable_function(index: usize, function_arn: &str) -> String {
+    // A function ARN names the function under `:function:`, and a colon inside that field is
+    // the version or alias a reference to it already reaches.
+    let names_a_version = function_arn
+        .split_once(":function:")
+        .is_some_and(|(_, resource_id)| resource_id.contains(':'));
+    let resolved = match names_a_version {
+        true => function_arn.to_string(),
+        false => format!("{function_arn}:$LATEST"),
+    };
+    format!(
+        "Entry {index} evaluationMetricLambdaArn is not accessible: Cannot access Lambda \
+         function '{function_arn}': Function not found: {resolved}"
+    )
 }
 
 /// The ARN of a function of [`REGION`] under this account, as Lambda mints one.
@@ -512,13 +527,13 @@ type FunctionRow = (&'static str, Vec<Value>, Option<(usize, String)>);
 
 /// RULE: the Lambda function an entry names as its evaluation metric must be one AWS Lambda
 /// holds — the optimization invokes it — so a submission naming a function that is not there
-/// is refused with the modelled 400 `ValidationException` stating the entry's index, the
-/// function it named and the exception the Lambda client raised, and mints nothing; a
-/// submission whose functions Lambda DOES hold is accepted and round-trips through a read.
+/// is refused with the modelled 400 `ValidationException` stating the entry's index and the
+/// function it named, and mints nothing; a submission whose functions Lambda DOES hold is
+/// accepted and round-trips through a read.
 ///
 /// The rows differ along what the rule generalises over: whether the function was deleted or
-/// never created, which entry of the file names it, and whether another entry names one that
-/// is there.
+/// never created, whether the entry names it bare or at a version, which entry of the file
+/// names it, and whether another entry names one that is there.
 #[tokio::test]
 async fn an_entry_metric_function_must_be_one_lambda_holds() {
     let emu = emulator_with_objects_and_functions();
@@ -570,6 +585,19 @@ async fn an_entry_metric_function_must_be_one_lambda_holds() {
             Some((0, never.clone())),
         ),
         (
+            "the entry names a published version of the deleted function",
+            vec![scored_entry("Summarise {{text}}", &format!("{deleted}:1"))],
+            Some((0, format!("{deleted}:1"))),
+        ),
+        (
+            "the entry already names the unpublished version of an absent function",
+            vec![scored_entry(
+                "Summarise {{text}}",
+                &format!("{never}:$LATEST"),
+            )],
+            Some((0, format!("{never}:$LATEST"))),
+        ),
+        (
             "every metric function is one Lambda holds",
             vec![
                 scored_entry("Summarise {{text}}", &live),
@@ -617,32 +645,14 @@ async fn an_entry_metric_function_must_be_one_lambda_holds() {
             reply.status,
             reply.body
         );
+        // Lambda itself must answer that it holds no such function, so the refusal rests on
+        // that service's own answer rather than on anything decided here.
+        emu.assert_lambda_holds_no_function(case, arn).await;
         let message = reply.text("message");
-        // The opening is this service's own, around the entry index and the function the
-        // entry named; the reason is the sentence Lambda itself answered for that function.
-        let reason = emu.lambda_absent_sentence(case, arn).await;
-        let head = format!(
-            "Entry {entry} evaluationMetricLambdaArn is not accessible: Cannot access Lambda \
-             function {arn}. Error: {reason} (Service: Lambda, Status Code: 404, Request ID: "
-        );
-        assert!(
-            message.starts_with(&head),
-            "case {case:?}: expected the message to open {head:?}, got {message:?}"
-        );
-        // The request id and the attempt count belong to the call Lambda answered, so the
-        // shape is the requirement and the value is that one call's.
-        let tail = ") (SDK Attempt Count: 1)";
-        assert!(
-            message.ends_with(tail),
-            "case {case:?}: expected the message to end {tail:?}, got {message:?}"
-        );
-        let request_id = message
-            .strip_prefix(&head)
-            .and_then(|rest| rest.strip_suffix(tail))
-            .unwrap_or_default();
-        assert!(
-            !request_id.is_empty(),
-            "case {case:?}: the envelope must name the call that answered, got {message:?}"
+        let expected = unreachable_function(*entry, arn);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
         assert_eq!(
             reply.get("jobArn"),

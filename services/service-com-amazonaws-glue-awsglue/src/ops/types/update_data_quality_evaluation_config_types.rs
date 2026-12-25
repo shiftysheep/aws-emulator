@@ -30,7 +30,15 @@ pub struct UpdateDataQualityEvaluationConfigInput {
     pub additional_data_sources: Option<std::collections::HashMap<String, DataSource>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#UpdateDataQualityEvaluationConfigResponse")]
+/// `UpdateDataQualityEvaluationConfigResponse`: the eighteen members the model declares, in
+/// the model's own member order, and the one member the real service reports beside them
+/// appended last.
+///
+/// The update answers the configuration as it now stands, which is what
+/// `GetDataQualityEvaluationConfig` serves for the same name, so it reports the same
+/// `ScheduleExpressionTimezone` beside the schedule — a member the on-disk model declares on
+/// neither response, which is why the schema and the serializer come from
+/// `types/recorded_catalog_members.rs` rather than from the derive (see that module's note).
 #[derive(Debug, Clone, Default)]
 pub struct UpdateDataQualityEvaluationConfigOutput {
     pub name: Option<String>,
@@ -51,5 +59,90 @@ pub struct UpdateDataQualityEvaluationConfigOutput {
     pub timeout: Option<i32>,
     pub additional_run_options: Option<DataQualityEvaluationConfigAdditionalRunOptions>,
     pub additional_data_sources: Option<std::collections::HashMap<String, DataSource>>,
+    /// The zone the `ScheduleExpression` above is interpreted in, reported beside it.
+    pub schedule_expression_timezone: Option<String>,
 }
+
+glue_schema_and_serializer!(
+    UpdateDataQualityEvaluationConfigOutput,
+    UPDATE_DATA_QUALITY_EVALUATION_CONFIG_OUTPUT_SCHEMA,
+    "com.amazonaws.glue#UpdateDataQualityEvaluationConfigResponse",
+    "com.amazonaws.glue",
+    "UpdateDataQualityEvaluationConfigResponse",
+    (M_NAME, name, "Name", 0, opt, string),
+    (
+        M_EVALUATION_RUN_MODE,
+        evaluation_run_mode,
+        "EvaluationRunMode",
+        1,
+        opt,
+        string
+    ),
+    (M_CREATED_ON, created_on, "CreatedOn", 2, opt, timestamp),
+    (
+        M_LAST_MODIFIED_ON,
+        last_modified_on,
+        "LastModifiedOn",
+        3,
+        opt,
+        timestamp
+    ),
+    (M_LEVEL, level, "Level", 4, opt, string),
+    (M_DATA_SOURCE, data_source, "DataSource", 5, opt, structure),
+    (M_RULESET_NAME, ruleset_name, "RulesetName", 6, opt, string),
+    (
+        M_MANAGED_RULESET_NAME,
+        managed_ruleset_name,
+        "ManagedRulesetName",
+        7,
+        opt,
+        string
+    ),
+    (M_TRIGGERS, triggers, "Triggers", 8, opt, list_of_string),
+    (
+        M_SCHEDULE_EXPRESSION,
+        schedule_expression,
+        "ScheduleExpression",
+        9,
+        opt,
+        string
+    ),
+    (M_START_AT, start_at, "StartAt", 10, opt, timestamp),
+    (M_END_AT, end_at, "EndAt", 11, opt, timestamp),
+    (M_PAUSE_RUNS, pause_runs, "PauseRuns", 12, opt, boolean),
+    (M_ROLE, role, "Role", 13, opt, string),
+    (
+        M_NUMBER_OF_WORKERS,
+        number_of_workers,
+        "NumberOfWorkers",
+        14,
+        opt,
+        integer
+    ),
+    (M_TIMEOUT, timeout, "Timeout", 15, opt, integer),
+    (
+        M_ADDITIONAL_RUN_OPTIONS,
+        additional_run_options,
+        "AdditionalRunOptions",
+        16,
+        opt,
+        structure
+    ),
+    (
+        M_ADDITIONAL_DATA_SOURCES,
+        additional_data_sources,
+        "AdditionalDataSources",
+        17,
+        opt,
+        map_of_struct(DataSource)
+    ),
+    (
+        M_SCHEDULE_EXPRESSION_TIMEZONE,
+        schedule_expression_timezone,
+        "ScheduleExpressionTimezone",
+        18,
+        opt,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+);
 

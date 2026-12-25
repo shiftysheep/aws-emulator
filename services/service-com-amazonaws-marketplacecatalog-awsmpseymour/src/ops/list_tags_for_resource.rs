@@ -172,15 +172,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which is a change the clock owes rather than one a reader makes.
         store.settle(now);
 
-        let (Some(arn), Some(tags)) = (
-            store.stored_resource_arn(&resource),
-            store.resource_tags(&resource),
-        ) else {
+        // Which record this ARN names is ONE question: it is asked once, here,
+        // and both members the answer carries — the record's own ARN and its
+        // tags — are read off that one resolution.
+        let Some(held) = store.held_record(&resource) else {
             return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(&resource),
             )
             .into());
         };
+        let (arn, tags) = (held.arn(), held.tags());
 
         Ok(ListTagsForResourceOutput {
             // The ARN the stored record carries, not the one the request was

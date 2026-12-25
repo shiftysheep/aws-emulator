@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     access_policy_arn, encode_page_token, server_managed_kubernetes_groups,
-    ACCESS_ENTRY_TYPE_STANDARD, ACCESS_POLICY_NAMES, DEFAULT_USERNAME_EC2_NODE,
-    DEFAULT_USERNAME_FARGATE, RESOURCE_NOT_FOUND_MESSAGE,
+    ACCESS_ENTRY_NOT_STANDARD, ACCESS_ENTRY_TYPE_STANDARD, ACCESS_POLICY_NAMES,
+    DEFAULT_USERNAME_EC2_NODE, DEFAULT_USERNAME_FARGATE, RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1063,9 +1063,11 @@ async fn create_access_entry_refuses_what_the_contract_forbids() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a self-managed Amazon EC2 node access entry (`EC2_LINUX`, `EC2_WINDOWS`)
-// carries no access policies, so associating one is refused with
-// `InvalidRequestException` given the state of the entry.
+// RULE: an access policy is associated to the Kubernetes identity an access entry
+// confers, and only a `STANDARD` entry carries one the caller composes — so the
+// association applies to that type alone and an entry of any other type is refused
+// `InvalidParameterException` in the one sentence this API states for that rule
+// ([`ACCESS_ENTRY_NOT_STANDARD`]).
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1074,12 +1076,14 @@ async fn a_self_managed_node_entry_takes_no_access_policy() {
     let created = create_cluster(&router, "node-entries").await;
     assert_eq!(created.status, 200, "setup: {created:?}");
 
-    // The rows cross the two node types that forbid policies with the two scope
-    // shapes, and include a type that DOES take policies as the control.
+    // The rows cross the types that forbid policies — the two self-managed Amazon EC2
+    // ones, Fargate and a hybrid node type — with the two scope shapes, and include
+    // `STANDARD`, the one type that DOES take policies, as the control.
     let cases = [
         ("EC2_LINUX", true),
         ("EC2_WINDOWS", true),
-        ("FARGATE_LINUX", false),
+        ("FARGATE_LINUX", true),
+        ("HYBRID_LINUX", true),
         ("STANDARD", false),
     ];
     for (entry_type, refused) in cases {
@@ -1108,9 +1112,16 @@ async fn a_self_managed_node_entry_takes_no_access_policy() {
                 );
                 assert_eq!(
                     answer.error_type.as_deref(),
-                    Some("InvalidRequestException"),
-                    "case {entry_type} + {scope}: expected InvalidRequestException, got \
+                    Some("InvalidParameterException"),
+                    "case {entry_type} + {scope}: expected InvalidParameterException, got \
                      {answer:?}"
+                );
+                assert_eq!(
+                    answer.message(),
+                    ACCESS_ENTRY_NOT_STANDARD,
+                    "case {entry_type} + {scope}: expected {ACCESS_ENTRY_NOT_STANDARD:?}, got \
+                     {:?}",
+                    answer.message()
                 );
                 let listed = list_associated(&router, "node-entries", &principal, "").await;
                 assert!(

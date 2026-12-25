@@ -2986,6 +2986,7 @@ pub fn check_statement_value_as(
                 collection,
             )
         })
+        .map_err(naming_only_a_text_the_request_carried)
         .map_err(without_envelope)
 }
 

@@ -32,6 +32,11 @@
 //! values, list and non-null types and a `@deprecated` directive. The layout itself is
 //! asserted byte for byte, since the bytes are what a client diffs or hashes.
 //!
+//! A definition's OWN description is no part of the rendering: AppSync keeps no description
+//! for a type a caller states, so the rendering of a described definition opens with the
+//! declaration itself, while the description a MEMBER carries is the member's own and is
+//! written with it (`crate::type_reports_carry_no_sdl_description`).
+//!
 //! Every assertion goes through the router the production emulator mounts.
 
 use serde_json::{json, Value};
@@ -101,8 +106,7 @@ pub(crate) fn rows() -> Vec<Row> {
                      \x20 comments(limit: Int = 10, after: String): [Comment!]!\n\
                      \x20 legacyTitle: String @deprecated(reason: \"use title\")\n\
                      }\n",
-            rendered: "\"\"\"A blog post.\"\"\"\n\
-                       type Post implements Node & Timestamped\n\n{\n\
+            rendered: "type Post implements Node & Timestamped\n\n{\n\
                        id: ID!\n\n\n\
                        comments(limit: Int = 10, after: String): [Comment!]!\n\n\n\
                        legacyTitle: String @deprecated(reason: \"use title\")\n\n\
@@ -137,8 +141,7 @@ pub(crate) fn rows() -> Vec<Row> {
             name: "PostOrder",
             stated: "\"\"\"How posts are ordered.\"\"\"\n\
                      enum PostOrder {\n  NEWEST\n  OLDEST @deprecated\n}\n",
-            rendered: "\"\"\"How posts are ordered.\"\"\"\n\
-                       enum PostOrder\n\n{\nNEWEST\n\nOLDEST @deprecated\n}\n",
+            rendered: "enum PostOrder\n\n{\nNEWEST\n\nOLDEST @deprecated\n}\n",
         },
         Row {
             label: "a union type, whose members are a list rather than a body",
@@ -150,7 +153,7 @@ pub(crate) fn rows() -> Vec<Row> {
             label: "a described scalar type, which has no body at all",
             name: "Money",
             stated: "\"\"\"An amount of money.\"\"\"\nscalar Money\n",
-            rendered: "\"\"\"An amount of money.\"\"\"\nscalar Money\n",
+            rendered: "scalar Money\n",
         },
     ]
 }

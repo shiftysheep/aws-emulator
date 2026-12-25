@@ -26,6 +26,13 @@
 //! `<RoleId>:<session name>`, both recorded on the session — so it still resolves after the
 //! role record is gone, and that half is pinned by `withdrawn_session_credentials`.
 //!
+//! WHEN that refusal begins is the clock's: the account stops holding the user at the instant of
+//! the delete, while a credential ALREADY ISSUED for it keeps resolving until that going reaches
+//! the services that resolve one, one propagation span later — so each row reads the identity on
+//! the call that immediately follows the delete and then crosses that span on the emulator's own
+//! clock. A user created again at the same ARN is another principal there, which withdraws the
+//! first one's sessions with no span to cross.
+//!
 //! The rows differ along what the rule generalises over: WHICH kind of user-backed session was
 //! minted (`GetSessionToken`, `GetFederationToken`), what became of the user behind it
 //! (nothing, deleted, deleted and created again under the same name) and — as the control the
@@ -46,7 +53,9 @@ use service_common::authentication_refusal::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::role_deletion_withdraws_its_credentials::{iam_call, sts_call, Signer};
+use super::role_deletion_withdraws_its_credentials::{
+    iam_call, past_the_withdrawal_propagation, sts_call, Signer,
+};
 use super::sts_sessions::{element, emulator_account, member};
 
 /// What this front door answers a credential that resolves to no identity of this account,
@@ -284,7 +293,20 @@ async fn a_session_of_a_deleted_user_resolves_to_no_identity_at_all() {
                 "case {case:?}: CreateUser({user_name:?}) must succeed again, got {status}: \
                  {body}"
             );
+        } else {
+            // The call that IMMEDIATELY follows the delete: the account stops holding the user
+            // at once, and that going reaches a credential already issued for it one
+            // propagation span later, so the identity is still reported here.
+            let (status, body) = sts_call(&router, &session, "GetCallerIdentity", &[]).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the session issued before the delete must still report its \
+                 identity on the call right after it, got {status}: {body}"
+            );
         }
+        // Cross that span on the emulator's own clock, so both sides of it are observable
+        // without any call waiting for real time to pass.
+        past_the_withdrawal_propagation(&engine);
 
         // And once it is gone the credential resolves to nothing: the refusal is the
         // unresolved-credential class and the credential-resolution sentence, and never a

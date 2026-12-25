@@ -41,6 +41,9 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// Where this service states a constraint one ELEMENT of a list broke, and what that clause
+/// says.
+mod element_constraint_clauses;
 /// The order this service lists an enumerated type's admissible values in when it refuses a
 /// value outside that type.
 mod enum_value_sets;

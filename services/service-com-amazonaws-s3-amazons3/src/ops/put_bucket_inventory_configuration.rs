@@ -286,6 +286,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let configuration = &input.inventory_configuration;
 
+        // The DOCUMENT's own SHAPE is judged before anything in it: a codec reads an element it
+        // does not know by IGNORING it, so a document that misspells, misnests or invents one —
+        // or that names a single member of a container twice, or whose root names another
+        // container of this API — parses to a configuration MISSING what that element was meant
+        // to carry, and what S3 answers such a document is that it did not validate against the
+        // published schema rather than that the configuration it parsed to is wrong
+        // ([`crate::state::inventory_document_is_malformed`], the walk every document of this
+        // service is judged by). Read from the bytes the request carried, the only place an
+        // element the codec ignored still exists.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(crate::state::inventory_document_is_malformed)
+        {
+            return Err(InventoryDocumentFault::Malformed.refusal());
+        }
+
         // The DOCUMENT is judged first and as a whole: a member of it whose value is outside
         // the form the published schema requires describes no inventory configuration S3 can
         // record ([`inventory_document_fault`] is the one reading of that schema, and each
@@ -420,6 +436,19 @@ fn inventory_document_fault(
         .is_some_and(crate::state::exceeds_destination_prefix_bound)
     {
         return Some(InventoryDocumentFault::DestinationPrefix);
+    }
+    if let Some(encryption) = &destination.encryption {
+        // "Contains the type of server-side encryption used to encrypt the inventory results"
+        // (`InventoryS3BucketDestination$Encryption`): the container states WHICH of the two
+        // types the report is encrypted with, and the two are alternatives — `InventoryEncryption`
+        // declares the S3 managed key and the KMS key as separate members
+        // (`smithy_query(query="shape",shape="InventoryEncryption")`), and a report is encrypted
+        // one way. So a container naming NEITHER states no encryption at all and one naming BOTH
+        // states two, and neither is a document the published schema admits.
+        let named = usize::from(encryption.sses3.is_some()) + usize::from(encryption.ssekms.is_some());
+        if named != 1 {
+            return Some(InventoryDocumentFault::Malformed);
+        }
     }
     if let Some(InventoryEncryption {
         ssekms: Some(kms), ..

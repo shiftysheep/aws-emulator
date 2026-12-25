@@ -235,6 +235,86 @@ async fn a_commissioned_snapshot_is_read_back_with_what_the_create_persisted() {
     }
 }
 
+/// RULE: the destination a snapshot RECORDS is the canonical Amazon S3 location its export is
+/// written under, so a `DestinationUri` naming one place in any spelling is read back as that
+/// place: a trailing key separator divides a prefix from what goes under it and is no part of
+/// the location itself.
+///
+/// The rows differ along what the rule generalises over: the depth of the path (a prefix, a
+/// nested one, the bucket root) and how the request spelled its end (no separator, one, more
+/// than one). A client therefore joins the destination it reads back with a key and gets the
+/// path the exported object really has.
+#[tokio::test]
+async fn a_snapshot_records_the_destination_its_export_is_written_under() {
+    let emulator = Emulator::new();
+    given_segment(&emulator, SEGMENT).await;
+
+    // (case, the `DestinationUri` the create carries, the destination the read must report)
+    let rows: [(&str, &str, &str); 6] = [
+        (
+            "a prefix as the request spelled it",
+            "s3://segment-exports/out",
+            "s3://segment-exports/out",
+        ),
+        (
+            "the same prefix with a trailing separator",
+            "s3://segment-exports/out/",
+            "s3://segment-exports/out",
+        ),
+        (
+            "a nested prefix with a trailing separator",
+            "s3://segment-exports/out/2026/q1/",
+            "s3://segment-exports/out/2026/q1",
+        ),
+        (
+            "a prefix carrying more than one trailing separator",
+            "s3://segment-exports/out//",
+            "s3://segment-exports/out",
+        ),
+        ("the bucket root", "s3://segment-exports", "s3://segment-exports"),
+        (
+            "the bucket root written with a separator",
+            "s3://segment-exports/",
+            "s3://segment-exports",
+        ),
+    ];
+
+    for (case, requested, recorded) in rows {
+        let (status, created) = create(
+            &emulator,
+            DOMAIN,
+            SEGMENT,
+            json!({
+                "DataFormat": DATA_FORMAT_JSONL,
+                "DestinationUri": requested,
+                "RoleArn": ROLE,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateSegmentSnapshot 200, got {status} {created:?}"
+        );
+        let snapshot_id = created
+            .get("SnapshotId")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: no SnapshotId in {created:?}"))
+            .to_string();
+
+        let (status, read) = get(&emulator, DOMAIN, SEGMENT, &snapshot_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected GetSegmentSnapshot 200, got {status} {read:?}"
+        );
+        assert_eq!(
+            read.get("DestinationUri").and_then(Value::as_str),
+            Some(recorded),
+            "case {case:?}: expected the destination {recorded:?} the export is written \
+             under, got {read:?}"
+        );
+    }
+}
+
 /// RULE: the create resolves every resource and value it is handed before it commissions
 /// anything — an absent domain or segment definition is `ResourceNotFoundException` (404),
 /// a request leaving out a member the export cannot be made without is `BadRequestException`

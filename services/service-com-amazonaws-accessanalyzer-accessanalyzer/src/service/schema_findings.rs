@@ -41,10 +41,9 @@
 //! response ([`answer`]) rather than choosing words inside the framework's envelope. A client
 //! branching on the code reads the same code as before.
 //!
-//! The `x-amzn-errortype` header names that shape in the one form this service's wire names a
-//! shape in ([`crate::state::qualified_error_type`]) — the same form the shared layers put on
-//! every response the framework renders and every response an operation answers, so a client
-//! reading the header sees one form whichever layer refused the call.
+//! The `x-amzn-errortype` header names that shape the way this service's protocol names one:
+//! the error shape's own name alone, which is the token a restJson1 client resolves the shape
+//! from, so a client reading the header sees the same token whichever layer refused the call.
 //!
 //! # What this does NOT word
 //!
@@ -187,11 +186,11 @@ pub fn answer(
     response
         .headers_mut()
         .insert("content-type", JSON_MEDIA_TYPE);
-    // The shape a restJson1 client resolves the error from, in the one form this service's
-    // wire names a shape in ([`crate::state::qualified_error_type`]).
+    // The shape a restJson1 client resolves the error from: the error shape's own name, the
+    // whole of the header's value.
     response.headers_mut().insert(
         ::service_common::error_type_locator::ERROR_TYPE_HEADER,
-        crate::state::qualified_error_type(VALIDATION_EXCEPTION),
+        VALIDATION_EXCEPTION,
     );
     Some(response)
 }

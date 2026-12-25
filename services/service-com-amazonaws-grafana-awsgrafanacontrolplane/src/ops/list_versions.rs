@@ -226,22 +226,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // Resume at the first served version at or after the token, so a page is
-        // still served when the version the token named has left the set between two
-        // pages — the workspace was upgraded to it or past it meanwhile — instead of
-        // the listing being cut short. Past the end of the set that is an empty last
-        // page, which is where the walk terminates.
-        let start = resume_at.map_or(0, |resume_at| {
-            versions
-                .iter()
-                .position(|version| crate::state::version_order(version) >= resume_at)
-                .unwrap_or(versions.len())
-        });
-
-        let page: Vec<String> = versions[start..].iter().take(page_size).cloned().collect();
-        // A token only where a version is left to serve, so a client paginating
-        // until the token is absent sees each served version exactly once.
-        let next_token = versions.get(start + page.len()).cloned();
+        // The page itself is cut by the rule every paginated read of this service shares
+        // (`crate::state::cut_page`): the set is laid out in `version_order`, the order
+        // this listing serves and the order its token names a position in, so the page
+        // resumes at the first served version AT OR AFTER the token — a page is still
+        // served when the version the token named has left the set between two pages,
+        // because the workspace was upgraded to it or past it meanwhile, and past the end
+        // of the set that is an empty last page — is cut at `page_size`, and owes the
+        // first unserved version as the next token.
+        let (page, next_token) = crate::state::cut_page(
+            &versions,
+            resume_at,
+            page_size,
+            |version| Some(crate::state::version_order(version)),
+            |version| (*version).clone(),
+            |version| (*version).clone(),
+        );
 
         Ok(ListVersionsOutput {
             grafana_versions: Some(page),

@@ -237,10 +237,10 @@ pub struct DeniedRequest<'a> {
     /// the action asked for happens to be one, as against one written about that action.
     pub scope_allows_the_action_unnamed: bool,
     /// Whether a grant the decision read was withheld by a `Condition` over a fact fixed when
-    /// the signing CREDENTIAL was minted — the instant the session it belongs to was issued —
-    /// so the grant reaches no request that credential signs, whenever it is made and
-    /// whatever it addresses.
-    pub identity_grant_withheld_by_the_credentials_issue: bool,
+    /// the signing CREDENTIAL was minted — the instant the session it belongs to was issued,
+    /// or whether a multi-factor challenge validated it — so the grant reaches no request that
+    /// credential signs, whenever it is made and whatever it addresses.
+    pub identity_grant_withheld_by_the_credentials_mint: bool,
 }
 
 impl DeniedRequest<'_> {
@@ -265,16 +265,17 @@ impl DeniedRequest<'_> {
     /// request this credential makes: a clause comparing the principal's tags, the target or
     /// the clock stands between the grant and THIS request, and another request of the same
     /// credential satisfies it. A clause over a fact fixed when the credential was MINTED —
-    /// the instant its session was issued — stands between the grant and every request the
-    /// credential signs ([`DeniedRequest::identity_grant_withheld_by_the_credentials_issue`]),
-    /// so for that credential no grant about the action is in force at all and the refusal is
-    /// pointed at its detail like every other refusal of that family.
+    /// the instant its session was issued, or whether a multi-factor challenge validated it —
+    /// stands between the grant and every request the credential signs
+    /// ([`DeniedRequest::identity_grant_withheld_by_the_credentials_mint`]), so for that
+    /// credential no grant about the action is in force at all and the refusal is pointed at
+    /// its detail like every other refusal of that family.
     #[must_use]
     pub fn points_at_its_detail(&self) -> bool {
         !(self.session_credential
             && self.identity_grant_absent
             && !self.decided.explicit_deny
-            && !self.identity_grant_withheld_by_the_credentials_issue
+            && !self.identity_grant_withheld_by_the_credentials_mint
             && (self.identity_grant_names_the_action || self.scope_allows_the_action_unnamed))
     }
 }

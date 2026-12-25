@@ -89,10 +89,15 @@
 //!
 //! Three parts of the clause are ARC's, and each is a rule rather than one recorded string:
 //!
-//! * the SUBJECT is the member's POSITION ALONE for a member of the operation's own input
-//!   shape, and the value the request carried for a member reached through another shape
-//!   ([`quotes_the_value`]); an absent `@required` member has no value at all and keeps
-//!   the framework's `Value null at '<member>'`;
+//! * the SUBJECT is the member's POSITION ALONE — `Value at '<member path>'` — everywhere
+//!   but one place: a value is quoted back only where the member is reached THROUGH
+//!   ANOTHER SHAPE and the value is a token of an enumerated set ([`quotes_the_value`]),
+//!   which is what names the one element of a collection that was refused. A free-form
+//!   value a caller composed is never stated, whatever refused it; an absent `@required`
+//!   member has no value at all and keeps the framework's `Value null at '<member>'`; and
+//!   a value too long for the clause to state IN FULL is left out of it entirely
+//!   ([`states_the_whole_value`]) rather than cut down to a prefix and a byte count, which
+//!   is text no caller sent;
 //!
 //! * a `@pattern` is reported as the expression a value must satisfy, WITHOUT the
 //!   `^`/`$` anchors the model writes to make the match total ([`unanchored`]): that
@@ -106,9 +111,11 @@
 //!   the admissible values out of the message sees what the service accepts there rather
 //!   than a narrower or differently ordered set.
 //!
-//! All three are properties of a SHAPE — the shape a member sits in, or the shape it
+//! The three are properties of a SHAPE — the shape a member sits in, or the shape it
 //! targets — so they hold for every member that reaches it and every operation that takes
-//! one, and none of them depends on the request. Every other enum's set is the
+//! one; the one thing a REQUEST decides is whether its value was short enough for the
+//! clause to state, which is the size rule above and not a case keyed to any member.
+//! Every other enum's set is the
 //! framework's: the model's values in the model's declaration order.
 //!
 //! The `@pattern` rule above is the SAME rule ~24 other service crates in this tree carry
@@ -217,28 +224,42 @@ fn advertised(declared: &[String]) -> Vec<String> {
     declared.to_vec()
 }
 
-/// Whether a clause about `member_path` states the value the request carried there.
+/// Whether a clause about this violation states the value the request carried.
 ///
-/// ARC states two subjects, and which one it states is decided by WHERE in the input the
-/// refused member sits — a property of the input shape, so it is the same for every
-/// request that reaches that member and every operation that takes one:
+/// ARC states two subjects, and which one it states follows from WHAT the refused value is
+/// — both halves being properties of the input's SHAPES rather than of one request, so the
+/// answer is the same for every request that reaches that member and every operation that
+/// takes one. A value is quoted back only where BOTH hold:
 ///
-/// * a member of the operation's own input shape — bound to a URI label, to a query
-///   parameter, or read from the top level of the body — is stated by POSITION ALONE,
-///   `Value at '<member>'`, and the message carries nothing of what the caller sent
-///   (`zonalShiftId` and `expiresIn` against their `@pattern`, `status` against an enum's
-///   value set, `maxResults` against its `@range`);
-/// * a member reached THROUGH ANOTHER SHAPE — an element of a collection, or a member of a
-///   structure inside the input — is stated with that value quoted back,
-///   `Value '<submitted>' at '<path>'`, which is what names the one element among several
-///   that was refused (a control condition's `type` inside either practice-run
-///   configuration operation's alarm lists).
+/// * the member is reached THROUGH ANOTHER SHAPE — an element of a collection, or a member
+///   of a structure inside the input — which is what makes the value name the one element
+///   among several that was refused. A member of the operation's OWN input shape, bound to
+///   a URI label, to a query parameter or read from the top level of the body, is stated by
+///   POSITION ALONE whatever it held (`zonalShiftId` and `expiresIn` against their
+///   `@pattern`, `status` against an enum's value set, `maxResults` against its `@range`).
+///   The dotted path the constraint walk reports is what separates the two: a member of
+///   the input shape is a single segment, and a member reached through a collection or a
+///   nested structure names every step taken to it (`outcomeAlarms.<index>.member.type`);
+/// * the value is a token of an ENUMERATED set — one of the values the service publishes
+///   for that member — rather than text or a number the caller composed. ARC refuses a
+///   control condition's `type` with the token the request wrote there; the free-form
+///   `alarmIdentifier` beside it, refused for its LENGTH at either end of the bound, is
+///   stated by position alone, and so is every other value a caller writes out.
+fn quotes_the_value(violation: &Violation) -> bool {
+    violation.path.contains('.') && matches!(violation.kind, ViolationKind::EnumValue(_))
+}
+
+/// Whether a clause about a member that holds `value` would state the value the REQUEST
+/// sent, rather than a shortened rendering of it.
 ///
-/// The dotted path the constraint walk reports is what separates the two: a member of the
-/// input shape is a single segment, and a member reached through a collection or a nested
-/// structure names every step taken to it (`outcomeAlarms.<index>.member.type`).
-fn quotes_the_value(member_path: &str) -> bool {
-    member_path.contains('.')
+/// ARC states the value it refused or it states none: a value too long to appear in the
+/// clause is left out of it altogether — `Value at '<path>'` — and never cut down to a
+/// prefix and a byte count, which is text no caller sent and no AWS message carries. Which
+/// of the two the walk handed over is read by the workspace's one reader of that question
+/// ([`::service_common::validation::named_byte_count`], which answers the elision's own
+/// byte count), so this service cannot drift from the ceiling the walk elides at.
+fn states_the_whole_value(value: &str) -> bool {
+    ::service_common::validation::named_byte_count(value).is_none()
 }
 
 /// The same violation with its subject decided by the refused member's position, a
@@ -257,11 +278,15 @@ fn as_stated(violation: &Violation) -> Violation {
         value: violation.value.clone(),
         // `Value at '<member>'` — the subject that names the position and nothing the
         // member held — is the form the framework renders for a value it is told not to
-        // echo, so a violation ARC states by position alone is restated as one. A member
-        // the request OMITTED carries no value at all and keeps `Value null at …`, which
-        // is the absence rather than a withheld value.
+        // echo, so a violation ARC states by position alone is restated as one, whether it
+        // is one ARC states by position (its member's own) or one whose value the clause
+        // could not state in full ([`states_the_whole_value`]). A member the request
+        // OMITTED carries no value at all and keeps `Value null at …`, which is the absence
+        // rather than a withheld value.
         sensitive: violation.sensitive
-            || (violation.value.is_some() && !quotes_the_value(&violation.path)),
+            || violation.value.as_deref().is_some_and(|value| {
+                !quotes_the_value(violation) || !states_the_whole_value(value)
+            }),
     }
 }
 
@@ -460,11 +485,12 @@ mod tests {
     }
 
     /// A violation about a member of the input shape states its position alone; one about
-    /// a member reached through a collection quotes that element's value; one about a
-    /// member the request omitted keeps the framework's `Value null at …`. The count and
-    /// the joining are the framework's.
+    /// an enumerated member reached through a collection quotes that element's token; one
+    /// about a free-form member reached the same way states its position alone too; one
+    /// about a member the request omitted keeps the framework's `Value null at …`. The
+    /// count and the joining are the framework's.
     #[test]
-    fn a_clause_states_the_value_only_where_the_member_is_reached_through_a_shape() {
+    fn a_clause_states_the_value_only_where_it_is_an_enumerated_token_inside_a_shape() {
         let outside_pattern = Violation {
             path: "zonalShiftId".to_string(),
             kind: ViolationKind::Pattern("^[A-Za-z0-9-]+$".to_string()),
@@ -483,6 +509,12 @@ mod tests {
             value: None,
             sensitive: false,
         };
+        let free_form_inside_a_collection = Violation {
+            path: "outcomeAlarms.1.member.alarmIdentifier".to_string(),
+            kind: ViolationKind::MaxLength(1024),
+            value: Some("a".repeat(260)),
+            sensitive: false,
+        };
         assert_eq!(
             clause(&outside_pattern),
             "Value at 'zonalShiftId' failed to satisfy constraint: Member must satisfy \
@@ -495,6 +527,12 @@ mod tests {
             "Value 'BOGUS_TYPE' at 'outcomeAlarms.1.member.type' failed to satisfy \
              constraint: Member must satisfy enum value set: [CARNAVAL, CLOUDWATCH]",
             "an element's value names which element was refused"
+        );
+        assert_eq!(
+            clause(&free_form_inside_a_collection),
+            "Value at 'outcomeAlarms.1.member.alarmIdentifier' failed to satisfy constraint: \
+             Member must have length less than or equal to 1024",
+            "a value the caller composed is stated nowhere"
         );
         assert_eq!(
             clause(&absent),
@@ -522,33 +560,74 @@ mod tests {
         );
     }
 
-    /// The subject a clause states is decided by the refused member's POSITION in the
-    /// input, over every form of path this service's walk reports: the members of each
-    /// operation's input shape, bound to a URI label, a query parameter or the body, and
-    /// the `type` of a control condition inside either practice-run configuration
-    /// operation's alarm lists.
+    /// The subject a clause states follows from what the refused value IS: a token of an
+    /// enumerated set inside another shape is quoted back, and every other value — a
+    /// member of each operation's own input shape, bound to a URI label, a query parameter
+    /// or the body, and the free-form `alarmIdentifier` beside a control condition's
+    /// `type` — is stated by position alone.
     #[test]
-    fn the_subject_follows_the_refused_members_position() {
-        let cases: [(&str, &str, bool); 8] = [
-            ("a URI label", "zonalShiftId", false),
-            ("a query parameter", "status", false),
-            ("a paging query parameter", "maxResults", false),
-            ("a top-level body member", "expiresIn", false),
-            ("another top-level body member", "resourceIdentifier", false),
+    fn the_subject_follows_what_the_refused_value_is() {
+        let enumerated = || ViolationKind::EnumValue(vec!["CLOUDWATCH".to_string()]);
+        let cases: [(&str, &str, ViolationKind, bool); 10] = [
+            ("a URI label", "zonalShiftId", ViolationKind::MinLength(6), false),
+            ("a query parameter", "status", enumerated(), false),
             (
-                "a member of a collection element",
+                "a paging query parameter",
+                "maxResults",
+                ViolationKind::MaxValue("100".to_string()),
+                false,
+            ),
+            (
+                "a top-level body member",
+                "expiresIn",
+                ViolationKind::Pattern("([1-9][0-9]*)(m|h)".to_string()),
+                false,
+            ),
+            (
+                "another top-level body member",
+                "resourceIdentifier",
+                ViolationKind::MinLength(8),
+                false,
+            ),
+            (
+                "an enumerated member of a collection element",
                 "outcomeAlarms.1.member.type",
+                enumerated(),
                 true,
             ),
             (
-                "a member of a later collection element",
-                "blockingAlarms.10.member.alarmIdentifier",
+                "an enumerated member of a later collection element",
+                "blockingAlarms.10.member.type",
+                enumerated(),
                 true,
             ),
-            ("the collection member itself", "outcomeAlarms", false),
+            (
+                "a free-form member of a collection element, above its bound",
+                "outcomeAlarms.1.member.alarmIdentifier",
+                ViolationKind::MaxLength(1024),
+                false,
+            ),
+            (
+                "a free-form member of a collection element, below its bound",
+                "blockingAlarms.3.member.alarmIdentifier",
+                ViolationKind::MinLength(8),
+                false,
+            ),
+            (
+                "the collection member itself",
+                "outcomeAlarms",
+                ViolationKind::MinLength(1),
+                false,
+            ),
         ];
-        for (case, path, expected) in cases {
-            let actual = quotes_the_value(path);
+        for (case, path, kind, expected) in cases {
+            let violation = Violation {
+                path: path.to_string(),
+                kind,
+                value: Some("whatever the request held".to_string()),
+                sensitive: false,
+            };
+            let actual = quotes_the_value(&violation);
             assert_eq!(
                 actual, expected,
                 "case {case:?} ({path}): expected quotes_the_value {expected}, got {actual}"

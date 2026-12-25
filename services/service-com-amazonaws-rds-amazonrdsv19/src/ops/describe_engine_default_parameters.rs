@@ -665,6 +665,13 @@ const REMOVED_PARAMETERS: &[(ParameterVocabulary, &str, &str)] = &[
 /// line's list carries. The seconds-based binary-log expiry is bounded the same way: the 8.0
 /// line's list carries it and the earlier lines' lists do not, while the entry itself names no
 /// engine release.
+///
+/// The PostgreSQL-compatible rows are bounded the same way by the release the SETTING arrived
+/// in: the engine added the insert-based vacuum pair at its 13 release (the "New in 13"
+/// settings of the PostgreSQL configuration reference), and the Aurora build added the ANSI SQL
+/// compatibility switches ([`PARAMETERS_OF_ONE_ENGINE`]) with the 13.4 release that first
+/// carried them, so the published lists of the earlier lines carry none of those entries while
+/// each entry itself names no engine version.
 const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
     (ParameterVocabulary::MysqlCompatible, "activate_all_roles_on_login", "8.0"),
     (ParameterVocabulary::MysqlCompatible, "aurora_tmpdir_upgrade", "8.0"),
@@ -685,7 +692,91 @@ const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
         "binlog_expire_logs_seconds",
         "8.0",
     ),
+    (
+        ParameterVocabulary::PostgresCompatible,
+        "ansi_constraint_trigger_ordering",
+        BABELFISH_COMPATIBILITY_RELEASE,
+    ),
+    (
+        ParameterVocabulary::PostgresCompatible,
+        "ansi_force_foreign_key_checks",
+        BABELFISH_COMPATIBILITY_RELEASE,
+    ),
+    (
+        ParameterVocabulary::PostgresCompatible,
+        "ansi_qualified_update_set_target",
+        BABELFISH_COMPATIBILITY_RELEASE,
+    ),
+    (
+        ParameterVocabulary::PostgresCompatible,
+        "autovacuum_vacuum_insert_scale_factor",
+        "13",
+    ),
+    (
+        ParameterVocabulary::PostgresCompatible,
+        "autovacuum_vacuum_insert_threshold",
+        "13",
+    ),
 ];
+
+/// The release of the PostgreSQL line the Aurora build's ANSI SQL compatibility switches are
+/// published from ([`PARAMETERS_OF_ONE_ENGINE`]): the release that first carried the
+/// SQL-dialect compatibility layer those switches configure, so the published lists of the
+/// earlier lines of that engine carry no entry for any of them.
+const BABELFISH_COMPATIBILITY_RELEASE: &str = "13.4";
+
+/// The entries of a SHARED parameter catalog that only ONE of the engines sharing it
+/// publishes, each beside the engine whose families carry it; see
+/// [`parameter_published_only_by`].
+///
+/// One catalog serves every engine that runs one server ([`ParameterVocabulary`]), because
+/// those engines carry that server's settings. An entry a MANAGED build adds to the server it
+/// runs is not one of them: the other engines of the vocabulary run a server that has no
+/// setting of that name at all, so their families publish no record for it however the
+/// vocabulary is shared.
+///
+/// Source: the engines' own published parameter data. The ANSI SQL compatibility switches
+/// below are settings of the PostgreSQL server Amazon Aurora PostgreSQL runs — the
+/// SQL-dialect compatibility layer that build carries — and the PostgreSQL configuration
+/// reference documents no setting of those names, so a family of Amazon RDS for PostgreSQL
+/// publishes none of them; the `apg_` entries beside them are the same fact about the
+/// cluster-level facilities that build adds.
+const PARAMETERS_OF_ONE_ENGINE: &[(&str, &str)] = &[
+    (
+        "ansi_constraint_trigger_ordering",
+        crate::state::AURORA_POSTGRESQL_ENGINE,
+    ),
+    // Cluster cache management and the write-forwarding layer are facilities of an Amazon
+    // Aurora DB cluster, published as settings of the server THAT build runs; the PostgreSQL
+    // configuration reference documents no setting of either name, so a family of Amazon RDS
+    // for PostgreSQL publishes neither.
+    ("apg_ccm_enabled", crate::state::AURORA_POSTGRESQL_ENGINE),
+    (
+        "apg_write_forward.connect_timeout",
+        crate::state::AURORA_POSTGRESQL_ENGINE,
+    ),
+    (
+        "ansi_force_foreign_key_checks",
+        crate::state::AURORA_POSTGRESQL_ENGINE,
+    ),
+    (
+        "ansi_qualified_update_set_target",
+        crate::state::AURORA_POSTGRESQL_ENGINE,
+    ),
+];
+
+/// The ONE engine whose families publish the entry `name`, or `None` for an entry every engine
+/// that shares its catalog publishes ([`PARAMETERS_OF_ONE_ENGINE`]).
+///
+/// Read beside the release columns, by the one place that answers which entries of a catalog a
+/// family carries (`crate::state::family_carries_parameter`), so every report over a family's
+/// parameters and every value held to a published record read the same answer.
+pub(crate) fn parameter_published_only_by(name: &str) -> Option<&'static str> {
+    PARAMETERS_OF_ONE_ENGINE
+        .iter()
+        .find(|(parameter, _)| *parameter == name)
+        .map(|(_, engine)| *engine)
+}
 
 /// The release line from which the published list of a family of `engine` carries the entry
 /// `name`, or `None` for an entry every family's list carries

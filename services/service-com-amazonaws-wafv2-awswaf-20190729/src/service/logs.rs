@@ -52,7 +52,10 @@ mod delivered_streams;
 /// what `PutLoggingConfiguration` judges before it stores the configuration.
 pub mod destinations;
 
-use super::edge::{EdgeDecision, GroupActivity, InspectedRequest, MatchDetail, ViewerContext};
+use super::edge::{
+    origin_country, EdgeDecision, GroupActivity, InspectedRequest, MatchDetail, ViewerContext,
+    SERVED_HTTP_VERSION,
+};
 use crate::ops::types::{FieldToMatch, LoggingConfiguration, LoggingFilter, Rule};
 use crate::state::WebAclEntry;
 
@@ -104,8 +107,9 @@ const KEEP_BEHAVIOR: &str = "KEEP";
 /// `MEETS_ANY`, needs one.
 const MEETS_ALL_REQUIREMENT: &str = "MEETS_ALL";
 
-/// What a record names as its `httpSourceName` when nothing says which kind of resource
-/// took the request: the value AWS writes a log field it has no value for as.
+/// The value AWS writes a log field it has no value for as: what a record names as its
+/// `httpSourceName` when nothing says which kind of resource took the request, and as the
+/// `httpRequest.country` of a request whose origin address resolves to no country.
 const UNKNOWN_SOURCE: &str = "-";
 
 /// The `httpSourceName` of each kind of protected resource, keyed by the service
@@ -169,6 +173,9 @@ pub struct LoggedRecord {
 /// `non_terminating` is every rule that matched the request without terminating the
 /// evaluation, and the action it applied, in the order they ran; `rule_groups` is every
 /// rule GROUP the web ACL ran the request against, in the order the groups ran.
+/// `waf_request_id` is the id WAF itself gave the request, which the record reports where
+/// the service that took the request gave it none of its own
+/// ([`ViewerContext::request_id`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn logged(
     entry: &WebAclEntry,
@@ -179,6 +186,7 @@ pub(super) fn logged(
     decision: &EdgeDecision,
     non_terminating: &[(String, String)],
     rule_groups: &[GroupActivity],
+    waf_request_id: &str,
     at_millis: i64,
 ) -> Option<LoggedRecord> {
     let configuration = configuration?;
@@ -209,6 +217,7 @@ pub(super) fn logged(
             decision,
             non_terminating,
             rule_groups,
+            waf_request_id,
             at_millis,
         ),
     })
@@ -445,9 +454,9 @@ fn kept(filter: Option<&LoggingFilter>, action: &str, labels: &[String]) -> bool
 /// just happened: when it happened, the web ACL that decided, the rule that terminated
 /// the evaluation and its kind, the action applied, where the request arrived, the labels
 /// the evaluation added, and the request itself as the configuration's `RedactedFields`
-/// leaves it. A field whose value this evaluation holds none of — a request's country,
-/// which needs a geolocation database, or a TLS fingerprint, which never reaches a server
-/// — is left OUT of the document rather than written as a value nothing produced.
+/// leaves it. A field whose value this evaluation holds none of — a TLS fingerprint, which
+/// never reaches a server — is left OUT of the document rather than written as a value
+/// nothing produced.
 ///
 /// `non_terminating` is every rule that matched without ending the evaluation, which WAF
 /// reports under `nonTerminatingMatchingRules`: the member is always present, empty for a
@@ -465,9 +474,19 @@ fn record(
     decision: &EdgeDecision,
     non_terminating: &[(String, String)],
     rule_groups: &[GroupActivity],
+    waf_request_id: &str,
     at_millis: i64,
 ) -> String {
     let redacted = configuration.redacted_fields.as_deref().unwrap_or_default();
+    // WHO gave the request the id the record reports: the service that TOOK the request
+    // where it gave it one — an Application Load Balancer traces every request it serves,
+    // and that trace identifier is what joins this record to the request its target saw —
+    // and otherwise WAF itself, which gives every request it evaluates an id.
+    let request_id = context
+        .request_id
+        .as_deref()
+        .filter(|stated| !stated.is_empty())
+        .unwrap_or(waf_request_id);
     let mut document = ::serde_json::json!({
         "timestamp": at_millis,
         "formatVersion": FORMAT_VERSION,
@@ -496,7 +515,12 @@ fn record(
             .iter()
             .map(|name| ::serde_json::json!({ "name": name }))
             .collect::<Vec<::serde_json::Value>>(),
-        "httpRequest": http_request(request, redacted),
+        "httpRequest": http_request(
+            request,
+            redacted,
+            origin_country(entry, request),
+            request_id,
+        ),
     });
     // The TLS FINGERPRINTS of the client that opened the connection this request arrived
     // on, for a plane that stated them ([`ViewerContext`]): WAF reports the fingerprint
@@ -615,6 +639,17 @@ fn rule_group_entry(activity: &GroupActivity) -> ::serde_json::Value {
 /// The `httpRequest` of a record: the request as it arrived, with every component the
 /// configuration's `RedactedFields` names showing [`REDACTED`] instead.
 ///
+/// `country` is the country the request's origin address resolves to, which every record
+/// states: `HTTPRequest$Country` is "the two-letter country code for the country that the
+/// request originated from", and a record's schema is FIXED, so an origin that resolves to
+/// no country is reported as the value AWS writes a log field it has no value for,
+/// [`UNKNOWN_SOURCE`], rather than leaving a reader of the record unable to tell an
+/// unresolved origin from a field this writer does not emit. The HTTP VERSION the request
+/// arrived under is stated on the same footing (`HTTPRequest$HTTPVersion`, "the HTTP
+/// version specified in the … web request, for example, `HTTP/1.1`"), which is the version
+/// this emulator's own interfaces serve ([`super::edge::SERVED_HTTP_VERSION`]), and so is
+/// `request_id`, the id the request is reported under ([`record`]).
+///
 /// Redaction applies to the component the entry names and to nothing else, so a
 /// `SingleHeader` entry redacts the value of that one header (compared
 /// case-insensitively, as HTTP header names are) and leaves every other header as the
@@ -627,7 +662,12 @@ fn rule_group_entry(activity: &GroupActivity) -> ::serde_json::Value {
 /// [`super::edge::HEADER_INSPECTION_LIMIT`]) — so the walk stops at whichever of them it
 /// reaches first and a request choosing its own header lengths does not decide how large
 /// one record is.
-fn http_request(request: &InspectedRequest, redacted: &[FieldToMatch]) -> ::serde_json::Value {
+fn http_request(
+    request: &InspectedRequest,
+    redacted: &[FieldToMatch],
+    country: Option<&str>,
+    request_id: &str,
+) -> ::serde_json::Value {
     let redacts_uri = redacted.iter().any(|field| field.uri_path.is_some());
     let redacts_query = redacted.iter().any(|field| field.query_string.is_some());
     let redacts_method = redacted.iter().any(|field| field.method.is_some());
@@ -653,6 +693,9 @@ fn http_request(request: &InspectedRequest, redacted: &[FieldToMatch]) -> ::serd
     }
     ::serde_json::json!({
         "clientIp": request.client_ip,
+        "country": country.unwrap_or(UNKNOWN_SOURCE),
+        "httpVersion": SERVED_HTTP_VERSION,
+        "requestId": if request_id.is_empty() { UNKNOWN_SOURCE } else { request_id },
         "httpMethod": if redacts_method { REDACTED } else { &request.method },
         "uri": if redacts_uri { REDACTED } else { &request.uri_path },
         "args": if redacts_query { REDACTED } else { &request.query_string },
@@ -1034,7 +1077,7 @@ mod tests {
             ),
         ];
         for (case, redacted, method, uri, args, authorization) in rows {
-            let logged = http_request(&probed(), &redacted);
+            let logged = http_request(&probed(), &redacted, Some("US"), "probed-request");
             assert_eq!(
                 logged["httpMethod"],
                 ::serde_json::json!(method),
@@ -1077,6 +1120,96 @@ mod tests {
             );
         }
     }
+
+    /// One row of the country table: the case, the deciding web ACL's scope and the scope
+    /// segment and Region of its ARN, the origin address the host service stated, and the
+    /// country the record carries.
+    type CountryRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+
+    #[test]
+    fn every_record_states_the_country_the_request_originated_from() {
+        // The rows differ along what the rule generalises over: the Region the deciding
+        // web ACL enforces in, which is where the origin of a request served here is
+        // (three Regions with a published location, on three continents); the global
+        // namespace, whose web ACLs enforce at the one Region that scope is served from
+        // whatever their ARN names; a Region this emulator states no location for; and a
+        // request no host service stated an origin address for. A record's schema is
+        // fixed, so the member is present in every row.
+        let rows: Vec<CountryRow> = vec![
+            (
+                "a web ACL enforcing in a Region in the United States",
+                crate::state::SCOPE_REGIONAL,
+                "regional",
+                "us-west-2",
+                ORIGIN,
+                "US",
+            ),
+            (
+                "a web ACL enforcing in a Region in Europe",
+                crate::state::SCOPE_REGIONAL,
+                "regional",
+                "eu-central-1",
+                ORIGIN,
+                "DE",
+            ),
+            (
+                "a web ACL enforcing in a Region in Asia Pacific",
+                crate::state::SCOPE_REGIONAL,
+                "regional",
+                "ap-northeast-1",
+                ORIGIN,
+                "JP",
+            ),
+            (
+                "a web ACL of the global namespace, which enforces at that scope's own \
+                 Region",
+                crate::state::SCOPE_CLOUDFRONT,
+                "global",
+                "eu-test-0",
+                ORIGIN,
+                "US",
+            ),
+            (
+                "a web ACL enforcing in a Region this emulator states no location for",
+                crate::state::SCOPE_REGIONAL,
+                "regional",
+                "eu-test-0",
+                ORIGIN,
+                UNKNOWN_SOURCE,
+            ),
+            (
+                "a request no host service stated an origin address for",
+                crate::state::SCOPE_REGIONAL,
+                "regional",
+                "us-west-2",
+                "",
+                UNKNOWN_SOURCE,
+            ),
+        ];
+        for (case, scope, path, region, client_ip, expected) in rows {
+            let entry = web_acl_entry(scope, region, path);
+            let request = InspectedRequest {
+                client_ip: client_ip.to_string(),
+                ..probed()
+            };
+            let logged = http_request(&request, &[], origin_country(&entry, &request), "probed");
+            assert_eq!(
+                logged["country"],
+                ::serde_json::json!(expected),
+                "case {case:?}: expected the country {expected:?}, got {logged}"
+            );
+        }
+    }
+
+    /// The origin address of a request this emulator served in process.
+    const ORIGIN: &str = crate::service::edge::IN_PROCESS_CLIENT_IP;
 
     /// A stored web ACL of `scope`, whose ARN names `region` and carries `path` as its
     /// scope segment: what [`destination`] reads the Region, the account and the name of the

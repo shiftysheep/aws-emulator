@@ -476,15 +476,25 @@ const CARVE_OUT_ROWS: &[(&str, &str, &str)] = &[
 /// the shape of its name.
 ///
 /// SOURCE: AWS's published Service Quotas data for the service code, as
-/// `src/state/quota_rows/agent_registry.rs` carries it: the row the registry counts the
-/// KEYWORD searches of its MCP invocation against states that search in its own NAME, so its
-/// sentence names the operation alone and then the tool the counted searches are run with.
-const OWN_SENTENCE_ROWS: &[(&str, &str, &str)] = &[(
-    "agent-registry",
-    "InvokeRegistryMcp KEYWORD search requests per second",
-    "The maximum number of InvokeRegistryMcp requests per second per account per Region that \
-     run a KEYWORD search with the search_discoverable_registry_records_paginated tool",
-)];
+/// `src/state/quota_rows/agent_registry.rs` carries it: the two rows the registry counts the
+/// KEYWORD requests of a search against state that search in their own NAME, and the sentence
+/// of each names the operation alone, followed by the tool the counted searches are run with
+/// or the `searchType` those requests carry.
+const OWN_SENTENCE_ROWS: &[(&str, &str, &str)] = &[
+    (
+        "agent-registry",
+        "InvokeRegistryMcp KEYWORD search requests per second",
+        "The maximum number of InvokeRegistryMcp requests per second per account per Region \
+         that run a KEYWORD search with the search_discoverable_registry_records_paginated \
+         tool",
+    ),
+    (
+        "agent-registry",
+        "SearchDiscoverableRegistryRecords KEYWORD requests per second",
+        "The maximum number of SearchDiscoverableRegistryRecords API requests with searchType \
+         KEYWORD per second per account per Region",
+    ),
+];
 
 /// The whole sentence a row of a class publishes: the row's own where the evidence states
 /// one, otherwise the class's, and the carve-out clause for a row that carries one.
